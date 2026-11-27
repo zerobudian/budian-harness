@@ -1,0 +1,95 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="description" content="budian harness · AI 编程工作台原型">
+  <title>budian harness</title>
+  <link rel="icon" href="assets/xiaolan.svg?v=1.2" type="image/svg+xml">
+  <link rel="stylesheet" href="ui.css?v=20261127t">
+  <link rel="stylesheet" href="model-picker.css?v=20261127w">
+  <script defer src="app.js?v=20261127t"></script>
+  <script defer src="model-picker.js?v=20261127t"></script>
+  <script defer src="greeting.js?v=20261127c"></script>
+  <script defer src="settings-page.js?v=20261127n"></script>
+  <script defer src="assets/xiaolan-ui.js?v=1.2"></script>
+</head>
+<body>
+<div class="app" id="app">
+  <aside class="sidebar" id="sidebar" aria-label="会话列表">
+    <div class="home-brand"><button data-do="home" class="brand"><span class="budian" aria-hidden="true"></span><span>budian harness</span></button></div>
+    <div class="brand-row"><button class="icon-btn" data-do="sidebar" data-icon="panel" aria-label="收起会话栏"></button></div>
+    <div class="side-main">
+      <button class="new-chat" data-do="new"><span data-icon="compose"></span>新建对话 <kbd>⌘ K</kbd></button>
+      <div id="sessions"></div>
+    </div>
+    <div class="side-footer">
+      <button data-do="settings"><span data-icon="settings"></span>设置</button>
+      <button class="icon-btn" data-do="remote" data-icon="remote" aria-label="远程控制" title="远程控制"></button>
+    </div>
+    <div class="resize resize-left" id="leftGrip" aria-hidden="true"></div>
+  </aside>
+  <main class="main">
+    <header class="topbar">
+      <div class="crumb">
+        <button class="icon-btn reveal-left" data-do="sidebar" data-icon="panel" aria-label="展开会话栏"></button>
+        <strong id="crumbTitle" hidden>对话1</strong>
+      </div>
+      <div class="top-actions">
+        <button class="top-task" data-do="status-preview" data-value="task" aria-controls="statusPreview" aria-expanded="false"><span class="budian top-task-brand" aria-hidden="true"></span><span class="top-task-label">任务 2/4</span></button>
+        <section class="status-preview" id="statusPreview" aria-label="当前工作状态" hidden></section>
+      </div>
+    </header>
+    <div class="stage" id="stage">
+      <nav class="timeline" id="timeline" aria-label="快速定位"></nav><div class="feed" id="feed"><div id="conversation" class="conversation"></div></div>
+      <section id="home" class="home" hidden>
+        <div class="home-intro"><span class="budian greeting-mascot" aria-hidden="true"></span><h1 id="greeting">今天要构建些什么呢？</h1></div>
+      </section>
+      <div class="composer-area" id="composerArea">
+        <div class="composer-inner">
+          <div id="contextStrip" class="context-strip"></div>
+          <div id="interaction" aria-live="polite"></div>
+          <div id="queue" class="queue" hidden></div>
+          <form id="composer" class="composer">
+            <div id="suggestions" class="suggestions" hidden></div>
+            <div id="references" class="references" hidden></div>
+            <textarea id="prompt" aria-label="输入消息，输入斜杠选择命令，输入 @ 引用文件或 Skill" rows="1" placeholder="输入提示… / 命令 · @ 引用"></textarea>
+            <div class="composer-toolbar">
+              <div class="tools">
+                <button type="button" class="icon-btn" data-do="attach" data-icon="plus" aria-label="添加文件或 Skill" aria-expanded="false" aria-controls="suggestions"></button>
+                <button type="button" class="text-btn permission" id="permission" data-do="menu" data-value="permission"></button>
+              </div>
+              <div class="tools">
+                <button type="button" class="context-gauge" id="context" data-do="menu" data-value="context" aria-label="上下文详情"></button>
+                <button type="button" class="text-btn model-control" id="modelControl" data-do="menu" data-value="model"></button>
+                <button class="send" id="send" data-icon="send" aria-label="发送消息"></button>
+              </div>
+            </div>
+          </form>
+          <div class="composer-foot"><span></span><span class="key-hint"><kbd>↵</kbd> 发送 <kbd>⇧ ↵</kbd> 换行</span></div>
+        </div>
+      </div>
+    </div>
+  </main>
+  <aside class="inspector" id="inspector" aria-label="任务与文件">
+    <div class="resize resize-right" id="rightGrip" aria-hidden="true"></div>
+    <div class="inspector-header"><strong id="rightTitle">工作区</strong><button class="icon-btn" data-icon="x" data-do="close-inspector" aria-label="收起右栏" title="收起右栏"></button></div>
+    <div class="inspector-tabs" id="inspectorTabs"></div>
+    <div id="inspectorBody" class="inspector-body"></div>
+    <div class="inspector-footer" hidden><span class="mini-dot"></span><span id="workspaceStatus">harness-web</span><span class="footer-spacer"></span><span data-icon="branch"></span> main</div>
+  </aside>
+  <button id="scrim" class="scrim" data-do="close-drawers" aria-label="关闭侧栏" hidden></button>
+</div>
+<main id="settingsPage" class="settings-page" hidden aria-label="设置">
+  <header class="settings-page-header"><button type="button" class="settings-return" data-do="close-settings"><span data-icon="chevron"></span>返回工作区</button><span>budian harness</span></header>
+  <div class="settings-page-shell"><h1>设置</h1><div id="settingsPageBody"></div></div>
+</main>
+<section id="onboarding" class="onboarding" hidden aria-label="首次启动"><div id="onboardingContent"></div></section>
+<input type="file" id="attachment" multiple hidden>
+<input type="file" id="folder" webkitdirectory multiple hidden>
+<div id="popover" class="popover" hidden></div>
+<div id="toast" role="status" class="toast" hidden></div>
+<dialog id="dialog"><div id="dialogBody"></div></dialog>
+<noscript><div class="noscript">budian harness 原型需要 JavaScript 来演示交互。</div></noscript>
+</body>
+</html>

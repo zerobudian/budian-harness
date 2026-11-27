@@ -1,0 +1,103 @@
+"use strict";
+
+(() => {
+  const version = "1.2";
+  const svgMarkup = '<svg xmlns="http://www.w3.org/2000/svg" width="190" height="190" viewBox="0 0 190 190" aria-hidden="true" focusable="false"><rect width="190" height="190" rx="45.6" fill="#3479E3"/><g class="xiaolan-eyes" fill="#fff"><rect x="64" y="47.5" width="23" height="54" rx="11.5"/><rect x="103" y="47.5" width="23" height="54" rx="11.5"/></g></svg>';
+  const instances = new Map();
+  const reduced = matchMedia("(prefers-reduced-motion: reduce)");
+  const points = [
+    [37, 0], [-37, 0], [28, 33], [-28, 33], [27, -25],
+    [-27, -25], [0, 38], [0, -26], [0, 0]
+  ];
+  const randomBetween = (minimum, maximum) => minimum + Math.random() * (maximum - minimum);
+  let frameId = null;
+
+  function mount(host) {
+    host.dataset.xiaolanVersion = version;
+    host.classList.add("xiaolan-ready");
+    host.innerHTML = svgMarkup;
+    const svg = host.firstElementChild;
+    const eyes = svg.querySelector(".xiaolan-eyes");
+    const origin = performance.now();
+    const motion = {
+      host, svg, eyes, origin,
+      x: 0, y: 0, targetX: 0, targetY: 0,
+      nextGaze: 500, lastPointer: -10000,
+      blinkStart: -10000, nextBlink: 2300,
+      speed: 0.035, previous: 0, index: 8
+    };
+    function look(event) {
+      const rect = svg.getBoundingClientRect();
+      if (!rect.width || !rect.height) return;
+      motion.targetX = Math.max(-38, Math.min(38, ((event.clientX - rect.left) / rect.width - 0.5) * 115));
+      motion.targetY = Math.max(-26, Math.min(38, ((event.clientY - rect.top) / rect.height - 0.3915789474) * 110));
+      motion.lastPointer = performance.now() - origin;
+      motion.speed = 0.05;
+      motion.nextGaze = motion.lastPointer + 2600;
+    }
+    svg.addEventListener("pointermove", look);
+    svg.addEventListener("pointerdown", event => {
+      svg.setPointerCapture(event.pointerId);
+      look(event);
+    });
+    instances.set(host, motion);
+  }
+
+  function sync() {
+    for (const host of document.querySelectorAll(".budian:not([data-xiaolan-version='1.2'])")) {
+      mount(host);
+    }
+    for (const [host] of instances) {
+      if (!host.isConnected) instances.delete(host);
+    }
+    if (instances.size && frameId === null) {
+      frameId = requestAnimationFrame(frame);
+    }
+  }
+
+  function frame(now) {
+    frameId = null;
+    for (const [host, motion] of instances) {
+      if (!host.isConnected) {
+        instances.delete(host);
+        continue;
+      }
+      const time = now - motion.origin;
+      const delta = Math.min(40, time - (motion.previous || time));
+      motion.previous = time;
+      const following = time - motion.lastPointer < 2000;
+      if (!following && time > motion.nextGaze) {
+        motion.index = (motion.index + 1 + Math.floor(Math.random() * 8)) % 9;
+        [motion.targetX, motion.targetY] = points[motion.index];
+        motion.speed = randomBetween(0.023, 0.045);
+        motion.nextGaze = time + randomBetween(2000, 3600);
+        if (Math.random() < 0.18) {
+          motion.targetX = 0;
+          motion.targetY = 0;
+          motion.nextGaze = time + randomBetween(2600, 4200);
+        }
+      }
+      if (time > motion.nextBlink) {
+        motion.blinkStart = time;
+        motion.nextBlink = time + randomBetween(2800, 6500);
+      }
+      if (reduced.matches && !following) {
+        motion.targetX = 0;
+        motion.targetY = 0;
+      }
+      const smoothing = 1 - Math.pow(1 - motion.speed, delta / 16.67);
+      motion.x += (motion.targetX - motion.x) * smoothing;
+      motion.y += (motion.targetY - motion.y) * smoothing;
+      const blink = Math.max(0, 1 - Math.abs(time - motion.blinkStart - 140) / 140);
+      const scale = reduced.matches ? 1 : 1 - 0.94 * blink;
+      motion.eyes.setAttribute(
+        "transform",
+        "translate(" + motion.x + " " + motion.y + ") translate(95 74.5) scale(1 " + scale + ") translate(-95 -74.5)"
+      );
+    }
+    if (instances.size) frameId = requestAnimationFrame(frame);
+  }
+
+  sync();
+  new MutationObserver(sync).observe(document.body, { childList: true, subtree: true });
+})();

@@ -1,0 +1,96 @@
+{
+  "viewBox": [
+    0,
+    0,
+    190,
+    190
+  ],
+  "body": {
+    "fill": "#3479E3",
+    "radius": 45.6
+  },
+  "eyes": {
+    "fill": "#FFFFFF",
+    "width": 23,
+    "height": 54,
+    "top": 47.5,
+    "gap": 16,
+    "radius": 11.5
+  },
+  "motion": {
+    "mode": "autonomous-random",
+    "fixedLoop": false,
+    "gazeTargets": [
+      [
+        37,
+        0
+      ],
+      [
+        -37,
+        0
+      ],
+      [
+        28,
+        33
+      ],
+      [
+        -28,
+        33
+      ],
+      [
+        27,
+        -25
+      ],
+      [
+        -27,
+        -25
+      ],
+      [
+        0,
+        38
+      ],
+      [
+        0,
+        -26
+      ],
+      [
+        0,
+        0
+      ]
+    ],
+    "smoothingPer16_67ms": [
+      0.023,
+      0.045
+    ],
+    "pointerSmoothingPer16_67ms": 0.05,
+    "gazeIntervalMs": [
+      2000,
+      3600
+    ],
+    "centerPauseMs": [
+      2600,
+      4200
+    ],
+    "centerProbability": 0.18,
+    "blinkIntervalMs": [
+      2800,
+      6500
+    ],
+    "initialBlinkMs": 2300,
+    "blinkDurationMs": 280,
+    "blinkMinScale": 0.06,
+    "pointerBounds": {
+      "x": [
+        -38,
+        38
+      ],
+      "y": [
+        -26,
+        38
+      ]
+    },
+    "idleReturnMs": 2000,
+    "pointerNextAutoMs": 2600,
+    "reducedMotionSupported": true
+  }
+}
