@@ -35,12 +35,13 @@ function providerMark(provider) {
 function pickerContents(provider) {
   const rangeIndex = Math.max(0,efforts.indexOf(effort));
   const percent = efforts.length < 2 ? 100 : rangeIndex/(efforts.length-1)*100;
+  const effectLevel = effort === 'none' ? 0 : .2 + .8*percent/100;
   return '<section class="model-picker" role="dialog" aria-label="模型选择器">'+
     '<button type="button" class="picker-provider" data-do="picker-providers" aria-label="切换供应商">'+providerMark(provider)+'<span>'+escapeHTML(provider.name)+'</span><span class="api-badge">API</span>'+icon('chevron')+'</button>'+
     '<div class="picker-models"><div class="picker-section-label">模型</div><div role="group" aria-label="可用模型">'+
       (provider.models.length ? provider.models.map(name=>'<button type="button" class="picker-model" data-do="picker-model" data-value="'+escapeHTML(name)+'" aria-pressed="'+(model===name)+'"><span>'+escapeHTML(name)+'</span>'+(configFor(name).image?'<span class="vision-badge">视觉</span>':'')+(model===name?icon('check'):'')+'</button>').join('') : '<p class="picker-empty">还没有模型</p>'+button('picker-settings','添加模型',undefined,'picker-add'))+
     '</div></div>'+
-    (efforts.length?'<div class="picker-thinking"><div class="thinking-heading"><label for="effortRange">思考强度</label><output id="effortLabel" for="effortRange">'+escapeHTML(effortLabels[effort]||effort)+'</output></div><div class="thinking-slider '+(efforts.length>1&&rangeIndex===efforts.length-1?'is-maximum':'')+'" style="--progress:'+percent+'%"><div class="thinking-track"><div class="thinking-fill"></div><div class="thinking-particles" aria-hidden="true">'+effortParticleMarkup()+'</div></div><div class="thinking-stops" aria-hidden="true">'+efforts.map((level,index)=>'<i style="left:calc('+(efforts.length<2?50:index/(efforts.length-1)*100)+'% + '+(efforts.length<2?0:15-30*index/(efforts.length-1))+'px)"></i>').join('')+'</div><span class="thinking-thumb" aria-hidden="true"></span><input id="effortRange" type="range" min="0" max="'+(efforts.length-1)+'" step="any" value="'+rangeIndex+'" aria-label="思考强度" aria-valuetext="'+escapeHTML(effortLabels[effort]||effort)+'" '+(efforts.length===1?'disabled':'')+'></div></div>':'<p class="picker-no-thinking">此模型未配置思考强度</p>')+
+    (efforts.length?'<div class="picker-thinking"><div class="thinking-heading"><label for="effortRange">思考强度</label><output id="effortLabel" for="effortRange">'+escapeHTML(effortLabels[effort]||effort)+'</output></div><div class="thinking-slider '+(efforts.length>1&&rangeIndex===efforts.length-1?'is-maximum':'')+'" style="--progress:'+percent+'%;--intensity:'+effectLevel.toFixed(2)+'"><div class="thinking-track"><div class="thinking-fill"></div><div class="thinking-particles" aria-hidden="true">'+effortParticleMarkup()+'</div></div><div class="thinking-stops" aria-hidden="true">'+efforts.map((level,index)=>'<i style="left:calc('+(efforts.length<2?50:index/(efforts.length-1)*100)+'% + '+(efforts.length<2?0:15-30*index/(efforts.length-1))+'px)"></i>').join('')+'</div><span class="thinking-thumb" aria-hidden="true"></span><input id="effortRange" type="range" min="0" max="'+(efforts.length-1)+'" step="any" value="'+rangeIndex+'" aria-label="思考强度" aria-valuetext="'+escapeHTML(effortLabels[effort]||effort)+'" '+(efforts.length===1?'disabled':'')+'></div></div>':'<p class="picker-no-thinking">此模型未配置思考强度</p>')+
     (isGoProvider(provider)?'<section class="picker-quota" id="pickerQuota" aria-label="OpenCode Go 额度" aria-live="polite">'+quotaMarkup(provider)+'</section>':'')+'</section>';
 }
 
@@ -69,7 +70,9 @@ function updatePickerEffort(value,live=false) {
   effort = efforts[index];
   const slider = document.querySelector('.thinking-slider');
   if(slider){
-    slider.style.setProperty('--progress',(efforts.length<2?100:(live?raw:index)/(efforts.length-1)*100)+'%');
+    const progress=efforts.length<2?1:(live?raw:index)/(efforts.length-1);
+    slider.style.setProperty('--progress',progress*100+'%');
+    slider.style.setProperty('--intensity',effort==='none'?'0':(.2+.8*progress).toFixed(2));
     slider.classList.toggle('is-maximum',efforts.length>1&&index===efforts.length-1);
     $('effortLabel').textContent=effortLabels[effort]||effort;
     if(!live)$('effortRange').value=String(index);
