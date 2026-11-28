@@ -97,8 +97,8 @@ class OpenAIChatProvider:
         # guessing one field for every API family is explicitly forbidden.
         if request.effort and self.effort_field:
             body[self.effort_field] = request.effort
-        if request.tools:
-            body["tools"] = request.tools
+        if request.tools or request.server_tools:
+            body["tools"] = list(request.tools or []) + list(request.server_tools or [])
             body["tool_choice"] = request.tool_choice or "auto"
         if self.extra_body:
             body.update(self.extra_body)

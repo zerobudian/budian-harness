@@ -45,6 +45,26 @@ class QuestionManager:
 
     # -- public API -------------------------------------------------------
 
+    def create(
+        self,
+        session_id: str,
+        run_id: str,
+        questions: list[dict[str, Any]],
+    ) -> dict[str, Any]:
+        """Register a non-blocking question and return immediately."""
+        normalized = self._normalize_questions(questions)
+        question_id = new_id("q")
+        payload = {
+            "question_id": question_id,
+            "session_id": session_id,
+            "run_id": run_id,
+            "questions": normalized,
+        }
+        self._meta[question_id] = payload
+        self._run_pending.setdefault(run_id, set()).add(question_id)
+        self._emit(session_id, "question.asked", payload)
+        return payload
+
     async def ask(
         self,
         session_id: str,
@@ -53,21 +73,12 @@ class QuestionManager:
     ) -> dict[str, Any]:
         """Ask the user and block until answered or timed out."""
 
-        normalized = self._normalize_questions(questions)
-        question_id = new_id("q")
+        payload = self.create(session_id, run_id, questions)
+        question_id = payload["question_id"]
         future: asyncio.Future[list[dict[str, Any]] | None] = (
             asyncio.get_running_loop().create_future()
         )
-        payload = {
-            "question_id": question_id,
-            "session_id": session_id,
-            "run_id": run_id,
-            "questions": normalized,
-        }
         self._pending[question_id] = future
-        self._run_pending.setdefault(run_id, set()).add(question_id)
-        self._meta[question_id] = payload
-        self._emit(session_id, "question.asked", payload)
 
         timed_out = False
         try:
@@ -105,17 +116,28 @@ class QuestionManager:
     def answer(self, question_id: str, answers: list[dict[str, Any]]) -> bool:
         """Resolve a pending question.  Duplicate or stale answers return False."""
 
-        future = self._pending.get(question_id)
         payload = self._meta.get(question_id)
-        if future is None or payload is None or future.done():
+        if payload is None:
+            return False
+        future = self._pending.get(question_id)
+        if future is not None and future.done():
             return False
 
         normalized = self._normalize_answers(payload["questions"], answers)
-        future.set_result(normalized)
+        if future is not None:
+            future.set_result(normalized)
         self._emit(payload["session_id"], "question.answered", {
             **payload,
             "answers": normalized,
         })
+        self._meta.pop(question_id, None)
+        run_id = payload.get("run_id")
+        if isinstance(run_id, str):
+            pending = self._run_pending.get(run_id)
+            if pending is not None:
+                pending.discard(question_id)
+                if not pending:
+                    self._run_pending.pop(run_id, None)
         return True
 
     def pending(self, session_id: str | None = None) -> list[dict[str, Any]]:

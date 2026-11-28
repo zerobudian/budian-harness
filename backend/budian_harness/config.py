@@ -45,6 +45,7 @@ class Settings:
     max_tool_steps: int = field(default_factory=lambda: _env_int("BUDIAN_MAX_TOOL_STEPS", 50))
     approval_timeout: float = field(default_factory=lambda: float(os.getenv("BUDIAN_APPROVAL_TIMEOUT", "600")))
     question_timeout: float = field(default_factory=lambda: float(os.getenv("BUDIAN_QUESTION_TIMEOUT", "600")))
+    native_search: bool = field(default_factory=lambda: _env_bool("BUDIAN_NATIVE_SEARCH", True))
     goal_auto_continue: bool = field(default_factory=lambda: _env_bool("BUDIAN_GOAL_AUTO_CONTINUE", True))
     max_goal_continuations: int = field(default_factory=lambda: _env_int("BUDIAN_MAX_GOAL_CONTINUATIONS", 20))
     tool_output_limit: int = field(default_factory=lambda: _env_int("BUDIAN_TOOL_OUTPUT_LIMIT", 50_000))

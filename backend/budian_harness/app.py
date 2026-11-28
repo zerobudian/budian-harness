@@ -7,6 +7,7 @@ from contextlib import asynccontextmanager
 from dataclasses import asdict
 from pathlib import Path
 from typing import Any, Literal
+from urllib.parse import urlsplit
 
 import httpx
 from fastapi import (
@@ -21,6 +22,7 @@ from fastapi import (
     WebSocketDisconnect,
 )
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
@@ -38,6 +40,7 @@ from .providers import (
 from .providers.router import ProviderRouter
 from .queue import QueueError
 from .runtime import ActiveRunError, Runtime
+from .search import SearchClient
 from .settings_store import (
     KeychainSecretStore,
     ModelConfig,
@@ -228,6 +231,26 @@ def create_app(
             MockProvider() if router_mode else make_provider(settings)
         )
         skill_manager = SkillManager(settings.data_dir)
+        search_client = SearchClient(
+            api_key=settings.deepseek_api_key,
+            base_url=settings.deepseek_base_url,
+            user_agent=settings.user_agent,
+        )
+        if settings.provider == "deepseek":
+            server_tool_models = {
+                model["id"] for model in presets if model.get("native_search")
+            }
+        elif settings.provider == "router":
+            server_tool_models = {
+                model.id
+                for configured_provider in settings_store.list_providers()
+                if configured_provider.enabled
+                and urlsplit(configured_provider.base_url).hostname == "api.deepseek.com"
+                for model in configured_provider.models
+                if model.native_search
+            }
+        else:
+            server_tool_models = set()
         runtime = Runtime(
             store,
             base_provider,
@@ -240,6 +263,8 @@ def create_app(
             },
             provider_router=router if router_mode else None,
             skill_manager=skill_manager,
+            server_tool_models=server_tool_models,
+            search_client=search_client,
         )
         app.state.store = store
         app.state.runtime = runtime
@@ -252,6 +277,7 @@ def create_app(
             user_agent=settings.user_agent,
         )
         app.state.skill_manager = skill_manager
+        app.state.search_client = search_client
         app.state.settings_store = settings_store
         app.state.provider_router = router
         try:
@@ -465,10 +491,18 @@ def create_app(
 
     @app.post("/api/questions/{question_id}/answer", dependencies=[Depends(auth)])
     async def answer_question(question_id: str, body: QuestionAnswerBody) -> dict[str, Any]:
-        answered = app.state.runtime.questions.answer(question_id, body.answers)
+        runtime: Runtime = app.state.runtime
+        payload = next(
+            (item for item in runtime.questions.pending() if item["question_id"] == question_id),
+            None,
+        )
+        answered = runtime.questions.answer(question_id, body.answers)
         if not answered:
             raise HTTPException(status_code=404, detail="pending question not found")
-        return {"ok": True, "question_id": question_id}
+        delivery = await runtime.on_question_answered(
+            payload["session_id"], question_id, body.answers,
+        )
+        return {"ok": True, "question_id": question_id, "delivery": delivery}
 
     @app.post("/api/approvals/{approval_id}", dependencies=[Depends(auth)])
     async def resolve_approval(approval_id: str, body: ApprovalDecision) -> dict[str, Any]:
@@ -649,6 +683,13 @@ def create_app(
             except asyncio.CancelledError:
                 pass
             runtime.bus.unsubscribe(session_id, queue)
+
+    @app.get("/play")
+    async def playground() -> FileResponse:
+        path = Path(__file__).resolve().parent.parent / "playground" / "index.html"
+        if not path.is_file():
+            raise HTTPException(status_code=404, detail="playground not found")
+        return FileResponse(path)
 
     if settings.serve_ui and settings.ui_dir and (settings.ui_dir / "index.html").is_file():
         app.mount("/", StaticFiles(directory=str(settings.ui_dir), html=True), name="ui")

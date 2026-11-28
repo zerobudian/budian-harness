@@ -22,6 +22,7 @@ class ChatRequest:
     effort: str | None = None
     max_tokens: int | None = None
     tools: list[dict[str, Any]] | None = None
+    server_tools: list[dict[str, Any]] | None = None
     tool_choice: str | None = None
     extra: dict[str, Any] = field(default_factory=dict)
 

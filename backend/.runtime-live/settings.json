@@ -1,0 +1,120 @@
+{
+  "version": 1,
+  "providers": [
+    {
+      "id": "deepseek",
+      "name": "DeepSeek",
+      "protocol": "openai-chat",
+      "base_url": "https://api.deepseek.com",
+      "enabled": true,
+      "models": [
+        {
+          "id": "deepseek-flash",
+          "name": "DeepSeek Flash",
+          "context": 1048576,
+          "output": null,
+          "image": true,
+          "native_search": true,
+          "efforts": [
+            "low",
+            "high",
+            "max"
+          ],
+          "default_effort": "high",
+          "protocol": "openai-chat"
+        }
+      ],
+      "api_key_ref": null
+    },
+    {
+      "id": "opencode-go",
+      "name": "OpenCode Go",
+      "protocol": "openai-chat",
+      "base_url": "https://opencode.ai/inference/go",
+      "enabled": true,
+      "models": [
+        {
+          "id": "deepseek-v4.1-flash",
+          "name": "DeepSeek V4.1 Flash",
+          "context": 1000000,
+          "output": 384000,
+          "image": true,
+          "native_search": true,
+          "efforts": [
+            "low",
+            "high",
+            "max"
+          ],
+          "default_effort": "high",
+          "protocol": "openai-chat"
+        },
+        {
+          "id": "glm-5.3",
+          "name": "GLM 5.3",
+          "context": 1000000,
+          "output": 131072,
+          "image": false,
+          "native_search": true,
+          "efforts": [
+            "low",
+            "high",
+            "max"
+          ],
+          "default_effort": "high",
+          "protocol": "openai-chat"
+        },
+        {
+          "id": "kimi-k3.1-pro",
+          "name": "Kimi K3.1 Pro",
+          "context": 1048576,
+          "output": 1048576,
+          "image": true,
+          "native_search": true,
+          "efforts": [
+            "low",
+            "high",
+            "max"
+          ],
+          "default_effort": "high",
+          "protocol": "openai-chat"
+        },
+        {
+          "id": "claude-haiku-5-5",
+          "name": "Claude Haiku 5.5",
+          "context": 1000000,
+          "output": 128000,
+          "image": true,
+          "native_search": false,
+          "efforts": [
+            "low",
+            "medium",
+            "high",
+            "xhigh",
+            "max"
+          ],
+          "default_effort": "high",
+          "protocol": "anthropic-messages"
+        },
+        {
+          "id": "gpt-6-luna",
+          "name": "GPT-6 Luna",
+          "context": 1050000,
+          "output": 128000,
+          "image": true,
+          "native_search": true,
+          "efforts": [
+            "none",
+            "low",
+            "medium",
+            "high",
+            "xhigh",
+            "max"
+          ],
+          "default_effort": "high",
+          "protocol": "openai-responses"
+        }
+      ],
+      "api_key_ref": null
+    }
+  ]
+}

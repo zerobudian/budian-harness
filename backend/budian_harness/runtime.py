@@ -46,6 +46,8 @@ READ_ONLY_TOOLS = {
     "broadcast_agent_message",
     "list_agents",
     "read_skill",
+    "web_search",
+    "web_fetch",
 }
 
 
@@ -166,11 +168,15 @@ class Runtime:
         model_contexts: dict[str, int] | None = None,
         provider_router: ProviderRouter | None = None,
         skill_manager: Any = None,
+        server_tool_models: set[str] | None = None,
+        search_client: Any = None,
     ):
         self.store = store
         self.provider = provider
         self.provider_router = provider_router
         self.skill_manager = skill_manager
+        self.server_tool_models = set(server_tool_models or ())
+        self.search_client = search_client
         self.settings = settings
         self.default_model = default_model
         self.model_contexts = dict(model_contexts or {})
@@ -187,6 +193,7 @@ class Runtime:
         self._tasks: dict[str, asyncio.Task[None]] = {}
         self._session_locks: dict[str, asyncio.Lock] = {}
         self._goal_continuations: dict[str, int] = {}
+        self._pending_injections: dict[str, list[str]] = {}
 
     def _lock_for(self, session_id: str) -> asyncio.Lock:
         lock = self._session_locks.get(session_id)
@@ -284,6 +291,7 @@ class Runtime:
         images: list[str] | None = None,
         synthetic: bool = False,
         goal_continuation: bool = False,
+        injection: bool = False,
     ) -> dict[str, Any]:
         if not text.strip():
             raise ValueError("message text is empty")
@@ -339,6 +347,7 @@ class Runtime:
                 "synthetic": synthetic,
                 "goal_continuation": goal_continuation,
                 "images": images or [],
+                "injection": injection,
             })
             run = self.store.create_run(session_id, model=selected_model, effort=selected_effort)
             self._append(session_id, "run.started", {
@@ -451,6 +460,14 @@ class Runtime:
 
             while step < self.settings.max_tool_steps:
                 step += 1
+                for injection in self._pending_injections.pop(session_id, []):
+                    self._append(session_id, "user.message", {
+                        "message_id": new_id("msg"),
+                        "text": injection,
+                        "synthetic": True,
+                        "injection": True,
+                    })
+                    messages.append(Message(role="user", content=injection))
                 current_assistant_id = new_id("msg")
                 current_text = ""
                 current_persisted = False
@@ -476,6 +493,7 @@ class Runtime:
                     session_id=session_id,
                     effort=transport_effort,
                     tools=self._tool_specs(allowed_tools),
+                    server_tools=self._server_tools(model),
                 )
                 async for chunk in provider.stream(request):
                     if chunk.type == "text" and chunk.text:
@@ -570,7 +588,12 @@ class Runtime:
             context_usage = dict(usage_total)
             context_usage["prompt_tokens"] = last_prompt_tokens
             self._publish_context(session_id, model, context_usage)
-            if not await self._drain_queue(
+            if not await self._flush_injections(
+                session_id=session_id,
+                model=model,
+                effort=effort,
+                mode=mode,
+            ) and not await self._drain_queue(
                 session_id=session_id,
                 model=model,
                 effort=effort,
@@ -798,6 +821,13 @@ class Runtime:
                 current = total.get("completion_tokens_details") or {}
                 current["reasoning_tokens"] = current.get("reasoning_tokens", 0) + reasoning
                 total["completion_tokens_details"] = current
+        server_tools = step.get("server_tool_use")
+        if isinstance(server_tools, dict):
+            current = total.get("server_tool_use") or {}
+            for key, value in server_tools.items():
+                if isinstance(value, (int, float)):
+                    current[key] = current.get(key, 0) + value
+            total["server_tool_use"] = current
 
     def _publish_context(self, session_id: str, model: str, usage: dict[str, Any]) -> None:
         prompt_tokens = int(usage.get("prompt_tokens") or 0)
@@ -879,6 +909,44 @@ class Runtime:
     def clear_queue(self, session_id: str) -> int:
         return self.queues.get(session_id).clear()
 
+    async def on_question_answered(
+        self,
+        session_id: str,
+        question_id: str,
+        answers: list[dict[str, Any]],
+    ) -> str:
+        text = (
+            f"[用户回答了问题 {question_id}]\n"
+            + json.dumps(answers, ensure_ascii=False)
+        )
+        if self.store.active_run(session_id) is not None:
+            self._pending_injections.setdefault(session_id, []).append(text)
+            return "queued"
+        await self.start_run(session_id, text=text, synthetic=True, injection=True)
+        return "woken"
+
+    async def _flush_injections(
+        self,
+        *,
+        session_id: str,
+        model: str,
+        effort: str | None,
+        mode: str,
+    ) -> bool:
+        injections = self._pending_injections.pop(session_id, None)
+        if not injections:
+            return False
+        await self.start_run(
+            session_id,
+            text="\n\n".join(injections),
+            model=model,
+            effort=effort,
+            mode=mode,
+            synthetic=True,
+            injection=True,
+        )
+        return True
+
     async def _drain_queue(
         self,
         *,
@@ -909,6 +977,14 @@ class Runtime:
         if allowed_tools is None:
             return specs
         return [spec for spec in specs if spec["function"]["name"] in allowed_tools]
+
+    def _server_tools(self, model: str) -> list[dict[str, Any]] | None:
+        if not self.settings.native_search or model not in self.server_tool_models:
+            return None
+        return [
+            {"type": "deepseek_web_search", "name": "deepseek_web_search"},
+            {"type": "deepseek_read_url", "name": "deepseek_read_url"},
+        ]
 
     def _skill_summaries(self) -> list[dict[str, Any]]:
         if self.skill_manager is None:

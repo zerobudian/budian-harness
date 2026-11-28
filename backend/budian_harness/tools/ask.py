@@ -20,9 +20,9 @@ class AskUserTool:
     spec = ToolSpec(
         name="ask_user",
         description=(
-            "向用户提问并等待回答（阻塞式）。支持一次提交多个问题，每题可带 "
+            "向用户提问（非阻塞）。支持一次提交多个问题，每题可带 "
             f"0-{MAX_OPTIONS} 个预设选项（UI 显示为 A/B/C），并可用 allow_custom "
-            "允许用户补充自定义选项。用户回答后工具才会返回。"
+            "允许用户补充自定义选项。调用后立即返回，用户回答会在下一轮工具调用时注入。"
         ),
         parameters={
             "type": "object",
@@ -77,7 +77,7 @@ class AskUserTool:
                 "QuestionManager 未配置：当前上下文无法向用户提问（缺少 ctx.questions）。",
                 is_error=True,
             )
-        if not isinstance(manager, QuestionManager) and not hasattr(manager, "ask"):
+        if not isinstance(manager, QuestionManager) and not hasattr(manager, "create"):
             return ToolResult(
                 "ctx.questions 不是有效的 QuestionManager。",
                 is_error=True,
@@ -88,12 +88,16 @@ class AskUserTool:
             return ToolResult("questions 必须是数组。", is_error=True)
 
         try:
-            result = await manager.ask(ctx.session_id, ctx.run_id, raw_questions)
+            result = manager.create(ctx.session_id, ctx.run_id, raw_questions)
         except QuestionError as exc:
             return ToolResult(f"问题参数无效：{exc}", is_error=True)
 
-        content = _render(result, raw_questions)
-        return ToolResult(content, is_error=False, data=result)
+        content = (
+            f"问题已排队，等待用户回答（{result['question_id']}）。"
+            "你可以继续工作，回答会在下一轮工具调用时通知你。\n\n"
+            + json.dumps(result, ensure_ascii=False)
+        )
+        return ToolResult(content, is_error=False, data={"status": "pending", **result})
 
 
 def _render(result: dict[str, Any], questions: list[Any]) -> str:

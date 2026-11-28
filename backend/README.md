@@ -2,7 +2,7 @@
 
 Python 本地运行时。前端 `dist/` 保持冻结，本目录通过 REST + WebSocket 对接现有 UI；启动时可直接把 `../dist` 挂到 `/`。
 
-当前状态：核心运行时已贯通，**170 项自动化测试通过**；DeepSeek 真实模型已完成文本、工具调用、图片输入联调。OpenCode Go 真实密钥联调尚未执行。
+当前状态：核心运行时已贯通，**177 项自动化测试通过**；DeepSeek 与 OpenCode Go 均已完成真实文本、工具调用联调，DeepSeek 另完成图片与原生搜索联调。
 
 ## 运行
 
@@ -77,12 +77,13 @@ BUDIAN_PROVIDER=router \
 | `wait` | 最长 15 分钟 |
 | `update_plan` | To Do / Plan 状态，推送 `plan.updated` |
 | `set_goal` / `edit_goal` / `start_goal` / `complete_goal` / `block_goal` | 目标状态机；`complete_goal` 二次确认 |
-| `ask_user` | 多问题、A/B/C 预设与自补选项；等待回答或超时 |
+| `ask_user` | 多问题、A/B/C 预设与自补选项；非阻塞，回答在下一工具轮注入或唤醒新运行 |
 | `spawn_agent` | 启动子代理，最多 8 并发 |
 | `send_agent_message` / `broadcast_agent_message` | 非阻塞消息/@all |
 | `list_agents` / `kill_agent` | 运行中列表、停止 |
 | `search_history` / `read_history` | 当前会话历史检索/按 ID 回读 |
 | `read_skill` | 读取已安装 Skill 全文 |
+| `web_search` / `web_fetch` | DeepSeek Search/Fetch API；实时网页搜索与正文读取 |
 
 ### 权限
 
@@ -164,18 +165,15 @@ BUDIAN_PROVIDER=router \
 
 ```sh
 .venv/bin/python -m pytest -q
-# 170 passed
+# 177 passed
 ```
 
 覆盖：事件顺序/回放、SSE 契约、DeepSeek 请求字段、工具回环、权限允许/拒绝、取消、队列、Goal 自动续跑与上限、压缩、Skill、设置/Key 隔离、供应商路由、图片、子代理只读限制、快捷命令。
 
 ## 已知边界
 
-- 前端仍是静态原型，尚未接 REST/WS；本目录只提供后端契约。
-- OpenCode Go 真实 Key 联调未执行；已按交接文档实现模型 ID、会话头、usage。
-- 原生搜索（DeepSeek Search / Go 内置搜索）尚未接入。
-- `ask_user` 当前阻塞工具等待回答；PRD 的非阻塞“下一轮通知”仍待做。
-- 子代理消息在父代理运行中进入队列，在本轮结束后送达，不是严格的“下一工具轮”。
+- 前端仍是静态原型，尚未接 REST/WS；接入契约见 `docs/frontend-integration.md`。
+- DeepSeek 直连支持服务端原生搜索；OpenCode Go 文档未提供搜索能力，测试中 Go 的搜索参数被忽略。其他供应商可配置 DeepSeek Key 后使用 `web_search` / `web_fetch` 客户端工具。
 - 远程控制（实验性）未实现，按 PRD 应显示“此功能开发中”。
 - 压缩恢复准确率/长期稳定性尚未做专项长跑。
 - 自动续跑默认开启，最多 20 次；生产前建议按预算调整。

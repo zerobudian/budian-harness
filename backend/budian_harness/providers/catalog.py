@@ -85,6 +85,7 @@ DEEPSEEK_PRESETS: list[dict[str, Any]] = [
         "input_modalities": ["text", "image"],
         "efforts": ["low", "high", "max"],
         "default_effort": "high",
+        "native_search": True,
         "tools": True,
         "source": "preset",
     },

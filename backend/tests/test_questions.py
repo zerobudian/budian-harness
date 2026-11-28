@@ -286,11 +286,11 @@ async def test_cancel_run_only_unblocks_matching_run():
 
 
 async def test_ask_user_tool_returns_summary_and_json(tmp_path):
-    manager, _ = _manager()
+    manager, events = _manager()
     tool = AskUserTool()
     assert tool.spec.name == "ask_user"
 
-    task = asyncio.create_task(tool.run({
+    result = await asyncio.wait_for(tool.run({
         "questions": [{
             "question": "使用哪个数据库？",
             "options": [
@@ -299,31 +299,64 @@ async def test_ask_user_tool_returns_summary_and_json(tmp_path):
             ],
             "allow_custom": True,
         }],
-    }, _context(manager, tmp_path)))
-    pending = await _wait_pending(manager)
-    manager.answer(pending[0]["question_id"], [
+    }, _context(manager, tmp_path)), timeout=1)
+
+    assert result.is_error is False
+    assert result.data["status"] == "pending"
+    assert "问题已排队" in result.content
+    assert (
+        json.loads(result.content.rsplit("\n\n", 1)[-1])["question_id"]
+        == result.data["question_id"]
+    )
+
+    pending = manager.pending("ses_ask")
+    assert len(pending) == 1
+    question_id = pending[0]["question_id"]
+    assert result.data["question_id"] == question_id
+    assert pending[0]["questions"] == [{
+        "id": "q1",
+        "question": "使用哪个数据库？",
+        "options": [
+            {"label": "SQLite", "description": "本地文件"},
+            {"label": "Postgres"},
+        ],
+        "allow_custom": True,
+    }]
+
+    assert manager.answer(question_id, [
         {"question_id": "q1", "choice": "SQLite", "custom_text": "先用本地"},
-    ])
+    ]) is True
 
-    result = await asyncio.wait_for(task, timeout=1)
-    assert result.is_error is False
-    assert "用户已回答 1 道问题" in result.content
-    assert "SQLite" in result.content
-    assert "先用本地" in result.content
-    assert result.data["status"] == "answered"
-    assert json.loads(result.content.rsplit("\n\n", 1)[-1])["status"] == "answered"
+    assert manager.pending() == []
+    answered = [event for event in events if event["type"] == "question.answered"]
+    assert len(answered) == 1
+    assert answered[0]["data"]["question_id"] == question_id
+    assert answered[0]["data"]["answers"] == [
+        {"question_id": "q1", "choice": "SQLite", "custom_text": "先用本地"},
+    ]
 
 
-async def test_ask_user_tool_timeout_is_not_error(tmp_path):
-    manager, _ = _manager(timeout=0.05)
-    result = await AskUserTool().run({
+async def test_ask_user_tool_returns_pending_without_blocking(tmp_path):
+    manager, events = _manager(timeout=600)
+    tool = AskUserTool()
+
+    result = await asyncio.wait_for(tool.run({
         "questions": [{"question": "还在吗？", "options": [{"label": "在"}]}],
-    }, _context(manager, tmp_path))
+    }, _context(manager, tmp_path)), timeout=0.5)
 
     assert result.is_error is False
-    assert "超时" in result.content
-    assert result.data["status"] == "timeout"
-    assert json.loads(result.content.rsplit("\n\n", 1)[-1])["status"] == "timeout"
+    assert result.data["status"] == "pending"
+    assert "问题已排队" in result.content
+    assert (
+        json.loads(result.content.rsplit("\n\n", 1)[-1])["question_id"]
+        == result.data["question_id"]
+    )
+
+    pending = manager.pending("ses_ask")
+    assert len(pending) == 1
+    assert pending[0]["question_id"] == result.data["question_id"]
+    # 未回答前只发出 asked，不会产生 answered/timeout。
+    assert [event["type"] for event in events] == ["question.asked"]
 
 
 async def test_ask_user_tool_requires_question_manager(tmp_path):

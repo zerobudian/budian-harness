@@ -321,6 +321,50 @@ def test_slash_commands_plan_goal_compact(tmp_path):
         assert empty_goal.status_code == 400
 
 
+def test_question_answer_injects_at_next_tool_round(tmp_path):
+    provider = ScriptedProvider([
+        [_tool_call("ask_user", {
+            "questions": [{"question": "继续吗？", "options": [{"label": "A"}, {"label": "B"}]}],
+        })],
+        [("text", "我先继续工作。")],
+        [("text", "收到回答。")],
+    ])
+    with _client(tmp_path, provider=provider) as client:
+        session = client.post("/api/sessions", json={
+            "title": "inject", "workspace": str(tmp_path), "mode": "full",
+        }).json()
+        client.post(f"/api/sessions/{session['id']}/messages", json={"text": "问我"})
+        asked = _wait_for(client, session["id"], "question.asked")
+        question_id = asked["data"]["question_id"]
+
+        answer = client.post(
+            f"/api/questions/{question_id}/answer",
+            json={"answers": [{"question_id": "q1", "choice": "A"}]},
+        )
+        assert answer.status_code == 200
+        assert answer.json()["delivery"] in {"queued", "woken"}
+
+        injected = _wait_for(client, session["id"], "user.message", timeout=5)
+        deadline = time.monotonic() + 5
+        injection = None
+        while time.monotonic() < deadline:
+            injection = next(
+                (event for event in _events(client, session["id"])
+                 if event["type"] == "user.message" and event["data"].get("injection")),
+                None,
+            )
+            if injection:
+                break
+            time.sleep(0.02)
+        assert injection is not None
+        assert "用户回答了问题" in injection["data"]["text"]
+        assert any(
+            "用户回答了问题" in str(message.content)
+            for request in provider.requests
+            for message in request.messages
+        )
+
+
 def test_question_api_unknown_returns_404(tmp_path):
     with _client(tmp_path) as client:
         response = client.post(
