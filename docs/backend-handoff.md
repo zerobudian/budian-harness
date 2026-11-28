@@ -28,8 +28,8 @@ OpenCode Go is a direct API client here; the backend being handed off is OpenCod
 | --- | --- |
 | `Authorization` | `Bearer <OpenCode Go API key>` |
 | `Content-Type` | `application/json` |
-| `User-Agent` | A stable, truthful application identifier and version; do not send only a generic HTTP/SDK name. |
-| `x-opencode-session` | One stable session ID per conversation; preserve it on every request/adapter path. |
+| `User-Agent` | `budian-harness/1.0` (or the shipped application version); identify the client truthfully rather than using a generic SDK/HTTP-library name. |
+| `x-opencode-session` | A stable session ID for the conversation on every chat request, including auxiliary requests and every API adapter path. Missing this header causes Go to reject the request. |
 | JSON `model` | The exact catalog ID from the table above, for example `kimi-k3.1-pro`; no provider prefix. |
 | URL | The model's native `api` base URL plus that API family's route. Prefer the native endpoint in the table. |
 
@@ -56,7 +56,7 @@ POST /inference/go/openai/v1/chat/completions HTTP/1.1
 Host: opencode.ai
 Authorization: Bearer <OpenCode Go API key>
 Content-Type: application/json
-User-Agent: budian-harness/<version>
+User-Agent: budian-harness/1.0
 x-opencode-session: <stable-conversation-id>
 
 {"model":"kimi-k3.1-pro","messages":[{"role":"user","content":"..."}],"stream":true}
@@ -65,6 +65,14 @@ x-opencode-session: <stable-conversation-id>
 For comparison, OpenCode's own config notation is `opencode-go/<model-id>`; that provider prefix belongs only in OpenCode config, not in a direct HTTP request body. The current frontend picker renders the actual IDs (including `kimi-k3.1-pro`).
 
 Primary references: [OpenCode Go API docs](https://opencode.ai/docs/console/go/), [Go model list API](https://opencode.ai/docs/console/api/models/), [Inference API request shapes](https://opencode.ai/docs/console/api/inference/), and [Harness session headers](https://opencode.ai/docs/console/harnesses/).
+
+### Subscription use and account boundary (OpenCode Support, 2026-11-27)
+
+- No application or separate approval filing is required. A Go API key from the user's Go workspace handles authentication.
+- A person may use their own Go subscription to develop and test their own harness using typical coding-agent traffic.
+- Do not operate Go as a service for other people or route other users' requests through the maintainer's subscription/key. If other people use budian harness, each person must connect their own Go subscription and API key.
+- Go is one subscription per person. For team testing, Go Teams gives each member their own limits; usage and limits are not pooled under one maintainer account.
+- Send a descriptive client User-Agent such as `budian-harness/1.0`. Send the same stable `x-opencode-session` value for the conversation on every chat request, including auxiliary requests; Go rejects requests missing the header.
 
 ### OpenCode Go request details
 
