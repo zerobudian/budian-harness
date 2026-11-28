@@ -2,7 +2,7 @@
 
 Python 本地运行时。前端 `dist/` 保持冻结，本目录通过 REST + WebSocket 对接现有 UI；启动时可直接把 `../dist` 挂到 `/`。
 
-当前状态：核心运行时已贯通，**177 项自动化测试通过**；DeepSeek 与 OpenCode Go 均已完成真实文本、工具调用联调，DeepSeek 另完成图片与原生搜索联调。
+当前状态：核心运行时已贯通，**181 项自动化测试通过**；DeepSeek 与 OpenCode Go 均已完成真实文本、工具调用联调，DeepSeek 另完成图片与原生搜索联调；UI 桥接层已在 Chromium + mock 后端完成发送/流式验收。
 
 ## 运行
 
@@ -165,7 +165,7 @@ BUDIAN_PROVIDER=router \
 
 ```sh
 .venv/bin/python -m pytest -q
-# 177 passed
+# 181 passed
 ```
 
 覆盖：事件顺序/回放、SSE 契约、DeepSeek 请求字段、工具回环、权限允许/拒绝、取消、队列、Goal 自动续跑与上限、压缩、Skill、设置/Key 隔离、供应商路由、图片、子代理只读限制、快捷命令。
@@ -174,6 +174,6 @@ BUDIAN_PROVIDER=router \
 
 - 前端仍是静态原型，尚未接 REST/WS；接入契约见 `docs/frontend-integration.md`。
 - DeepSeek 直连支持服务端原生搜索；OpenCode Go 文档未提供搜索能力，测试中 Go 的搜索参数被忽略。其他供应商可配置 DeepSeek Key 后使用 `web_search` / `web_fetch` 客户端工具。
-- 远程控制（实验性）未实现，按 PRD 应显示“此功能开发中”。
-- 压缩恢复准确率/长期稳定性尚未做专项长跑。
+- 远程控制（实验性）未实现；UI 桥接层已点击提示“此功能开发中”。
+- 压缩与 8 并发已做自动化长跑/压力测试；真实生产流量下的长期稳定性仍需持续观察。
 - 自动续跑默认开启，最多 20 次；生产前建议按预算调整。

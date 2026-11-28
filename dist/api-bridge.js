@@ -1489,3 +1489,12 @@
     boot();
   }
 })();
+
+/* PRD P16: remote control is experimental; show a clear placeholder instead of a dead control. */
+document.addEventListener('click', (event) => {
+  const trigger = event.target?.closest?.('[data-do="remote"]');
+  if (!trigger) return;
+  event.preventDefault();
+  event.stopImmediatePropagation();
+  if (typeof toast === 'function') toast('此功能开发中');
+}, true);
