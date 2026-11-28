@@ -1167,3 +1167,34 @@ dialog:has(.goal-edit-dialog) { width:min(720px,calc(100vw - 24px));border-radiu
   :root[data-motion-ready="true"] .sidebar,
   :root[data-motion-ready="true"] .inspector { transition:none;transform:none; }
 }
+
+
+/* Small cross-screen finish: quiet borders, consistent control corners, and responsive feedback. */
+.new-chat,.composer,.primary,.secondary,
+.field input,.field select,.field textarea,.field-control,
+.popover,.suggestions,.interaction,.queue,.trace,.code,dialog {
+  border-color:var(--line);
+}
+.primary,.secondary,.field input,.field select,.field textarea,.field-control,
+.menu-row,.icon-btn,.session,.interaction,.queue,.trace,.code {
+  border-radius:8px;
+}
+.popover,.suggestions,.question-card,dialog { border-radius:12px; }
+.trace { border:1px solid var(--line); }
+.code { border:1px solid var(--line); }
+.new-chat { border-radius:17px; }
+.session { border-radius:7px; }
+.new-chat,.primary,.secondary,.field input,.field select,.field textarea,.field-control {
+  transition:border-color var(--motion-fast) var(--motion-enter),background-color var(--motion-fast) var(--motion-enter),color var(--motion-fast) var(--motion-enter),box-shadow var(--motion-fast) var(--motion-enter);
+}
+.icon-btn,.menu-row,.session,.question-choice,.inspector-tab,.status-preview-row {
+  transition:background-color var(--motion-fast) var(--motion-enter),border-color var(--motion-fast) var(--motion-enter),color var(--motion-fast) var(--motion-enter);
+}
+.new-chat:hover,.secondary:hover,.field input:hover,.field select:hover,.field textarea:hover,.field-control:hover {
+  border-color:color-mix(in srgb,var(--muted) 35%,var(--line));
+}
+:root[data-theme="dark"] .new-chat:hover,:root[data-theme="dark"] .secondary:hover,
+:root[data-theme="dark"] .field input:hover,:root[data-theme="dark"] .field select:hover,
+:root[data-theme="dark"] .field textarea:hover,:root[data-theme="dark"] .field-control:hover {
+  border-color:color-mix(in srgb,var(--muted) 45%,var(--line));
+}
