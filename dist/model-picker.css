@@ -1198,3 +1198,23 @@ dialog:has(.goal-edit-dialog) { width:min(720px,calc(100vw - 24px));border-radiu
 :root[data-theme="dark"] .field textarea:hover,:root[data-theme="dark"] .field-control:hover {
   border-color:color-mix(in srgb,var(--muted) 45%,var(--line));
 }
+
+/* Give the running timeline room to breathe without turning it into a card. */
+.trace.run-trace { border:0;border-radius:0;background:transparent;overflow:visible;margin:18px 0 20px;padding:0; }
+.run-trace-heading { min-height:32px;gap:9px;margin-bottom:7px; }
+.run-trace-heading strong { font-size:13px; }
+.thinking-step { margin:4px 0 5px 3px; }
+.thinking-toggle { min-height:36px;padding:6px 8px;font-size:13px;gap:9px; }
+.run-tool { margin:3px 0 3px 10px;padding-left:12px; }
+.run-tool summary { min-height:36px;padding:6px 7px;gap:9px;font-size:13px; }
+.run-tool .tool-file-link { font-size:13px; }
+.provider-avatar img { display:block;width:18px;height:18px;object-fit:contain; }
+@media(min-width:1000px) {
+ .settings-page-shell { max-width:1220px; }
+ .settings-page .settings-layout { grid-template-columns:180px minmax(0,1fr);gap:42px; }
+ .provider-workspace { grid-template-columns:210px minmax(0,1fr);gap:32px; }
+}
+@media(max-width:650px) {
+ .trace.run-trace { margin:14px 0 16px; }
+ .thinking-toggle,.run-tool summary { min-height:34px; }
+}
