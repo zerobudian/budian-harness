@@ -1109,6 +1109,8 @@ class Runtime:
         for child in self.store.list_children(root_id):
             if child.get("agent_status") not in {"running", "idle"}:
                 continue
+            if child["id"] == from_session_id:
+                continue
             if self.store.active_run(child["id"]) is not None:
                 self.enqueue_message(child["id"], text=message, model=child.get("model"))
             else:

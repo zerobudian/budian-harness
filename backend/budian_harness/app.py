@@ -302,7 +302,7 @@ def create_app(
                     "id": model.id,
                     "name": model.name,
                     "provider": provider.name,
-                    "protocol": provider.protocol,
+                    "protocol": model.protocol or provider.protocol,
                     "base_url": provider.base_url,
                     "context": model.context,
                     "output": model.output,
