@@ -1348,3 +1348,21 @@ dialog:has(.goal-edit-dialog) { width:min(720px,calc(100vw - 24px));border-radiu
  82% { transform:translate3d(17px,-1px,0) scale(1.3);opacity:var(--opacity); }
  100% { transform:translate3d(25px,-1px,0) scale(.82);opacity:0; }
 }
+
+
+/* Stars cross the whole track from right to left, with no trailing streak. */
+.thinking-slider .thinking-particles i {
+ left:100%;
+ animation:thinking-fly-left 2.2s var(--delay) linear infinite;
+}
+.thinking-slider.is-maximum .thinking-particles i { animation-duration:1.45s; }
+.thinking-slider.is-maximum .thinking-particles i::after { content:none; }
+@keyframes thinking-fly-left {
+ 0% { left:100%;opacity:0; }
+ 8% { opacity:calc(var(--opacity) * var(--intensity, 1)); }
+ 90% { opacity:calc(var(--opacity) * var(--intensity, 1)); }
+ 100% { left:0%;opacity:0; }
+}
+@media (prefers-reduced-motion:reduce) {
+ .thinking-slider .thinking-particles i { animation:none;left:var(--x); }
+}
