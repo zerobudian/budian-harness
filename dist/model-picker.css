@@ -1279,3 +1279,30 @@ dialog:has(.goal-edit-dialog) { width:min(720px,calc(100vw - 24px));border-radiu
  border-radius:0!important;
 }
 .home-mode .main,.chat-mode .main { border:0;box-shadow:none; }
+
+
+/* Every thinking tier gets a little life; intensity grows with the selected level. */
+.thinking-particles {
+ opacity:1;
+ clip-path:inset(0 calc(100% - max(var(--progress),14%)) 0 0 round 30px);
+}
+.thinking-particles i {
+ opacity:var(--opacity);
+}
+.thinking-slider:not(.is-maximum) .thinking-particles i {
+ opacity:calc(var(--opacity) * var(--intensity,0.2));
+ box-shadow:0 0 calc(2px + 4px * var(--intensity,0.2)) #d5edff;
+ animation-name:thinking-drift-soft;
+ animation-duration:calc(3.4s - 1s * var(--intensity,0.2));
+}
+@keyframes thinking-drift-soft {
+ 0%,100% { transform:translate3d(-2px,1px,0) scale(.72);opacity:calc(var(--opacity) * var(--intensity,0.2) * .48); }
+ 50% { transform:translate3d(4px,-3px,0) scale(1.08);opacity:calc(var(--opacity) * var(--intensity,0.2)); }
+}
+.thinking-slider:not(.is-maximum) .thinking-fill {
+ background:linear-gradient(100deg,#3479e3,#4c9de9);
+}
+.thinking-slider:not(.is-maximum) .thinking-thumb {
+ box-shadow:0 1px 5px #17263d26,0 0 calc(7px * var(--intensity,0.2)) #5c9fe955;
+}
+.thinking-slider.is-maximum .thinking-particles { clip-path:none; }
