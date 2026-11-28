@@ -1306,3 +1306,23 @@ dialog:has(.goal-edit-dialog) { width:min(720px,calc(100vw - 24px));border-radiu
  box-shadow:0 1px 5px #17263d26,0 0 calc(7px * var(--intensity,0.2)) #5c9fe955;
 }
 .thinking-slider.is-maximum .thinking-particles { clip-path:none; }
+
+
+/* One-way, rocket-like particle stream: faster and richer at higher effort. */
+.thinking-slider:not(.is-maximum) .thinking-particles i { animation-name:thinking-stream-soft;animation-duration:calc(1.75s - .5s * var(--intensity,0.2)); }
+.thinking-slider.is-maximum .thinking-particles i { animation-name:thinking-stream;animation-duration:1.05s; }
+.thinking-slider.is-maximum .thinking-particles i::after {
+ content:"";position:absolute;right:75%;top:50%;width:calc(var(--size) * 4);height:1px;
+ transform:translateY(-50%);background:linear-gradient(90deg,transparent,#ffffffd9);
+ filter:drop-shadow(0 0 3px #fff);opacity:.75;
+}
+.thinking-slider.is-maximum .thinking-fill { animation-duration:2.8s; }
+.thinking-slider.is-maximum .thinking-track:after { animation-duration:2.1s; }
+@keyframes thinking-stream-soft {
+ 0%,100% { transform:translate3d(-10px,1px,0) scale(.78);opacity:calc(var(--opacity) * var(--intensity,0.2) * .4); }
+ 55% { transform:translate3d(6px,-1px,0) scale(1);opacity:calc(var(--opacity) * var(--intensity,0.2)); }
+}
+@keyframes thinking-stream {
+ 0%,100% { transform:translate3d(-18px,1px,0) scale(.68);opacity:.14; }
+ 55% { transform:translate3d(5px,-1px,0) scale(1.24);opacity:var(--opacity); }
+}
