@@ -1,0 +1,656 @@
+from __future__ import annotations
+
+import asyncio
+import os
+import tempfile
+from contextlib import asynccontextmanager
+from dataclasses import asdict
+from pathlib import Path
+from typing import Any, Literal
+
+import httpx
+from fastapi import (
+    Depends,
+    FastAPI,
+    File,
+    HTTPException,
+    Request,
+    Response,
+    UploadFile,
+    WebSocket,
+    WebSocketDisconnect,
+)
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel, Field
+
+from .config import Settings
+from .providers import (
+    DeepSeekCatalog,
+    ModelCatalog,
+    MockProvider,
+    OpenAIChatProvider,
+    Provider,
+    RetryingProvider,
+    deepseek_preset_models,
+    preset_models,
+)
+from .providers.router import ProviderRouter
+from .queue import QueueError
+from .runtime import ActiveRunError, Runtime
+from .settings_store import (
+    KeychainSecretStore,
+    ModelConfig,
+    ProviderConfig,
+    SecretStore,
+    SettingsError,
+    SettingsStore,
+    default_settings,
+)
+from .skills import SkillError, SkillManager
+from .store import EventStore
+
+VERSION = "0.1.0"
+
+
+def active_presets(settings: Settings) -> list[dict[str, Any]]:
+    if settings.provider == "deepseek":
+        return deepseek_preset_models()
+    return preset_models()
+
+
+def active_api_key(settings: Settings) -> str | None:
+    if settings.provider == "deepseek":
+        return settings.deepseek_api_key
+    return settings.opencode_api_key
+
+
+class SessionCreate(BaseModel):
+    title: str = ""
+    workspace: str | None = None
+    model: str | None = None
+    effort: str | None = None
+    mode: Literal["approval", "full"] = "approval"
+
+
+class SessionPatch(BaseModel):
+    title: str | None = None
+    workspace: str | None = None
+    model: str | None = None
+    effort: str | None = None
+    mode: Literal["approval", "full"] | None = None
+    archived: bool | None = None
+    pinned: bool | None = None
+
+
+class MessageCreate(BaseModel):
+    text: str = Field(min_length=1, max_length=200_000)
+    model: str | None = None
+    effort: str | None = None
+    mode: Literal["approval", "full"] | None = None
+    images: list[str] = Field(default_factory=list, max_length=8)
+
+
+class ApprovalDecision(BaseModel):
+    decision: Literal["allow", "allow_always", "deny"]
+    remember: bool = False
+
+
+class ModelConfigBody(BaseModel):
+    id: str
+    name: str
+    context: int
+    output: int | None = None
+    image: bool = False
+    native_search: bool = False
+    efforts: list[str] = Field(default_factory=lambda: ["high"])
+    default_effort: str = "high"
+    protocol: Literal["openai-chat", "openai-responses", "anthropic-messages"] | None = None
+
+
+class ProviderBody(BaseModel):
+    name: str
+    protocol: Literal["openai-chat", "openai-responses", "anthropic-messages"] = "openai-chat"
+    base_url: str
+    enabled: bool = True
+    models: list[ModelConfigBody]
+    api_key: str | None = None
+
+
+class QuestionAnswerBody(BaseModel):
+    answers: list[dict[str, Any]]
+
+
+def _provider_payload(provider: ProviderConfig) -> dict[str, Any]:
+    return {
+        "id": provider.id,
+        "name": provider.name,
+        "protocol": provider.protocol,
+        "base_url": provider.base_url,
+        "enabled": provider.enabled,
+        "api_key_ref": provider.api_key_ref,
+        "api_key_configured": bool(provider.api_key_ref),
+        "models": [
+            {
+                "id": model.id,
+                "name": model.name,
+                "context": model.context,
+                "output": model.output,
+                "image": model.image,
+                "native_search": model.native_search,
+                "efforts": model.efforts,
+                "default_effort": model.default_effort,
+                "protocol": model.protocol,
+            }
+            for model in provider.models
+        ],
+    }
+
+
+def make_provider(settings: Settings) -> Provider:
+    if settings.provider in {"mock", "offline"}:
+        return MockProvider()
+    if settings.provider == "deepseek":
+        inner = OpenAIChatProvider(
+            api_key=settings.deepseek_api_key,
+            base_url=settings.deepseek_base_url,
+            user_agent=settings.user_agent,
+            timeout=settings.request_timeout,
+            chat_path="/chat/completions",
+            effort_field="reasoning_effort",
+            extra_body={"thinking": {"type": "enabled"}},
+            reasoning_passthrough=True,
+        )
+        return RetryingProvider(inner, attempts=settings.retry_attempts, delay=settings.retry_delay)
+    if settings.provider in {"opencode-go", "opencode_go", "openai-chat", "openai"}:
+        inner = OpenAIChatProvider(
+            api_key=settings.opencode_api_key,
+            base_url=settings.opencode_base_url,
+            user_agent=settings.user_agent,
+            timeout=settings.request_timeout,
+            effort_field=os.getenv("BUDIAN_OPENCODE_EFFORT_FIELD") or None,
+        )
+        return RetryingProvider(inner, attempts=settings.retry_attempts, delay=settings.retry_delay)
+    raise ValueError(f"unknown provider: {settings.provider}")
+
+
+def create_app(
+    settings: Settings | None = None,
+    *,
+    provider: Provider | None = None,
+    secrets: SecretStore | None = None,
+) -> FastAPI:
+    settings = settings or Settings()
+
+    @asynccontextmanager
+    async def lifespan(app: FastAPI):
+        settings.ensure_dirs()
+        store = EventStore(settings.db_path)
+        settings_store = SettingsStore(
+            settings.data_dir / "settings.json",
+            secrets if secrets is not None else KeychainSecretStore(),
+        )
+        try:
+            if not settings_store.load():
+                settings_store.save(default_settings())
+        except SettingsError:
+            pass
+        router = ProviderRouter(
+            settings_store,
+            settings_store.secrets,
+            user_agent=settings.user_agent,
+            timeout=settings.request_timeout,
+        )
+        router_mode = provider is None and settings.provider == "router"
+        if router_mode:
+            configured = [
+                model
+                for configured_provider in settings_store.list_providers()
+                if configured_provider.enabled
+                for model in configured_provider.models
+            ]
+            presets = [
+                {
+                    "id": model.id,
+                    "name": model.name,
+                    "context": model.context,
+                    "output": model.output,
+                    "input_modalities": ["text"] + (["image"] if model.image else []),
+                    "efforts": model.efforts,
+                    "default_effort": model.default_effort,
+                    "source": "settings",
+                }
+                for model in configured
+            ] or active_presets(settings)
+        else:
+            presets = active_presets(settings)
+        base_provider = provider or (
+            MockProvider() if router_mode else make_provider(settings)
+        )
+        skill_manager = SkillManager(settings.data_dir)
+        runtime = Runtime(
+            store,
+            base_provider,
+            settings,
+            default_model=settings.default_model or presets[0]["id"],
+            model_contexts={
+                model["id"]: model["context"]
+                for model in presets
+                if model.get("context")
+            },
+            provider_router=router if router_mode else None,
+            skill_manager=skill_manager,
+        )
+        app.state.store = store
+        app.state.runtime = runtime
+        app.state.catalog = ModelCatalog(
+            base_url=settings.opencode_base_url,
+            user_agent=settings.user_agent,
+        )
+        app.state.deepseek_catalog = DeepSeekCatalog(
+            base_url=settings.deepseek_base_url,
+            user_agent=settings.user_agent,
+        )
+        app.state.skill_manager = skill_manager
+        app.state.settings_store = settings_store
+        app.state.provider_router = router
+        try:
+            yield
+        finally:
+            await runtime.shutdown()
+
+    app = FastAPI(title="Budian Harness Backend", version=VERSION, lifespan=lifespan)
+    app.state.settings = settings
+    app.add_middleware(
+        CORSMiddleware,
+        allow_origins=["*"],
+        allow_methods=["*"],
+        allow_headers=["*"],
+    )
+
+    def auth(request: Request) -> None:
+        token = settings.api_token
+        if not token:
+            return
+        header = request.headers.get("authorization", "")
+        if header != f"Bearer {token}":
+            raise HTTPException(status_code=401, detail="unauthorized")
+
+    @app.get("/api/health")
+    async def health() -> dict[str, Any]:
+        if settings.provider == "router":
+            key_configured = any(
+                provider.api_key_ref
+                for provider in app.state.settings_store.list_providers()
+                if provider.enabled
+            )
+        else:
+            key_configured = bool(active_api_key(settings))
+        return {
+            "ok": True,
+            "version": VERSION,
+            "provider": settings.provider,
+            "api_key_configured": bool(key_configured),
+            "compact_threshold": settings.compact_threshold,
+        }
+
+    @app.get("/api/models", dependencies=[Depends(auth)])
+    async def models(force: bool = False) -> dict[str, Any]:
+        if settings.provider == "router":
+            items = [
+                {
+                    "id": model.id,
+                    "name": model.name,
+                    "provider": provider.name,
+                    "protocol": provider.protocol,
+                    "base_url": provider.base_url,
+                    "context": model.context,
+                    "output": model.output,
+                    "input_modalities": ["text"] + (["image"] if model.image else []),
+                    "efforts": model.efforts,
+                    "default_effort": model.default_effort,
+                    "tools": True,
+                    "source": "settings",
+                }
+                for provider in app.state.settings_store.list_providers()
+                if provider.enabled
+                for model in provider.models
+            ]
+            return {"models": items, "source": "settings"}
+        catalog = app.state.deepseek_catalog if settings.provider == "deepseek" else app.state.catalog
+        items, source = await catalog.list_models(
+            api_key=active_api_key(settings), force=force,
+        )
+        runtime = app.state.runtime
+        for item in items:
+            if isinstance(item.get("context"), int):
+                runtime.model_contexts[item["id"]] = item["context"]
+        return {"models": items, "source": source}
+
+    @app.post("/api/sessions", dependencies=[Depends(auth)])
+    async def create_session(body: SessionCreate) -> dict[str, Any]:
+        store: EventStore = app.state.store
+        return store.create_session(
+            title=body.title,
+            workspace=body.workspace,
+            model=body.model,
+            effort=body.effort,
+            mode=body.mode,
+        )
+
+    @app.get("/api/sessions", dependencies=[Depends(auth)])
+    async def list_sessions(include_archived: bool = False) -> dict[str, Any]:
+        store: EventStore = app.state.store
+        return {"sessions": store.list_sessions(include_archived=include_archived)}
+
+    @app.get("/api/sessions/{session_id}", dependencies=[Depends(auth)])
+    async def get_session(session_id: str) -> dict[str, Any]:
+        store: EventStore = app.state.store
+        session = store.get_session(session_id)
+        if session is None:
+            raise HTTPException(status_code=404, detail="session not found")
+        return session
+
+    @app.patch("/api/sessions/{session_id}", dependencies=[Depends(auth)])
+    async def patch_session(session_id: str, body: SessionPatch) -> dict[str, Any]:
+        store: EventStore = app.state.store
+        if store.get_session(session_id) is None:
+            raise HTTPException(status_code=404, detail="session not found")
+        fields = {key: value for key, value in body.model_dump(exclude_unset=True).items()}
+        return store.update_session(session_id, **fields) or {}
+
+    @app.get("/api/sessions/{session_id}/events", dependencies=[Depends(auth)])
+    async def list_events(
+        session_id: str,
+        after: int = 0,
+        limit: int = 500,
+    ) -> dict[str, Any]:
+        store: EventStore = app.state.store
+        if store.get_session(session_id) is None:
+            raise HTTPException(status_code=404, detail="session not found")
+        return {
+            "events": store.list_events(session_id, after_seq=after, limit=limit),
+            "last_seq": store.last_seq(session_id),
+        }
+
+    @app.get("/api/sessions/{session_id}/messages", dependencies=[Depends(auth)])
+    async def list_messages(session_id: str) -> dict[str, Any]:
+        store: EventStore = app.state.store
+        if store.get_session(session_id) is None:
+            raise HTTPException(status_code=404, detail="session not found")
+        return {"messages": store.provider_messages(session_id)}
+
+    @app.post("/api/sessions/{session_id}/messages", dependencies=[Depends(auth)])
+    async def send_message(
+        session_id: str,
+        body: MessageCreate,
+        response: Response,
+    ) -> dict[str, Any]:
+        runtime: Runtime = app.state.runtime
+        try:
+            result = await runtime.start_run(
+                session_id,
+                text=body.text,
+                model=body.model,
+                effort=body.effort,
+                mode=body.mode,
+                images=body.images,
+            )
+        except KeyError:
+            raise HTTPException(status_code=404, detail="session not found") from None
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from None
+        except ActiveRunError as exc:
+            try:
+                queued = runtime.enqueue_message(
+                    session_id,
+                    text=body.text,
+                    model=body.model,
+                    effort=body.effort,
+                    mode=body.mode,
+                    images=body.images,
+                )
+            except QueueError as queue_exc:
+                raise HTTPException(status_code=409, detail=str(queue_exc)) from None
+            response.status_code = 202
+            return {
+                "queued": True,
+                "message": asdict(queued),
+                "active_run_id": exc.run_id,
+            }
+        return {
+            "run": result["run"],
+            "message_id": result["message_id"],
+            "event_seq": result["user_event"]["seq"],
+        }
+
+    @app.get("/api/sessions/{session_id}/queue", dependencies=[Depends(auth)])
+    async def get_queue(session_id: str, status: str | None = None) -> dict[str, Any]:
+        store: EventStore = app.state.store
+        if store.get_session(session_id) is None:
+            raise HTTPException(status_code=404, detail="session not found")
+        try:
+            messages = app.state.runtime.queue_snapshot(session_id, status)
+        except QueueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from None
+        return {"messages": [asdict(message) for message in messages]}
+
+    @app.delete("/api/sessions/{session_id}/queue/{message_id}", dependencies=[Depends(auth)])
+    async def cancel_queued_message(session_id: str, message_id: str) -> dict[str, Any]:
+        cancelled = app.state.runtime.cancel_queued(session_id, message_id)
+        if not cancelled:
+            raise HTTPException(status_code=404, detail="queued message not found")
+        return {"cancelled": True, "message_id": message_id}
+
+    @app.delete("/api/sessions/{session_id}/queue", dependencies=[Depends(auth)])
+    async def clear_queue(session_id: str) -> dict[str, Any]:
+        return {"cleared": app.state.runtime.clear_queue(session_id)}
+
+    @app.post("/api/runs/{run_id}/cancel", dependencies=[Depends(auth)])
+    async def cancel_run(run_id: str) -> dict[str, Any]:
+        store: EventStore = app.state.store
+        run = store.get_run(run_id)
+        if run is None:
+            raise HTTPException(status_code=404, detail="run not found")
+        cancelled = await app.state.runtime.cancel(run_id)
+        return {"cancelled": cancelled, "run": store.get_run(run_id)}
+
+    @app.get("/api/approvals", dependencies=[Depends(auth)])
+    async def list_approvals(session_id: str | None = None) -> dict[str, Any]:
+        return {"approvals": app.state.runtime.permissions.pending(session_id)}
+
+    @app.get("/api/questions", dependencies=[Depends(auth)])
+    async def list_questions(session_id: str | None = None) -> dict[str, Any]:
+        return {"questions": app.state.runtime.questions.pending(session_id)}
+
+    @app.post("/api/questions/{question_id}/answer", dependencies=[Depends(auth)])
+    async def answer_question(question_id: str, body: QuestionAnswerBody) -> dict[str, Any]:
+        answered = app.state.runtime.questions.answer(question_id, body.answers)
+        if not answered:
+            raise HTTPException(status_code=404, detail="pending question not found")
+        return {"ok": True, "question_id": question_id}
+
+    @app.post("/api/approvals/{approval_id}", dependencies=[Depends(auth)])
+    async def resolve_approval(approval_id: str, body: ApprovalDecision) -> dict[str, Any]:
+        resolved = app.state.runtime.permissions.resolve(
+            approval_id, body.decision, remember=body.remember,
+        )
+        if not resolved:
+            raise HTTPException(status_code=404, detail="pending approval not found")
+        return {
+            "ok": True,
+            "approval_id": approval_id,
+            "decision": body.decision,
+            "remember": body.remember or body.decision == "allow_always",
+        }
+
+    @app.post("/api/sessions/{session_id}/compact", dependencies=[Depends(auth)])
+    async def compact_session(session_id: str, model: str | None = None) -> dict[str, Any]:
+        store: EventStore = app.state.store
+        if store.get_session(session_id) is None:
+            raise HTTPException(status_code=404, detail="session not found")
+        try:
+            return app.state.runtime.compact_session(session_id, model)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from None
+
+    @app.get("/api/skills", dependencies=[Depends(auth)])
+    async def list_skills() -> dict[str, Any]:
+        return {"skills": app.state.skill_manager.list_skills()}
+
+    @app.post("/api/skills", dependencies=[Depends(auth)])
+    async def install_skill(file: UploadFile = File(...)) -> dict[str, Any]:
+        suffix = Path(file.filename or "").suffix.lower()
+        if suffix not in {".md", ".zip"}:
+            raise HTTPException(status_code=400, detail="只接受 SKILL.md 或 .zip")
+        data = await file.read()
+        if len(data) > 6_000_000:
+            raise HTTPException(status_code=413, detail="文件过大")
+        descriptor, temp_name = tempfile.mkstemp(suffix=suffix)
+        os.close(descriptor)
+        temp_path = Path(temp_name)
+        temp_path.write_bytes(data)
+        try:
+            return app.state.skill_manager.install(temp_path)
+        except SkillError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from None
+        finally:
+            temp_path.unlink(missing_ok=True)
+
+    @app.get("/api/skills/{name}", dependencies=[Depends(auth)])
+    async def get_skill(name: str) -> dict[str, Any]:
+        skill = app.state.skill_manager.get_skill(name)
+        if skill is None:
+            raise HTTPException(status_code=404, detail="skill not found")
+        return skill
+
+    @app.delete("/api/skills/{name}", dependencies=[Depends(auth)])
+    async def uninstall_skill(name: str) -> dict[str, Any]:
+        removed = app.state.skill_manager.uninstall(name)
+        if not removed:
+            raise HTTPException(status_code=404, detail="skill not found")
+        return {"removed": True, "name": name}
+
+    @app.get("/api/providers", dependencies=[Depends(auth)])
+    async def list_providers() -> dict[str, Any]:
+        store: SettingsStore = app.state.settings_store
+        return {
+            "providers": [
+                _provider_payload(provider) for provider in store.list_providers()
+            ]
+        }
+
+    @app.put("/api/providers/{provider_id}", dependencies=[Depends(auth)])
+    async def upsert_provider(provider_id: str, body: ProviderBody) -> dict[str, Any]:
+        store: SettingsStore = app.state.settings_store
+        config = ProviderConfig(
+            id=provider_id,
+            name=body.name,
+            protocol=body.protocol,
+            base_url=body.base_url,
+            enabled=body.enabled,
+            models=[ModelConfig(**model.model_dump()) for model in body.models],
+            api_key_ref=provider_id,
+        )
+        try:
+            stored = store.upsert_provider(config, api_key=body.api_key)
+        except SettingsError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from None
+        return _provider_payload(stored)
+
+    @app.delete("/api/providers/{provider_id}", dependencies=[Depends(auth)])
+    async def delete_provider(provider_id: str) -> dict[str, Any]:
+        store: SettingsStore = app.state.settings_store
+        if not store.delete_provider(provider_id):
+            raise HTTPException(status_code=404, detail="provider not found")
+        return {"removed": True, "id": provider_id}
+
+    @app.patch("/api/providers/{provider_id}/enabled", dependencies=[Depends(auth)])
+    async def set_provider_enabled(provider_id: str, body: dict[str, bool]) -> dict[str, Any]:
+        store: SettingsStore = app.state.settings_store
+        enabled = body.get("enabled")
+        if not isinstance(enabled, bool):
+            raise HTTPException(status_code=400, detail="enabled must be boolean")
+        try:
+            provider = store.set_enabled(provider_id, enabled)
+        except SettingsError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from None
+        return _provider_payload(provider)
+
+    @app.get("/api/providers/{provider_id}/key", dependencies=[Depends(auth)])
+    async def reveal_provider_key(provider_id: str) -> dict[str, Any]:
+        store: SettingsStore = app.state.settings_store
+        provider = store.get_provider(provider_id)
+        if provider is None:
+            raise HTTPException(status_code=404, detail="provider not found")
+        key = store.secrets.get(provider.api_key_ref) if provider.api_key_ref else None
+        return {"provider_id": provider_id, "api_key": key}
+
+    @app.get("/api/usage", dependencies=[Depends(auth)])
+    async def go_usage() -> dict[str, Any]:
+        if settings.provider not in {"opencode-go", "opencode_go"}:
+            raise HTTPException(status_code=409, detail="usage endpoint is only available for OpenCode Go")
+        if not settings.opencode_api_key:
+            raise HTTPException(status_code=409, detail="OpenCode Go API key is not configured")
+        headers = {
+            "Authorization": f"Bearer {settings.opencode_api_key}",
+            "User-Agent": settings.user_agent,
+        }
+        async with httpx.AsyncClient(timeout=30) as client:
+            response = await client.get(f"{settings.opencode_base_url}/v1/usage", headers=headers)
+        if response.status_code >= 400:
+            raise HTTPException(status_code=response.status_code, detail=response.text[:500])
+        return response.json()
+
+    @app.websocket("/ws/sessions/{session_id}")
+    async def session_socket(websocket: WebSocket, session_id: str) -> None:
+        if settings.api_token and websocket.query_params.get("token") != settings.api_token:
+            await websocket.close(code=4401)
+            return
+        store: EventStore = app.state.store
+        runtime: Runtime = app.state.runtime
+        if store.get_session(session_id) is None:
+            await websocket.close(code=4404)
+            return
+
+        try:
+            after = int(websocket.query_params.get("after", "0"))
+        except ValueError:
+            after = 0
+        await websocket.accept()
+        queue = runtime.bus.subscribe(session_id)
+
+        async def sender() -> None:
+            for event in store.list_events(session_id, after_seq=after, limit=2000):
+                await websocket.send_json(event)
+            while True:
+                event = await queue.get()
+                await websocket.send_json(event)
+
+        async def receiver() -> None:
+            while True:
+                message = await websocket.receive_json()
+                if not isinstance(message, dict):
+                    continue
+                if message.get("type") == "ping":
+                    await websocket.send_json({"type": "pong"})
+                elif message.get("type") == "cancel" and isinstance(message.get("run_id"), str):
+                    await runtime.cancel(message["run_id"])
+
+        sender_task = asyncio.create_task(sender(), name=f"ws-sender:{session_id}")
+        try:
+            await receiver()
+        except (WebSocketDisconnect, ValueError):
+            pass
+        finally:
+            sender_task.cancel()
+            try:
+                await sender_task
+            except asyncio.CancelledError:
+                pass
+            runtime.bus.unsubscribe(session_id, queue)
+
+    if settings.serve_ui and settings.ui_dir and (settings.ui_dir / "index.html").is_file():
+        app.mount("/", StaticFiles(directory=str(settings.ui_dir), html=True), name="ui")
+
+    return app

@@ -1,0 +1,1174 @@
+from __future__ import annotations
+
+import asyncio
+import json
+import platform
+from datetime import datetime
+from pathlib import Path
+from typing import Any
+
+from .config import Settings
+from .context import compact_events
+from .ids import new_id
+from .media import build_content
+from .permissions import PermissionManager
+from .providers.base import ChatRequest, Message, Provider
+from .providers.catalog import PRESETS
+from .providers.retry import RetryingProvider
+from .providers.router import ProviderRouter, RouterError
+from .questions import QuestionManager
+from .queue import QueueError, QueueRegistry
+from .store import EventStore, utc_now
+from .tools import ToolContext, ToolRegistry, ToolResult, default_registry
+from .tools.shell import ShellManager
+
+
+class ActiveRunError(RuntimeError):
+    def __init__(self, run_id: str):
+        super().__init__(f"session already has an active run: {run_id}")
+        self.run_id = run_id
+
+
+READ_ONLY_TOOLS = {
+    "read_file",
+    "list_dir",
+    "search_history",
+    "read_history",
+    "wait",
+    "update_plan",
+    "set_goal",
+    "edit_goal",
+    "start_goal",
+    "complete_goal",
+    "block_goal",
+    "ask_user",
+    "send_agent_message",
+    "broadcast_agent_message",
+    "list_agents",
+    "read_skill",
+}
+
+
+class EventBus:
+    """In-process fan-out for WebSocket subscribers.
+
+    Persisted events carry a session sequence number; transient deltas do not.
+    A reconnecting client replays the persisted log and then subscribes live.
+    """
+
+    def __init__(self) -> None:
+        self._subscribers: dict[str, set[asyncio.Queue[dict[str, Any]]]] = {}
+
+    def subscribe(self, session_id: str) -> asyncio.Queue[dict[str, Any]]:
+        queue: asyncio.Queue[dict[str, Any]] = asyncio.Queue(maxsize=4000)
+        self._subscribers.setdefault(session_id, set()).add(queue)
+        return queue
+
+    def unsubscribe(self, session_id: str, queue: asyncio.Queue[dict[str, Any]]) -> None:
+        subscribers = self._subscribers.get(session_id)
+        if not subscribers:
+            return
+        subscribers.discard(queue)
+        if not subscribers:
+            self._subscribers.pop(session_id, None)
+
+    def publish(self, session_id: str, event: dict[str, Any]) -> None:
+        for queue in list(self._subscribers.get(session_id, ())):
+            try:
+                queue.put_nowait(event)
+            except asyncio.QueueFull:
+                try:
+                    queue.get_nowait()
+                except asyncio.QueueEmpty:
+                    pass
+                try:
+                    queue.put_nowait(event)
+                except asyncio.QueueFull:
+                    pass
+
+
+def _read_agents_md(workspace: Path | None) -> str:
+    if workspace is None:
+        return ""
+    for name in ("AGENTS.md", "Agents.md", "agents.md", "Agents.MD", "AGENTS.MD"):
+        path = workspace / name
+        if path.is_file():
+            try:
+                return path.read_text(encoding="utf-8", errors="replace")[:20_000]
+            except OSError:
+                return ""
+    return ""
+
+
+def build_system_prompt(
+    workspace: Path | None,
+    *,
+    ultra: bool = False,
+    agent_name: str | None = None,
+    agent_permission: str | None = None,
+    parent_session_id: str | None = None,
+    skills: list[dict[str, Any]] | None = None,
+) -> str:
+    today = datetime.now().astimezone().strftime("%Y-%m-%d")
+    parts = [
+        "你是 Budian Harness 的主代理，一个运行在用户本机的编程 Agent。",
+        "保持诚实：不要声称执行了未执行的操作，不要伪造工具结果。",
+        "需要读取、修改、执行或等待时，直接调用工具；不要用文字假装执行。",
+        f"当前系统：{platform.system()} {platform.release()}",
+        "当前语言：中文（简体）",
+        f"当前日期：{today}",
+    ]
+    if agent_name:
+        permission_label = "只读（只能读取，不能写入或执行 Shell）" if agent_permission == "read-only" else "完全权限"
+        parts[0] = (
+            f"你是 Budian Harness 的子代理「{agent_name}」，由父代理启动，权限：{permission_label}。"
+            "专注完成父代理交给你的任务；完成后用简洁的最终回复汇报结果。"
+        )
+    if ultra:
+        parts.append(
+            "你现在处于 Ultra code mode 下：尽可能使用子代理进行调查、分析、写代码、测试与审计；"
+            "模型请求的思考档位仍按 max 传输。"
+        )
+    agents_md = _read_agents_md(workspace)
+    if agents_md:
+        parts.append("以下是工作区约定（AGENTS.md），必须遵守：\n" + agents_md)
+    if skills:
+        lines = [
+            f"- {skill.get('name')}: {skill.get('description', '')}"
+            for skill in skills
+        ]
+        parts.append(
+            "已安装的 Skill（需要全文时调用 read_skill）：\n" + "\n".join(lines)
+        )
+    return "\n\n".join(parts)
+
+
+def _message_from_history(item: dict[str, Any]) -> Message | None:
+    role = item.get("role")
+    if role not in {"user", "assistant", "tool"}:
+        return None
+    return Message(
+        role=role,
+        content=item.get("content") or "",
+        tool_calls=item.get("tool_calls"),
+        tool_call_id=item.get("tool_call_id"),
+    )
+
+
+class Runtime:
+    def __init__(
+        self,
+        store: EventStore,
+        provider: Provider,
+        settings: Settings,
+        *,
+        default_model: str | None = None,
+        model_contexts: dict[str, int] | None = None,
+        provider_router: ProviderRouter | None = None,
+        skill_manager: Any = None,
+    ):
+        self.store = store
+        self.provider = provider
+        self.provider_router = provider_router
+        self.skill_manager = skill_manager
+        self.settings = settings
+        self.default_model = default_model
+        self.model_contexts = dict(model_contexts or {})
+        self.bus = EventBus()
+        self.shells = ShellManager(emit=self._shell_event)
+        self.tools: ToolRegistry = default_registry(self.shells)
+        self.permissions = PermissionManager(
+            store=store,
+            emit=self._append,
+            timeout=settings.approval_timeout,
+        )
+        self.questions = QuestionManager(emit=self._append, timeout=settings.question_timeout)
+        self.queues = QueueRegistry(max_size=20)
+        self._tasks: dict[str, asyncio.Task[None]] = {}
+        self._session_locks: dict[str, asyncio.Lock] = {}
+        self._goal_continuations: dict[str, int] = {}
+
+    def _lock_for(self, session_id: str) -> asyncio.Lock:
+        lock = self._session_locks.get(session_id)
+        if lock is None:
+            lock = asyncio.Lock()
+            self._session_locks[session_id] = lock
+        return lock
+
+    def _append(self, session_id: str, event_type: str, data: dict[str, Any]) -> dict[str, Any]:
+        event = self.store.append_event(session_id, event_type, data)
+        self.bus.publish(session_id, event)
+        return event
+
+    def _shell_event(self, event_type: str, data: dict[str, Any]) -> None:
+        session_id = data.get("session_id")
+        if not isinstance(session_id, str) or not session_id:
+            return
+        payload = {key: value for key, value in data.items() if key != "session_id"}
+        self._append(session_id, event_type, payload)
+
+    def _history_messages(self, session_id: str, model: str) -> list[Message]:
+        events = self.store.all_events(session_id)
+        limit = self.model_contexts.get(model)
+        if limit:
+            result = compact_events(
+                events,
+                context_limit=limit,
+                threshold=self.settings.compact_threshold,
+            )
+            if result.triggered:
+                self._append(session_id, "context.compacted", {
+                    "model": model,
+                    "before_tokens": result.before_tokens,
+                    "after_tokens": result.after_tokens,
+                    "threshold": result.threshold,
+                    "kept_events": len(result.kept_event_ids),
+                    "compacted_events": len(result.compacted_event_ids),
+                    "summary": result.summary[:4000],
+                })
+                history = result.messages
+            else:
+                history = self.store.provider_messages(session_id)
+        else:
+            history = self.store.provider_messages(session_id)
+        messages: list[Message] = []
+        for item in history:
+            content: str | list[dict[str, Any]] = item.get("content") or ""
+            images = item.get("images")
+            if item.get("role") == "user" and isinstance(images, list) and images:
+                content = build_content(str(content), [Path(path) for path in images])
+            message = _message_from_history({**item, "content": content})
+            if message is not None:
+                messages.append(message)
+        return messages
+
+    def compact_session(self, session_id: str, model: str | None = None) -> dict[str, Any]:
+        events = self.store.all_events(session_id)
+        selected_model = model or self.default_model or PRESETS[0]["id"]
+        limit = self.model_contexts.get(selected_model)
+        if not limit:
+            raise ValueError(f"unknown context limit for model: {selected_model}")
+        result = compact_events(
+            events,
+            context_limit=limit,
+            threshold=self.settings.compact_threshold,
+        )
+        event = self._append(session_id, "context.compacted", {
+            "model": selected_model,
+            "manual": True,
+            "before_tokens": result.before_tokens,
+            "after_tokens": result.after_tokens,
+            "threshold": result.threshold,
+            "kept_events": len(result.kept_event_ids),
+            "compacted_events": len(result.compacted_event_ids),
+            "summary": result.summary[:4000],
+            "triggered": result.triggered,
+        })
+        return {
+            "event_id": event["id"],
+            "triggered": result.triggered,
+            "before_tokens": result.before_tokens,
+            "after_tokens": result.after_tokens,
+            "kept_events": len(result.kept_event_ids),
+            "compacted_events": len(result.compacted_event_ids),
+        }
+
+    async def start_run(
+        self,
+        session_id: str,
+        *,
+        text: str,
+        model: str | None = None,
+        effort: str | None = None,
+        mode: str | None = None,
+        images: list[str] | None = None,
+        synthetic: bool = False,
+        goal_continuation: bool = False,
+    ) -> dict[str, Any]:
+        if not text.strip():
+            raise ValueError("message text is empty")
+        async with self._lock_for(session_id):
+            session = self.store.get_session(session_id)
+            if session is None:
+                raise KeyError(session_id)
+            active = self.store.active_run(session_id)
+            if active is not None:
+                raise ActiveRunError(active["id"])
+            if not synthetic:
+                self._goal_continuations[session_id] = 0
+
+            command: str | None = None
+            plan_mode = False
+            raw = text.strip()
+            if raw.startswith("/plan"):
+                command = "plan"
+                plan_mode = True
+                text = raw[len("/plan"):].strip() or "请先调查工作区并写出 plan.md，等待用户批准。"
+            elif raw.startswith("/goal"):
+                command = "goal"
+                goal_text = raw[len("/goal"):].strip()
+                if not goal_text:
+                    raise ValueError("/goal 后面需要目标内容")
+                self._append(session_id, "goal.updated", {
+                    "goal_id": new_id("goal"),
+                    "text": goal_text,
+                    "status": "active",
+                    "source": "command",
+                    "started_at": utc_now(),
+                    "updated_at": utc_now(),
+                })
+                text = f"当前目标：{goal_text}\n请开始执行并在完成后结束目标。"
+            elif raw in {"/compact", "/compress"}:
+                command = "compact"
+
+            selected_model = (
+                model
+                or session.get("model")
+                or self.default_model
+                or PRESETS[0]["id"]
+            )
+            selected_effort = effort if effort is not None else session.get("effort")
+            selected_mode = mode or session.get("mode") or "approval"
+            message_id = new_id("msg")
+            user_event = self._append(session_id, "user.message", {
+                "message_id": message_id,
+                "text": text,
+                "model": selected_model,
+                "effort": selected_effort,
+                "mode": selected_mode,
+                "synthetic": synthetic,
+                "goal_continuation": goal_continuation,
+                "images": images or [],
+            })
+            run = self.store.create_run(session_id, model=selected_model, effort=selected_effort)
+            self._append(session_id, "run.started", {
+                "run_id": run["id"],
+                "model": selected_model,
+                "effort": selected_effort,
+                "mode": selected_mode,
+                "user_message_id": message_id,
+                "command": command,
+                "plan_mode": plan_mode,
+            })
+            if selected_model != session.get("model") or selected_effort != session.get("effort"):
+                self.store.update_session(
+                    session_id, model=selected_model, effort=selected_effort,
+                )
+            if command == "compact":
+                result = self.compact_session(session_id, selected_model)
+                self._append(session_id, "run.completed", {
+                    "run_id": run["id"],
+                    "message_id": None,
+                    "user_message_id": message_id,
+                    "command": "compact",
+                    "result": result,
+                    "steps": 0,
+                    "usage": {},
+                })
+                self.store.finish_run(run["id"], status="completed", usage={})
+                return {
+                    "run": self.store.get_run(run["id"]),
+                    "user_event": user_event,
+                    "message_id": message_id,
+                }
+
+            task = asyncio.create_task(
+                self._execute(
+                    session_id=session_id,
+                    run_id=run["id"],
+                    user_message_id=message_id,
+                    model=selected_model,
+                    effort=selected_effort,
+                    mode=selected_mode,
+                    plan_mode=plan_mode,
+                ),
+                name=f"run:{run['id']}",
+            )
+            self._tasks[run["id"]] = task
+            return {"run": run, "user_event": user_event, "message_id": message_id}
+
+    async def _execute(
+        self,
+        *,
+        session_id: str,
+        run_id: str,
+        user_message_id: str,
+        model: str,
+        effort: str | None,
+        mode: str,
+        plan_mode: bool = False,
+    ) -> None:
+        started = asyncio.get_running_loop().time()
+        usage_total: dict[str, Any] = {}
+        last_prompt_tokens = 0
+        last_assistant_id: str | None = None
+        current_assistant_id: str | None = None
+        current_text = ""
+        current_persisted = False
+        final_text = ""
+        allowed_tools: set[str] | None = None
+        parent_session_id: str | None = None
+        session: dict[str, Any] = {}
+        step = 0
+        try:
+            session = self.store.get_session(session_id) or {}
+            workspace_value = session.get("workspace")
+            workspace = Path(workspace_value).expanduser() if workspace_value else Path.cwd()
+            parent_session_id = session.get("parent_session_id")
+            agent_permission = session.get("agent_permission")
+            if agent_permission == "read-only":
+                allowed_tools = set(READ_ONLY_TOOLS)
+            elif parent_session_id:
+                allowed_tools = set(self.tools.names()) - {"spawn_agent"}
+            messages = [Message(
+                role="system",
+                content=build_system_prompt(
+                    workspace,
+                    ultra=effort == "ultra",
+                    agent_name=session.get("agent_name"),
+                    agent_permission=agent_permission,
+                    parent_session_id=parent_session_id,
+                    skills=self._skill_summaries(),
+                ) + (
+                    "\n\n当前处于计划模式：先调查与规划，写 plan.md，并向用户说明计划等待批准；"
+                    "在用户批准前不要执行修改。"
+                    if plan_mode else ""
+                ),
+            )]
+            messages.extend(self._history_messages(session_id, model))
+            transport_effort = "max" if effort == "ultra" else effort
+            provider = self.provider
+            if self.provider_router is not None:
+                try:
+                    route = self.provider_router.resolve(model)
+                except RouterError as exc:
+                    raise RuntimeError(f"无法解析模型供应商：{exc}") from exc
+                provider = RetryingProvider(
+                    route.adapter,
+                    attempts=self.settings.retry_attempts,
+                    delay=self.settings.retry_delay,
+                )
+
+            while step < self.settings.max_tool_steps:
+                step += 1
+                current_assistant_id = new_id("msg")
+                current_text = ""
+                current_persisted = False
+                reasoning_parts: list[str] = []
+                tool_states: dict[int, dict[str, Any]] = {}
+                step_usage: dict[str, Any] = {}
+                self.bus.publish(session_id, {
+                    "type": "run.status",
+                    "session_id": session_id,
+                    "transient": True,
+                    "created_at": utc_now(),
+                    "data": {
+                        "run_id": run_id,
+                        "status": "running",
+                        "step": step,
+                        "user_message_id": user_message_id,
+                        "message_id": current_assistant_id,
+                    },
+                })
+                request = ChatRequest(
+                    model=model,
+                    messages=messages,
+                    session_id=session_id,
+                    effort=transport_effort,
+                    tools=self._tool_specs(allowed_tools),
+                )
+                async for chunk in provider.stream(request):
+                    if chunk.type == "text" and chunk.text:
+                        current_text += chunk.text
+                        self.bus.publish(session_id, {
+                            "type": "assistant.delta",
+                            "session_id": session_id,
+                            "transient": True,
+                            "created_at": utc_now(),
+                            "data": {
+                                "run_id": run_id,
+                                "message_id": current_assistant_id,
+                                "step": step,
+                                "text": chunk.text,
+                            },
+                        })
+                    elif chunk.type == "reasoning" and chunk.text:
+                        reasoning_parts.append(chunk.text)
+                    elif chunk.type == "tool_call" and chunk.tool_call:
+                        self._merge_tool_call(tool_states, chunk.tool_call)
+                    elif chunk.type == "usage" and chunk.usage:
+                        step_usage = chunk.usage
+                        last_prompt_tokens = int(
+                            step_usage.get("prompt_tokens") or last_prompt_tokens or 0
+                        )
+                self._merge_usage(usage_total, step_usage)
+                tool_calls = self._finalize_tool_calls(tool_states)
+
+                if not tool_calls:
+                    self._append(session_id, "assistant.message", {
+                        "message_id": current_assistant_id,
+                        "run_id": run_id,
+                        "text": current_text,
+                        "model": model,
+                        "effort": effort,
+                        "step": step,
+                        "usage": step_usage,
+                    })
+                    current_persisted = True
+                    last_assistant_id = current_assistant_id
+                    final_text = current_text
+                    break
+
+                self._append(session_id, "assistant.message", {
+                    "message_id": current_assistant_id,
+                    "run_id": run_id,
+                    "text": current_text,
+                    "tool_calls": tool_calls,
+                    "model": model,
+                    "effort": effort,
+                    "step": step,
+                    "usage": step_usage,
+                })
+                current_persisted = True
+                messages.append(Message(
+                    role="assistant",
+                    content=current_text,
+                    tool_calls=tool_calls,
+                    reasoning_content="".join(reasoning_parts) or None,
+                ))
+                for call in tool_calls:
+                    tool_content = await self._execute_tool_call(
+                        call,
+                        session_id=session_id,
+                        run_id=run_id,
+                        workspace=workspace,
+                        mode=mode,
+                        step=step,
+                        allowed_tools=allowed_tools,
+                    )
+                    messages.append(Message(
+                        role="tool",
+                        content=tool_content,
+                        tool_call_id=call["id"],
+                    ))
+                last_assistant_id = current_assistant_id
+            else:
+                raise RuntimeError(
+                    f"max tool steps exceeded ({self.settings.max_tool_steps}); stopping run"
+                )
+
+            duration_ms = int((asyncio.get_running_loop().time() - started) * 1000)
+            self._append(session_id, "run.completed", {
+                "run_id": run_id,
+                "message_id": last_assistant_id,
+                "user_message_id": user_message_id,
+                "steps": step,
+                "duration_ms": duration_ms,
+                "usage": usage_total,
+            })
+            self.store.finish_run(run_id, status="completed", usage=usage_total)
+            context_usage = dict(usage_total)
+            context_usage["prompt_tokens"] = last_prompt_tokens
+            self._publish_context(session_id, model, context_usage)
+            if not await self._drain_queue(
+                session_id=session_id,
+                model=model,
+                effort=effort,
+                mode=mode,
+            ):
+                if parent_session_id:
+                    self.store.update_session(session_id, agent_status="completed")
+                    await self._notify_parent(
+                        session,
+                        final_text=final_text,
+                        usage=usage_total,
+                        model=model,
+                        effort=effort,
+                        mode=mode,
+                    )
+                else:
+                    await self._maybe_continue_goal(
+                        session_id=session_id,
+                        model=model,
+                        effort=effort,
+                        mode=mode,
+                    )
+        except asyncio.CancelledError:
+            self.permissions.cancel_run(run_id)
+            self.questions.cancel_run(run_id)
+            if parent_session_id:
+                self.store.update_session(session_id, agent_status="killed")
+            if current_text and not current_persisted and current_assistant_id:
+                self._append(session_id, "assistant.message", {
+                    "message_id": current_assistant_id,
+                    "run_id": run_id,
+                    "text": current_text,
+                    "model": model,
+                    "effort": effort,
+                    "step": step,
+                    "interrupted": True,
+                })
+            self._append(session_id, "run.cancelled", {"run_id": run_id})
+            self.store.finish_run(run_id, status="cancelled")
+            raise
+        except Exception as exc:  # noqa: BLE001 - run boundary: persist every failure
+            self.permissions.cancel_run(run_id)
+            self.questions.cancel_run(run_id)
+            message = str(exc)
+            if parent_session_id:
+                self.store.update_session(session_id, agent_status="failed")
+                try:
+                    await self._notify_parent(
+                        session,
+                        final_text=f"子代理执行失败：{message[:1000]}",
+                        usage=usage_total,
+                        model=model,
+                        effort=effort,
+                        mode=mode,
+                        failed=True,
+                    )
+                except Exception:
+                    pass
+            self._append(session_id, "run.failed", {
+                "run_id": run_id,
+                "error": message[:2000],
+                "retryable": bool(getattr(exc, "retryable", False)),
+            })
+            self.store.finish_run(run_id, status="failed", error=message[:2000])
+        finally:
+            self._tasks.pop(run_id, None)
+
+    async def _execute_tool_call(
+        self,
+        call: dict[str, Any],
+        *,
+        session_id: str,
+        run_id: str,
+        workspace: Path,
+        mode: str,
+        step: int,
+        allowed_tools: set[str] | None = None,
+    ) -> str:
+        started = asyncio.get_running_loop().time()
+        call_id = str(call.get("id") or new_id("call"))
+        function = call.get("function") or {}
+        name = str(function.get("name") or "")
+        raw_arguments = function.get("arguments") or "{}"
+        arguments_text = raw_arguments if isinstance(raw_arguments, str) else json.dumps(
+            raw_arguments, ensure_ascii=False,
+        )
+        tool = self.tools.get(name)
+        self._append(session_id, "tool.call", {
+            "tool_call_id": call_id,
+            "run_id": run_id,
+            "name": name,
+            "arguments": arguments_text[:20_000],
+            "step": step,
+            "sensitive": bool(tool.spec.sensitive) if tool else False,
+        })
+
+        parsed: dict[str, Any] | None
+        try:
+            parsed_value = json.loads(arguments_text) if arguments_text.strip() else {}
+            parsed = parsed_value if isinstance(parsed_value, dict) else None
+        except json.JSONDecodeError:
+            parsed = None
+
+        if allowed_tools is not None and name not in allowed_tools:
+            result = ToolResult(f"当前代理权限不允许使用工具：{name}", is_error=True)
+        elif tool is None:
+            result = ToolResult(f"未知工具：{name}", is_error=True)
+        elif parsed is None:
+            result = ToolResult("工具参数不是合法的 JSON object。", is_error=True)
+        else:
+            allowed, detail = await self.permissions.authorize(
+                session_id=session_id,
+                run_id=run_id,
+                tool=name,
+                arguments=parsed,
+                mode=mode,
+            )
+            if not allowed:
+                result = ToolResult(f"用户未允许该工具调用（{detail}）。", is_error=True)
+            else:
+                ctx = ToolContext(
+                    session_id=session_id,
+                    run_id=run_id,
+                    workspace=workspace,
+                    store=self.store,
+                    mode=mode,
+                    tool_call_id=call_id,
+                    questions=self.questions,
+                    runtime=self,
+                    emit=lambda event_type, data: self._append(session_id, event_type, data),
+                )
+                try:
+                    result = await tool.run(parsed, ctx)
+                except Exception as exc:  # noqa: BLE001 - tool boundary
+                    result = ToolResult(f"工具执行失败：{exc}", is_error=True)
+
+        trace_id = new_id("trc")
+        duration_ms = int((asyncio.get_running_loop().time() - started) * 1000)
+        change = result.data.get("file_change") if isinstance(result.data, dict) else None
+        if isinstance(change, dict):
+            change = dict(change)
+            change.update({
+                "run_id": run_id,
+                "tool_call_id": call_id,
+                "step": step,
+                "trace_id": trace_id,
+            })
+            self._append(session_id, "file.changed", change)
+
+        shell_event = result.data.get("shell_event") if isinstance(result.data, dict) else None
+        if isinstance(shell_event, dict) and isinstance(shell_event.get("type"), str):
+            shell_data = shell_event.get("data") or {}
+            if isinstance(shell_data, dict):
+                shell_data = dict(shell_data)
+                shell_data.update({"run_id": run_id, "tool_call_id": call_id})
+                self._append(session_id, shell_event["type"], shell_data)
+
+        stored_content = result.content
+        if len(stored_content) > 200_000:
+            stored_content = stored_content[:200_000] + "\n\n[storage truncated]"
+        self._append(session_id, "tool.result", {
+            "tool_call_id": call_id,
+            "run_id": run_id,
+            "name": name,
+            "content": stored_content,
+            "is_error": result.is_error,
+            "duration_ms": duration_ms,
+            "step": step,
+            "trace_id": trace_id,
+        })
+
+        model_content = result.content
+        if len(model_content) > self.settings.tool_output_limit:
+            model_content = (
+                model_content[:self.settings.tool_output_limit]
+                + f"\n\n[truncated; use read_history with trace:{trace_id}]"
+            )
+        return model_content
+
+    @staticmethod
+    def _merge_tool_call(states: dict[int, dict[str, Any]], call: dict[str, Any]) -> None:
+        try:
+            index = int(call.get("index", 0))
+        except (TypeError, ValueError):
+            index = 0
+        state = states.setdefault(index, {
+            "id": "",
+            "type": "function",
+            "function": {"name": "", "arguments": ""},
+        })
+        call_id = call.get("id")
+        if isinstance(call_id, str) and call_id:
+            state["id"] = call_id
+        function = call.get("function") or {}
+        name = function.get("name")
+        if isinstance(name, str) and name:
+            state["function"]["name"] = name
+        arguments = function.get("arguments")
+        if isinstance(arguments, str):
+            state["function"]["arguments"] += arguments
+
+    @staticmethod
+    def _finalize_tool_calls(states: dict[int, dict[str, Any]]) -> list[dict[str, Any]]:
+        calls: list[dict[str, Any]] = []
+        for index in sorted(states):
+            state = states[index]
+            if not state["function"]["name"]:
+                continue
+            state["id"] = state["id"] or new_id("call")
+            calls.append(state)
+        return calls
+
+    @staticmethod
+    def _merge_usage(total: dict[str, Any], step: dict[str, Any]) -> None:
+        if not step:
+            return
+        for key in ("prompt_tokens", "completion_tokens", "total_tokens", "cost"):
+            value = step.get(key)
+            if isinstance(value, (int, float)):
+                total[key] = total.get(key, 0) + value
+        completion_details = step.get("completion_tokens_details")
+        if isinstance(completion_details, dict):
+            reasoning = completion_details.get("reasoning_tokens")
+            if isinstance(reasoning, (int, float)):
+                current = total.get("completion_tokens_details") or {}
+                current["reasoning_tokens"] = current.get("reasoning_tokens", 0) + reasoning
+                total["completion_tokens_details"] = current
+
+    def _publish_context(self, session_id: str, model: str, usage: dict[str, Any]) -> None:
+        prompt_tokens = int(usage.get("prompt_tokens") or 0)
+        limit = self.model_contexts.get(model)
+        if not limit:
+            return
+        percent = min(1.0, prompt_tokens / limit) if limit else 0.0
+        self._append(session_id, "context.updated", {
+            "model": model,
+            "used_tokens": prompt_tokens,
+            "context_limit": limit,
+            "percent": round(percent, 4),
+            "threshold": self.settings.compact_threshold,
+            "compaction_required": percent >= self.settings.compact_threshold,
+        })
+
+    async def _maybe_continue_goal(
+        self,
+        *,
+        session_id: str,
+        model: str,
+        effort: str | None,
+        mode: str,
+    ) -> None:
+        if not self.settings.goal_auto_continue:
+            return
+        goal_event = self.store.latest_event(session_id, "goal.updated")
+        if goal_event is None or goal_event["data"].get("status") != "active":
+            self._goal_continuations.pop(session_id, None)
+            return
+        count = self._goal_continuations.get(session_id, 0)
+        if count >= self.settings.max_goal_continuations:
+            self._append(session_id, "goal.continuation.stopped", {
+                "goal_id": goal_event["data"].get("goal_id"),
+                "reason": "max_continuations",
+                "count": count,
+            })
+            return
+        self._goal_continuations[session_id] = count + 1
+        self._append(session_id, "goal.continued", {
+            "goal_id": goal_event["data"].get("goal_id"),
+            "count": count + 1,
+        })
+        await self.start_run(
+            session_id,
+            text=(
+                "继续推进当前目标。检查所有交付项是否完成；如果完成，调用 complete_goal"
+                "（第一次会要求确认，再次调用才会正式结束）。如果受阻，调用 block_goal 并说明原因。"
+            ),
+            model=model,
+            effort=effort,
+            mode=mode,
+            synthetic=True,
+            goal_continuation=True,
+        )
+
+    def enqueue_message(
+        self,
+        session_id: str,
+        *,
+        text: str,
+        model: str | None = None,
+        effort: str | None = None,
+        mode: str | None = None,
+        images: list[str] | None = None,
+    ):
+        if self.store.get_session(session_id) is None:
+            raise KeyError(session_id)
+        return self.queues.get(session_id).enqueue(
+            text, model=model, effort=effort, mode=mode, images=images,
+        )
+
+    def queue_snapshot(self, session_id: str, status: str | None = None):
+        return self.queues.get(session_id).list(status)
+
+    def cancel_queued(self, session_id: str, message_id: str) -> bool:
+        return self.queues.get(session_id).cancel(message_id)
+
+    def clear_queue(self, session_id: str) -> int:
+        return self.queues.get(session_id).clear()
+
+    async def _drain_queue(
+        self,
+        *,
+        session_id: str,
+        model: str,
+        effort: str | None,
+        mode: str,
+    ) -> bool:
+        message = self.queues.get(session_id).pop_next()
+        if message is None:
+            return False
+        try:
+            await self.start_run(
+                session_id,
+                text=message.text,
+                model=message.model or model,
+                effort=message.effort if message.effort is not None else effort,
+                mode=message.mode or mode,
+                images=message.images,
+            )
+        except Exception as exc:  # noqa: BLE001 - queue item failure is isolated
+            self.queues.get(session_id).mark_failed(message.id, str(exc)[:2000])
+            return False
+        return True
+
+    def _tool_specs(self, allowed_tools: set[str] | None) -> list[dict[str, Any]]:
+        specs = self.tools.specs()
+        if allowed_tools is None:
+            return specs
+        return [spec for spec in specs if spec["function"]["name"] in allowed_tools]
+
+    def _skill_summaries(self) -> list[dict[str, Any]]:
+        if self.skill_manager is None:
+            return []
+        try:
+            return self.skill_manager.list_skills()
+        except Exception:
+            return []
+
+    async def _notify_parent(
+        self,
+        child_session: dict[str, Any],
+        *,
+        final_text: str,
+        usage: dict[str, Any],
+        model: str,
+        effort: str | None,
+        mode: str,
+        failed: bool = False,
+    ) -> None:
+        parent_id = child_session.get("parent_session_id")
+        if not parent_id:
+            return
+        name = child_session.get("agent_name") or child_session.get("title") or "子代理"
+        self._append(parent_id, "agent.failed" if failed else "agent.completed", {
+            "agent_id": child_session["id"],
+            "name": name,
+            "permission": child_session.get("agent_permission"),
+            "output": final_text[:20_000],
+            "usage": usage,
+            "failed": failed,
+        })
+        text = (
+            f"[子代理「{name}」{'执行失败' if failed else '已完成'}]\n"
+            f"{final_text or '（没有文本输出）'}"
+        )
+        if self.store.active_run(parent_id) is not None:
+            self.enqueue_message(parent_id, text=text, model=model, effort=effort, mode=mode)
+        else:
+            try:
+                await self.start_run(
+                    parent_id,
+                    text=text,
+                    model=model,
+                    effort=effort,
+                    mode=mode,
+                    synthetic=True,
+                )
+            except Exception:
+                pass
+
+    async def spawn_agent(
+        self,
+        parent_session_id: str,
+        *,
+        name: str,
+        description: str,
+        prompt: str,
+        permission: str,
+    ) -> dict[str, Any]:
+        parent = self.store.get_session(parent_session_id)
+        if parent is None:
+            raise KeyError(parent_session_id)
+        name = name.strip()
+        if not name:
+            raise ValueError("子代理名字不能为空")
+        if permission not in {"read-only", "full"}:
+            raise ValueError("permission 必须是 read-only 或 full")
+        children = self.store.list_children(parent_session_id)
+        if any(
+            child.get("agent_name") == name
+            and child.get("agent_status") in {"running", "idle"}
+            for child in children
+        ):
+            raise ValueError(f"已有运行中的子代理叫 {name}")
+        if self.store.count_active_children(parent_session_id) >= 8:
+            raise RuntimeError("最多同时运行 8 个子代理")
+        child = self.store.create_session(
+            title=name,
+            workspace=parent.get("workspace"),
+            model=parent.get("model"),
+            effort=parent.get("effort"),
+            mode=parent.get("mode") or "approval",
+            parent_session_id=parent_session_id,
+            agent_name=name,
+            agent_permission=permission,
+            agent_status="running",
+        )
+        self._append(parent_session_id, "agent.spawned", {
+            "agent_id": child["id"],
+            "name": name,
+            "description": description,
+            "prompt": prompt[:20_000],
+            "permission": permission,
+        })
+        try:
+            await self.start_run(
+                child["id"],
+                text=prompt,
+                model=parent.get("model"),
+                effort=parent.get("effort"),
+                mode=parent.get("mode") or "approval",
+                synthetic=True,
+            )
+        except Exception:
+            self.store.update_session(child["id"], agent_status="failed")
+            raise
+        return {
+            "agent_id": child["id"],
+            "name": name,
+            "description": description,
+            "permission": permission,
+            "status": "running",
+        }
+
+    def _agents_root(self, session_id: str) -> tuple[str, dict[str, Any] | None]:
+        session = self.store.get_session(session_id)
+        if session is None:
+            return session_id, None
+        root_id = session.get("parent_session_id") or session_id
+        return root_id, session
+
+    def _find_child(self, root_session_id: str, target: str) -> dict[str, Any] | None:
+        for child in self.store.list_children(root_session_id):
+            if child["id"] == target or child.get("agent_name") == target:
+                return child
+        return None
+
+    async def send_agent_message(
+        self,
+        from_session_id: str,
+        *,
+        target: str,
+        message: str,
+        kind: str = "message",
+    ) -> dict[str, Any]:
+        root_id, from_session = self._agents_root(from_session_id)
+        if from_session is None:
+            raise KeyError(from_session_id)
+        if not message.strip():
+            raise ValueError("消息不能为空")
+        if from_session_id != root_id and target in {"parent", root_id}:
+            recipient_session = self.store.get_session(root_id)
+            if recipient_session is None:
+                raise KeyError(root_id)
+            self._append(root_id, "agent.message", {
+                "from_agent": from_session.get("agent_name") or from_session_id,
+                "from_id": from_session_id,
+                "to": "parent",
+                "kind": kind,
+                "message": message,
+            })
+            text = f"[子代理「{from_session.get('agent_name') or from_session_id}」消息]\n{message}"
+            if self.store.active_run(root_id) is not None:
+                self.enqueue_message(root_id, text=text, mode=from_session.get("mode"))
+                return {"status": "queued", "target": "parent"}
+            await self.start_run(root_id, text=text, synthetic=True)
+            return {"status": "woken", "target": "parent"}
+
+        child = self._find_child(root_id, target)
+        if child is None:
+            raise ValueError(f"找不到子代理：{target}")
+        status = child.get("agent_status")
+        if status in {"completed", "failed", "killed"}:
+            raise RuntimeError(f"子代理「{child.get('agent_name')}」已结束，不能唤醒")
+        self._append(root_id, "agent.message", {
+            "from_agent": from_session.get("agent_name") or "main",
+            "from_id": from_session_id,
+            "to": child.get("agent_name") or child["id"],
+            "to_id": child["id"],
+            "kind": kind,
+            "message": message,
+        })
+        if self.store.active_run(child["id"]) is not None:
+            self.enqueue_message(
+                child["id"],
+                text=message,
+                model=child.get("model"),
+                effort=child.get("effort"),
+                mode=child.get("mode"),
+            )
+            return {"status": "queued", "target": child["id"], "name": child.get("agent_name")}
+        await self.start_run(
+            child["id"],
+            text=message,
+            model=child.get("model"),
+            effort=child.get("effort"),
+            mode=child.get("mode"),
+            synthetic=True,
+        )
+        return {"status": "woken", "target": child["id"], "name": child.get("agent_name")}
+
+    async def broadcast_agent_message(self, from_session_id: str, message: str) -> int:
+        root_id, from_session = self._agents_root(from_session_id)
+        if from_session is None:
+            raise KeyError(from_session_id)
+        count = 0
+        for child in self.store.list_children(root_id):
+            if child.get("agent_status") not in {"running", "idle"}:
+                continue
+            if self.store.active_run(child["id"]) is not None:
+                self.enqueue_message(child["id"], text=message, model=child.get("model"))
+            else:
+                continue
+            count += 1
+        self._append(root_id, "agent.broadcast", {
+            "from_agent": from_session.get("agent_name") or "main",
+            "message": message,
+            "count": count,
+        })
+        return count
+
+    def list_agents(self, session_id: str) -> list[dict[str, Any]]:
+        root_id, _ = self._agents_root(session_id)
+        agents = []
+        for child in self.store.list_children(root_id):
+            if child.get("agent_status") not in {"running", "idle"}:
+                continue
+            agents.append({
+                "agent_id": child["id"],
+                "name": child.get("agent_name") or child.get("title"),
+                "description": child.get("title"),
+                "permission": child.get("agent_permission"),
+                "status": child.get("agent_status"),
+                "created_at": child.get("created_at"),
+            })
+        return agents
+
+    async def kill_agent(self, session_id: str, target: str) -> dict[str, Any] | None:
+        root_id, _ = self._agents_root(session_id)
+        child = self._find_child(root_id, target)
+        if child is None:
+            return None
+        active = self.store.active_run(child["id"])
+        if active is not None:
+            await self.cancel(active["id"])
+        self.store.update_session(child["id"], agent_status="killed")
+        self._append(root_id, "agent.killed", {
+            "agent_id": child["id"],
+            "name": child.get("agent_name") or child.get("title"),
+        })
+        return {"agent_id": child["id"], "name": child.get("agent_name") or child.get("title")}
+
+    async def cancel(self, run_id: str) -> bool:
+        task = self._tasks.get(run_id)
+        if task is None or task.done():
+            return False
+        self.permissions.cancel_run(run_id)
+        task.cancel()
+        try:
+            await task
+        except asyncio.CancelledError:
+            pass
+        return True
+
+    async def shutdown(self) -> None:
+        tasks = list(self._tasks.values())
+        for task in tasks:
+            task.cancel()
+        if tasks:
+            await asyncio.gather(*tasks, return_exceptions=True)
+        self._tasks.clear()
+        await self.shells.shutdown()

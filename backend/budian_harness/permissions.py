@@ -1,0 +1,112 @@
+from __future__ import annotations
+
+import asyncio
+from typing import Any, Callable, Literal
+
+from .ids import new_id
+from .store import EventStore
+
+Decision = Literal["allow", "allow_always", "deny"]
+
+
+class PermissionManager:
+    """Approval gate for sensitive tools.
+
+    "替我审批" only intercepts tools marked sensitive; "完全权限" bypasses the
+    gate. The request/response pair is persisted as events so the UI can render
+    and resolve it even after a reconnect.
+    """
+
+    def __init__(
+        self,
+        *,
+        store: EventStore,
+        emit: Callable[[str, str, dict[str, Any]], dict[str, Any]],
+        timeout: float = 600,
+    ):
+        self.store = store
+        self.emit = emit
+        self.timeout = timeout
+        self._pending: dict[str, asyncio.Future[tuple[str, bool]]] = {}
+        self._run_pending: dict[str, set[str]] = {}
+        self._meta: dict[str, dict[str, Any]] = {}
+
+    async def authorize(
+        self,
+        *,
+        session_id: str,
+        run_id: str,
+        tool: str,
+        arguments: dict[str, Any],
+        mode: str,
+    ) -> tuple[bool, str]:
+        if mode == "full":
+            return True, "full"
+        if self.store.is_tool_remembered(session_id, tool):
+            return True, "remembered"
+
+        approval_id = new_id("apr")
+        future: asyncio.Future[tuple[str, bool]] = asyncio.get_running_loop().create_future()
+        self._pending[approval_id] = future
+        self._run_pending.setdefault(run_id, set()).add(approval_id)
+        payload = {
+            "approval_id": approval_id,
+            "run_id": run_id,
+            "session_id": session_id,
+            "tool": tool,
+            "arguments": arguments,
+            "options": ["allow", "allow_always", "deny"],
+        }
+        self._meta[approval_id] = payload
+        self.emit(session_id, "approval.requested", payload)
+        try:
+            decision, remember = await asyncio.wait_for(future, timeout=self.timeout)
+        except asyncio.TimeoutError:
+            self.emit(session_id, "approval.resolved", {
+                "approval_id": approval_id,
+                "run_id": run_id,
+                "decision": "timeout",
+                "remembered": False,
+            })
+            return False, "approval timed out"
+        finally:
+            self._pending.pop(approval_id, None)
+            self._meta.pop(approval_id, None)
+            pending = self._run_pending.get(run_id)
+            if pending is not None:
+                pending.discard(approval_id)
+                if not pending:
+                    self._run_pending.pop(run_id, None)
+
+        if remember and decision != "deny":
+            self.store.remember_tool(session_id, tool)
+        self.emit(session_id, "approval.resolved", {
+            "approval_id": approval_id,
+            "run_id": run_id,
+            "decision": decision,
+            "remembered": remember and decision != "deny",
+        })
+        return decision in {"allow", "allow_always"}, decision
+
+    def resolve(self, approval_id: str, decision: Decision, *, remember: bool = False) -> bool:
+        future = self._pending.get(approval_id)
+        if future is None or future.done():
+            return False
+        if decision == "allow_always":
+            remember = True
+        future.set_result((decision, remember))
+        return True
+
+    def pending(self, session_id: str | None = None) -> list[dict[str, Any]]:
+        return [
+            payload for payload in self._meta.values()
+            if session_id is None or payload.get("session_id") == session_id
+        ]
+
+    def cancel_run(self, run_id: str) -> None:
+        for approval_id in list(self._run_pending.get(run_id, ())):
+            future = self._pending.pop(approval_id, None)
+            self._meta.pop(approval_id, None)
+            if future is not None and not future.done():
+                future.cancel()
+        self._run_pending.pop(run_id, None)
