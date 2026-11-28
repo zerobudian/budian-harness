@@ -6,7 +6,7 @@ let pickerAnchor = null;
 let quotaRequest = 0;
 const goUsageEndpoint = 'https://opencode.ai/inference/go/v1/usage';
 const effortLabels = {none:'关闭',minimal:'极低',low:'低',medium:'中',high:'高',xhigh:'极高',max:'最高',ultra:'最高'};
-const effortParticleSeeds = [[7,26,3,.55],[15,66,2,.42],[24,40,2,.48],[34,73,3,.5],[43,22,2,.4],[52,57,3,.55],[63,31,2,.4],[72,71,3,.48],[81,45,2,.48],[91,24,3,.44]];
+const effortParticleSeeds = [[4,21,2,.36],[9,73,3,.52],[15,45,2,.46],[21,18,3,.58],[27,62,2,.42],[33,34,2,.5],[39,79,3,.52],[45,23,2,.47],[51,55,3,.6],[57,16,2,.38],[63,70,3,.52],[69,41,2,.5],[75,22,3,.56],[81,61,2,.43],[87,32,3,.58],[93,76,2,.45]];
 
 function effortParticleMarkup() {
   return effortParticleSeeds.map(([x,y,size,opacity],index)=>'<i style="--x:'+x+'%;--y:'+y+'%;--size:'+size+'px;--opacity:'+opacity+';--delay:-'+(index*.37).toFixed(2)+'s"></i>').join('');
