@@ -1326,3 +1326,25 @@ dialog:has(.goal-edit-dialog) { width:min(720px,calc(100vw - 24px));border-radiu
  0%,100% { transform:translate3d(-18px,1px,0) scale(.68);opacity:.14; }
  55% { transform:translate3d(5px,-1px,0) scale(1.24);opacity:var(--opacity); }
 }
+
+
+/* Particles travel in one direction, then fade before their invisible reset. */
+.thinking-slider:not(.is-maximum) .thinking-particles i { animation-duration:calc(1.25s - .2s * var(--intensity,0.2)); }
+.thinking-slider.is-maximum .thinking-particles i { animation-duration:.82s; }
+.thinking-slider.is-maximum .thinking-particles i::after {
+ width:calc(var(--size) * 6);height:1.5px;
+ background:linear-gradient(90deg,transparent,#ffffff,#ffe1f8);
+ filter:drop-shadow(0 0 4px #f4ddff);opacity:.92;
+}
+@keyframes thinking-stream-soft {
+ 0% { transform:translate3d(-10px,1px,0) scale(.7);opacity:0; }
+ 14% { transform:translate3d(-7px,0,0) scale(.82);opacity:calc(var(--opacity) * var(--intensity,0.2) * .72); }
+ 82% { transform:translate3d(8px,-1px,0) scale(1);opacity:calc(var(--opacity) * var(--intensity,0.2)); }
+ 100% { transform:translate3d(14px,-1px,0) scale(.78);opacity:0; }
+}
+@keyframes thinking-stream {
+ 0% { transform:translate3d(-18px,1px,0) scale(.62);opacity:0; }
+ 12% { transform:translate3d(-12px,0,0) scale(.8);opacity:var(--opacity); }
+ 82% { transform:translate3d(17px,-1px,0) scale(1.3);opacity:var(--opacity); }
+ 100% { transform:translate3d(25px,-1px,0) scale(.82);opacity:0; }
+}
