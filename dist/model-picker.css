@@ -1242,3 +1242,40 @@ dialog:has(.goal-edit-dialog) { width:min(720px,calc(100vw - 24px));border-radiu
  .question-actions { margin-top:10px; }
  .settings-page .agent-setting-row small,.settings-page .about-row small { line-height:1.55; }
 }
+
+/* Remove the bright outline around the app's outer conversation surface. */
+.home-mode .main,.chat-mode .main { border:0;box-shadow:none; }
+
+/* Desktop reading refinements for the workspace and model questions. */
+:root[data-theme="dark"] .chat-mode .side-footer button:first-child,
+:root[data-theme="dark"] .home-mode .side-footer button:first-child { color:#c4cfdf; }
+@media(min-width:911px) {
+ .inspector-header { min-height:47px; }
+ .inspector-header strong { font-size:12px; }
+ .inspector-tab { font-size:12px;min-height:36px;padding-inline:9px; }
+ .inspector-body { padding:16px 14px 20px; }
+ .goal-panel { gap:14px; }
+ .goal-panel-state,.goal-panel-state strong,.goal-panel-meta { font-size:12px; }
+ .goal-panel-actions button { min-height:34px;font-size:12px;padding-inline:9px; }
+ .sidebar-diff .diff-toolbar { padding:10px 11px; }
+ .sidebar-diff .diff-file-title button { font-size:13px; }
+ .sidebar-diff .diff-file-title small,.sidebar-diff .diff-total { font-size:11px; }
+ .sidebar-diff .diff-code { font-size:11.5px;line-height:1.75; }
+ .sidebar-diff .diff-row { grid-template-columns:27px 27px 16px minmax(max-content,1fr); }
+ .question-card { padding:16px 19px 14px; }
+ .question-head { margin-bottom:10px; }
+ .question-head h3 { font-size:15px; }
+ .question-choice { min-height:38px;padding-inline:10px; }
+ .question-actions { margin-top:10px; }
+ .settings-page .agent-setting-row small,.settings-page .about-row small { line-height:1.55; }
+}
+
+
+/* Keep the workspace flush to the viewport and remove exposed pale seams. */
+.app.home-mode,.app.chat-mode {
+ margin:0!important;width:100%!important;height:100dvh!important;border-radius:0!important;box-shadow:none!important;
+}
+.home-mode .sidebar,.chat-mode .sidebar,.home-mode .main,.chat-mode .main {
+ border-radius:0!important;
+}
+.home-mode .main,.chat-mode .main { border:0;box-shadow:none; }
