@@ -6,7 +6,7 @@ let pickerAnchor = null;
 let quotaRequest = 0;
 const goUsageEndpoint = 'https://opencode.ai/inference/go/v1/usage';
 const effortLabels = {none:'关闭',minimal:'极低',low:'低',medium:'中',high:'高',xhigh:'极高',max:'最高',ultra:'最高'};
-const effortParticleSeeds = [[7,26,3,.55],[15,66,2,.42],[24,40,2,.48],[34,73,3,.5],[43,22,2,.4],[52,57,3,.55],[63,31,2,.4],[72,71,3,.48],[81,45,2,.48],[91,24,3,.44]];
+const effortParticleSeeds = [[4,21,2,.36],[9,73,3,.52],[15,45,2,.46],[21,18,3,.58],[27,62,2,.42],[33,34,2,.5],[39,79,3,.52],[45,23,2,.47],[51,55,3,.6],[57,16,2,.38],[63,70,3,.52],[69,41,2,.5],[75,22,3,.56],[81,61,2,.43],[87,32,3,.58],[93,76,2,.45]];
 
 function effortParticleMarkup() {
   return effortParticleSeeds.map(([x,y,size,opacity],index)=>'<i style="--x:'+x+'%;--y:'+y+'%;--size:'+size+'px;--opacity:'+opacity+';--delay:-'+(index*.37).toFixed(2)+'s"></i>').join('');
@@ -35,12 +35,13 @@ function providerMark(provider) {
 function pickerContents(provider) {
   const rangeIndex = Math.max(0,efforts.indexOf(effort));
   const percent = efforts.length < 2 ? 100 : rangeIndex/(efforts.length-1)*100;
+  const effectLevel = effort === 'none' ? 0 : .2 + .8*percent/100;
   return '<section class="model-picker" role="dialog" aria-label="模型选择器">'+
     '<button type="button" class="picker-provider" data-do="picker-providers" aria-label="切换供应商">'+providerMark(provider)+'<span>'+escapeHTML(provider.name)+'</span><span class="api-badge">API</span>'+icon('chevron')+'</button>'+
     '<div class="picker-models"><div class="picker-section-label">模型</div><div role="group" aria-label="可用模型">'+
       (provider.models.length ? provider.models.map(name=>'<button type="button" class="picker-model" data-do="picker-model" data-value="'+escapeHTML(name)+'" aria-pressed="'+(model===name)+'"><span>'+escapeHTML(name)+'</span>'+(configFor(name).image?'<span class="vision-badge">视觉</span>':'')+(model===name?icon('check'):'')+'</button>').join('') : '<p class="picker-empty">还没有模型</p>'+button('picker-settings','添加模型',undefined,'picker-add'))+
     '</div></div>'+
-    (efforts.length?'<div class="picker-thinking"><div class="thinking-heading"><label for="effortRange">思考强度</label><output id="effortLabel" for="effortRange">'+escapeHTML(effortLabels[effort]||effort)+'</output></div><div class="thinking-slider '+(efforts.length>1&&rangeIndex===efforts.length-1?'is-maximum':'')+'" style="--progress:'+percent+'%"><div class="thinking-track"><div class="thinking-fill"></div><div class="thinking-particles" aria-hidden="true">'+effortParticleMarkup()+'</div></div><div class="thinking-stops" aria-hidden="true">'+efforts.map((level,index)=>'<i style="left:calc('+(efforts.length<2?50:index/(efforts.length-1)*100)+'% + '+(efforts.length<2?0:15-30*index/(efforts.length-1))+'px)"></i>').join('')+'</div><span class="thinking-thumb" aria-hidden="true"></span><input id="effortRange" type="range" min="0" max="'+(efforts.length-1)+'" step="any" value="'+rangeIndex+'" aria-label="思考强度" aria-valuetext="'+escapeHTML(effortLabels[effort]||effort)+'" '+(efforts.length===1?'disabled':'')+'></div></div>':'<p class="picker-no-thinking">此模型未配置思考强度</p>')+
+    (efforts.length?'<div class="picker-thinking"><div class="thinking-heading"><label for="effortRange">思考强度</label><output id="effortLabel" for="effortRange">'+escapeHTML(effortLabels[effort]||effort)+'</output></div><div class="thinking-slider '+(efforts.length>1&&rangeIndex===efforts.length-1?'is-maximum':'')+'" style="--progress:'+percent+'%;--intensity:'+effectLevel.toFixed(2)+'"><div class="thinking-track"><div class="thinking-fill"></div><div class="thinking-particles" aria-hidden="true">'+effortParticleMarkup()+'</div></div><div class="thinking-stops" aria-hidden="true">'+efforts.map((level,index)=>'<i style="left:calc('+(efforts.length<2?50:index/(efforts.length-1)*100)+'% + '+(efforts.length<2?0:15-30*index/(efforts.length-1))+'px)"></i>').join('')+'</div><span class="thinking-thumb" aria-hidden="true"></span><input id="effortRange" type="range" min="0" max="'+(efforts.length-1)+'" step="any" value="'+rangeIndex+'" aria-label="思考强度" aria-valuetext="'+escapeHTML(effortLabels[effort]||effort)+'" '+(efforts.length===1?'disabled':'')+'></div></div>':'<p class="picker-no-thinking">此模型未配置思考强度</p>')+
     (isGoProvider(provider)?'<section class="picker-quota" id="pickerQuota" aria-label="OpenCode Go 额度" aria-live="polite">'+quotaMarkup(provider)+'</section>':'')+'</section>';
 }
 
@@ -69,7 +70,9 @@ function updatePickerEffort(value,live=false) {
   effort = efforts[index];
   const slider = document.querySelector('.thinking-slider');
   if(slider){
-    slider.style.setProperty('--progress',(efforts.length<2?100:(live?raw:index)/(efforts.length-1)*100)+'%');
+    const progress=efforts.length<2?1:(live?raw:index)/(efforts.length-1);
+    slider.style.setProperty('--progress',progress*100+'%');
+    slider.style.setProperty('--intensity',effort==='none'?'0':(.2+.8*progress).toFixed(2));
     slider.classList.toggle('is-maximum',efforts.length>1&&index===efforts.length-1);
     $('effortLabel').textContent=effortLabels[effort]||effort;
     if(!live)$('effortRange').value=String(index);
