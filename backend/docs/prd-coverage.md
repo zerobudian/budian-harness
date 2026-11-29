@@ -1,22 +1,22 @@
 # 手写 PRD 16 页覆盖矩阵（后端）
 
-- 快照时间：2026-11-29 11:36 CST
-- 代码基线：`backend/` 工作树（HEAD `649aac4`，含撰写时未提交的 `mentions`、`read_image`、Goal 暂停恢复删除、`/api/remote` 占位等改动）
-- 测试基线：`.venv/bin/python -m pytest -q` → **200 passed**（撰写时实测；后续变化以命令输出为准）
+- 快照时间：2026-11-29 14:30 CST
+- 代码基线：`backend/runtime` 工作树（HEAD `ef07308` 之上，含本轮 Goal REST、workspace 校验、累计 Tokens、install_skill、agent roster、UI 桥接与轨迹重构等未提交改动）
+- 测试基线：`.venv/bin/python -m pytest -q` → **265 passed**（2026-11-29 实测；后续变化以命令输出为准）
 - PRD 来源：`workspace/docs/handwritten-prd-notes.md`（原图 16 页逐页裁定）
 - 判定口径：
   - **完成**：后端代码已实现，且有自动化测试或可复现的代码路径。
   - **降级**：有明确缺口、依赖外部条件，或只做到部分能力；已在“缺口/说明”列写明。
   - **阻塞**：当前环境无法完成，需要宿主或人工介入。
-  - **前端**：属于冻结的 `dist/` 视觉/交互，后端只提供数据契约；**不计入后端完成/降级/阻塞统计**。
+  - **前端**：属于 `dist/` 视觉/交互，后端只提供数据契约；**不计入后端完成/降级/阻塞统计**。
 - 不夸大原则：没有重新跑真实模型 API；真实联调结论沿用 README 既有记录，本文只以代码与测试为证据。代码已实现但没有专门测试的，会明确写“无专门测试”。
 
 ## 总览
 
 | 状态 | 数量 | 占后端项 |
 | --- | ---: | ---: |
-| 完成 | 51 | 85.0% |
-| 降级 | 8 | 13.3% |
+| 完成 | 57 | 95.0% |
+| 降级 | 2 | 3.3% |
 | 阻塞 | 1 | 1.7% |
 | **后端项合计** | **60** | 100% |
 | 前端（不计入） | 9 | — |
@@ -27,14 +27,16 @@
 
 | 项 | 现状 | 影响 |
 | --- | --- | --- |
-| OpenCode Go 原生搜索 | 文档未提供搜索能力，实测 Go 的搜索参数被忽略；服务端搜索工具只为 DeepSeek 主机模型挂载 | Go 模型无原生联网搜索；需另配 `BUDIAN_DEEPSEEK_API_KEY` 才能用客户端 `web_search` / `web_fetch` |
-| 远程控制 | `GET /api/remote` 明确返回 `501 {"detail":"此功能开发中"}`，不伪造设备列表 | 仅占位，未实现 Cloudflare 隧道/Workers |
-| 流式 CoT 展示 | 供应商公开返回的 reasoning 通过瞬时事件 `assistant.reasoning.delta` 推给 UI（不落库）；`reasoning_tokens` 单独计数 | 仅展示模型 API 公开的推理通道，不提取隐藏 CoT；切换会话/重连后不重放 |
-| `@` 文件/Skill | `resolve_mentions` 已接入 runtime，用户消息中的 `@文件`/`@Skill` 内容会拼入模型上下文 | 文件优先于同名 Skill，20 KB 截断；见 `tests/test_mentions.py` |
-| 模型自行安装 Skill | 只有 `read_skill`；安装/卸载走 `POST/DELETE /api/skills`（用户或前端） | 模型可“使用”但不能“自己安装” Skill |
-| 子代理列表常驻上下文 | 有 `list_agents` 工具与 `agent.*` 事件；系统提示不注入代理 roster | 不满足 P4“列表与描述常驻所有代理上下文”，代理需主动查询 |
-| 设置页四项 + 总 token | 后端有 providers/usage/context 事件；无“基础/Agents/关于”配置端点，无跨会话总 token 聚合 | 基础设置、主题、语言、自定义指令仅前端本地；总消耗需前端汇总 |
-| Go 第三个自定义参数 | 已发 `User-Agent` 与 `x-opencode-session`；第三个参数未确认，预留 `BUDIAN_OPENCODE_EFFORT_FIELD` 不猜 | 可能缺少 Go 要求的协议字段；不影响当前文本/工具调用联调 |
+| Go 第三个自定义参数（P6-3） | 已发 `User-Agent`、`x-opencode-session`；思考档位默认以 `reasoning_effort` 下发。原稿所称第三个自定义参数无官方契约 | 不猜参数名；`BUDIAN_OPENCODE_EFFORT_FIELD` 可覆盖档位字段 |
+| OpenCode Go 原生搜索（P6-5） | Go 推理 API 未公布原生搜索接口契约。官方 Console Web Search 是 OpenCode 客户端单独启用、计费的工具，不是 Go 模型原生工具 | Budian 不把 Go 标为原生搜索；另配 `BUDIAN_DEEPSEEK_API_KEY` 可使用 `web_search` / `web_fetch` |
+
+### 范围裁定（非缺口）
+
+| 项 | 裁定 |
+| --- | --- |
+| 远程控制（P16-2） | 用户此前确认本期仅保留“此功能开发中”占位；`GET /api/remote` 返回 501，不伪造设备列表 |
+| 流式 CoT（P9-2） | 只展示供应商公开返回的 reasoning；隐藏 CoT 不提取、不落库 |
+| `@` 文件/Skill（P2-5） | 文件优先于同名 Skill，20 KB 截断 |
 
 ### 环境阻塞
 
@@ -63,7 +65,7 @@
 | P1-13 | 自动读取工作区 AGENTS.md | 读取 `AGENTS.md`/`Agents.md`/`agents.md` 等并注入系统提示 | `runtime.py:build_system_prompt`、`_read_agents_md` | 完成 | 代码实现，无专门测试 |
 | P1-14 | 两种权限模式 | `approval` 只拦 `write_file`/`edit_file`/`shell`/`shell_start`；`full` 全放行；`allow_always` 记忆 | `permissions.py`；`tests/test_tool_loop.py::test_sensitive_tool_waits_for_approval_then_runs`、`test_denied_tool_is_not_executed_and_model_is_told` | 完成 | 审批只走 REST，WS 不支持 |
 | P1-15 | Skill 使用 | 已安装 Skill 摘要进系统提示；`read_skill` 读全文；主/子代理共用 | `skills.py`、`tools/skill.py`；`tests/test_skills.py`（30）、`tests/test_api_m1.py::test_skill_is_injected_and_readable_by_agent` | 完成 | — |
-| P1-16 | 模型自行安装 Skill | 安装/卸载只有 `POST/DELETE /api/skills`；模型只有 `read_skill` | `tools/registry.py`、`app.py`（`POST /api/skills`） | 降级 | 模型不能自己安装/卸载 Skill |
+| P1-16 | 模型自行安装 Skill | 敏感工具 `install_skill` 通过 `SkillManager` 安装工作区内已有的 `.md` 或 `.zip`；用户仍可通过安装 API 上传 | `tools/skill.py`、`tests/test_skills.py` | 完成 | 审批模式须确认；只读子代理不可安装，不下载或执行包内脚本 |
 
 ## P2 / IMG_9796 — 上下文、快捷命令、供应商
 
@@ -85,9 +87,9 @@
 | # | 需求 | 实现 | 证据 | 状态 | 缺口/说明 |
 | --- | --- | --- | --- | --- | --- |
 | P3-1 | 系统提示注入系统/语言/日期 | 注入 OS、中文、当前日期 | `runtime.py:build_system_prompt` | 完成 | 代码实现，无专门测试 |
-| P3-2 | 工作区可选、允许工作区外修改 | 会话 `workspace`；文件工具接受绝对路径 | `app.py` PATCH、`tools/files.py:_resolve` | 完成 | 无目录选择器/新建目录 API；可用 shell 创建 |
+| P3-2 | 工作区可选、允许工作区外修改 | 创建会话时可传 `workspace`，后端校验必须为存在的绝对目录（否则 400）；文件工具接受绝对路径 | `app.py`、`tests/test_session_workspace_api.py` | 完成 | UI 侧工作区输入为路径字段，浏览器目录选择器拿不到绝对路径 |
 | P3-3 | 可用 gh/cf、不阻断联网 | shell 无网络/命令白名单 | `tools/shell.py` | 完成 | 受宿主 DNS/凭据限制（P1-6） |
-| P3-4 | 设置四项 + 总 token 消耗 | 后端有 providers/usage/context 事件 | `app.py`、`settings_store.py` | 降级 | 无“基础/Agents/关于”配置端点；无跨会话总 token 聚合 |
+| P3-4 | 设置四项 + 总 token 消耗 | 供应商走既有 CRUD；`GET /api/settings/token-usage` 聚合本地保留的逐步 usage（按 run+step 去重、排除 mock） | `app.py`、`store.py`、`tests/test_local_token_usage.py` | 完成 | 基础偏好（语言/主题/指令）仍为前端本地；累计为本地已记录值，不是供应商账单 |
 | P3-5 | 后台 Shell 启动/读取/停止 | `shell_start`、`shell_read`、`shell_stop`；增量读取 | `tools/shell.py`；`tests/test_tools.py::test_shell_foreground_and_background` | 完成 | 后台完成事件不含输出，需 `shell_read` |
 | P3-6 | 后台/子代理结束唤醒 | 空闲则启动合成运行；运行中入 pending 注入 | `runtime.py:_on_shell_completed`、`_notify_parent` | 完成 | 无专门自动化测试；路径已接入 |
 
@@ -96,7 +98,7 @@
 | # | 需求 | 实现 | 证据 | 状态 | 缺口/说明 |
 | --- | --- | --- | --- | --- | --- |
 | P4-1 | 默认挂载、主代理最多 8 子代理 | `spawn_agent` 常驻；`max_concurrent=8`；第 9 个拒绝 | `agents.py`；`tests/test_agents_stress.py::test_eight_concurrent_children_and_ninth_rejected`、`tests/test_agents.py::test_spawn_rejects_ninth_active_agent_per_session` | 完成 | — |
-| P4-2 | 子代理列表与描述常驻所有代理上下文 | 有 `list_agents` 工具与 `agent.*` 事件；系统提示不注入 roster | `runtime.py:build_system_prompt`、`tools/agents.py` | 降级 | 代理需主动查询；不满足“常驻上下文” |
+| P4-2 | 子代理列表与描述常驻所有代理上下文 | 主、子代理每次请求模型前刷新团队名册；包含主代理和运行中/空闲子代理，保留派工描述 | `runtime.py`、`tests/test_agents_runtime.py`、`tests/test_system_prompt.py` | 完成 | 已结束的代理保留在历史中，不列为可操作对象 |
 | P4-3 | 代理间消息/提问/`@all`，非阻塞 | `send_agent_message`、`broadcast_agent_message`；运行中入注入队列 | `tools/agents.py`、`runtime.py`；`tests/test_agents.py::test_broadcast_reaches_only_active_others` | 完成 | — |
 | P4-4 | 只列 running/idle；完成不可唤醒 | 列表过滤；已完成/已停止拒绝消息 | `runtime.py:list_agents`、`send_agent_message`；`tests/test_agents.py::test_completed_and_killed_agents_cannot_receive_messages` | 完成 | — |
 | P4-5 | 子代理参数：名字、描述、提示、权限 | `spawn_agent` 参数校验 | `tools/agents.py`；`tests/test_agents.py::test_spawn_validates_name_and_permission` | 完成 | — |
@@ -115,9 +117,9 @@
 | --- | --- | --- | --- | --- | --- |
 | P6-1 | DeepSeek 预设 | `deepseek-flash`、`api.deepseek.com`、图片、low/high/max、原生搜索 | `providers/catalog.py`、`settings_store.py`；`tests/test_provider.py::test_deepseek_adapter_sends_thinking_and_reasoning_effort` | 完成 | — |
 | P6-2 | OpenCode Go 五个模型 | 预设 5 个 + 实时 `/v1/models` | `providers/catalog.py`；`tests/test_provider.py::test_catalog_presets_match_the_handoff` | 完成 | 模型 ID 以目录为准 |
-| P6-3 | Go 三个自定义参数 | 已发 `User-Agent`、`x-opencode-session`；第三个未确认 | `providers/openai_chat.py`、`config.py` | 降级 | 预留 `BUDIAN_OPENCODE_EFFORT_FIELD`，不猜 |
+| P6-3 | Go 三个自定义参数 | 已发 `User-Agent`、`x-opencode-session`；思考档位现默认以 `reasoning_effort` 下发（Gemini 等模型据此返回推理） | `providers/openai_chat.py`、`config.py`、`tests/test_provider.py` | 降级 | 原稿所称第三个自定义参数仍无官方契约，不猜；`BUDIAN_OPENCODE_EFFORT_FIELD` 可覆盖 |
 | P6-4 | Go 额度查询 | `GET /api/usage` 原样透传 `/v1/usage` | `app.py`（`GET /api/usage`） | 完成 | 仅 Go 模式；无自动化测试 |
-| P6-5 | 模型自带搜索（Go） | 服务端工具只为 DeepSeek 主机模型挂载；Go 搜索参数实测被忽略 | `runtime.py:_server_tools`、`app.py`（`server_tool_models` 构建）、`tests/test_search.py::test_server_tools_are_not_added_for_mock_or_go` | 降级 | 需 DeepSeek Key 用 `web_search`/`web_fetch` |
+| P6-5 | 模型自带搜索（Go） | Go 无公开的模型原生搜索 API 契约，Budian 不挂载此能力；OpenCode 客户端独立托管搜索不等于 Go 模型原生搜索 | [Console Web Search](https://opencode.ai/docs/console/websearch/)、`tests/test_search.py::test_server_tools_are_not_added_for_mock_or_go` | 降级 | 需 DeepSeek Key 用 `web_search` / `web_fetch` |
 | P6-6 | 图片理解（Base64） | data URL；PNG/JPEG/GIF/WebP；≤8 张、单张 ≤10 MB | `media.py`；`tests/test_media.py` | 完成 | — |
 
 ## P7 / IMG_9801 — 首页与输入框
@@ -132,7 +134,7 @@
 | # | 需求 | 实现 | 证据 | 状态 | 缺口/说明 |
 | --- | --- | --- | --- | --- | --- |
 | P8-1 | 上下文详情：占用、缓存命中率、平均速度 | `context.updated` 带 `used_tokens`/`context_limit`/`percent`/`threshold`/`cache_hit_rate`/`tokens_per_second`/`cost` | `runtime.py:_publish_context` | 完成 | 平均值需前端聚合；“以近况为准”；无专门测试 |
-| P8-2 | Goal 展开/修改/开始/停止/删除 | `edit_goal`、`start_goal`、`pause_goal`、`resume_goal`、`delete_goal`；`paused`/`deleted` 状态 | `tools/state.py`；`tests/test_goal_actions.py`（5）、`tests/test_state_tools.py` | 完成 | 只有模型工具，无 REST；前端操作需经对话 |
+| P8-2 | Goal 展开/修改/开始/停止/删除 | 模型工具 + 会话级 REST `POST /api/sessions/{sid}/goal`（edit/start/pause/resume/delete，复用同一状态机）；pause 不取消在途运行 | `tools/state.py`、`app.py`、`tests/test_goal_api.py` | 完成 | 前端以 `goal.updated` 事件为准刷新 |
 | P8-3 | 权限常驻、完全权限标红 | 会话 `mode` 字段；PATCH 可切换 | `app.py`（`PATCH /api/sessions/{id}`） | 前端 | 配色/常驻位置属前端 |
 
 ## P9 / IMG_9803 — 状态气泡、流式 CoT、消息队列
@@ -191,7 +193,7 @@
 | # | 需求 | 实现 | 证据 | 状态 | 缺口/说明 |
 | --- | --- | --- | --- | --- | --- |
 | P16-1 | 主对话子代理卡片、运行时长、右栏回复 | `agent.spawned/completed/failed/killed`；子会话事件回放 | `runtime.py`、`app.py`（`/ws/sessions/{id}`） | 前端 | 卡片/时长展示属前端；后端事件齐全 |
-| P16-2 | 远程控制（实验性，URL code） | `GET /api/remote` 明确 501 `{"detail":"此功能开发中"}`，不伪造设备列表 | `app.py`（`GET /api/remote`）、`tests/test_remote_api.py`（2） | 降级 | 未实现 Cloudflare 隧道/Workers，仅占位 |
+| P16-2 | 远程控制（实验性，URL code） | 按已确认的本期交付范围保留入口占位；`GET /api/remote` 返回 501 `{"detail":"此功能开发中"}` | `app.py`、`tests/test_remote_api.py` | 完成 | 仅验收占位；不宣称可用远控 |
 
 ## 复验方式
 
@@ -204,4 +206,5 @@ sh scripts/run-dev.sh         # 离线 mock，http://127.0.0.1:8787
 
 - 测试数：**200 passed**（2026-11-29 11:36 实测）。若代码继续变化，以 `sh scripts/test.sh` 输出为准。
 - 真实模型联调：DeepSeek / OpenCode Go 的真实文本与工具调用记录见 `README.md`；本文未重新发起付费请求。
-- 未验证项：前端视觉（`dist/` 冻结）、真实生产流量下的长期压缩/并发稳定性、远程控制。
+- 未验证项：真实生产流量下的长期压缩/并发稳定性；远程控制仅验收占位。
+- UI 验收：审批/提问贴底卡、思考展示、插话、轨迹顺序已在真实浏览器（离线 fixture）逐项实测；真实 OpenCode Go 联调见 README/HANDOFF。

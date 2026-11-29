@@ -55,6 +55,15 @@ from .settings_store import (
 )
 from .skills import SkillError, SkillManager
 from .store import EventStore
+from .tools.state import (
+    GoalStateError,
+    goal_deleted,
+    goal_edited,
+    goal_paused,
+    goal_resumed,
+    goal_user_started,
+    latest_goal,
+)
 
 VERSION = "0.1.0"
 
@@ -125,6 +134,11 @@ class ProviderBody(BaseModel):
 
 class QuestionAnswerBody(BaseModel):
     answers: list[dict[str, Any]]
+
+
+class GoalActionBody(BaseModel):
+    action: Literal["edit", "start", "pause", "resume", "delete"]
+    text: str | None = None
 
 
 def _provider_payload(provider: ProviderConfig) -> dict[str, Any]:
@@ -364,6 +378,20 @@ def create_app(
     @app.post("/api/sessions", dependencies=[Depends(auth)])
     async def create_session(body: SessionCreate) -> dict[str, Any]:
         store: EventStore = app.state.store
+        workspace = body.workspace
+        if workspace is not None:
+            if not workspace.strip():
+                raise HTTPException(status_code=400, detail="workspace 不能是空字符串")
+            if not os.path.isabs(workspace):
+                raise HTTPException(
+                    status_code=400,
+                    detail=f"workspace 必须是存在的目录绝对路径：{workspace}",
+                )
+            if not Path(workspace).is_dir():
+                raise HTTPException(
+                    status_code=400,
+                    detail=f"workspace 目录不存在：{workspace}",
+                )
         return store.create_session(
             title=body.title,
             workspace=body.workspace,
@@ -536,6 +564,38 @@ def create_app(
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from None
 
+    @app.post("/api/sessions/{session_id}/goal", dependencies=[Depends(auth)])
+    async def session_goal_action(session_id: str, body: GoalActionBody) -> dict[str, Any]:
+        store: EventStore = app.state.store
+        if store.get_session(session_id) is None:
+            raise HTTPException(status_code=404, detail="session not found")
+        try:
+            current = latest_goal(store, session_id)
+            if body.action == "edit":
+                goal = goal_edited(current, body.text)
+            elif body.action == "start":
+                goal = goal_user_started(current, body.text)
+            elif body.action == "pause":
+                goal = goal_paused(current)
+            elif body.action == "resume":
+                goal = goal_resumed(current)
+            else:
+                goal = goal_deleted(current)
+        except GoalStateError as exc:
+            status_code = 409 if exc.conflict else 400
+            raise HTTPException(status_code=status_code, detail=str(exc)) from None
+        goal["source"] = "user"
+        event = store.append_event(session_id, "goal.updated", goal)
+        app.state.runtime.bus.publish(session_id, event)
+        active = store.active_run(session_id)
+        return {
+            "ok": True,
+            "action": body.action,
+            "goal": goal,
+            "event_seq": event["seq"],
+            "active_run_id": active["id"] if active else None,
+        }
+
     @app.get("/api/skills", dependencies=[Depends(auth)])
     async def list_skills() -> dict[str, Any]:
         return {"skills": app.state.skill_manager.list_skills()}
@@ -627,6 +687,11 @@ def create_app(
             raise HTTPException(status_code=404, detail="provider not found")
         key = store.secrets.get(provider.api_key_ref) if provider.api_key_ref else None
         return {"provider_id": provider_id, "api_key": key}
+
+    @app.get("/api/settings/token-usage", dependencies=[Depends(auth)])
+    def local_token_usage() -> dict[str, int]:
+        store: EventStore = app.state.store
+        return store.local_token_usage()
 
     @app.get("/api/usage", dependencies=[Depends(auth)])
     async def go_usage() -> dict[str, Any]:

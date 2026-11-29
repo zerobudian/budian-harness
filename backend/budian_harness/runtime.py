@@ -107,6 +107,33 @@ def _read_agents_md(workspace: Path | None) -> str:
     return ""
 
 
+def _format_agent_roster(agents: list[dict[str, Any]], *, is_child: bool) -> str:
+    status_label = {"running": "运行中", "idle": "空闲"}
+    child_lines = [
+        "- {name}（{status}，{permission}）：{description} [agent_id={agent_id}]".format(
+            name=agent.get("name") or "子代理",
+            status=status_label[agent["status"]],
+            permission="只读" if agent.get("permission") == "read-only" else "完全权限",
+            description=agent.get("description") or "无描述",
+            agent_id=agent["agent_id"],
+        )
+        for agent in agents
+        if agent.get("status") in status_label
+    ]
+    lines = [
+        "代理团队：",
+        "- 主代理 [target=parent]" if is_child else "- 主代理（你）",
+        "当前子代理（最多 8 个并行）：",
+        *(child_lines or ["- 无"]),
+        "用 send_agent_message 按 agent_id 联系可用子代理；已结束的子代理不可唤醒。",
+    ]
+    if is_child:
+        lines.append("向主代理发消息时，send_agent_message 的 target 使用 parent。")
+    else:
+        lines.append("用 spawn_agent 启动、kill_agent 停止子代理。")
+    return "\n".join(lines)
+
+
 def build_system_prompt(
     workspace: Path | None,
     *,
@@ -115,6 +142,7 @@ def build_system_prompt(
     agent_permission: str | None = None,
     parent_session_id: str | None = None,
     skills: list[dict[str, Any]] | None = None,
+    agents: list[dict[str, Any]] | None = None,
 ) -> str:
     today = datetime.now().astimezone().strftime("%Y-%m-%d")
     parts = [
@@ -147,6 +175,8 @@ def build_system_prompt(
         parts.append(
             "已安装的 Skill（需要全文时调用 read_skill）：\n" + "\n".join(lines)
         )
+    if agents is not None:
+        parts.append(_format_agent_roster(agents, is_child=bool(parent_session_id)))
     return "\n\n".join(parts)
 
 
@@ -474,22 +504,22 @@ class Runtime:
                 allowed_tools = set(READ_ONLY_TOOLS)
             elif parent_session_id:
                 allowed_tools = set(self.tools.names()) - {"spawn_agent"}
-            messages = [Message(
-                role="system",
-                content=build_system_prompt(
-                    workspace,
-                    ultra=effort == "ultra",
-                    agent_name=session.get("agent_name"),
-                    agent_permission=agent_permission,
-                    parent_session_id=parent_session_id,
-                    skills=self._skill_summaries(),
-                ) + (
-                    "\n\n当前处于计划模式：先调查与规划，写 plan.md，并向用户说明计划等待批准；"
-                    "在用户批准前不要执行修改。"
-                    if plan_mode else ""
-                ),
-            )]
-            messages.extend(self._history_messages(session_id, model))
+            plan_suffix = (
+                "\n\n当前处于计划模式：先调查与规划，写 plan.md，并向用户说明计划等待批准；"
+                "在用户批准前不要执行修改。"
+                if plan_mode else ""
+            )
+
+            base_system_prompt = build_system_prompt(
+                workspace,
+                ultra=effort == "ultra",
+                agent_name=session.get("agent_name"),
+                agent_permission=agent_permission,
+                parent_session_id=parent_session_id,
+                skills=self._skill_summaries(),
+            )
+            agent_descriptions: dict[str, str] = {}
+            messages = self._history_messages(session_id, model)
             transport_effort = "max" if effort == "ultra" else effort
             provider = self.provider
             if self.provider_router is not None:
@@ -532,9 +562,17 @@ class Runtime:
                         "message_id": current_assistant_id,
                     },
                 })
+                # 在每次模型请求前重新读取活跃成员，不把过期目录留在消息历史中。
+                roster = _format_agent_roster(
+                    self._agent_roster(session_id, agent_descriptions),
+                    is_child=bool(parent_session_id),
+                )
                 request = ChatRequest(
                     model=model,
-                    messages=messages,
+                    messages=[
+                        Message(role="system", content=base_system_prompt + "\n\n" + roster + plan_suffix),
+                        *messages,
+                    ],
                     session_id=session_id,
                     effort=transport_effort,
                     tools=self._tool_specs(allowed_tools),
@@ -1211,6 +1249,22 @@ class Runtime:
             return session_id, None
         root_id = session.get("parent_session_id") or session_id
         return root_id, session
+
+    def _agent_roster(self, session_id: str, descriptions: dict[str, str]) -> list[dict[str, Any]]:
+        """Use the same live membership as list_agents and the original spawn descriptions."""
+        agents = self.list_agents(session_id)
+        missing = {agent["agent_id"] for agent in agents if agent["agent_id"] not in descriptions}
+        if missing:
+            root_id, _ = self._agents_root(session_id)
+            # Session titles are not descriptions. Cache immutable spawn metadata for this run.
+            descriptions.update(dict.fromkeys(missing, ""))
+            for event in self.store.all_events(root_id):
+                if event["type"] == "agent.spawned":
+                    data = event["data"]
+                    agent_id = data.get("agent_id")
+                    if agent_id in missing:
+                        descriptions[agent_id] = data.get("description") or ""
+        return [{**agent, "description": descriptions[agent["agent_id"]]} for agent in agents]
 
     def _find_child(self, root_session_id: str, target: str) -> dict[str, Any] | None:
         for child in self.store.list_children(root_session_id):

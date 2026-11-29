@@ -76,11 +76,11 @@
     paintMessage: null,
     models: [],
     defaultModel: null,
-    lastRunId: null,
     pendingUsers: [],
     pendingImages: [],
-    handledApprovals: new Set(),
-    handledQuestions: new Set(),
+    interactionSessionId: null,
+    interactionSheet: null,
+    interactionResume: null,
     thinkingSteps: new Set(),
     thinkingTimer: null,
     originalSend: window.send,
@@ -112,7 +112,9 @@
         stepIndex: new Map(),
         stream: new Map(),
         activeRunId: null,
-        lastAssistant: null
+        lastAssistant: null,
+        interactions: new Map(),
+        interactionLoads: {}
       };
       bridge.sessions.set(id, meta);
     }
@@ -130,6 +132,10 @@
     const fn = A.current;
     if (!fn) return null;
     try { return fn() || null; } catch (e) { warn("current()", e); return null; }
+  }
+
+  function isVisibleSession(sid) {
+    return Boolean(sid && sid === bridge.sessionId && sid === A.active && !A.isHome);
   }
 
   function api(path, options) {
@@ -257,11 +263,16 @@
   }
 
   function toLocalSession(raw) {
-    const workspace = raw.workspace ? (shortWorkspace(raw.workspace) || raw.workspace) : (A.homeWorkspace || "不点 AI");
+    // 分组键保留后端返回的完整 workspace 路径，同名目录不会并成一组；
+    // workspaceShort 供 UI 显示短名，app.js 可防御性读取。
+    const rawWorkspace = raw.workspace ? String(raw.workspace) : "";
+    const workspace = rawWorkspace || String(A.homeWorkspace || "不点 AI");
+    const short = shortWorkspace(workspace) || workspace;
     return {
       id: raw.id,
       name: raw.title || "新建对话",
       workspace: workspace,
+      workspaceShort: short,
       messages: [],
       pin: Boolean(raw.pinned),
       archived: Boolean(raw.archived),
@@ -272,6 +283,10 @@
   async function createSession(options) {
     const title = (options && options.title) || "";
     const body = { title: title, mode: modeForSend() };
+    // 工作区透传：app.js 把用户选择的绝对路径写到 window.budianWorkspacePath。
+    // 非法路径由后端校验返回 400，走下方 errText 提示。
+    const workspace = typeof window.budianWorkspacePath === "string" ? window.budianWorkspacePath.trim() : "";
+    if (workspace) body.workspace = workspace;
     const chosen = resolveModel();
     if (chosen) body.model = chosen;
     const effort = A.effort;
@@ -382,6 +397,12 @@
           if (typeof next === "string" && next && next !== bridge.sessionId && localSession(next)) {
             switchTo(next);
           }
+          const sid = visibleInteractionSession();
+          if (sid !== bridge.interactionSessionId) {
+            bridge.interactionSessionId = sid;
+            renderInteractions();
+            if (sid) refreshInteractions(sid);
+          }
         }, 400);
       }
     } catch (e) {
@@ -399,6 +420,11 @@
     A.active = id;
     if (A.isHome !== false) A.isHome = false;
     A.activeRunMessage = null;
+    const queue = A.queue;
+    if (Array.isArray(queue) && queue.length) {
+      queue.length = 0;
+      if (typeof window.renderQueue === "function") window.renderQueue();
+    }
     connectWS(id);
     refreshQueue(id);
     scheduleRender(10);
@@ -446,7 +472,10 @@
     bridge.ws = ws;
     bridge.wsSessionId = id;
 
-    ws.onopen = function () { bridge.reconnectDelay = 1200; };
+    ws.onopen = function () {
+      bridge.reconnectDelay = 1200;
+      refreshInteractions(id);
+    };
     ws.onmessage = function (event) {
       let payload;
       try { payload = JSON.parse(event.data); } catch (_) { return; }
@@ -475,7 +504,7 @@
     try {
       const result = await api("/api/sessions/" + encodeURIComponent(sid) + "/queue?status=queued");
       if (!result.ok || !result.data) return;
-      if (sid !== bridge.sessionId) return;
+      if (!isVisibleSession(sid)) return;
       const queue = A.queue;
       if (!Array.isArray(queue)) return;
       const texts = (result.data.messages || []).map(item => String(item.text == null ? "" : item.text));
@@ -495,15 +524,14 @@
     renderConversation();
   }
 
-  function removeQueuedText(text) {
-    const queue = A.queue;
-    if (!Array.isArray(queue)) return;
-    const index = queue.indexOf(text);
-    if (index < 0) return;
-    queue.splice(index, 1);
-    try { if (typeof window.renderQueue === "function") window.renderQueue(); } catch (e) { warn("renderQueue", e); }
-    try { if (typeof window.updateSendControl === "function") window.updateSendControl(); } catch (_) { /* noop */ }
-    renderConversation();
+  function scheduleQueueRefresh(sid) {
+    if (!isVisibleSession(sid)) return;
+    const meta = sessionMeta(sid);
+    if (meta.queueRefreshTimer) return;
+    meta.queueRefreshTimer = setTimeout(() => {
+      meta.queueRefreshTimer = null;
+      refreshQueue(sid);
+    }, 50);
   }
 
   async function sendQueuedNow(text) {
@@ -525,7 +553,7 @@
       }
     } catch (e) { warn("withdraw for send now", e); }
 
-    const runId = bridge.lastRunId;
+    const runId = sessionMeta(sid).activeRunId;
     if (runId) {
       try { await api("/api/runs/" + encodeURIComponent(runId) + "/cancel", { method: "POST" }); } catch (e) { warn("cancel for send now", e); }
       for (let attempt = 0; attempt < 12; attempt += 1) {
@@ -554,6 +582,12 @@
     if (!bridge.ready) return;
     const target = event.target && event.target.closest ? event.target.closest('[data-do="remove-queue"], [data-do="edit-queue"], [data-do="queue-send"]') : null;
     if (!target) return;
+    const sid = bridge.sessionId;
+    if (!isVisibleSession(sid)) {
+      event.preventDefault();
+      event.stopPropagation();
+      return;
+    }
     if (target.dataset.do === "queue-send") {
       const queue = A.queue;
       const text = Array.isArray(queue) ? queue[Number(target.dataset.value)] : null;
@@ -572,11 +606,10 @@
     if (!Array.isArray(queue)) return;
     const text = queue[Number(target.dataset.value)];
     if (!text) return;
-    setTimeout(() => { withdrawQueued(text).catch(() => {}); }, 0);
+    setTimeout(() => { withdrawQueued(sid, text).catch(() => {}); }, 0);
   }, true);
 
-  async function withdrawQueued(text) {
-    const sid = bridge.sessionId;
+  async function withdrawQueued(sid, text) {
     if (!sid) return;
     const list = await api("/api/sessions/" + encodeURIComponent(sid) + "/queue?status=queued");
     if (!list.ok || !list.data) { renderConversation(); return; }
@@ -652,13 +685,20 @@
 
   async function sendImpl(queuedText) {
     const promptEl = document.getElementById("prompt");
-    const draft = promptEl ? promptEl.value.trim() : "";
+    const originalDraft = promptEl ? promptEl.value : "";
+    const draft = originalDraft.trim();
     const isBusy = Boolean(A.busy);
 
     if (isBusy) {
       if (draft) {
+        const sid = bridge.sessionId;
+        if (!isVisibleSession(sid)) return;
         if (promptEl) promptEl.value = "";
-        await enqueueMessage(draft);
+        const accepted = await enqueueMessage(sid, draft);
+        if (!accepted && isVisibleSession(sid) && promptEl && !promptEl.value) {
+          promptEl.value = originalDraft;
+          if (typeof window.updateSendControl === "function") window.updateSendControl();
+        }
         return;
       }
       await cancelRun();
@@ -720,7 +760,7 @@
 
     const msg = { role: "user", text: bodyText, local: true };
     session.messages.push(msg);
-    bridge.pendingUsers.push({ text: bodyText, msg: msg });
+    bridge.pendingUsers.push({ sid, text: bodyText, msg: msg });
     setBusy(true);
     startClock();
     if (promptEl && queuedText === undefined) promptEl.value = "";
@@ -752,8 +792,8 @@
       dropMessage(session, msg);
       removePendingByMsg(msg);
       bridge.pendingImages.length = 0;
-      pushQueued(bodyText);
-      setBusy(true);
+      refreshQueue(sid);
+      if (isVisibleSession(sid)) setBusy(true);
       say("运行中，已加入队列");
       renderNow();
       return;
@@ -790,32 +830,29 @@
     renderNow();
   }
 
-  async function enqueueMessage(text) {
-    const sid = bridge.sessionId;
-    if (!sid) {
-      say("请先选择会话");
-      return;
-    }
+  async function enqueueMessage(sid, text) {
     let result;
     try {
       result = await api("/api/sessions/" + encodeURIComponent(sid) + "/messages", { method: "POST", body: messageBody(text) });
     } catch (e) {
-      say("发送失败：网络错误");
-      return;
+      say("网络错误，发送状态未知，请先检查队列");
+      refreshQueue(sid);
+      return false;
     }
     if (result.status === 202) {
       bridge.pendingImages.length = 0;
-      pushQueued(text);
+      refreshQueue(sid);
       say("已加入队列");
-      return;
+      return true;
     }
     if (result.ok) {
       bridge.pendingImages.length = 0;
       say("已发送");
-      return;
+      return true;
     }
     if (result.status === 409) say("队列已满，请等待当前任务完成");
     else say("发送失败：" + errText(result));
+    return false;
   }
 
   async function compactSession() {
@@ -854,7 +891,7 @@
   async function cancelRun() {
     const sid = bridge.sessionId;
     const meta = sessionMeta(sid || "");
-    const runId = meta.activeRunId || bridge.lastRunId;
+    const runId = meta.activeRunId;
     if (!runId) {
       say("当前没有正在运行的任务");
       setBusy(false);
@@ -1161,7 +1198,7 @@
 
           let pending = null;
           if (!data.synthetic && messageId) {
-            pending = bridge.pendingUsers.find(item => item.text === text && !item.messageId) || null;
+            pending = bridge.pendingUsers.find(item => item.sid === sid && item.text === text && !item.messageId) || null;
           }
           if (pending) {
             pending.messageId = messageId;
@@ -1169,7 +1206,7 @@
             pending.msg.seq = event.seq;
             meta.msgIds.set(messageId, pending.msg);
             removePendingByMsg(pending.msg);
-            removeQueuedText(text);
+            scheduleQueueRefresh(sid);
             if (isCurrent) scheduleRender(30);
             return;
           }
@@ -1185,14 +1222,13 @@
           };
           session.messages.push(message);
           if (messageId) meta.msgIds.set(messageId, message);
-          removeQueuedText(text);
+          if (!data.synthetic) scheduleQueueRefresh(sid);
           if (isCurrent) scheduleRender(30);
           break;
         }
 
         case "run.started": {
           meta.activeRunId = data.run_id || null;
-          bridge.lastRunId = meta.activeRunId;
           if (isCurrent) {
             setBusy(true);
             startClock();
@@ -1379,7 +1415,13 @@
           const used = Number(data.used_tokens) || 0;
           A.contextTokens = used;
           const session = localSession(sid);
-          if (session) session.contextTokens = used;
+          if (session) {
+            session.contextTokens = used;
+            // 完整上下文详情（used_tokens/context_limit/percent/threshold/cache_hit_rate/
+            // tokens_per_second/reasoning_tokens/cost），app.js 防御性读取；
+            // contextTokens 继续保留给旧渲染路径兼容。
+            session.contextDetails = data && typeof data === "object" ? data : null;
+          }
           if (isCurrent) renderStripSafe();
           break;
         }
@@ -1393,25 +1435,25 @@
         }
 
         case "approval.requested": {
-          if (!isCurrent) break;
-          handleApproval(sid, data).catch(e => warn("approval", e));
+          if (isCurrent) refreshInteractions(sid, "approval");
           break;
         }
 
         case "approval.resolved": {
+          forgetInteraction(sid, "approval", data.approval_id);
           if (isCurrent && data.decision === "timeout") say("审批超时，工具未执行");
           if (isCurrent) scheduleRender(30);
           break;
         }
 
         case "question.asked": {
-          if (!isCurrent) break;
-          handleQuestion(sid, data).catch(e => warn("question", e));
+          if (isCurrent) refreshInteractions(sid, "question");
           break;
         }
 
         case "question.answered":
         case "question.timeout": {
+          forgetInteraction(sid, "question", data.question_id);
           if (isCurrent) scheduleRender(30);
           break;
         }
@@ -1533,6 +1575,7 @@
           finishAllThinking();
           finalizeStreams(sid);
           if (isCurrent) {
+            refreshInteractions(sid);
             setBusy(false);
             stopClock();
             A.activeRunMessage = null;
@@ -1565,412 +1608,355 @@
     const style = document.createElement("style");
     style.id = "bridge-sheet-style";
     style.textContent = `
-.bridge-sheet{position:fixed;z-index:70;display:flex;flex-direction:column;gap:10px;max-height:calc(100dvh - 32px);overflow:auto;padding:16px 18px 12px;border:1px solid var(--line);border-radius:18px;background:var(--panel);color:var(--ink);box-shadow:0 24px 70px #10102426,0 2px 6px #1010240f;font:14px/1.55 var(--font);outline:none;animation:bridge-sheet-in .18s var(--motion-enter)}
-@keyframes bridge-sheet-in{from{opacity:0;transform:translateY(10px)}to{opacity:1;transform:none}}
-.bridge-head{display:flex;align-items:center;justify-content:space-between;gap:10px}
-.bridge-kicker{display:inline-flex;align-items:center;gap:7px;padding:3px 10px;border:1px solid var(--line);border-radius:999px;color:var(--muted);font-size:12.5px;flex:none}
-.bridge-kicker.plain{border:0;padding:0;font-size:14.5px;color:var(--muted)}
-.bridge-qtext{font-size:15px;font-weight:600;letter-spacing:-.01em;min-width:0}
+.bridge-sheet{display:flex;flex-direction:column;gap:6px;max-height:min(390px,65dvh);overflow:hidden;padding:10px 12px;border:1px solid var(--line);border-radius:18px;background:var(--panel);color:var(--ink);box-shadow:0 8px 24px #10102412;font:14px/1.5 var(--font);outline:none}
+.bridge-sheet ~ #composer,.bridge-sheet ~ .composer-foot{display:none}
+.bridge-head{display:flex;flex:none;align-items:center;gap:8px}
+.bridge-head h2{margin:0;font-size:14px;font-weight:600}
+.bridge-head > .bridge-close{margin-left:auto}
+.bridge-head > .bridge-pager + .bridge-close{margin-left:0}
+.bridge-body{min-height:0;overflow:auto;overscroll-behavior:contain;scroll-padding:4px}
+.bridge-qtext{margin:0 3px 6px;font-size:15px;font-weight:600;overflow-wrap:anywhere}
 .bridge-close{width:30px;height:30px;flex:none;display:grid;place-items:center;border-radius:8px;color:var(--hint)}
 .bridge-close:hover{background:var(--hover);color:var(--ink)}
-.bridge-tool{display:flex;align-items:center;gap:8px;min-width:0;color:var(--muted);font-size:13.5px}
-.bridge-tool svg{width:17px;height:17px;color:var(--muted)}
-.bridge-tool strong{color:var(--ink);font-weight:600}
-.bridge-chip{display:inline-flex;align-items:center;gap:6px;max-width:100%;padding:2px 9px;border-radius:999px;background:var(--soft);color:var(--ink);font-size:12.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.bridge-chip svg{width:14px;height:14px;color:var(--muted)}
-.bridge-chip .up{color:var(--green)}
-.bridge-chip .down{color:var(--red)}
-.bridge-detail{display:flex;flex-direction:column;gap:2px;padding:8px 12px;border-radius:12px;background:var(--soft);color:var(--muted);font-size:13px;max-height:132px;overflow:auto}
-.bridge-detail b{color:var(--ink);font-weight:600}
-.bridge-detail code{font-family:var(--mono);font-size:12.5px;color:var(--ink);overflow-wrap:anywhere}
-.bridge-options{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:2px}
-.bridge-option{display:flex;align-items:baseline;gap:12px;padding:9px 12px;border-radius:12px;cursor:pointer;transition:background var(--motion-fast)}
-.bridge-option:hover{background:var(--soft)}
-.bridge-option.selected{background:var(--soft);box-shadow:inset 0 0 0 1px var(--line)}
-.bridge-num{flex:none;width:16px;text-align:right;color:var(--hint);font-variant-numeric:tabular-nums}
-.bridge-opt-text{min-width:0}
-.bridge-opt-text strong{font-weight:600}
-.bridge-opt-text small{color:var(--muted);margin-left:10px;font-size:13px}
-.bridge-option.custom{cursor:text;align-items:center;margin-top:2px;background:var(--soft)}
-.bridge-option.custom.selected{box-shadow:inset 0 0 0 1px var(--accent)}
-.bridge-option.custom input{flex:1;min-width:0;border:0;background:transparent;outline:none;color:var(--ink);padding:0}
-.bridge-option.custom input::placeholder{color:var(--hint)}
+.bridge-detail{margin:0 0 6px;padding:5px 8px;border-radius:8px;background:var(--soft);color:var(--ink);font-size:12px;overflow-wrap:anywhere}
+.bridge-detail summary{cursor:pointer;color:var(--muted)}
+.bridge-detail pre{margin:4px 0 0;max-height:100px;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere;font-family:var(--mono)}
+.bridge-options{display:flex;flex-direction:column;gap:2px}
+.bridge-option,.bridge-option > label{display:flex;align-items:center;gap:7px;min-width:0}
+.bridge-option{min-height:32px;padding:5px 8px;border-radius:9px;cursor:pointer}
+.bridge-option:hover,.bridge-option:has(input[type=radio]:checked){background:var(--soft)}
+.bridge-option:has(input[type=radio]:checked){box-shadow:inset 0 0 0 1px var(--line)}
+.bridge-option input[type=radio]{flex:none;accent-color:var(--accent);margin:0}
+.bridge-option span{min-width:0;overflow-wrap:anywhere}
+.bridge-option small{color:var(--muted);margin-left:8px;font-size:12px}
+.bridge-option input[type=text]{flex:1;min-width:0;background:transparent;color:var(--ink);border:1px solid var(--line);border-radius:6px;padding:4px 6px}
 .bridge-pager{margin-left:auto;display:flex;align-items:center;gap:2px;color:var(--hint);font-size:13px;flex:none}
 .bridge-pager button{width:26px;height:26px;display:grid;place-items:center;border-radius:7px;color:var(--muted)}
 .bridge-pager button:hover:not(:disabled){background:var(--hover);color:var(--ink)}
 .bridge-pager button:disabled{opacity:.35}
-.bridge-pager svg{width:14px;height:14px}
-.bridge-foot{display:flex;align-items:center;justify-content:space-between;gap:12px;padding-top:9px;border-top:1px solid var(--line)}
-.bridge-hint{display:flex;align-items:center;gap:6px;min-width:0;color:var(--hint);font-size:12.5px}
-.bridge-hint svg{width:14px;height:14px;flex:none}
-.bridge-hint span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.bridge-actions{display:flex;gap:8px;flex:none}
-.bridge-btn{height:34px;padding:0 15px;border-radius:10px;font-weight:600;border:1px solid transparent;transition:background var(--motion-fast),opacity var(--motion-fast)}
+.bridge-foot{display:flex;flex:none;align-items:center;justify-content:space-between;gap:6px;padding-top:6px;border-top:1px solid var(--line)}
+.bridge-hint{min-width:0;color:var(--muted);font-size:12px}
+.bridge-actions{display:flex;gap:5px;flex:none;margin-left:auto}
+.bridge-btn{min-height:32px;padding:0 10px;border-radius:8px;font-size:13px;font-weight:600;border:1px solid transparent}
 .bridge-btn.ghost{background:var(--panel);border-color:var(--line);color:var(--ink)}
 .bridge-btn.ghost:hover{background:var(--soft)}
 .bridge-btn.solid{background:var(--ink);color:var(--panel)}
-.bridge-btn.solid:hover{opacity:.88}
-.bridge-btn:disabled{opacity:.45}
-@media (prefers-reduced-motion:reduce){.bridge-sheet{animation:none}}
+.bridge-btn.solid:hover:not(:disabled){opacity:.88}
+.bridge-btn:disabled{opacity:.45;cursor:default}
+.bridge-resume{display:flex;justify-content:flex-end;margin-bottom:5px}
+@media(max-height:480px){.bridge-sheet{max-height:55dvh;padding:6px 8px}}
 `;
     document.head.appendChild(style);
   }
 
-  function sheetIcon(name) {
-    return typeof icon === "function" ? icon(name) : "";
+  const approvalActions = [
+    ["allow", "允许本次", "仅允许当前工具调用"],
+    ["allow_always", "允许并记住此工具", "本会话内，该工具的后续调用不再询问，不限参数"],
+    ["deny", "拒绝本次", "不执行当前工具调用"]
+  ];
+
+  function visibleInteractionSession() {
+    return isVisibleSession(bridge.sessionId) ? bridge.sessionId : null;
   }
 
-  function mountSheet(node) {
-    ensureSheetStyle();
-    document.body.appendChild(node);
-    node.tabIndex = -1;
-    const place = () => {
-      const anchor = document.querySelector(".composer-inner") || document.querySelector(".composer");
-      if (!anchor) {
-        node.style.left = "50%";
-        node.style.width = "min(706px, calc(100vw - 32px))";
-        node.style.bottom = "12px";
-        node.style.transform = "translateX(-50%)";
-        return;
-      }
-      const r = anchor.getBoundingClientRect();
-      node.style.transform = "none";
-      node.style.left = Math.max(8, Math.round(r.left)) + "px";
-      node.style.width = Math.max(280, Math.round(r.width)) + "px";
-      // 置底覆盖输入框，而不是浮在输入框上方
-      node.style.bottom = "12px";
-    };
-    place();
-    window.addEventListener("resize", place);
-    node.focus({ preventScroll: true });
-    return () => {
-      window.removeEventListener("resize", place);
-      node.remove();
-    };
-  }
+  function interactionKey(kind, id) { return kind + ":" + id; }
 
-  function askApproval(data) {
-    const tool = data.tool || "工具";
-    const args = data.arguments || {};
-    const detail = safe(describeArgs(args));
-    const target = args.path || args.command || args.query || args.url || "";
-    const targetChip = target
-      ? '<span class="bridge-chip">' + sheetIcon("file") + '<span>' + safe(String(target).split(/[\\/]/).pop() || target).slice(0, 48) + '</span></span>'
-      : '<span class="bridge-chip">' + sheetIcon("terminal") + '<span>' + safe(tool) + '</span></span>';
-
-    const node = document.createElement("div");
-    node.className = "bridge-sheet";
-    node.setAttribute("role", "dialog");
-    node.setAttribute("aria-label", "需要权限");
-    node.innerHTML =
-      '<div class="bridge-head"><span class="bridge-kicker plain">需要权限</span>' +
-      '<button type="button" class="bridge-close" data-act="close" aria-label="关闭">' + sheetIcon("x") + '</button></div>' +
-      '<div class="bridge-tool">' + sheetIcon("edit") + '<span>等待确认</span>' +
-      '<strong>' + safe(tool) + '</strong>' + targetChip + '</div>' +
-      '<div class="bridge-detail">' + detail.split("\n").map(line => {
-        const cut = line.indexOf("：");
-        return cut > 0
-          ? '<span><b>' + safe(line.slice(0, cut)) + '：</b><code>' + safe(line.slice(cut + 1)) + '</code></span>'
-          : '<span>' + safe(line) + '</span>';
-      }).join("") + '</div>' +
-      '<ul class="bridge-options" role="listbox">' +
-      [["允许", "仅允许这一次"],
-       ["始终允许本项目", "后续相同工具不再询问"],
-       ["允许，并切换为完全权限", "本会话不再逐次确认"],
-       ["拒绝", "这次先拒绝"]].map((item, i) =>
-        '<li class="bridge-option' + (i === 0 ? " selected" : "") + '" role="option" data-i="' + i + '">' +
-        '<span class="bridge-num">' + (i + 1) + '</span>' +
-        '<span class="bridge-opt-text"><strong>' + item[0] + '</strong><small>' + item[1] + '</small></span></li>').join("") +
-      '<li class="bridge-option custom" data-i="4"><span class="bridge-num">5</span>' +
-      '<input type="text" placeholder="告诉模型接下来应该怎么做..." aria-label="自定义指示"></li>' +
-      '</ul>' +
-      '<div class="bridge-foot"><span class="bridge-hint">' + sheetIcon("chat") +
-      '<span>使用 Tab / 上下键选择，回车确认</span></span>' +
-      '<div class="bridge-actions"><button type="button" class="bridge-btn solid" data-act="confirm">确认</button></div></div>';
-
-    const unmount = mountSheet(node);
-    const options = Array.from(node.querySelectorAll(".bridge-option"));
-    const customInput = node.querySelector(".bridge-option.custom input");
-    let selected = 0;
-    let settled = false;
-
-    const paint = () => {
-      options.forEach((el, i) => el.classList.toggle("selected", i === selected));
-    };
-    const finish = result => {
-      if (settled) return;
-      settled = true;
-      unmount();
-      resolve(result);
-    };
-    let resolve;
-    const promise = new Promise(r => { resolve = r; });
-
-    const activate = index => {
-      if (index === 4) {
-        const text = customInput.value.trim();
-        if (!text) { customInput.focus(); return; }
-        finish({ decision: "deny", note: text });
-        return;
-      }
-      if (index === 2) A.permission = "full";
-      finish({
-        decision: index === 0 ? "allow" : index === 1 ? "allow_always" : "deny",
-        switchedToFull: index === 2,
-      });
-    };
-
-    options.forEach((el, i) => {
-      el.addEventListener("click", event => {
-        if (el.classList.contains("custom") && event.target === customInput) { selected = 4; paint(); return; }
-        if (el.classList.contains("custom") && event.target.closest("input")) return;
-        selected = i;
-        paint();
-        activate(i);
-      });
-      el.addEventListener("mouseenter", () => { selected = i; paint(); });
-    });
-    customInput.addEventListener("focus", () => { selected = 4; paint(); });
-    customInput.addEventListener("keydown", event => {
-      if (event.key === "Enter") { event.preventDefault(); activate(4); }
-    });
-    node.querySelector('[data-act="close"]').onclick = () => finish(null);
-    node.querySelector('[data-act="confirm"]').onclick = () => activate(selected);
-    node.addEventListener("keydown", event => {
-      if (event.target === customInput) {
-        if (event.key === "Escape") { event.preventDefault(); finish(null); }
-        return;
-      }
-      if (event.key === "Escape") { event.preventDefault(); finish(null); }
-      else if (event.key === "ArrowDown" || (event.key === "Tab" && !event.shiftKey)) {
-        event.preventDefault(); selected = (selected + 1) % options.length; paint();
-      } else if (event.key === "ArrowUp" || (event.key === "Tab" && event.shiftKey)) {
-        event.preventDefault(); selected = (selected + options.length - 1) % options.length; paint();
-      } else if (/^[1-5]$/.test(event.key)) {
-        event.preventDefault(); selected = Number(event.key) - 1; paint();
-      } else if (event.key === "Enter" || event.key === " ") {
-        event.preventDefault(); activate(selected);
-      }
-    });
-    return promise;
-  }
-
-  function askQuestions(payload) {
-    const questions = Array.isArray(payload.questions) ? payload.questions : [];
-    if (!questions.length) return Promise.resolve([]);
-
-    const node = document.createElement("div");
-    node.className = "bridge-sheet";
-    node.setAttribute("role", "dialog");
-    node.setAttribute("aria-label", "需要你的选择");
-    const unmount = mountSheet(node);
-
-    const answers = [];
-    let page = 0;
-    let selected = 0;
-    let settled = false;
-    let resolve;
-
-    const finish = list => {
-      if (settled) return;
-      settled = true;
-      unmount();
-      resolve(list);
-    };
-
-    const render = () => {
-      const question = questions[page] || {};
-      const options = Array.isArray(question.options) ? question.options : [];
-      selected = 0;
-      const existing = answers.find(item => item.question_id === question.id);
-
-      node.innerHTML =
-        '<div class="bridge-head"><span class="bridge-kicker">下一步</span>' +
-        '<span class="bridge-qtext">' + safe(question.question || "需要你的选择") + '</span>' +
-        (questions.length > 1
-          ? '<span class="bridge-pager">' +
-            '<button type="button" data-page="prev" aria-label="上一题"' + (page === 0 ? " disabled" : "") + '>' + sheetIcon("chevron") + '</button>' +
-            '<span>' + (page + 1) + " / " + questions.length + '</span>' +
-            '<button type="button" data-page="next" aria-label="下一题"' + (page === questions.length - 1 ? " disabled" : "") + '>' + sheetIcon("chevron") + '</button></span>'
-          : '<button type="button" class="bridge-close" data-act="close" aria-label="关闭">' + sheetIcon("x") + '</button>') +
-        '</div>' +
-        '<ul class="bridge-options" role="listbox">' +
-        options.map((option, i) => {
-          const label = option && option.label ? option.label : "";
-          const description = option && option.description ? option.description : "";
-          const chosen = existing && existing.choice === label;
-          return '<li class="bridge-option' + (chosen ? " selected" : "") + '" role="option" data-i="' + i + '">' +
-            '<span class="bridge-num">' + (i + 1) + '</span>' +
-            '<span class="bridge-opt-text"><strong>' + safe(label) + '</strong>' +
-            (description ? '<small>' + safe(description) + '</small>' : "") + '</span></li>';
-        }).join("") +
-        (question.allow_custom
-          ? '<li class="bridge-option custom" data-i="' + options.length + '"><span class="bridge-num">' + (options.length + 1) + '</span>' +
-            '<input type="text" placeholder="输入你的回答..." aria-label="自定义回答" value="' + safe(existing && existing.custom_text || "") + '"></li>'
-          : "") +
-        '</ul>' +
-        '<div class="bridge-foot"><span class="bridge-hint">' + sheetIcon("chat") +
-        '<span>使用 Tab / 上下键选择，回车确认</span></span>' +
-        '<div class="bridge-actions">' +
-        '<button type="button" class="bridge-btn ghost" data-act="skip">忽略</button>' +
-        '<button type="button" class="bridge-btn solid" data-act="submit">' + (page === questions.length - 1 ? "提交" : "下一步") + '</button>' +
-        '</div></div>';
-
-      const rows = Array.from(node.querySelectorAll(".bridge-option"));
-      const customInput = node.querySelector(".bridge-option.custom input");
-      const paint = () => rows.forEach((el, i) => el.classList.toggle("selected", i === selected));
-
-      const choose = index => {
-        selected = index;
-        paint();
-      };
-      const commit = () => {
-        const questionId = question.id;
-        if (!questionId) { next(); return; }
-        const customText = customInput ? customInput.value.trim() : "";
-        const option = options[selected];
-        const answerIndex = answers.findIndex(item => item.question_id === questionId);
-        let answer = null;
-        if (option && customText && !options.some(item => item.label === customText)) {
-          answer = { question_id: questionId, choice: "", custom_text: customText };
-        } else if (option) {
-          answer = { question_id: questionId, choice: option.label || "" };
-        } else if (customText && question.allow_custom) {
-          answer = { question_id: questionId, choice: "", custom_text: customText };
-        }
-        if (!answer) { if (customInput) customInput.focus(); return; }
-        if (answerIndex >= 0) answers[answerIndex] = answer;
-        else answers.push(answer);
-        next();
-      };
-      const next = () => {
-        if (page < questions.length - 1) { page += 1; render(); }
-        else finish(answers.slice());
-      };
-
-      rows.forEach((el, i) => {
-        el.addEventListener("click", event => {
-          if (el.classList.contains("custom")) {
-            if (event.target === customInput) { choose(i); return; }
-            if (event.target.closest("input")) return;
+  async function refreshInteractions(sid, kind) {
+    if (!sid || sid !== visibleInteractionSession()) return;
+    if (!kind) {
+      await Promise.all([refreshInteractions(sid, "approval"), refreshInteractions(sid, "question")]);
+      return;
+    }
+    const meta = sessionMeta(sid);
+    if (meta.interactionLoads[kind]) {
+      meta.interactionLoads[kind].dirty = true;
+      return;
+    }
+    const load = { dirty: false };
+    meta.interactionLoads[kind] = load;
+    try {
+      do {
+        load.dirty = false;
+        const plural = kind + "s";
+        const live = await api("/api/" + plural + "?session_id=" + encodeURIComponent(sid));
+        if (load.dirty || sid !== visibleInteractionSession()) continue;
+        const payloads = live.ok && live.data && live.data[plural];
+        if (!Array.isArray(payloads)) break;
+        // Use the live list rather than replayed WS arguments or old pending requests.
+        const keys = new Set();
+        for (const payload of payloads) {
+          const id = payload && payload[kind + "_id"];
+          if (!id || payload.session_id !== sid) continue;
+          const key = interactionKey(kind, id);
+          keys.add(key);
+          if (!meta.interactions.has(key)) {
+            meta.interactions.set(key, { id, key, kind, sid, payload });
           }
-          choose(i);
-        });
-        el.addEventListener("mouseenter", () => choose(i));
-      });
-      if (customInput) {
-        customInput.addEventListener("focus", () => choose(rows.length - 1));
-        customInput.addEventListener("keydown", event => {
-          if (event.key === "Enter") { event.preventDefault(); commit(); }
-        });
-      }
-      node.querySelector('[data-act="skip"]').onclick = () => finish([]);
-      node.querySelector('[data-act="submit"]').onclick = () => commit();
-      const close = node.querySelector('[data-act="close"]');
-      if (close) close.onclick = () => finish([]);
-      ["prev", "next"].forEach(dir => {
-        const button = node.querySelector('[data-page="' + dir + '"]');
-        if (!button) return;
-        button.onclick = () => {
-          if (dir === "prev" && page > 0) { page -= 1; render(); }
-          else if (dir === "next" && page < questions.length - 1) { page += 1; render(); }
-        };
-      });
-      node.addEventListener("keydown", event => {
-        if (event.target === customInput) {
-          if (event.key === "Escape") { event.preventDefault(); finish([]); }
-          return;
         }
-        if (event.key === "Escape") { event.preventDefault(); finish([]); }
-        else if (event.key === "ArrowDown") { event.preventDefault(); choose((selected + 1) % rows.length); }
-        else if (event.key === "ArrowUp") { event.preventDefault(); choose((selected + rows.length - 1) % rows.length); }
-        else if (event.key === "Tab") { event.preventDefault(); choose(event.shiftKey ? (selected + rows.length - 1) % rows.length : (selected + 1) % rows.length); }
-        else if (/^[1-9]$/.test(event.key) && Number(event.key) <= rows.length) { event.preventDefault(); choose(Number(event.key) - 1); }
-        else if (event.key === "Enter") { event.preventDefault(); commit(); }
+        for (const [key, item] of meta.interactions) {
+          if (item.kind === kind && !item.sending && !keys.has(key)) meta.interactions.delete(key);
+        }
+        renderInteractions();
+      } while (load.dirty && sid === visibleInteractionSession());
+    } catch (e) {
+      warn("refresh " + kind, e);
+    } finally {
+      delete meta.interactionLoads[kind];
+    }
+  }
+
+  function forgetInteraction(sid, kind, id) {
+    if (!id) return;
+    const meta = sessionMeta(sid);
+    // A snapshot started before resolution must not put the old card back.
+    if (meta.interactionLoads[kind]) meta.interactionLoads[kind].dirty = true;
+    if (meta.interactions.delete(interactionKey(kind, id)) && sid === visibleInteractionSession()) {
+      renderInteractions();
+    }
+  }
+
+  function renderInteractions() {
+    const sid = visibleInteractionSession();
+    const composer = document.getElementById("composer");
+    const pending = sid ? Array.from(sessionMeta(sid).interactions.values()) : [];
+    const sheet = bridge.interactionSheet;
+    if (composer && sheet && pending.includes(sheet.item) && !sheet.item.deferred) return;
+    const restoreFocus = sheet && sheet.item.sid === sid && sheet.node.contains(document.activeElement);
+    if (sheet) sheet.node.remove();
+    bridge.interactionSheet = null;
+
+    const item = pending.find(entry => !entry.deferred);
+    const resume = pending.find(entry => entry.deferred);
+    const oldResume = bridge.interactionResume;
+    if (composer && !item && resume && oldResume && oldResume.item === resume) return;
+    if (oldResume) oldResume.node.remove();
+    bridge.interactionResume = null;
+    if (!composer || !composer.parentElement) return;
+    if (item) {
+      ensureSheetStyle();
+      const node = document.createElement("section");
+      node.className = "bridge-sheet";
+      node.tabIndex = -1;
+      node.setAttribute("role", "dialog");
+      node.setAttribute("aria-labelledby", "bridge-sheet-title");
+      const render = () => {
+        if (item.kind === "approval") renderApproval(node, item);
+        else renderQuestion(node, item, render);
+      };
+      bridge.interactionSheet = { node, item, render };
+      node.addEventListener("keydown", event => {
+        if (event.key === "Escape" && !event.isComposing && !item.sending) {
+          event.preventDefault();
+          deferInteraction(item);
+        }
       });
+      render();
+      composer.before(node);
+      node.focus({ preventScroll: true });
+    } else if (resume) {
+      const node = document.createElement("div");
+      node.className = "bridge-resume";
+      node.innerHTML = '<button type="button" class="bridge-btn ghost">' +
+        (resume.kind === "approval" ? "返回待处理审批" : "返回待回答问题") + '</button>';
+      const button = node.querySelector("button");
+      button.onclick = () => {
+        if (resume.sid !== visibleInteractionSession()) return;
+        resume.deferred = false;
+        renderInteractions();
+      };
+      bridge.interactionResume = { node, item: resume };
+      composer.before(node);
+      if (restoreFocus) button.focus({ preventScroll: true });
+    } else if (restoreFocus) {
+      document.getElementById("prompt")?.focus({ preventScroll: true });
+    }
+  }
+
+  function deferInteraction(item) {
+    if (item.sending || item.sid !== visibleInteractionSession()) return;
+    item.deferred = true;
+    renderInteractions();
+  }
+
+  function closeSheetButton(label) {
+    return '<button type="button" class="bridge-close" data-act="close" aria-label="' + label + '" title="' + label + '">×</button>';
+  }
+
+  function sheetOption(index, selected, label, description) {
+    return '<label class="bridge-option"><input type="radio" name="bridge-choice" value="' + index + '"' +
+      (index === selected ? " checked" : "") + '><span><strong>' + safe(label) + '</strong>' +
+      (description ? '<small>' + safe(description) + '</small>' : "") + '</span></label>';
+  }
+
+  function lockSheet(node) {
+    node.setAttribute("aria-busy", "true");
+    node.querySelectorAll("button,input").forEach(control => { control.disabled = true; });
+  }
+
+  function renderApproval(node, item) {
+    const payload = item.payload;
+    const offered = Array.isArray(payload.options) ? payload.options : [];
+    const actions = approvalActions.filter(([decision]) => offered.includes(decision));
+    const selected = actions.findIndex(([decision]) => decision === item.decision);
+    node.innerHTML =
+      '<div class="bridge-head"><h2 id="bridge-sheet-title">需要审批</h2>' + closeSheetButton("稍后审批") + '</div>' +
+      '<div class="bridge-body">' +
+      '<details open class="bridge-detail"><summary>工具：' + safe(payload.tool || "工具") + ' · 调用参数</summary>' +
+      '<pre>' + safe(JSON.stringify(payload.arguments ?? {}, null, 2)) + '</pre></details>' +
+      '<div class="bridge-options" role="radiogroup" aria-label="审批决定">' +
+      actions.map(([, label, description], i) => sheetOption(i, selected, label, description)).join("") +
+      '</div></div>' +
+      '<div class="bridge-foot"><span class="bridge-hint">' + (actions.length ? "选择后确认" : "后端未提供可用的审批动作") + '</span>' +
+      '<div class="bridge-actions"><button type="button" class="bridge-btn solid" data-act="confirm" disabled>确认</button></div></div>';
+    const confirm = node.querySelector('[data-act="confirm"]');
+    confirm.disabled = selected < 0;
+    node.querySelectorAll('input[type="radio"]').forEach((radio, i) => {
+      radio.onchange = () => {
+        if (!radio.checked) return;
+        item.decision = actions[i][0];
+        confirm.disabled = false;
+      };
+    });
+    node.querySelector('[data-act="close"]').onclick = () => deferInteraction(item);
+    confirm.onclick = () => {
+      const decision = item.decision;
+      if (actions.some(action => action[0] === decision)) {
+        submitInteraction(item, { decision, remember: decision === "allow_always" });
+      }
+    };
+    if (item.sending) lockSheet(node);
+  }
+
+  function questionAnswer(question, draft) {
+    if (!question || !question.id || !draft || draft.skipped) return null;
+    const text = draft.customText.trim();
+    if (draft.selected === "custom" && question.allow_custom && text) {
+      return { question_id: question.id, choice: "", custom_text: text };
+    }
+    const option = typeof draft.selected === "number" && (question.options || [])[draft.selected];
+    return option ? { question_id: question.id, choice: option.label } : null;
+  }
+
+  function renderQuestion(node, item, render) {
+    const questions = Array.isArray(item.payload.questions) ? item.payload.questions : [];
+    const state = item.questionState || (item.questionState = { page: 0, furthest: 0, drafts: [] });
+    const page = state.page;
+    const question = questions[page] || {};
+    const options = Array.isArray(question.options) ? question.options : [];
+    const draft = state.drafts[page] || (state.drafts[page] = { selected: null, customText: "", skipped: false });
+    const last = page === questions.length - 1;
+    const answers = () => questions.map((q, i) => questionAnswer(q, state.drafts[i])).filter(Boolean);
+    node.innerHTML =
+      '<div class="bridge-head"><h2 id="bridge-sheet-title">需要你的回答</h2>' +
+      (questions.length > 1 ? '<span class="bridge-pager">' +
+        '<button type="button" data-page="prev" aria-label="上一题">‹</button><span>' + (page + 1) + ' / ' + questions.length + '</span>' +
+        '<button type="button" data-page="next" aria-label="下一题">›</button></span>' : '') +
+      closeSheetButton("稍后回答") + '</div>' +
+      '<div class="bridge-body"><p class="bridge-qtext" id="bridge-question-text">' + safe(question.question || "问题不可用") + '</p>' +
+      '<div class="bridge-options" role="radiogroup" aria-labelledby="bridge-question-text">' +
+      options.map((option, i) => sheetOption(i, draft.selected, option.label, option.description)).join("") +
+      (question.allow_custom ? '<div class="bridge-option"><label><input type="radio" name="bridge-choice" value="custom"' +
+        (draft.selected === "custom" ? " checked" : "") + '>自定义</label>' +
+        '<input type="text" aria-label="自定义回答" placeholder="输入回答…" value="' + safe(draft.customText) + '"></div>' : '') +
+      '</div></div><div class="bridge-foot"><span class="bridge-hint" aria-live="polite"></span>' +
+      '<div class="bridge-actions"><button type="button" class="bridge-btn ghost" data-act="skip">忽略此题</button>' +
+      '<button type="button" class="bridge-btn solid" data-act="submit">' + (last ? "提交" : "下一步") + '</button></div></div>';
+
+    const submit = node.querySelector('[data-act="submit"]');
+    const skip = node.querySelector('[data-act="skip"]');
+    const prev = node.querySelector('[data-page="prev"]');
+    const next = node.querySelector('[data-page="next"]');
+    const custom = node.querySelector('input[type="text"]');
+    const hint = node.querySelector(".bridge-hint");
+    const paint = () => {
+      const hasAnswer = Boolean(questionAnswer(question, draft));
+      submit.disabled = !hasAnswer && !(last && draft.skipped && answers().length);
+      skip.disabled = !question.id || (last && draft.skipped);
+      if (prev) prev.disabled = page === 0;
+      if (next) next.disabled = last || page === state.furthest || (!hasAnswer && !draft.skipped);
+      hint.textContent = last && draft.skipped ? "此题将省略，提交其余答案" : (last ? "选择后提交" : "可跳过此题");
+    };
+    const go = nextPage => {
+      if (item.sending) return;
+      state.page = nextPage;
+      state.furthest = Math.max(state.furthest, nextPage);
+      render();
       node.focus({ preventScroll: true });
     };
-
-    render();
-    return new Promise(r => { resolve = r; });
-  }
-
-  async function handleApproval(sid, data) {
-    const approvalId = data.approval_id;
-    if (!approvalId || bridge.handledApprovals.has(approvalId)) return;
-
-    const live = await api("/api/approvals?session_id=" + encodeURIComponent(sid));
-    if (!live.ok || !live.data || !Array.isArray(live.data.approvals)) return;
-    if (!live.data.approvals.some(item => item && item.approval_id === approvalId)) return; // 回放中的过期审批
-
-    bridge.handledApprovals.add(approvalId);
-    const answer = await askApproval(data);
-    if (!answer) {
-      say("已忽略审批");
-      return;
-    }
-    const decision = answer.decision;
-
-    let result;
-    try {
-      result = await api("/api/approvals/" + encodeURIComponent(approvalId), {
-        method: "POST",
-        body: { decision: decision, remember: decision === "allow_always" }
-      });
-    } catch (e) {
-      say("审批失败：网络错误");
-      return;
-    }
-    if (!result.ok) {
-      say(result.status === 404 ? "审批已过期" : ("审批失败：" + errText(result)));
-      return;
-    }
-    if (answer.switchedToFull) say("已允许本次，并切换为完全权限");
-    else if (decision === "deny") say("已拒绝工具");
-    else if (decision === "allow_always") say("已允许并记住该工具");
-    else say("已允许本次");
-    if (answer.note) {
-      const promptEl = document.getElementById("prompt");
-      if (promptEl) {
-        promptEl.value = answer.note;
-        try { await sendImpl(); } catch (e) { warn("send note", e); }
+    const choose = value => {
+      draft.selected = value;
+      draft.skipped = false;
+      paint();
+    };
+    node.querySelectorAll('input[type="radio"]').forEach(radio => {
+      radio.onchange = () => {
+        if (radio.checked) choose(radio.value === "custom" ? "custom" : Number(radio.value));
+      };
+    });
+    if (custom) custom.oninput = () => {
+      draft.customText = custom.value;
+      node.querySelector('input[value="custom"]').checked = true;
+      choose("custom");
+    };
+    if (prev) prev.onclick = () => go(page - 1);
+    if (next) next.onclick = () => go(page + 1);
+    node.querySelector('[data-act="close"]').onclick = () => deferInteraction(item);
+    skip.onclick = () => {
+      if (item.sending) return;
+      draft.selected = null;
+      draft.skipped = true;
+      if (!last) go(page + 1);
+      else if (answers().length) render();
+      else {
+        // No empty submission / dismiss route: the request remains pending on the server.
+        item.questionState = null;
+        deferInteraction(item);
+        say("未提交回答，问题仍待回答");
       }
-    }
-    scheduleRender(20);
+    };
+    submit.onclick = () => {
+      if (submit.disabled || item.sending) return;
+      if (!last) go(page + 1);
+      else submitInteraction(item, { answers: answers() });
+    };
+    paint();
+    if (item.sending) lockSheet(node);
   }
 
-  async function handleQuestion(sid, data) {
-    const questionId = data.question_id;
-    if (!questionId || bridge.handledQuestions.has(questionId)) return;
-
-    const live = await api("/api/questions?session_id=" + encodeURIComponent(sid));
-    if (!live.ok || !live.data || !Array.isArray(live.data.questions)) return;
-    const payload = live.data.questions.find(item => item && item.question_id === questionId);
-    if (!payload) return;
-
-    bridge.handledQuestions.add(questionId);
-    const answers = await askQuestions(payload);
-    if (!answers.length) {
-      say("已跳过问题");
-      return;
-    }
-
+  async function submitInteraction(item, body) {
+    const sheet = bridge.interactionSheet;
+    if (!sheet || sheet.item !== item || item.sending || item.sid !== visibleInteractionSession()) return;
+    const approval = item.kind === "approval";
+    if (!approval && !body.answers.length) return;
+    item.sending = true;
+    lockSheet(sheet.node);
+    const path = "/api/" + item.kind + "s/" + encodeURIComponent(item.id) + (approval ? "" : "/answer");
     let result;
     try {
-      result = await api("/api/questions/" + encodeURIComponent(questionId) + "/answer", {
-        method: "POST",
-        body: { answers: answers }
-      });
+      result = await api(path, { method: "POST", body });
     } catch (e) {
-      say("回答提交失败：网络错误");
+      warn("submit " + item.kind, e);
+    }
+    item.sending = false;
+    const isCurrent = item.sid === visibleInteractionSession();
+    if (!result || (!result.ok && result.status !== 404)) {
+      const current = bridge.interactionSheet;
+      if (current && current.item === item) {
+        current.node.removeAttribute("aria-busy");
+        current.render();
+        current.node.focus({ preventScroll: true });
+      }
+      if (isCurrent) say((approval ? "审批失败：" : "回答提交失败：") + (result ? errText(result) : "网络错误"));
       return;
     }
-    if (!result.ok) {
-      say(result.status === 404 ? "问题已过期" : ("回答提交失败：" + errText(result)));
-      return;
-    }
-    const delivery = result.data && result.data.delivery;
-    say(delivery === "woken" ? "回答已提交，代理继续工作" : "回答已提交，将在下一轮注入");
+    forgetInteraction(item.sid, item.kind, item.id);
+    if (!isCurrent) return;
+    if (result.status === 404) say(approval ? "审批已失效" : "问题已失效");
+    else if (!approval) {
+      say(result.data?.delivery === "woken" ? "回答已提交，代理继续工作" : "回答已提交，将在下一轮注入");
+    } else if (body.decision === "deny") say("已拒绝本次工具调用");
+    else if (body.decision === "allow_always") say("已允许并在本会话记住该工具");
+    else say("已允许本次工具调用");
     scheduleRender(20);
   }
 
@@ -2345,21 +2331,21 @@
       const form = event.target;
       if (!form || !bridge.ready) return;
       const id = form.id;
-      if (id !== "providerForm" && id !== "modelForm" && id !== "apiSetupForm") return;
+      if (id !== "providerForm" && id !== "modelForm") return;
       const provider = activeProvider();
       if (!provider) return;
       const providerId = String(provider.id || "");
       if (!providerId) return;
 
       let apiKey = "";
-      if (id === "providerForm" || id === "apiSetupForm") {
+      if (id === "providerForm") {
         const typed = formFieldValue(form, "key");
         // 设置页会把 provider.key 回填到输入框；占位值不能当成新 Key 再写回后端
-        if (typed && typed !== "server-configured" && (id === "apiSetupForm" || typed !== String(provider.key || ""))) {
+        if (typed && typed !== "server-configured" && typed !== String(provider.key || "")) {
           apiKey = typed;
         }
       }
-      const allowCreate = id === "providerForm" || id === "apiSetupForm";
+      const allowCreate = id === "providerForm";
       const beforeModels = id === "modelForm" ? (provider.models || []).join("\u0000") : null;
       setTimeout(() => {
         if (beforeModels !== null) {

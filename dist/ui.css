@@ -884,7 +884,6 @@ body:has(.app.home-mode) {
 .home-mode .side-footer { padding:10px 22px 19px; }
 .home-mode .side-footer button:first-child { color:#283344;gap:13px;font-size:15px;font-weight:500; }
 .home-mode .side-footer button:first-child svg { width:21px;height:21px; }
-.home-mode .side-footer [data-do="remote"] { display:none; }
 .home-mode .main {
  position:relative;overflow:hidden;isolation:isolate;
  background:rgba(255,255,255,.57);

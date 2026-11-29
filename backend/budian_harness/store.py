@@ -15,7 +15,7 @@ def utc_now() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="milliseconds")
 
 
-def _loads(value: str | None) -> dict[str, Any]:
+def _loads(value: str | bytes | None) -> dict[str, Any]:
     if not value:
         return {}
     try:
@@ -263,6 +263,48 @@ class EventStore:
         return self.get_run(run_id)
 
     # -- projections ------------------------------------------------------
+    def local_token_usage(self) -> dict[str, int]:
+        """Count recorded provider usage once per model step across all sessions."""
+        counts: dict[tuple[str, int], tuple[int, bool]] = {}
+        conn = connect(self.db_path)
+        try:
+            rows = conn.execute(
+                "SELECT CAST(data AS BLOB) AS data FROM events "
+                "WHERE type='assistant.message' ORDER BY rowid"
+            )
+            for row in rows:
+                try:
+                    data = _loads(row["data"])
+                except (ValueError, RecursionError):
+                    # Skip payloads that cannot be decoded, not the whole history.
+                    continue
+                run_id, step = data.get("run_id"), data.get("step")
+                if not isinstance(run_id, str) or not run_id.strip():
+                    continue
+                if type(step) is not int or step < 1:
+                    continue
+                usage = data.get("usage")
+                if not isinstance(usage, dict) or usage.get("billing_source") == "mock":
+                    continue
+                tokens = usage.get("total_tokens")
+                has_total = type(tokens) is int and tokens >= 0
+                if not has_total:
+                    prompt, completion = usage.get("prompt_tokens"), usage.get("completion_tokens")
+                    if type(prompt) is not int or type(completion) is not int:
+                        continue
+                    if prompt < 0 or completion < 0:
+                        continue
+                    tokens = prompt + completion
+
+                key = (run_id, step)
+                previous = counts.get(key)
+                # Prefer an explicit total even if a fallback was recorded earlier.
+                if previous is None or (has_total and not previous[1]):
+                    counts[key] = (tokens, has_total)
+        finally:
+            conn.close()
+        return {"total_tokens": sum(tokens for tokens, _ in counts.values()), "counted_steps": len(counts)}
+
     def list_children(self, parent_session_id: str) -> list[dict[str, Any]]:
         conn = connect(self.db_path)
         try:

@@ -14,7 +14,7 @@ from .ask import AskUserTool
 from .files import EditFileTool, ListDirTool, ReadFileTool, WriteFileTool
 from .history import ReadHistoryTool, SearchHistoryTool
 from .image import ReadImageTool
-from .skill import ReadSkillTool
+from .skill import InstallSkillTool, ReadSkillTool
 from .web import WebFetchTool, WebSearchTool
 from .shell import (
     ShellManager,
@@ -84,6 +84,7 @@ def default_registry(shells: ShellManager) -> ToolRegistry:
         SearchHistoryTool(),
         ReadHistoryTool(),
         ReadSkillTool(),
+        InstallSkillTool(),
         ReadImageTool(),
         WebSearchTool(),
         WebFetchTool(),

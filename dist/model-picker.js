@@ -1,10 +1,11 @@
 "use strict";
 
-// The picker uses the configured model capabilities and stable provider IDs.
+// Runtime catalog and editable router configuration are distinct backend data.
+const providerData={mode:'loading',catalog:null,configured:null,hasKey:false,source:null,request:null};
 const quotaCache = new Map();
 let pickerAnchor = null;
-let quotaRequest = 0;
-const goUsageEndpoint = 'https://opencode.ai/inference/go/v1/usage';
+let pickerProviderId = null;
+const providerModes={mock:'模拟后端',deepseek:'DeepSeek 直连','opencode-go':'OpenCode Go 直连',router:'自定义路由'};
 const effortLabels = {none:'关闭',minimal:'极低',low:'低',medium:'中',high:'高',xhigh:'极高',max:'最高',ultra:'最高'};
 const effortParticleSeeds = [[4,21,2,.36],[9,73,3,.52],[15,45,2,.46],[21,18,3,.58],[27,62,2,.42],[33,34,2,.5],[39,79,3,.52],[45,23,2,.47],[51,55,3,.6],[57,16,2,.38],[63,70,3,.52],[69,41,2,.5],[75,22,3,.56],[81,61,2,.43],[87,32,3,.58],[93,76,2,.45]];
 
@@ -12,18 +13,120 @@ function effortParticleMarkup() {
   return effortParticleSeeds.map(([x,y,size,opacity],index)=>'<i style="--x:'+x+'%;--y:'+y+'%;--size:'+size+'px;--opacity:'+opacity+';--delay:-'+(index*.37).toFixed(2)+'s"></i>').join('');
 }
 
+async function providerApi(path,options={}) {
+  const response=await fetch(path,{...options,cache:'no-store',credentials:'same-origin',redirect:'error',referrerPolicy:'no-referrer'});
+  const data=response.ok?await response.json().catch(()=>null):null;
+  return {ok:response.ok,status:response.status,data};
+}
+
+function loadProviderData(retry=false) {
+  if(providerData.request)return providerData.request;
+  if(providerData.mode!=='loading'&&!retry)return Promise.resolve();
+  providerData.request=(async()=>{
+    try{
+      const health=location.protocol==='file:'?{status:404}:await providerApi('/api/health');
+      if(health.status===404||(health.ok&&!health.data)){providerData.mode='preview';return;}
+      if(!health.ok||health.data?.ok!==true){providerData.mode='unavailable';return;}
+      const mode=String(health.data.provider||'').replaceAll('_','-');
+      providerData.mode=Object.hasOwn(providerModes,mode)?mode:'unavailable';
+      providerData.hasKey=health.data.api_key_configured===true;
+      if(providerData.mode==='unavailable')return;
+      const [catalog,configured]=await Promise.allSettled([
+        mode==='router'?null:providerApi('/api/models'),
+        providerApi('/api/providers')
+      ]);
+      if(catalog.value?.ok&&Array.isArray(catalog.value.data?.models)){
+        providerData.catalog=catalog.value.data.models;
+        providerData.source=catalog.value.data.source;
+      }
+      if(configured.value?.ok&&Array.isArray(configured.value.data?.providers))providerData.configured=configured.value.data.providers;
+    }catch{providerData.mode='unavailable';}
+  })().finally(()=>{providerData.request=null;renderStrip();});
+  return providerData.request;
+}
+
+function providerHostname(url) {
+  try{return new URL(url).hostname.toLowerCase();}catch{return '';}
+}
+
 function isGoProvider(provider) {
-  return provider.id === 'opencode' || provider.preset === 'opencode-go' || /^opencode\s*go$/i.test(provider.name.trim());
+  const url=provider.url||provider.base_url;
+  return provider.id==='opencode'||provider.id==='opencode-go'||provider.preset==='opencode-go'||
+    (providerHostname(url)==='opencode.ai'&&/^\/inference\/go(?:\/|$)/.test(new URL(url).pathname));
+}
+
+function nativeSearchAllowed(provider) {
+  return !isGoProvider(provider)&&providerHostname(provider.url||provider.base_url)==='api.deepseek.com';
+}
+
+function modelEffortLevels(config) {
+  return Array.isArray(config?.efforts)?[...new Set(config.efforts.filter(level=>typeof level==='string'&&level.trim()))]:[];
+}
+
+function pickerProviders() {
+  if(providerData.mode==='router'){
+    const claimed=new Set();
+    return (providerData.configured||[]).filter(p=>p.enabled!==false).map(p=>({
+      id:p.id,name:p.name,url:p.base_url,models:(p.models||[]).filter(m=>{
+        if(!m.id||claimed.has(m.id))return false;
+        claimed.add(m.id);return true;
+      })
+    })).filter(p=>p.models.length);
+  }
+  if(providerData.mode==='preview'){
+    return providers.filter(p=>!p.disabled).map(p=>({...p,models:p.models.map(id=>{
+      const config=presetModelCapability(p.id==='deepseek'?'deepseek':p.preset,id);
+      return {id,efforts:config?.efforts||[],image:config?.image===true,default_effort:config?.default_effort};
+    })}));
+  }
+  const mode=providerData.mode;
+  if(!providerData.catalog||!Object.hasOwn(providerModes,mode))return [];
+  return [{
+    id:mode,name:providerModes[mode],models:providerData.catalog.filter(m=>m.id).map(m=>({
+      ...m,image:Array.isArray(m.input_modalities)&&m.input_modalities.includes('image')
+    }))
+  }];
+}
+
+function presetModelCapability(preset,id) {
+  if(preset==='deepseek'&&id==='deepseek-flash'){
+    return {context:1048576,output:null,image:true,native_search:true,efforts:['low','high','max'],default_effort:'high',protocol:'openai-chat'};
+  }
+  const config=preset==='opencode-go'&&Object.hasOwn(opencodeGoModelMetadata,id)?opencodeGoModelMetadata[id]:null;
+  if(!config)return null;
+  return {
+    context:config.context,output:null,image:config.image,native_search:false,efforts:[...config.efforts],default_effort:'high',
+    protocol:{'OpenAI Chat':'openai-chat','OpenAI Responses':'openai-responses','Anthropic Messages':'anthropic-messages'}[config.protocol]
+  };
 }
 
 function pickerModel() {
-  const provider = providers[providerIndex];
-  if (!provider.models.includes(model)) model = provider.models[0] || '';
-  const levels = model ? configFor(model).efforts : [];
-  efforts = [...levels];
-  if (!levels.includes(effort)) effort = levels.at(-1) || '';
+  const choices=pickerProviders();
+  const provider=choices.find(p=>p.id===pickerProviderId&&p.models.some(m=>m.id===model))||
+    choices.find(p=>p.models.some(m=>m.id===model))||choices.find(p=>p.id===pickerProviderId)||choices[0];
+  const selected=provider?.models.find(m=>m.id===model)||provider?.models[0];
+  model=selected?.id||'';
+  efforts=modelEffortLevels(selected);
+  if(!efforts.includes(effort))effort=efforts.includes(selected?.default_effort)?selected.default_effort:efforts[0]||'';
+  pickerProviderId=provider?.id||null;
+  const legacyIndex=providers.findIndex(p=>p.id===pickerProviderId);
+  if(legacyIndex>=0)providerIndex=legacyIndex;
   return provider;
 }
+
+// app.js still renders the strip for every feed update; keep its displayed and
+// submitted selection consistent with the real capabilities, without HTML for labels.
+const renderAppStrip=renderStrip;
+renderStrip=function(){
+  if(!providerData.request&&!['loading','unavailable'].includes(providerData.mode))pickerModel();
+  const selectedEffort=effort;
+  try{effort='';renderAppStrip();}finally{effort=selectedEffort;}
+  const control=$('modelControl');
+  const label=control?.querySelector('.model-name');
+  const level=control?.querySelector('.mono');
+  if(label)label.textContent=providerData.request||providerData.mode==='loading'?'正在读取模型…':providerData.mode==='unavailable'?'模型目录不可用':model||'选择模型';
+  if(level)level.textContent=providerData.request||['loading','unavailable'].includes(providerData.mode)?'':(isHome?effort.charAt(0).toUpperCase()+effort.slice(1):effort.toUpperCase());
+};
 
 function providerMark(provider) {
   if(provider.id==='deepseek'||provider.preset==='deepseek')return '<img class="provider-mark official-dsh" src="assets/dsh.svg" alt="">';
@@ -32,35 +135,55 @@ function providerMark(provider) {
     : '<span class="provider-initial" aria-hidden="true">'+escapeHTML(provider.name.slice(0,1).toUpperCase())+'</span>';
 }
 
+function pickerNotice() {
+  if(providerData.request||providerData.mode==='loading')return '正在读取模型目录…';
+  if(providerData.mode==='unavailable')return '无法连接后端模型目录';
+  if(providerData.mode==='preview')return '静态预览 · 不调用真实供应商';
+  if(providerData.mode==='mock')return '模拟后端 · 不调用真实供应商';
+  if(providerData.mode!=='router'&&!providerData.catalog)return '后端模型目录不可用';
+  if(providerData.mode==='router'&&!providerData.configured)return '后端供应商配置不可用';
+  if(providerData.source==='preset-fallback')return '实时目录不可用，当前为后端预设';
+  if(providerData.source==='preset')return '后端预设目录，未验证当前账号可用性';
+  return '';
+}
+
 function pickerContents(provider) {
+  const notice=pickerNotice();
+  const note=notice?'<p class="picker-status" role="status">'+escapeHTML(notice)+'</p>':'';
+  if(!provider)return '<section class="model-picker" role="dialog" aria-label="模型选择器">'+(note||'<p class="picker-status">没有可选模型</p>')+
+    (providerData.request?'':button('picker-settings','管理供应商',undefined,'picker-manage')+button('picker-models-retry','重新读取',undefined,'picker-manage'))+'</section>';
   const rangeIndex = Math.max(0,efforts.indexOf(effort));
   const percent = efforts.length < 2 ? 100 : rangeIndex/(efforts.length-1)*100;
   const effectLevel = effort === 'none' ? 0 : .2 + .8*percent/100;
   return '<section class="model-picker" role="dialog" aria-label="模型选择器">'+
-    '<button type="button" class="picker-provider" data-do="picker-providers" aria-label="切换供应商">'+providerMark(provider)+'<span>'+escapeHTML(provider.name)+'</span><span class="api-badge">API</span>'+icon('chevron')+'</button>'+
+    '<button type="button" class="picker-provider" data-do="picker-providers" aria-label="切换供应商">'+providerMark(provider)+'<span>'+escapeHTML(provider.name)+'</span>'+icon('chevron')+'</button>'+note+
     '<div class="picker-models"><div class="picker-section-label">模型</div><div role="group" aria-label="可用模型">'+
-      (provider.models.length ? provider.models.map(name=>'<button type="button" class="picker-model" data-do="picker-model" data-value="'+escapeHTML(name)+'" aria-pressed="'+(model===name)+'"><span>'+escapeHTML(name)+'</span>'+(configFor(name).image?'<span class="vision-badge">视觉</span>':'')+(model===name?icon('check'):'')+'</button>').join('') : '<p class="picker-empty">还没有模型</p>'+button('picker-settings','添加模型',undefined,'picker-add'))+
+      (provider.models.length ? provider.models.map(({id,image})=>'<button type="button" class="picker-model" data-do="picker-model" data-value="'+escapeHTML(id)+'" aria-pressed="'+(model===id)+'"><span>'+escapeHTML(id)+'</span>'+(image?'<span class="vision-badge">视觉</span>':'')+(model===id?icon('check'):'')+'</button>').join('') : '<p class="picker-empty">还没有模型</p>')+
     '</div></div>'+
     (efforts.length?'<div class="picker-thinking"><div class="thinking-heading"><label for="effortRange">思考强度</label><output id="effortLabel" for="effortRange">'+escapeHTML(effortLabels[effort]||effort)+'</output></div><div class="thinking-slider '+(efforts.length>1&&rangeIndex===efforts.length-1?'is-maximum':'')+'" style="--progress:'+percent+'%;--intensity:'+effectLevel.toFixed(2)+'"><div class="thinking-track"><div class="thinking-fill"></div><div class="thinking-particles" aria-hidden="true">'+effortParticleMarkup()+'</div></div><div class="thinking-stops" aria-hidden="true">'+efforts.map((level,index)=>'<i style="left:calc('+(efforts.length<2?50:index/(efforts.length-1)*100)+'% + '+(efforts.length<2?0:15-30*index/(efforts.length-1))+'px)"></i>').join('')+'</div><span class="thinking-thumb" aria-hidden="true"></span><input id="effortRange" type="range" min="0" max="'+(efforts.length-1)+'" step="any" value="'+rangeIndex+'" aria-label="思考强度" aria-valuetext="'+escapeHTML(effortLabels[effort]||effort)+'" '+(efforts.length===1?'disabled':'')+'></div></div>':'<p class="picker-no-thinking">此模型未配置思考强度</p>')+
-    (isGoProvider(provider)?'<section class="picker-quota" id="pickerQuota" aria-label="OpenCode Go 额度" aria-live="polite">'+quotaMarkup(provider)+'</section>':'')+'</section>';
+    (isGoProvider(provider)&&providerData.mode!=='preview'?'<section class="picker-quota" id="pickerQuota" aria-label="OpenCode Go 额度" aria-live="polite">'+quotaMarkup()+'</section>':'')+'</section>';
 }
 
 function openModelPicker(anchor=$('modelControl')) {
   pickerAnchor = anchor;
+  if(providerData.mode==='loading'||providerData.request){
+    loadProviderData().then(()=>{if(!$('popover').hidden&&document.querySelector('.model-picker'))openModelPicker(anchor);});
+    menu(anchor,pickerContents(null));$('modelControl').setAttribute('aria-expanded','true');return;
+  }
   const provider = pickerModel();
   renderStrip();
   menu(anchor,pickerContents(provider));
   $('modelControl').setAttribute('aria-expanded','true');
   $('modelControl').setAttribute('aria-haspopup','dialog');
   document.querySelector('.picker-model[aria-pressed="true"]')?.focus({preventScroll:true});
-  if(isGoProvider(provider)) refreshGoUsage(provider);
+  if(providerData.mode==='opencode-go'&&providerData.hasKey) requestGoUsage();
 }
 
 function openPickerProviders() {
   const content = '<section class="model-picker provider-picker" aria-label="选择供应商"><button type="button" class="picker-back" data-do="picker-back">'+icon('chevron')+'<span>供应商</span></button><div class="provider-list">'+
-    providers.map((provider,index)=>'<button type="button" class="picker-provider-option" data-do="picker-provider" data-value="'+index+'" '+(provider.disabled?'disabled':'')+'>'+providerMark(provider)+'<span>'+escapeHTML(provider.name)+(provider.disabled?'<small>已关闭</small>':'')+'</span><span class="api-badge">API</span>'+(index===providerIndex?icon('check'):'')+'</button>').join('')+'</div>'+button('picker-settings',icon('plus')+'管理供应商',undefined,'picker-manage')+'</section>';
+    pickerProviders().map(provider=>'<button type="button" class="picker-provider-option" data-do="picker-provider" data-value="'+escapeHTML(provider.id)+'" '+(provider.id===pickerProviderId?'aria-current="true"':'')+'>'+providerMark(provider)+'<span>'+escapeHTML(provider.name)+'</span>'+(provider.id===pickerProviderId?icon('check'):'')+'</button>').join('')+'</div>'+button('picker-settings',icon('plus')+'管理供应商',undefined,'picker-manage')+'</section>';
   menu(pickerAnchor||$('modelControl'),content);
-  document.querySelector('.picker-provider-option[data-value="'+providerIndex+'"]')?.focus({preventScroll:true});
+  document.querySelector('.picker-provider-option[aria-current]')?.focus({preventScroll:true});
 }
 
 function updatePickerEffort(value,live=false) {
@@ -89,56 +212,45 @@ function formatQuotaReset(resetAt) {
   return Math.floor(minutes/60)+'h '+minutes%60+'m 重置';
 }
 
-function exampleQuota() {
-  const now = Date.now();
-  return {rolling:{percent:0,resetsAt:new Date(now+135*60000)},weekly:{percent:0,resetsAt:new Date(now+63*3600000)},monthly:{percent:20,resetsAt:new Date(now+24*86400000)}};
+function quotaPercent(value) {
+  return (typeof value==='number'||(typeof value==='string'&&value.trim()))&&Number.isFinite(Number(value))&&Number(value)>=0&&Number(value)<=100
+    ? Number(value):null;
 }
 
-function quotaMarkup(provider) {
-  const record = quotaCache.get(provider.id);
-  const demo = !provider.key;
-  const usage = demo ? exampleQuota() : record?.usage;
-  const rows = [['rolling','5h 窗口'],['weekly','周额度'],['monthly','月额度']].map(([key,label])=>{
-    const meter = usage?.[key];
-    const percent = meter ? Math.min(100,Math.max(0,Number(meter.percent))) : null;
-    const tone = percent>=95?'limited':percent>=75?'warning':'';
-    return '<div class="quota-row '+tone+'"><span class="quota-name">'+label+'</span><span class="quota-percent">'+(percent===null?'—':percent+'%')+'</span><span class="quota-bar" role="progressbar" aria-label="'+label+'已用额度" '+(percent===null?'':'aria-valuenow="'+percent+'"')+' aria-valuemin="0" aria-valuemax="100"><span style="width:'+(percent||0)+'%"></span></span><span class="quota-reset">'+(meter?formatQuotaReset(meter.resetsAt):'—')+'</span></div>';
-  }).join('');
-  let status = demo?'示例额度':record?.status==='loading'?'正在更新额度…':record?.status==='error'?record.message:'已用额度';
-  return rows+'<div class="quota-footer"><span>'+escapeHTML(status)+'</span>'+button(demo?'picker-settings':'picker-quota-refresh',demo?'连接 API':'刷新',undefined,'quota-refresh')+'</div>';
+function quotaMarkup() {
+  if(providerData.mode!=='opencode-go')return '<div class="quota-footer">此运行模式不提供 Go 额度</div>';
+  if(!providerData.hasKey)return '<div class="quota-footer">后端未配置 OpenCode Go API Key</div>';
+  const record=quotaCache.get('opencode-go');
+  const windows=[['rolling','5h 窗口'],['weekly','周额度'],['monthly','月额度']];
+  const hasUsage=windows.some(([id])=>quotaPercent(record?.usage?.[id]?.percent)!==null);
+  const rows=hasUsage?windows.map(([id,label])=>{
+    const meter=record.usage[id],percent=quotaPercent(meter?.percent);
+    const tone=percent===null?'':percent>=95?'limited':percent>=75?'warning':'';
+    const bar=percent===null?'<span class="quota-bar" aria-hidden="true"></span>':'<span class="quota-bar" role="progressbar" aria-label="'+label+'已用额度" aria-valuenow="'+percent+'" aria-valuemin="0" aria-valuemax="100"><span style="width:'+percent+'%"></span></span>';
+    return '<div class="quota-row '+tone+'"><span class="quota-name">'+label+'</span><span class="quota-percent">'+(percent===null?'—':percent+'%')+'</span>'+bar+'<span class="quota-reset">'+(meter?.resetsAt?formatQuotaReset(meter.resetsAt):'—')+'</span></div>';
+  }).join(''):'';
+  const status=record?.status==='error'?record.message:record?.status==='ready'?(hasUsage?'已用额度':'后端未返回用量数据'):'正在读取 Go 额度…';
+  return rows+'<div class="quota-footer"><span>'+escapeHTML(status)+'</span>'+(record?.status&&record.status!=='loading'?button('picker-quota-refresh','刷新',undefined,'quota-refresh'):'')+'</div>';
 }
 
-function renderQuota(provider) {
+function renderQuota() {
   const target=$('pickerQuota');
-  if(target&&providers[providerIndex]?.id===provider.id)target.innerHTML=quotaMarkup(provider);
+  if(target)target.innerHTML=quotaMarkup();
 }
 
-async function refreshGoUsage(provider,force=false) {
-  if(!provider.key)return;
-  const requestKey=provider.key;
-  const cached = quotaCache.get(provider.id);
-  if(!force&&cached?.key===provider.key&&(cached.status==='loading'||Date.now()-cached.updatedAt<60000))return;
-  const request = ++quotaRequest;
-  const controller = new AbortController();
-  const timeout = setTimeout(()=>controller.abort(),12000);
-  quotaCache.set(provider.id,{...cached,status:'loading',request,key:requestKey});
-  renderQuota(provider);
-  try {
-    const response = await fetch(goUsageEndpoint,{headers:{Authorization:'Bearer '+requestKey},signal:controller.signal,cache:'no-store',credentials:'omit',redirect:'error',referrerPolicy:'no-referrer'});
-    if(!response.ok)throw new Error(response.status===401?'API Key 无效':response.status===403?'此 Key 未开通 Go 订阅':'额度查询失败，请重试');
-    const payload = await response.json();
-    const usage = payload.usage;
-    if(!['rolling','weekly','monthly'].every(key=>usage?.[key]&&Number.isFinite(Number(usage[key].percent))&&Number.isFinite(Date.parse(usage[key].resetsAt))))throw new Error('额度数据暂不可用');
-    if(quotaCache.get(provider.id)?.request!==request||provider.key!==requestKey)return;
-    quotaCache.set(provider.id,{status:'ready',usage,updatedAt:Date.now(),key:requestKey});
-  } catch(error) {
-    if(quotaCache.get(provider.id)?.request!==request||provider.key!==requestKey)return;
-    const known=['API Key 无效','此 Key 未开通 Go 订阅','额度查询失败，请重试','额度数据暂不可用'];
-    quotaCache.set(provider.id,{status:'error',usage:cached?.key===requestKey?cached.usage:undefined,message:known.includes(error.message)?error.message:error.name==='AbortError'?'查询超时，请重试':'暂时无法连接额度接口',key:requestKey});
-  } finally {
-    clearTimeout(timeout);
-    renderQuota(provider);
-  }
+async function requestGoUsage(force=false) {
+  if(providerData.mode!=='opencode-go'||!providerData.hasKey)return;
+  const id='opencode-go',cached=quotaCache.get(id);
+  if(cached?.status==='loading'||(!force&&Date.now()-cached?.updatedAt<60000))return;
+  quotaCache.set(id,{status:'loading'});renderQuota();
+  let record={status:'error',message:'暂时无法读取 Go 额度'};
+  try{
+    const result=await providerApi('/api/usage');
+    if(result.ok&&result.data)record={status:'ready',usage:result.data.usage||result.data};
+    else if(result.status===409)record.message='当前后端无法查询 Go 额度，请检查运行模式或凭据配置';
+    else if(result.status===401||result.status===403)record.message='Go 额度查询未通过鉴权';
+  }catch{}
+  quotaCache.set(id,{...record,updatedAt:Date.now()});renderQuota();
 }
 
 function handleModelPickerAction(action,value,element) {
@@ -146,16 +258,22 @@ function handleModelPickerAction(action,value,element) {
   if(action==='picker-providers')openPickerProviders();
   if(action==='picker-back')openModelPicker();
   if(action==='picker-provider'){
-    const next=providers[Number(value)];
-    if(next&&!next.disabled){providerIndex=Number(value);model=next.models[0]||'';openModelPicker();}
+    const next=pickerProviders().find(p=>p.id===value);
+    if(next){pickerProviderId=next.id;model=next.models[0]?.id||'';effort='';openModelPicker();}
   }
   if(action==='picker-model'){
-    if(providers[providerIndex].models.includes(value)){model=value;openModelPicker();}
+    if(pickerProviders().find(p=>p.id===pickerProviderId)?.models.some(m=>m.id===value)){
+      if(model!==value){model=value;effort='';}
+      openModelPicker();
+    }
   }
   if(action==='picker-settings'){settingsTab='模型';renderSettings();}
-  if(action==='picker-quota-refresh')refreshGoUsage(providers[providerIndex],true);
+  if(action==='picker-quota-refresh')requestGoUsage(true);
+  if(action==='picker-models-retry'){loadProviderData(true);openModelPicker();}
   return true;
 }
+
+loadProviderData();
 
 document.addEventListener('input',event=>{
   if(event.target.id==='effortRange')updatePickerEffort(event.target.value,true);

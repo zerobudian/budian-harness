@@ -1,13 +1,21 @@
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import json
 import zipfile
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
+from budian_harness.config import Settings
+from budian_harness.providers.base import ChatRequest, Chunk
+from budian_harness.runtime import Runtime
 from budian_harness.skills import SkillError, SkillManager
+from budian_harness.store import EventStore
+from budian_harness.tools.base import ToolContext
+from budian_harness.tools.skill import InstallSkillTool, ReadSkillTool
 
 
 def skill_markdown(
@@ -347,3 +355,163 @@ def test_get_and_uninstall_reject_unsafe_names(tmp_path):
     assert manager.get_skill("../demo-skill") is None
     assert manager.get_skill("Demo-Skill") is None
     assert manager.uninstall("../demo-skill") is False
+
+
+@pytest.fixture
+def skill_tool_context(tmp_path):
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    manager = SkillManager(tmp_path / "data")
+    return ToolContext(
+        session_id="session", run_id="run", workspace=workspace, store=None,
+        runtime=SimpleNamespace(skill_manager=manager),
+    )
+
+
+async def test_install_skill_tool_installs_local_markdown_and_read_skill_can_load_it(skill_tool_context):
+    ctx = skill_tool_context
+    source = write_skill(ctx.workspace / "SKILL.md")
+
+    result = await InstallSkillTool().run({"path": source.name}, ctx)
+
+    assert not result.is_error
+    assert result.data["skill"]["name"] == "demo-skill"
+    assert Path(result.data["skill"]["source"]) == source.resolve()
+    read = await ReadSkillTool().run({"name": "demo-skill"}, ctx)
+    assert not read.is_error
+    assert source.read_text(encoding="utf-8") in read.content
+
+
+async def test_install_skill_tool_installs_zip_without_running_scripts(skill_tool_context):
+    ctx = skill_tool_context
+    marker = ctx.workspace / "executed"
+    script = f"from pathlib import Path\nPath({str(marker)!r}).touch()\n"
+    archive = write_zip(ctx.workspace / "bundle.zip", {
+        "SKILL.md": skill_markdown(name="zip-skill"),
+        "scripts/run.py": script,
+    })
+
+    result = await InstallSkillTool().run({"path": str(archive)}, ctx)
+
+    assert not result.is_error
+    installed_script = Path(result.data["skill"]["path"]) / "scripts" / "run.py"
+    assert installed_script.read_text(encoding="utf-8") == script
+    assert not marker.exists()
+
+
+async def test_install_skill_tool_rejects_paths_outside_workspace(skill_tool_context):
+    ctx = skill_tool_context
+    neighbor = ctx.workspace.with_name("workspace-neighbor")
+    neighbor.mkdir()
+    outside = write_skill(neighbor / "SKILL.md")
+    (ctx.workspace / "linked.md").symlink_to(outside)
+    (ctx.workspace / "linked-dir").symlink_to(neighbor, target_is_directory=True)
+
+    for path in ("../workspace-neighbor/SKILL.md", str(outside), "linked.md", "linked-dir/SKILL.md"):
+        result = await InstallSkillTool().run({"path": path}, ctx)
+        assert result.is_error
+        assert "必须位于当前工作区内" in result.content
+    assert ctx.runtime.skill_manager.list_skills() == []
+
+
+@pytest.mark.parametrize("path", ["https://example.test/skill.zip", "git+https://example.test/skill.zip",
+                                  "file:///workspace/skill.md", "//server/share/skill.zip"])
+async def test_install_skill_tool_rejects_urls_and_network_paths(skill_tool_context, path):
+    ctx = skill_tool_context
+    result = await InstallSkillTool().run({"path": path}, ctx)
+    assert result.is_error
+    assert "不接受 URL 或网络路径" in result.content
+    assert ctx.runtime.skill_manager.list_skills() == []
+
+
+async def test_install_skill_tool_preserves_skill_manager_validation(skill_tool_context):
+    ctx = skill_tool_context
+    archive = write_zip(ctx.workspace / "bundle.zip", {
+        "SKILL.md": skill_markdown(),
+        "../escaped.txt": "not installed",
+    })
+
+    result = await InstallSkillTool().run({"path": archive.name}, ctx)
+
+    assert result.is_error
+    assert "unsafe path" in result.content
+    assert ctx.runtime.skill_manager.list_skills() == []
+
+
+class _InstallSkillProvider:
+    name = "test-install-skill"
+
+    def __init__(self):
+        self.tool_names: set[str] = set()
+
+    async def stream(self, request: ChatRequest):
+        if request.messages[-1].role == "tool":
+            yield Chunk(type="text", text="Done.")
+        else:
+            self.tool_names = {spec["function"]["name"] for spec in request.tools or []}
+            # Simulate an attempted call even if the tool is not advertised.
+            yield Chunk(type="tool_call", tool_call={
+                "index": 0,
+                "id": "call_install",
+                "type": "function",
+                "function": {
+                    "name": "install_skill",
+                    "arguments": json.dumps({"path": "SKILL.md"}),
+                },
+            })
+        yield Chunk(type="done")
+
+
+@pytest.mark.parametrize(("mode", "agent_permission", "decision", "installed"), [
+    ("approval", None, "deny", False),
+    ("approval", None, "allow", True),
+    ("full", None, None, True),
+    ("full", "read-only", None, False),
+])
+async def test_install_skill_tool_obeys_runtime_permissions(
+    skill_tool_context, mode, agent_permission, decision, installed,
+):
+    ctx = skill_tool_context
+    manager = ctx.runtime.skill_manager
+    write_skill(ctx.workspace / "SKILL.md")
+    store = EventStore(manager.data_dir / "test.sqlite3")
+    provider = _InstallSkillProvider()
+    settings = Settings(data_dir=manager.data_dir, provider="mock", goal_auto_continue=False)
+    runtime = Runtime(store, provider, settings, skill_manager=manager)
+    parent = store.create_session(workspace=str(ctx.workspace), mode=mode)
+    session = store.create_session(
+        workspace=str(ctx.workspace), mode=mode, parent_session_id=parent["id"],
+        agent_permission=agent_permission, agent_name="worker",
+    ) if agent_permission else parent
+    session_id = session["id"]
+    events = runtime.bus.subscribe(session_id)
+
+    async def wait_for_result():
+        while True:
+            event = await events.get()
+            if event["type"] == "approval.requested":
+                assert decision is not None
+                assert event["data"]["tool"] == "install_skill"
+                assert manager.list_skills() == []
+                assert runtime.permissions.resolve(event["data"]["approval_id"], decision)
+            if event["type"] == "tool.result":
+                return event["data"]
+            if event["type"] == "run.failed":
+                pytest.fail(str(event["data"]))
+
+    try:
+        await runtime.start_run(session_id, text="Install the local skill.")
+        result = await asyncio.wait_for(wait_for_result(), timeout=3)
+        persisted = store.all_events(session_id)
+        assert any(event["type"] == "approval.requested" for event in persisted) == (decision is not None)
+        call = next(event["data"] for event in persisted if event["type"] == "tool.call")
+        assert call["sensitive"]
+        assert ("install_skill" in provider.tool_names) == (agent_permission != "read-only")
+        assert "read_skill" in provider.tool_names
+        assert result["is_error"] == (not installed)
+        if agent_permission == "read-only":
+            assert "权限不允许" in result["content"]
+        assert (manager.get_skill("demo-skill") is not None) == installed
+    finally:
+        runtime.bus.unsubscribe(session_id, events)
+        await runtime.shutdown()

@@ -44,7 +44,8 @@ try{const saved=JSON.parse(localStorage.getItem('budian-workspaces')||'[]');if(A
 let homeWorkspace=workspaceNames[0];
 let active='demo', isHome=true, tab='task', selectedFile='App.py', openFiles=['App.py'], busy=false, timer, queue=[], refs=[], statusPreviewOpen=false, statusHoverTimer;
 let permission='full', model='deepseek-flash', effort='max', goalPaused=false;
-let runStartedAt=null,runClock=null,thinkingTimer=null,toolTimer=null,streamTimer=null,cotPlaceholderTimer=null,cotPlaceholderWords=0,activeRunMessage=null,cotExpandedStep=null,runToken=0;
+let runStartedAt=null,runClock=null,thinkingTimer=null,toolTimer=null,streamTimer=null,activeRunMessage=null,cotExpandedStep=null,runToken=0;
+let renderedConversation=null,renderedTraceState=new Map(),selectedTraceDiff=null;
 let tasks=[true,true,false,false];
 let goalText='完成工作区首页原型';
 let goalActive=true;
@@ -96,8 +97,8 @@ function newSession(preserveReferences=false) {
   renderQueue();
 }
 function renderQueue() {
-  $('queue').hidden=!queue.length;
-  $('queue').innerHTML=queue.map((text,index)=>'<span>'+escapeHTML(text)+'</span>'+button('edit-queue',icon('more'),index,'icon-btn')+button('remove-queue',icon('x'),index,'icon-btn')).join('');
+  $('queue').hidden=true;
+  $('queue').innerHTML='';
 }
 function compressContext() {
   current().contextTokens=0;
@@ -146,111 +147,280 @@ function renderSessions() {
     workspaces.map(workspace=>'<details class="nav-group workspace-group" open><summary class="nav-label">'+icon('folder')+escapeHTML(workspace)+icon('down')+'</summary>'+sessions.filter(session=>!session.pin&&!session.archived&&session.workspace===workspace).map(row).join('')+'</details>').join('');
 }
 
-function toolTrace(working=false) {
+const demoTools=[
+  {kind:'read',label:'读取 AGENTS.md',output:files['AGENTS.md'].lines.join('\n')},
+  {kind:'modify',label:'修改 App.py',file:'App.py',diff:files['App.py']},
+  {kind:'modify',label:'修改 ui.css',file:'ui.css',diff:files['ui.css']},
+  {kind:'modify',label:'修改 plan.md',file:'plan.md',diff:files['plan.md']},
+  {kind:'shell',label:'Shell',command:'python3 check_layout.py',shellOutput:'Checking layout... OK\nDone.',durationMs:3000}
+];
+function toolTrace(key) {
   const tools=[];
-  for(const operation of [
-    {kind:'read',label:'读取 AGENTS.md'},
-    {kind:'modify',label:'修改 App.py',file:'App.py'},
-    {kind:'modify',label:'修改 ui.css',file:'ui.css'},
-    {kind:'modify',label:'修改 plan.md',file:'plan.md'},
-    {kind:'shell',label:'Shell · 3 秒'}
-  ]) {
-    tools.push({type:'thinking',id:'sample-thought-'+tools.length,seconds:5,active:false});
-    tools.push({type:'tool',...operation,status:'done'});
+  for(const operation of demoTools) {
+    tools.push({type:'thinking',id:key+'-thought-'+tools.length,seconds:5,active:false});
+    tools.push({type:'tool',id:key+'-tool-'+tools.length,...operation,status:'done'});
   }
-  return renderRunTrace({tools,summarySeconds:15});
+  return renderRunTrace({tools,demo:true},key);
 }
-function renderRunTrace(message) {
+const isFileChange=step=>step.type==='tool'&&step.diff&&typeof (step.file||step.diff.path)==='string';
+const lineCount=value=>Number.isFinite(value)?value:0;
+const deltaMarkup=diff=>'<span class="add">+'+lineCount(diff.plus)+'</span><span class="del">−'+lineCount(diff.minus)+'</span>';
+function traceStats(steps) {
+  const changes=steps.filter(isFileChange);
+  return {
+    count:new Set(changes.map(step=>step.file||step.diff.path)).size,
+    added:changes.reduce((sum,step)=>sum+lineCount(step.diff.plus),0),
+    removed:changes.reduce((sum,step)=>sum+lineCount(step.diff.minus),0)
+  };
+}
+function isLiveTrace(message) {
+  if(message.runStatus&&message.runStatus!=='running')return false;
+  if(!busy||!activeRunMessage)return false;
+  return message===activeRunMessage||Boolean(message.runId&&message.runId===activeRunMessage.runId);
+}
+function hasPublicReasoning(step) {
+  return typeof step.reasoning==='string'&&Boolean(step.reasoning.trim());
+}
+function isNearScrollEnd(node,threshold=32) {
+  return node.scrollHeight-node.clientHeight-node.scrollTop<=threshold;
+}
+function updatePublicReasoning(step) {
+  if(!hasPublicReasoning(step))return false;
+  const node=document.querySelector('[data-cot-placeholder]');
+  if(!node||node.dataset.reasoningStep!==step.id)return false;
+  const follow=isNearScrollEnd(node,12);
+  node.textContent=step.reasoning;
+  if(follow)node.scrollTop=node.scrollHeight;
+  return true;
+}
+function renderRunTrace(message,key,extraLive=false) {
   const steps=Array.isArray(message.tools)?message.tools:[];
   if(!steps.length)return '';
-  const rows=steps.map(step=>{
+  const previous=renderedTraceState.get(key);
+  const live=extraLive||isLiveTrace(message)||Boolean(!message.runId&&!message.runStatus&&busy&&previous?.live);
+  const justFinished=previous?.live&&!live&&(message.runStatus||!busy);
+  const view=justFinished?null:previous;
+  if(justFinished&&steps.some(step=>step.id===cotExpandedStep))cotExpandedStep=null;
+  const rows=steps.map((step,index)=>{
     if(step.type==='thinking'){
-      const expanded=cotExpandedStep===step.id;
-      return '<div class="thinking-step '+(step.active?'is-active':'')+'"><button type="button" class="thinking-toggle" data-do="toggle-cot" data-value="'+escapeHTML(step.id)+'" aria-expanded="'+expanded+'" aria-label="'+(expanded?'收起':'展开')+'思考过程"><span class="thinking-orb" aria-hidden="true"></span><span>思考中 <span class="thinking-seconds" data-step="'+escapeHTML(step.id)+'">'+step.seconds+'</span> 秒</span><span class="thinking-chevron">'+icon('down')+'</span></button>'+(expanded?'<div class="cot-placeholder" data-cot-placeholder aria-label="思考过程">'+(step.reasoning?escapeHTML(step.reasoning):'')+'</div>':'')+'</div>';
+      const canExpand=hasPublicReasoning(step);
+      const expanded=canExpand&&cotExpandedStep===step.id;
+      const id=escapeHTML(step.id);
+      const time='<span class="thinking-orb" aria-hidden="true"></span><span>'+(step.active?'思考中':'思考了')+' <span class="thinking-seconds" data-step="'+id+'">'+lineCount(step.seconds)+'</span> 秒</span>';
+      return '<div class="thinking-step '+(step.active?'is-active':'')+'">'+(canExpand?
+        '<button type="button" class="thinking-toggle" data-do="toggle-cot" data-value="'+id+'" aria-expanded="'+expanded+'" aria-label="'+(expanded?'收起':'展开')+'公开思考过程">'+time+'<span class="thinking-chevron">'+icon('down')+'</span></button>':
+        '<span class="thinking-time">'+time+'</span>')+
+        (expanded?'<div class="public-reasoning trace-scroll" data-cot-placeholder data-reasoning-step="'+id+'" data-trace-scroll="reasoning" tabindex="0" aria-label="公开思考过程">'+escapeHTML(step.reasoning)+'</div>':'')+'</div>';
     }
+    const stepId=escapeHTML(step.id||('tool-'+index));
     const running=step.status==='running';
-    const stopped=step.status==='stopped';
-    const file=step.file&&files[step.file];
+    const failed=step.status==='error'||step.status==='failed'||step.isError===true;
+    const stopped=step.status==='stopped'||step.status==='cancelled';
+    const status=failed?'失败':stopped?'已停止':running?(message.runStatus&&message.runStatus!=='running'?'未完成':'等待结果'):'完成';
     const iconName=step.kind==='shell'?'terminal':'file';
-    const label='<span>'+escapeHTML(step.kind==='read'?step.label.replace(/^读取\s*/,'' ):step.label)+'</span>';
-    const count=file&&step.kind==='modify'?'<span class="diff-count"><span class="add">+'+file.plus+'</span><span class="del">−'+file.minus+'</span></span>':'';
-    const end=step.kind==='modify'?count:step.kind==='read'?'<span class="tool-action-read">READ</span>':'<span class="end '+(running?'tool-running':stopped?'tool-stopped':'add')+'">'+(running?'<span class="spinner" aria-hidden="true"></span>运行中':stopped?'已停止':'完成')+'</span>';
-    const details=file?renderFileDiff(step.file,'conversation'):step.kind==='shell'?'<pre class="code short-code">$ python3 check_layout.py\nChecking layout... '+(running?'运行中':'OK')+'\nDone.</pre>':'<pre class="code short-code">使用中文交流。\n保持界面简洁。\n工具默认折叠。\n支持键盘导航。</pre>';
-    return '<details class="tool-detail run-tool" data-step-id="'+escapeHTML(step.id||step.label)+'" '+((running||step.open)?'open':'')+'><summary>'+icon('chevron')+icon(iconName)+label+end+'</summary><div class="tool-info">'+details+'</div></details>';
+    const rawLabel=String(step.label||step.name||'工具');
+    // 路径在末段目录处拆分：窄屏时只压缩前段，文件名始终可见（中段省略）。
+    const label='<span class="trace-tool-label" title="'+escapeHTML(rawLabel)+'">'+toolLabelParts(rawLabel)+'</span>';
+    const count=isFileChange(step)?'<span class="diff-count">'+deltaMarkup(step.diff)+'</span>':'';
+    const duration=Number.isFinite(step.durationMs)?'<span class="trace-duration">'+formatToolDuration(step.durationMs)+'</span>':'';
+    const end='<span class="end trace-tool-status '+(running&&live?'tool-running':failed||stopped?'tool-stopped':'')+'">'+(running&&live?'<span class="spinner" aria-hidden="true"></span>':'')+status+'</span>';
+    return '<details class="tool-detail run-tool" data-step-id="'+stepId+'" '+(view?.tools.has(step.id||('tool-'+index))?'open':'')+'><summary>'+icon('chevron')+icon(iconName)+label+count+'<span class="trace-tool-meta">'+duration+end+'</span></summary><div class="tool-info">'+renderToolDetails(step,status,message.demo)+'</div></details>';
   }).join('');
-  const edits=steps.filter(step=>step.type==='tool'&&step.kind==='modify'&&step.file);
-  const changed=[...new Set(edits.map(step=>step.file))];
-  const added=changed.reduce((sum,name)=>sum+(files[name]?.plus||0),0);
-  const removed=changed.reduce((sum,name)=>sum+(files[name]?.minus||0),0);
-  const stats=changed.length?'<span class="run-trace-stats"><span>修改 '+changed.length+' 个文件</span><span>共 '+(added+removed)+' 行</span><span class="run-trace-delta"><b>+'+added+'</b><b>−'+removed+'</b></span></span>':'';
-  return '<div class="trace run-trace"><div class="run-trace-heading"><span class="run-trace-mark"><span class="budian" aria-hidden="true"></span></span><strong>本轮进展</strong>'+stats+'</div>'+rows+'</div>';
+  const {count,added,removed}=traceStats(steps);
+  const thoughts=steps.filter(step=>step.type==='thinking');
+  const summary=[];
+  if(thoughts.length){
+    const thought=thoughts.find(step=>step.active);
+    const seconds=thought?'<span class="thinking-seconds" data-step="'+escapeHTML(thought.id)+'">'+lineCount(thought.seconds)+'</span>':String(thoughts.reduce((sum,step)=>sum+lineCount(step.seconds),0));
+    summary.push((thought?'思考中 ':'思考 ')+seconds+' 秒');
+  }
+  const toolCount=steps.length-thoughts.length;
+  if(toolCount)summary.push('工具 '+toolCount+' 次');
+  const stats=count?'<span class="run-trace-stats"><span>修改 '+count+' 个文件</span><span class="run-trace-delta"><b>+'+added+'</b><b>−'+removed+'</b></span></span>':'';
+  return '<details class="trace run-trace" data-trace-key="'+escapeHTML(key)+'" data-trace-live="'+live+'" '+(view?.open?'open':'')+'><summary class="run-trace-heading"><span class="run-trace-mark"><span class="budian" aria-hidden="true"></span></span><strong>本轮进展</strong><span class="run-trace-overview">'+summary.join(' · ')+'</span>'+stats+'<span class="run-trace-chevron">'+icon('chevron')+'</span></summary><div class="run-trace-steps">'+rows+'</div></details>';
 }
-function renderFileDiff(name,origin='conversation') {
-  const file=files[name]||files['App.py'];
+function formatToolDuration(ms) {
+  if(ms===0)return '0 毫秒';
+  if(ms<1000)return ms+' 毫秒';
+  return formatRunDuration(ms);
+}
+// 工具标签里出现路径时，把最后一段（文件名）单独保留，前段可省略号截断。
+function toolLabelParts(text) {
+  const value=String(text||'').trim();
+  const slash=Math.max(value.lastIndexOf('/'),value.lastIndexOf('\\'));
+  if(slash>0&&slash<value.length-1){
+    return '<span class="trace-label-lead">'+escapeHTML(value.slice(0,slash+1))+'</span><span class="trace-label-tail">'+escapeHTML(value.slice(slash+1))+'</span>';
+  }
+  return '<span class="trace-label-lead">'+escapeHTML(value)+'</span>';
+}
+function traceCode(text,label) {
+  return '<pre class="code trace-scroll trace-output" data-trace-scroll="'+label+'" tabindex="0" aria-label="'+label+'">'+escapeHTML(text)+'</pre>';
+}
+function renderToolDetails(step,status,demo) {
+  const change=isFileChange(step);
+  const diff=change?renderFileDiff(step.file||step.diff.path,'conversation',step.diff,demo?'':step.id):'';
+  const command=typeof step.command==='string'&&step.command?'<div class="trace-field"><span>命令</span>'+traceCode(step.command,'命令')+'</div>':'';
+  const output=typeof step.shellOutput==='string'?step.shellOutput:step.output;
+  const shellMeta=[step.shellStatus,Number.isInteger(step.exitCode)?'退出码 '+step.exitCode:''].filter(Boolean).join(' · ');
+  const metadata=shellMeta?'<div class="trace-field"><span>'+escapeHTML(shellMeta)+'</span></div>':'';
+  const outputLabel=step.kind==='shell'?'输出':'工具结果';
+  const outputView=typeof output==='string'?(output?traceCode(output,outputLabel):'<p class="quiet">没有输出</p>'):'';
+  return diff+command+metadata+(outputView?'<div class="trace-field"><span>'+outputLabel+'</span>'+outputView+'</div>':'')||
+    '<p class="trace-no-detail">'+(status==='等待结果'?'等待工具结果':status==='未完成'?'工具未完成':'未收到工具详情')+'</p>';
+}
+function renderFileDiff(name,origin='conversation',file=files[name],stepId='') {
+  if(!file)return '';
   let oldLine=1,newLine=1;
-  const rows=file.lines.map(line=>{
+  const patch=typeof file.patch==='string';
+  const lines=patch?file.patch.split('\n'):(file.lines||[]);
+  let inHunk=!patch;
+  const rows=lines.map(line=>{
+    if(patch){
+      const header=line.match(/^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@/);
+      if(header){
+        inHunk=true;oldLine=Number(header[1]);newLine=Number(header[2]);return '';
+      }
+      if(!inHunk||!/^[-+ ]/.test(line))return '';
+    }
     const kind=line.startsWith('+')?'add':line.startsWith('-')?'del':'context';
-    const content=kind==='context'?line:line.slice(1);
+    const content=kind==='context'&&!patch?line:line.slice(1);
     const oldNumber=kind==='add'?'':oldLine++;
     const newNumber=kind==='del'?'':newLine++;
     return '<div class="diff-row '+kind+'"><span class="diff-line-number">'+(oldNumber||'')+'</span><span class="diff-line-number">'+(newNumber||'')+'</span><span class="diff-sign" aria-hidden="true">'+(kind==='add'?'+':kind==='del'?'−':'')+'</span><code>'+escapeHTML(content||' ')+'</code></div>';
   }).join('');
-  return '<div class="diff-panel '+(origin==='sidebar'?'sidebar-diff':'inline-diff')+'" data-file-panel="'+escapeHTML(name)+'"><div class="diff-toolbar"><div class="diff-file-title"><span class="diff-file-mark">'+icon('file')+'</span><span><button type="button" data-do="open-side-diff" data-value="'+escapeHTML(name)+'" aria-label="在右侧打开 '+escapeHTML(name)+' 差异">'+escapeHTML(name)+'</button><small>'+escapeHTML(file.path)+'</small></span></div><div class="diff-total"><span class="add">+'+file.plus+'</span><span class="del">−'+file.minus+'</span></div></div><div class="diff-code" role="button" tabindex="0" data-do="open-side-diff" data-value="'+escapeHTML(name)+'" aria-label="在右侧展开 '+escapeHTML(name)+' 差异">'+rows+'</div></div>';
+  const safeName=escapeHTML(name);
+  const opener=origin==='sidebar'?'<strong>'+safeName+'</strong>':'<button type="button" data-do="'+(stepId?'open-trace-diff':'open-side-diff')+'" data-value="'+escapeHTML(stepId||name)+'" aria-label="在右侧打开 '+safeName+' 差异">'+safeName+'</button>';
+  return '<div class="diff-panel '+(origin==='sidebar'?'sidebar-diff':'inline-diff')+'" data-file-panel="'+safeName+'"><div class="diff-toolbar"><div class="diff-file-title"><span class="diff-file-mark">'+icon('file')+'</span><span>'+opener+'<small>'+escapeHTML(file.absolutePath||file.path||name)+'</small></span></div><div class="diff-total">'+deltaMarkup(file)+'</div></div>'+
+    (rows?'<div class="diff-code trace-scroll" data-trace-scroll="diff" role="region" tabindex="0" aria-label="'+safeName+' 差异">'+rows+'</div>':'<p class="trace-no-detail">'+(patch&&!file.patch?'内容未发生变化':'未收到差异内容')+'</p>')+'</div>';
+}
+function traceScrollKey(node) {
+  const parent=node.closest('[data-step-id]');
+  return (parent?.dataset.stepId||node.dataset.reasoningStep||'')+'|'+node.dataset.traceScroll;
+}
+function readTraceView(conversation) {
+  return new Map([...conversation.querySelectorAll('[data-trace-key]')].map(trace=>[
+    trace.dataset.traceKey,{
+      open:trace.open,
+      live:trace.dataset.traceLive==='true',
+      tools:new Set([...trace.querySelectorAll('.run-tool[open]')].map(tool=>tool.dataset.stepId)),
+      scroll:new Map([...trace.querySelectorAll('[data-trace-scroll]')].map(node=>[
+        traceScrollKey(node),{top:node.scrollTop,left:node.scrollLeft,follow:node.hasAttribute('data-cot-placeholder')&&node.clientHeight>0&&isNearScrollEnd(node,12)}
+      ]))
+    }
+  ]));
+}
+function restoreTraceView(conversation) {
+  for(const trace of conversation.querySelectorAll('[data-trace-key][open]')){
+    const view=renderedTraceState.get(trace.dataset.traceKey);
+    if(!view)continue;
+    for(const node of trace.querySelectorAll('[data-trace-scroll]')){
+      const scroll=view.scroll.get(traceScrollKey(node));
+      if(!scroll)continue;
+      node.scrollTop=scroll.follow?node.scrollHeight:scroll.top;
+      node.scrollLeft=scroll.left;
+    }
+  }
+}
+function renderRunStatus(message) {
+  if(busy&&message===activeRunMessage&&runStartedAt){
+    return '<div class="active-line" role="status"><span class="budian" aria-hidden="true"></span><strong>工作中</strong><span id="runElapsed">'+formatRunDuration(Date.now()-runStartedAt)+'</span></div>';
+  }
+  if(!message.runStatus||message.runStatus==='running'||!Number.isFinite(message.runDurationMs))return '';
+  const status={completed:'已完成',cancelled:'已停止',failed:'运行失败'}[message.runStatus];
+  return status?'<div class="active-line run-finished"><span class="budian" aria-hidden="true"></span><strong>'+status+'</strong><span>'+formatRunDuration(message.runDurationMs)+'</span></div>':'';
+}
+function traceFocusKey(node) {
+  const trace=node?.closest('[data-trace-key]');
+  if(!trace)return '';
+  const tool=node.closest('[data-step-id]');
+  return JSON.stringify([trace.dataset.traceKey,tool?.dataset.stepId,node.tagName,node.dataset.do,node.dataset.value,node.dataset.traceScroll]);
+}
+// runtime 每个 step 会产生一条带 tools 的 assistant 消息；同一用户回合合并为一条轨迹：
+// 只显示一个“本轮进展”摘要头（P10 默认折叠），展开后查看各步骤。
+function renderMessageTurns(){
+  const messages=current().messages||[];
+  const turns=[];
+  messages.forEach((message,index)=>{
+    if(message.role==='user'||!turns.length)turns.push({user:message.role==='user'?message:null,userIndex:index,assistants:[]});
+    if(message.role!=='user')turns.at(-1).assistants.push({message,index});
+  });
+  return turns.map(turn=>{
+    let html='';
+    if(turn.user)html+='<div class="turn user-turn" id="msg'+turn.userIndex+'"><div class="turn-meta">你</div><div class="user-message">'+escapeHTML(turn.user.text)+'</div></div>';
+    if(!turn.assistants.length)return html;
+    const tools=turn.assistants.flatMap(entry=>Array.isArray(entry.message.tools)?entry.message.tools:[]);
+    const anyLive=turn.assistants.some(entry=>isLiveTrace(entry.message));
+    const first=turn.assistants[0],last=turn.assistants.at(-1);
+    const traceKey=first.message.id||('msg'+first.index);
+    const trace=tools.length?renderRunTrace({tools,demo:false,runId:last.message.runId,runStatus:anyLive?'running':last.message.runStatus},traceKey,anyLive):'';
+    const answers=turn.assistants.map(entry=>{
+      const text=String(entry.message.text??'');
+      if(!text&&!entry.message.streaming)return '';
+      return '<p class="answer '+(entry.message.streaming?'streaming-answer':'')+'" '+(entry.message.streaming?'data-stream-answer="true"':'')+'>'+escapeHTML(text)+'</p>';
+    }).join('');
+    const agents=turn.assistants.map(entry=>{
+      const launches=agentLaunches(entry.message.agents||[]);
+      return launches?'<div class="agent-links">'+launches+'</div>':'';
+    }).join('');
+    return html+'<div class="turn" id="msg'+first.index+'">'+trace+answers+renderRunStatus(last.message)+agents+'</div>';
+  }).join('');
 }
 function renderFeed() {
+  const conversation=$('conversation'),feed=$('feed');
+  const viewId=isHome?null:active;
+  const sameView=viewId===renderedConversation;
+  const follow=!sameView||isNearScrollEnd(feed,48);
+  const scrollTop=feed.scrollTop;
+  if(!sameView){cotExpandedStep=null;selectedTraceDiff=null;}
+  renderedTraceState=sameView?readTraceView(conversation):new Map();
+  const focusKey=sameView?traceFocusKey(document.activeElement):'';
+  renderedConversation=viewId;
   $('app').classList.toggle('home-mode',isHome); $('app').classList.toggle('chat-mode',!isHome); $('home').hidden=!isHome; $('feed').hidden=isHome;
   $('crumbTitle').textContent=isHome?'新建对话':current().name;
+  // chat 模式解除 hidden，让顶栏显示当前会话标题；home 模式保持隐藏。
+  $('crumbTitle').hidden=isHome;
   $('prompt').placeholder='输入提示… / 命令 · @ 引用';
   document.querySelector('.reveal-left').innerHTML=icon(isHome?'menu':'panel');
 
   let html='';
   if(current().demo) html=
     '<div class="turn user-turn" id="turn0"><div class="turn-meta">你 <span>今天 09:41</span></div><div class="user-message">按手写 PRD 整理工作区首页。保持界面简洁，任务、文件和子代理都可以随时查看。</div></div>'+
-    '<div class="turn" id="turn1"><p class="answer">好的。我先读取工作区约定，再整理三栏布局和输入框交互。</p>'+toolTrace()+
+    '<div class="turn" id="turn1">'+toolTrace('demo')+'<p class="answer">好的。我先读取工作区约定，再整理三栏布局和输入框交互。</p>'+
     '<p class="answer">首页结构已搭好，当前的改动在 <button class="inline-file" data-do="file" data-value="App.py">App.py</button> 和 <span class="file-reference"><button class="inline-file" data-do="file" data-value="ui.css">ui.css</button>。</span>\n我会按任务需要安排子代理，接着完成任务面板和文件差异预览。</p>'+
     '<div class="agent-links">'+agentLaunches(current().agents||[])+'</div></div>';
-  html+=current().messages.map((m,i)=>'<div class="turn '+(m.role==='user'?'user-turn':'')+'" id="msg'+i+'">'+(m.role==='user'?'<div class="turn-meta">你</div><div class="user-message">'+escapeHTML(m.text)+'</div>':(Array.isArray(m.tools)?renderRunTrace(m):m.tools?toolTrace():'')+'<p class="answer '+(m.streaming?'streaming-answer':'')+'" '+(m.streaming?'data-stream-answer="true"':'')+'>'+escapeHTML(m.text)+'</p>'+(busy&&m===activeRunMessage?'<div class="active-line" role="status"><span class="budian" aria-hidden="true"></span><strong>工作中</strong><span id="runElapsed">'+formatRunDuration(Date.now()-runStartedAt)+'</span></div>':'')+'<div class="agent-links">'+agentLaunches(m.agents||[])+'</div>')+'</div>').join('');
+  html+=renderMessageTurns();
   html+=queue.map((text,index)=>'<div class="turn user-turn pending-turn" id="queued'+index+'"><div class="turn-meta">你</div><div class="user-message">'+escapeHTML(text)+'</div><div class="interject-row"><span class="interject-label">'+icon('branch')+'插话 · 下一步生效</span><button type="button" class="interject-action" data-do="queue-send" data-value="'+index+'">立即发送</button><button type="button" class="interject-action muted" data-do="remove-queue" data-value="'+index+'">撤回</button></div></div>').join('');
-  $('conversation').innerHTML=html;
-  streamCotPlaceholder();
+  conversation.innerHTML=html;
+  restoreTraceView(conversation);
+  if(focusKey)[...conversation.querySelectorAll('.run-trace summary,.run-trace button,[data-trace-scroll]')].find(node=>traceFocusKey(node)===focusKey)?.focus({preventScroll:true});
   $('timeline').hidden=isHome;
   renderTimeline();
   $('feed').onmouseup=()=>{
     const selection=window.getSelection();
-    if(selection && selection.toString().trim()) {
+    const answer=selection?.anchorNode?.parentElement?.closest('.answer');
+    if(answer&&answer.contains(selection.focusNode)&&selection.toString().trim()) {
       $('references').hidden=false;
       $('references').innerHTML=button('quote',icon('copy')+'引用',selection.toString(),'chip');
     }
   };
   updateSendControl();
   renderSessions(); renderStrip(); renderInspector();
+  if(!isHome)feed.scrollTop=follow?feed.scrollHeight:scrollTop;
 }
-function streamCotPlaceholder(){
-  clearTimeout(cotPlaceholderTimer);
-  const node=document.querySelector('[data-cot-placeholder]');
-  if(!node||node.textContent.trim()){cotPlaceholderWords=0;return;}
-  const draw=()=>{
-    const target=document.querySelector('[data-cot-placeholder]');
-    if(!target){cotPlaceholderWords=0;return;}
-    const width=target.clientWidth||target.parentElement?.clientWidth||240;
-    const fontSize=parseFloat(getComputedStyle(target).fontSize)||12;
-    const wordsPerLine=Math.max(2,Math.floor(width/(fontSize*4.8)));
-    const visibleCapacity=Math.min(36,wordsPerLine*3);
-    cotPlaceholderWords=cotPlaceholderWords>=visibleCapacity?1:cotPlaceholderWords+1;
-    target.textContent=Array(cotPlaceholderWords).fill('思考过程').join('　');
-    cotPlaceholderTimer=setTimeout(draw,460);
-  };
-  if(cotPlaceholderWords===0)cotPlaceholderWords=1;
-  node.textContent=Array(cotPlaceholderWords).fill('思考过程').join('　');
-  cotPlaceholderTimer=setTimeout(draw,460);
+// 快速索引预览取第一句：按句末标点截断，无标点时取整段（换行折叠为空格）。
+function firstSentence(text){
+  const raw=String(text||'').replace(/\s+/g,' ').trim();
+  if(!raw)return '';
+  const match=raw.match(/^[^。！？!?…]*[。！？!?…]/);
+  return (match?match[0]:raw).trim();
 }
-function firstLine(text){return String(text||'').split('\n')[0].trim();}
 function renderTimeline(){
   const turns=[...$('conversation').querySelectorAll('.turn')];
   const pairs=[];
   for(const turn of turns){
-    if(turn.classList.contains('user-turn'))pairs.push({id:turn.id,user:firstLine(turn.querySelector('.user-message')?.textContent),assistant:''});
-    else if(pairs.length&&!pairs.at(-1).assistant)pairs.at(-1).assistant=firstLine(turn.querySelector('.answer')?.textContent);
+    if(turn.classList.contains('pending-turn'))continue;
+    if(turn.classList.contains('user-turn'))pairs.push({id:turn.id,user:firstSentence(turn.querySelector('.user-message')?.textContent),assistant:''});
+    else if(pairs.length&&!pairs.at(-1).assistant)pairs.at(-1).assistant=firstSentence(turn.querySelector('.answer')?.textContent);
   }
   $('timeline').innerHTML=pairs.map((pair,index)=>'<button type="button" class="jump-mark" data-do="jump" data-value="'+escapeHTML(pair.id)+'" aria-label="定位第 '+(index+1)+' 轮对话" aria-expanded="false"><span class="jump-preview"><span><b>你</b>'+escapeHTML(pair.user)+'</span><span><b>模型</b>'+escapeHTML(pair.assistant||'等待回复')+'</span></span></button>').join('');
 }
@@ -278,7 +448,8 @@ function finishMockRun(message,text,token){
     const answer=document.querySelector('#conversation .streaming-answer');
     if(answer)answer.textContent=message.text;
     if(cursor<characters.length){streamTimer=setTimeout(stream,44);return;}
-    message.streaming=false;busy=false;activeRunMessage=null;cotExpandedStep=null;stopRunClock();renderFeed();$('feed').scrollTop=$('feed').scrollHeight;
+    message.streaming=false;message.runStatus='completed';message.runDurationMs=Date.now()-runStartedAt;
+    busy=false;activeRunMessage=null;cotExpandedStep=null;stopRunClock();renderFeed();
     if(/提问|选择|选项/.test(text)){questionIndex=0;questionAnswers=[];question();}
     if(queue.length){const next=queue.shift();renderQueue();send(next);}
   };
@@ -286,44 +457,37 @@ function finishMockRun(message,text,token){
 }
 function runMockToolSequence(session,text){
   const token=++runToken;
-  activeRunMessage={role:'assistant',text:'',tools:[],streaming:true};
+  activeRunMessage={role:'assistant',text:'',tools:[],streaming:true,demo:true};
   session.messages.push(activeRunMessage);
   const message=activeRunMessage;
-  const operations=[
-    {kind:'read',label:'读取 AGENTS.md'},
-    {kind:'modify',label:'修改 App.py',file:'App.py'},
-    {kind:'modify',label:'修改 ui.css',file:'ui.css'},
-    {kind:'modify',label:'修改 plan.md',file:'plan.md'},
-    {kind:'shell',label:'Shell · 3 秒'}
-  ];
+  const operations=demoTools;
   const runOperation=index=>{
     if(token!==runToken||!busy)return;
     if(index>=operations.length){finishMockRun(message,text,token);return;}
     const thought={type:'thinking',id:'thought-'+token+'-'+index,seconds:1,active:true};
-    message.tools.push(thought);renderFeed();$('feed').scrollTop=$('feed').scrollHeight;
+    message.tools.push(thought);renderFeed();
     let seconds=1;
     const think=()=>{
       if(token!==runToken||!busy)return;
       if(seconds>=5){
         thought.active=false;
         const operation=operations[index];
-        const tool={type:'tool',id:'tool-'+token+'-'+index,...operation,status:'running'};
-        message.tools.push(tool);renderFeed();$('feed').scrollTop=$('feed').scrollHeight;
+        const tool={type:'tool',id:'tool-'+token+'-'+index,kind:operation.kind,label:operation.label,command:operation.command,status:'running'};
+        message.tools.push(tool);renderFeed();
         toolTimer=setTimeout(()=>{
           if(token!==runToken||!busy)return;
-          tool.status='done';renderFeed();$('feed').scrollTop=$('feed').scrollHeight;
+          Object.assign(tool,operation,{status:'done'});renderFeed();
           runOperation(index+1);
         },700);
         return;
       }
       seconds++;thought.seconds=seconds;
-      const counter=document.querySelector('.thinking-seconds[data-step="'+thought.id+'"]');
-      if(counter)counter.textContent=String(seconds);
+      document.querySelectorAll('.thinking-seconds[data-step="'+thought.id+'"]').forEach(counter=>{counter.textContent=String(seconds);});
       thinkingTimer=setTimeout(think,1000);
     };
     thinkingTimer=setTimeout(think,1000);
   };
-  renderFeed();$('feed').scrollTop=$('feed').scrollHeight;
+  renderFeed();
   const intro=Array.from('我先按目标检查工作区，再逐项完成修改。');
   let introIndex=0;
   const streamIntro=()=>{
@@ -341,6 +505,8 @@ function stopMockRun(){
   ++runToken;clearRunTimers();
   if(activeRunMessage){
     activeRunMessage.streaming=false;
+    activeRunMessage.runStatus='cancelled';
+    activeRunMessage.runDurationMs=Date.now()-runStartedAt;
     const last=activeRunMessage.tools?.at(-1);
     if(last?.type==='thinking')last.active=false;
     if(last?.type==='tool'&&last.status==='running')last.status='stopped';
@@ -356,65 +522,136 @@ function updateSendControl(){
 function renderStrip() {
   $('permission').innerHTML=icon(permission==='full'?'shieldAlert':'shield')+(permission==='full'?'完全权限':'持续审批')+icon('down');
   $('permission').classList.toggle('danger',permission==='full');
-  $('modelControl').innerHTML='<span class="model-name">'+escapeHTML(model)+'</span> <span class="mono">'+(isHome?effort.charAt(0).toUpperCase()+effort.slice(1):effort.toUpperCase())+'</span>'+icon('down');
+  $('modelControl').innerHTML='<span class="model-name">'+escapeHTML(model)+'</span> <span class="mono">'+escapeHTML(effort==='ultra'?'Ultra':isHome?effort.charAt(0).toUpperCase()+effort.slice(1):effort.toUpperCase())+'</span>'+icon('down');
   contextTokens=isHome?0:(current().contextTokens??(current().demo?256000:0));
-  $('context').hidden=contextTokens<=0;
-  $('context').innerHTML='<span class="ring" style="--used:'+contextTokens/10000+'%"></span>';
-  const stats=changedFileStats();
+  // 上下文 gauge：首页隐藏；真实会话 0 也可见，百分比优先读 bridge 写入的 contextDetails。
+  let usedPercent=0;
+  if(!isHome){
+    if(current().demo)usedPercent=contextTokens/10000;
+    else{
+      const details=current().contextDetails;
+      const percent=Number(details?.percent);
+      if(Number.isFinite(percent))usedPercent=percent;
+      else{
+        const used=Number(details?.used_tokens??current().contextTokens??0),limit=Number(details?.context_limit);
+        usedPercent=Number.isFinite(used)&&Number.isFinite(limit)&&limit>0?used/limit*100:0;
+      }
+    }
+  }
+  $('context').hidden=isHome;
+  $('context').innerHTML='<span class="ring" style="--used:'+Math.max(0,Math.min(100,Math.round(usedPercent*10)/10))+'%"></span>';
+  const stats=changedFileStats(true);
+  let goalChip='';
+  if(!isHome){
+    if(bridgeGoalSid()){
+      const goal=currentGoalRecord(),status=goal?String(goal.status||'active'):'none';
+      const label={active:'目标进行中',draft:'目标待开始',paused:'已暂停的目标',blocked:'目标已阻塞'}[status];
+      if(label)goalChip=button('inspector',icon('target')+'<span>'+label+'</span>','goal','context-chip goal-chip');
+    }else if(current().demo&&goalActive)goalChip=button('inspector',icon('target')+'<span>'+(goalPaused?'已暂停的目标':'目标进行中')+'</span>'+(goalPaused?'':'<small>3h 14m 35s</small>'),'goal','context-chip goal-chip');
+  }
   $('contextStrip').innerHTML=isHome?button('workspace',icon('folder')+escapeHTML(homeWorkspace)+icon('down'),undefined,'chip'):
-    (stats.count?button('file','<span>'+stats.count+' 个文件</span><span class="change-add">+'+stats.added+'</span><span class="change-del">−'+stats.removed+'</span>',stats.names[0],'context-chip change-chip'):'')+
-    (goalActive?button('inspector',icon('target')+'<span>'+(goalPaused?'已暂停的目标':'目标进行中')+'</span>'+(goalPaused?'':'<small>3h 14m 35s</small>'),'goal','context-chip goal-chip'):'');
+    (stats.count?button('file','<span>'+stats.count+' 个文件</span><span class="change-add">+'+stats.added+'</span><span class="change-del">−'+stats.removed+'</span>',stats.names[0],'context-chip change-chip'):'')+goalChip;
 }
 
-function changedFileStats(){
-  const names=[];
-  if(current().demo)names.push('App.py','ui.css','plan.md');
-  for(const message of current().messages||[]){
-    if(!Array.isArray(message.tools))continue;
-    for(const step of message.tools)if(step.type==='tool'&&step.kind==='modify'&&step.file)names.push(step.file);
+function changedFileStats(latestRun=false){
+  const session=current();
+  const messages=(session.messages||[]).filter(message=>message.role==='assistant');
+  const latest=messages.at(-1);
+  const changes=new Map();
+  const steps=[];
+  if(session.demo&&(!latestRun||!latest))steps.push(...demoTools.filter(step=>step.diff).map(step=>({type:'tool',...step})));
+  for(const message of messages){
+    if(latestRun&&(latest.runId?message.runId!==latest.runId:message!==latest))continue;
+    if(Array.isArray(message.tools))steps.push(...message.tools.filter(isFileChange));
   }
-  const unique=[...new Set(names)].filter(name=>files[name]);
-  return {names:unique,count:unique.length,added:unique.reduce((sum,name)=>sum+files[name].plus,0),removed:unique.reduce((sum,name)=>sum+files[name].minus,0)};
+  for(const step of steps){
+    const name=step.file||step.diff.path;
+    changes.set(name,step.diff);
+  }
+  const summary=traceStats(latestRun?steps:[...changes].map(([file,diff])=>({type:'tool',file,diff})));
+  return {...summary,changes,names:[...changes.keys()]};
 }
-
-function changedFilesInSession() {
-  const names=[];
-  if(current().demo)names.push('App.py','ui.css','plan.md');
-  for(const message of current().messages||[]){
-    if(!Array.isArray(message.tools))continue;
-    for(const step of message.tools)if(step.type==='tool'&&step.kind==='modify'&&step.file)names.push(step.file);
+// Goal REST 接线：bridge 接管 send 后，当前非 demo 会话即可调 POST /api/sessions/{sid}/goal。
+function bridgeGoalSid(){
+  const session=current();
+  if(isHome||!session||session.demo)return null;
+  if(!(window.__budianApiBridge&&typeof window.send==='function'&&String(window.send).includes('bridgeSend')))return null;
+  return session.id||null;
+}
+// 顶栏/浮窗的目标状态标签：真实会话读 session.goal.status，demo 沿用全局演示状态。
+function goalStatusLabel(){
+  const session=current();
+  if(!session||session.demo) return goalActive?(goalPaused?'目标已暂停':'目标进行中'):'目标已结束';
+  const goal=currentGoalRecord();
+  const status=goal?String(goal.status||'active'):'none';
+  return {active:'目标进行中',draft:'目标待开始',paused:'目标已暂停',blocked:'目标已阻塞',completed:'目标已完成',deleted:'目标已结束'}[status]||'尚未设定目标';
+}
+function currentGoalRecord(){
+  const session=current();
+  if(!session||session.demo)return null;
+  const goal=session.goal;
+  return goal&&typeof goal==='object'?goal:null;
+}
+async function postGoalAction(action,text){
+  const sid=bridgeGoalSid();
+  if(!sid){toast('当前会话未连接后端，目标操作不可用');return null;}
+  const body=text===undefined?{action}:{action,text};
+  try{
+    const response=await fetch('/api/sessions/'+encodeURIComponent(sid)+'/goal',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
+    let payload=null;
+    try{payload=await response.json();}catch{}
+    if(!response.ok){
+      const detail=payload&&typeof payload.detail==='string'&&payload.detail?payload.detail:'目标操作失败（HTTP '+response.status+'）';
+      toast(detail);
+      return null;
+    }
+    // 不本地置位假状态：chip / 面板 / 浮窗刷新以 goal.updated 事件为准（bridge 已处理重渲染）。
+    return payload;
+  }catch(error){
+    toast('目标操作失败：无法连接后端');
+    return null;
   }
-  const unique=[...new Set(names)].filter(name=>files[name]);
-  return unique.length?unique:[selectedFile];
 }
 function goalContents(){
+  const session=current();
+  if(bridgeGoalSid()||!session?.demo){
+    const goal=currentGoalRecord();
+    if(!goal)return '<section class="goal-panel"><div class="goal-panel-state"><span class="goal-state-indicator"></span><span>当前目标</span><strong>尚未设定</strong></div><p class="goal-panel-text goal-panel-empty">还没有设定目标。设定后，代理会围绕目标持续工作。</p><div class="goal-panel-actions"><button type="button" data-do="edit-goal" aria-label="设定目标">'+icon('edit')+'<span>设定目标</span></button></div></section>';
+    const status=String(goal.status||'active');
+    const stateLabels={active:'运行中',draft:'待开始',paused:'已暂停',completed:'已完成',blocked:'已阻塞',deleted:'已删除'};
+    const stateClass=status==='active'?'running':status==='paused'?'paused':'ended';
+    const text=goal?String(goal.text||''):'';
+    const canEdit=status==='active'||status==='draft';
+    const meta=status==='active'?'目标自动续跑进行中':status==='paused'?'暂停中，可随时继续':goal?'目标'+(stateLabels[status]||status)+'（'+status+'）':'还没有设定目标，点击“设定目标”开始。';
+    return '<section class="goal-panel"><div class="goal-panel-state"><span class="goal-state-indicator '+stateClass+'"></span><span>当前目标</span><strong>'+(status==='none'?'尚未设定':stateLabels[status]||status)+'</strong></div><p class="goal-panel-text">'+escapeHTML(text||'')+'</p><div class="goal-panel-meta">'+icon('clock')+'<span>'+escapeHTML(meta)+'</span></div><div class="goal-panel-actions"><button type="button" data-do="edit-goal" aria-label="修改目标">'+icon('edit')+'<span>'+(canEdit?'修改':'设定目标')+'</span></button>'+(status==='active'?'<button type="button" data-do="pause-goal" aria-label="暂停目标">'+icon('pause')+'<span>暂停</span></button>':'')+(status==='paused'?'<button type="button" data-do="pause-goal" aria-label="继续目标">'+icon('play')+'<span>继续</span></button>':'')+(goal&&status!=='deleted'&&status!=='completed'?'<button type="button" class="goal-remove-action" data-do="stop-goal" aria-label="结束目标">'+icon('x')+'<span>结束</span></button>':'')+'</div></section>';
+  }
   const state=goalActive?(goalPaused?'已暂停':'运行中'):'已结束';
   const stateClass=goalActive?(goalPaused?'paused':'running'):'ended';
   return '<section class="goal-panel"><div class="goal-panel-state"><span class="goal-state-indicator '+stateClass+'"></span><span>当前目标</span><strong>'+state+'</strong></div><p class="goal-panel-text">'+escapeHTML(goalText)+'</p><div class="goal-panel-meta">'+icon('clock')+'<span>'+(goalActive?(goalPaused?'已暂停':'运行 3h 14m 35s'):'已从当前会话移除')+'</span></div><div class="goal-panel-actions"><button type="button" data-do="edit-goal" aria-label="修改目标">'+icon('edit')+'<span>'+(goalActive?'修改':'设定目标')+'</span></button>'+(goalActive?'<button type="button" data-do="pause-goal" aria-label="'+(goalPaused?'继续目标':'暂停目标')+'">'+icon(goalPaused?'play':'pause')+'<span>'+(goalPaused?'继续':'暂停')+'</span></button>':'')+(goalActive?'<button type="button" class="goal-remove-action" data-do="stop-goal" aria-label="结束目标">'+icon('x')+'<span>结束</span></button>':'')+'</div></section>';
 }
-function openSideDiff(name) {
-  if(tab==='files'&&selectedFile===name&&!$('app').classList.contains('hide-right')){
+function openSideDiff(name,step=null) {
+  if(tab==='files'&&selectedFile===name&&selectedTraceDiff===step&&!$('app').classList.contains('hide-right')){
     $('app').classList.add('hide-right');updateDrawers();return;
   }
-  selectedFile=name;
+  selectedTraceDiff=step;selectedFile=name;
   if(!openFiles.includes(name))openFiles.push(name);
   tab='files';$('app').classList.remove('hide-right');renderInspector();updateDrawers();
 }
 function renderInspector() {
-  const count=tasks.filter(Boolean).length;
+  const planItems=sessionPlanItems(),count=planItems.filter(item=>item.status==='completed').length;
   const session=current(),agents=session.agents||[],runningAgents=agents.filter(agent=>agent.status==='running').length;
   const statusTab=tab==='agent'?'agents':tab;
   const statusByTab={
-    task:{icon:'list',label:'To Do '+count+'/'+tasks.length},
-    goal:{icon:'target',label:goalActive?(goalPaused?'目标已暂停':'目标进行中'):'目标已结束'},
+    task:{icon:'list',label:'To Do '+count+'/'+planItems.length},
+    goal:{icon:'target',label:goalStatusLabel()},
     agents:{icon:'robot',label:runningAgents?'子代理 '+runningAgents+' 运行中':'子代理 '+agents.length},
     files:{icon:'file',label:changedFileStats().count?'修改 '+changedFileStats().count+' 个文件':'文件'}
   };
   const statusButton=document.querySelector('.top-task');
   statusButton.dataset.value=statusTab;
-  const triggerLabel=statusTab==='task'?'任务 '+count+'/'+tasks.length:statusTab==='goal'?(goalPaused?'目标已暂停':'目标进行中'):statusTab==='agents'?'子代理 '+runningAgents+' 运行中':statusByTab[statusTab]?.label||'当前工作';
+  const triggerLabel=statusTab==='task'?'任务 '+count+'/'+planItems.length:statusTab==='goal'?goalStatusLabel():statusTab==='agents'?'子代理 '+runningAgents+' 运行中':statusByTab[statusTab]?.label||'当前工作';
   statusButton.querySelector('.top-task-label').textContent=triggerLabel;
-  statusButton.classList.toggle('is-running',busy||runningAgents>0||goalActive&&!goalPaused);
+  statusButton.classList.toggle('is-running',busy||runningAgents>0||(Boolean(current()?.demo)&&goalActive&&!goalPaused));
   statusButton.setAttribute('aria-label','查看当前工作状态：'+triggerLabel);
   statusButton.setAttribute('aria-expanded',String(statusPreviewOpen));
   statusButton.title='查看当前工作状态';
@@ -434,35 +671,54 @@ function renderInspector() {
   if(tab==='task') html=taskContents();
   if(tab==='files') {
     const stats=changedFileStats();
-    html=stats.count?'<div class="files-diff-list">'+stats.names.map(name=>renderFileDiff(name,'sidebar')).join('')+'</div>':'<div class="panel-empty">'+icon('file')+'<strong>还没有文件改动</strong><span>文件差异会在任务执行后出现在这里。</span></div>';
+    const entries=selectedTraceDiff?[[selectedTraceDiff.file||selectedTraceDiff.diff.path,selectedTraceDiff.diff]]:[...stats.changes];
+    html=entries.length?'<div class="files-diff-list">'+entries.map(([name,diff])=>renderFileDiff(name,'sidebar',diff)).join('')+'</div>':'<div class="panel-empty">'+icon('file')+'<strong>还没有文件改动</strong><span>文件差异会在任务执行后出现在这里。</span></div>';
   }
   if(tab==='goal') html=goalContents();
   if(tab==='agents') html=agents.length?'<div class="inspector-agent-list">'+agentRows()+'</div>':'<div class="panel-empty">'+icon('robot')+'<strong>还没有子代理</strong><span>需要并行处理任务时，代理会显示在这里。</span></div>';
-  if(tab==='agent') html='<div class="agent-thread"><button type="button" class="agent-back" data-do="inspector-tab" data-value="agents">'+icon('chevron')+'全部子代理</button><p class="answer">好的，我来解决。</p>'+toolTrace()+'<p class="quiet">'+(agent.status==='running'?'工作中 3 分 12 秒':agent.status==='stopped'?'已结束':'已完成')+'</p>'+
+  if(tab==='agent') html='<div class="agent-thread"><button type="button" class="agent-back" data-do="inspector-tab" data-value="agents">'+icon('chevron')+'全部子代理</button>'+
+    (session.demo?toolTrace('demo-agent')+'<p class="answer">好的，我来解决。</p>':'')+'<p class="quiet">'+(agent.status==='running'?'工作中':agent.status==='stopped'?'已结束':'已完成')+'</p>'+
     (agent.messages||[]).map(message=>'<div class="user-message">'+escapeHTML(message)+'</div>').join('')+'</div><form id="agentForm" '+(agent.status==='running'?'':'hidden')+' class="agent-composer"><textarea name="message" aria-label="向子代理发送消息" placeholder="输入提示…" required></textarea><div class="composer-toolbar">'+button('kill-agent','停止',undefined,'text-btn')+'<button class="send" aria-label="发送给子代理">'+icon('send')+'</button></div></form>';
   $('inspectorBody').innerHTML=html;
 }
 function renderStatusPreview(selected='task'){
   const panel=$('statusPreview');if(!panel)return;
-  const completed=tasks.filter(Boolean).length,session=current(),agents=session.agents||[];
+  const planItems=sessionPlanItems(),completed=planItems.filter(item=>item.status==='completed').length,session=current(),agents=session.agents||[];
   const running=agents.filter(agent=>agent.status==='running');
   const stats=changedFileStats();
-  const elapsed=busy&&runStartedAt?formatRunDuration(Date.now()-runStartedAt):goalActive&&!goalPaused?'3 小时 14 分 35 秒':'已就绪';
+  const liveGoal=Boolean(bridgeGoalSid());
+  const demoGoal=Boolean(session?.demo);
+  const elapsed=busy&&runStartedAt?formatRunDuration(Date.now()-runStartedAt):(demoGoal&&goalActive&&!goalPaused?'3 小时 14 分 35 秒':'已就绪');
+  const nextPending=planItems.find(item=>item.status!=='completed');
+  let goalValue,goalDetail;
+  if(liveGoal){
+    const goal=currentGoalRecord(),status=goal?String(goal.status||'active'):'none';
+    goalValue={active:'正在推进',draft:'待开始',paused:'已暂停',blocked:'已阻塞'}[status]||'尚未设定';
+    goalDetail=goal?String(goal.text||''):'';
+  }else if(demoGoal){goalValue=goalActive?(goalPaused?'已暂停':'正在推进'):'尚未设定';goalDetail=goalText;}
+  else{goalValue='尚未设定';goalDetail='设定目标后，代理会围绕目标持续推进';}
   const rows=[
-    ['task','list','To Do 计划',completed+' / '+tasks.length+' 项完成',tasks.findIndex(done=>!done)>=0?['阅读工作区约定','搭建会话与输入框','完成任务与文件预览','检查交互'][tasks.findIndex(done=>!done)]:'所有计划项已完成'],
-    ['goal','target','当前目标',goalActive?(goalPaused?'已暂停':'正在推进'):'尚未设定',goalText],
+    ['task','list','To Do 计划',planItems.length?completed+' / '+planItems.length+' 项完成':'暂无计划',planItems.length?(nextPending&&nextPending.text?nextPending.text:'所有计划项已完成'):'输入 /plan 描述步骤，即可建立本轮任务清单',],
+    ['goal','target','当前目标',goalValue,goalDetail],
     ['agents','robot','子代理',running.length?running.length+' 个运行中':agents.length?agents.length+' 个已完成':'暂无子代理',running.map(agent=>agent.name).slice(0,2).join(' · ')||'需要并行处理时会显示在这里']
   ];
   panel.innerHTML='<div class="status-preview-head"><span class="budian" aria-hidden="true"></span><span class="status-preview-title"><strong>'+(busy?'工作中':'本轮状态')+'</strong><small>'+(busy?'正在处理当前请求':'点击状态项打开右侧工作区')+'</small></span><span class="status-preview-time">'+elapsed+'</span></div><div class="status-preview-list">'+rows.map(([id,symbol,title,value,detail])=>'<button type="button" class="status-preview-row '+(selected===id?'selected':'')+'" data-do="status-open" data-value="'+id+'"><span class="status-preview-icon">'+icon(symbol)+'</span><span class="status-preview-copy"><strong>'+title+'<small>'+escapeHTML(value)+'</small></strong><span>'+escapeHTML(detail)+'</span></span><span class="status-preview-arrow">'+icon('chevron')+'</span></button>').join('')+'</div>'+(stats.count?'<div class="status-preview-files"><span>'+icon('file')+' '+stats.count+' 个文件</span><span><b>+'+stats.added+'</b> <i>−'+stats.removed+'</i> 行</span></div>':'')+'<button type="button" class="status-preview-open" data-do="status-open" data-value="'+(selected==='agent'?'agents':selected)+'">打开右侧栏'+icon('chevron')+'</button>';
   panel.hidden=!statusPreviewOpen;
 }
 function closeStatusPreview(){statusPreviewOpen=false;clearTimeout(statusHoverTimer);renderStatusPreview();document.querySelector('.top-task')?.setAttribute('aria-expanded','false');}
-function taskContents() {
+const demoPlanTexts=['阅读工作区约定','搭建会话与输入框','完成任务与文件预览','检查交互'];
+// 任务清单以当前会话为准：demo 会话沿用演示数据；真实会话读 bridge 写入的 session.plan（{id,text,status}）。
+function sessionPlanItems() {
   const session=current();
-  const hasPlan=session.demo||session.hasPlan;
-  if(!hasPlan)return '<div class="panel-empty">'+icon('list')+'<strong>当前没有 To Do 计划</strong><span>输入 /plan 描述步骤，即可建立本轮任务清单。</span>'+button('revise-plan','创建计划',undefined,'panel-empty-action')+'</div>';
-  const completed=tasks.filter(Boolean).length,total=tasks.length;
-  return '<section class="todo-panel"><div class="todo-summary"><div><span>本轮计划</span><strong>To Do</strong></div><span class="todo-count">'+completed+' / '+total+'</span></div><div class="todo-progress" role="progressbar" aria-label="计划完成度" aria-valuemin="0" aria-valuemax="'+total+'" aria-valuenow="'+completed+'"><span style="width:'+Math.round(completed/total*100)+'%"></span></div><div class="checklist">'+['阅读工作区约定','搭建会话与输入框','完成任务与文件预览','检查交互'].map((text,index)=>'<label><input type="checkbox" data-task="'+index+'" '+(tasks[index]?'checked':'')+'><span>'+text+'</span></label>').join('')+'</div><div class="todo-plan-link">'+button('file',icon('file')+'<span>打开 plan.md</span>'+icon('chevron'),'plan.md','panel-row')+'</div></section>';
+  if(session?.demo)return demoPlanTexts.map((text,index)=>({id:'demo-'+index,text,status:tasks[index]?'completed':'pending'}));
+  const plan=Array.isArray(session?.plan)?session.plan:[];
+  return plan.map((item,index)=>({id:String(item?.id??index),text:String(item?.text??''),status:item?.status==='completed'?'completed':'pending'}));
+}
+function taskContents() {
+  const items=sessionPlanItems();
+  if(!items.length)return '<div class="panel-empty">'+icon('list')+'<strong>当前没有 To Do 计划</strong><span>输入 /plan 描述步骤，即可建立本轮任务清单。</span>'+button('revise-plan','创建计划',undefined,'panel-empty-action')+'</div>';
+  const completed=items.filter(item=>item.status==='completed').length,total=items.length;
+  return '<section class="todo-panel"><div class="todo-summary"><div><span>本轮计划</span><strong>To Do</strong></div><span class="todo-count">'+completed+' / '+total+'</span></div><div class="todo-progress" role="progressbar" aria-label="计划完成度" aria-valuemin="0" aria-valuemax="'+total+'" aria-valuenow="'+completed+'"><span style="width:'+Math.round(completed/total*100)+'%"></span></div><div class="checklist">'+items.map((item,index)=>'<label><input type="checkbox" data-task="'+index+'" '+(item.status==='completed'?'checked':'')+'><span>'+escapeHTML(item.text||'未命名计划项')+'</span></label>').join('')+'</div><div class="todo-plan-link">'+button('file',icon('file')+'<span>打开 plan.md</span>'+icon('chevron'),'plan.md','panel-row')+'</div></section>';
 }
 
 function fileRow(name) { const f=files[name];return button('file',icon('file')+'<span class="panel-name">'+escapeHTML(name)+'</span><span class="diff-count"><span class="add">+'+f.plus+'</span><span class="del">−'+f.minus+'</span></span>',name,'panel-row'); }
@@ -517,12 +773,47 @@ function menu(anchor, html) {
     pop.style.top=Math.max(8,Math.min(rect.top-pop.offsetHeight-8,innerHeight-pop.offsetHeight-8))+'px';
   }
 }
+function formatTokenCount(value){
+  if(!Number.isFinite(value))return '—';
+  if(value>=1e6)return (Math.round(value/1e4)/100)+'M';
+  if(value>=1e3)return Math.round(value/1e3)+'K';
+  return String(Math.round(value));
+}
+// 上下文弹窗：demo 会话保留演示值；真实会话防御性读 bridge 写入的 session.contextDetails，无数据显示“暂无数据”。
+function contextMetricBox(){
+  const session=current();
+  if(session?.demo)return '<div class="metric-box"><strong>上下文详情</strong><dl><dt>已使用</dt><dd>'+(contextTokens>0?Math.round(contextTokens/1000)+'K / 1M · '+(contextTokens/10000).toFixed(1)+'%':'暂无数据')+'</dd></dl>'+(contextTokens>0?'<div class="progress-bar" role="progressbar" aria-label="上下文已使用" aria-valuemin="0" aria-valuemax="100" aria-valuenow="'+(contextTokens/10000)+'"><span style="width:'+contextTokens/10000+'%"></span></div><dl><dt>平均缓存命中率</dt><dd>98%</dd><dt>平均生成速度</dt><dd>162 tok/s</dd></dl>':'')+'</div>';
+  const raw=session&&!session.demo&&session.contextDetails&&typeof session.contextDetails==='object'?session.contextDetails:null;
+  const used=Number(raw?raw.used_tokens:NaN);
+  const limit=Number(raw?raw.context_limit:NaN);
+  const percentField=Number(raw&&raw.percent!==undefined?raw.percent:NaN);
+  const percent=Number.isFinite(percentField)?percentField:(Number.isFinite(used)&&Number.isFinite(limit)&&limit>0?used/limit*100:NaN);
+  const cache=Number(raw?raw.cache_hit_rate:NaN);
+  const speed=Number(raw?raw.tokens_per_second:NaN);
+  const cost=Number(raw?raw.cost:NaN);
+  if(!raw||(!Number.isFinite(used)&&!Number.isFinite(percent)&&!Number.isFinite(cache)&&!Number.isFinite(speed)&&!Number.isFinite(cost)))
+    return '<div class="metric-box"><strong>上下文详情</strong><p class="quiet">暂无数据</p></div>';
+  let html='<div class="metric-box"><strong>上下文详情</strong>';
+  if(Number.isFinite(used)||Number.isFinite(percent)){
+    const width=Number.isFinite(percent)?Math.max(0,Math.min(100,percent)):0;
+    html+='<dl><dt>已使用</dt><dd>'+(Number.isFinite(used)?formatTokenCount(used)+(Number.isFinite(limit)?' / '+formatTokenCount(limit):''):'—')+' · '+(Number.isFinite(percent)?(Math.round(percent*10)/10)+'%':'—')+'</dd></dl>'+
+      '<div class="progress-bar" role="progressbar" aria-label="上下文已使用" aria-valuemin="0" aria-valuemax="100" aria-valuenow="'+Math.round(width)+'"><span style="width:'+width+'%"></span></div>';
+  }
+  html+='<dl>';
+  if(Number.isFinite(cache))html+='<dt>平均缓存命中率</dt><dd>'+(Math.round(cache*1000)/10)+'%</dd>';
+  if(Number.isFinite(speed))html+='<dt>平均生成速度</dt><dd>'+(Math.round(speed*10)/10)+' tok/s</dd>';
+  if(Number.isFinite(cost))html+='<dt>累计成本</dt><dd>$'+(Math.round(cost*10000)/10000)+'</dd>';
+  html+='</dl></div>';
+  return html;
+}
 function openMenu(kind,anchor) {
   if(kind==='permission') menu(anchor,'<div class="permission-menu" role="group" aria-label="执行权限">'+[['ask','shield','持续审批','执行需要授权的操作前，先向你请求确认'],['full','shieldAlert','完全权限','允许代理执行工具并联网，无需逐次确认']].map(([value,symbol,title,description])=>'<button type="button" aria-label="'+title+'，'+description+'" class="permission-option '+(value==='full'?'permission-full':'')+'" data-do="permission" data-value="'+value+'" aria-pressed="'+(permission===value)+'">'+icon(symbol)+'<span class="permission-copy"><strong>'+title+'</strong><small>'+description+'</small></span>'+(permission===value?icon('check'):'')+'</button>').join('')+'</div>');
   if(kind==='model') openModelPicker(anchor);
-  if(kind==='context'&&contextTokens>0) menu(anchor,'<div class="metric-box"><strong>上下文详情</strong><dl><dt>已使用</dt><dd>'+Math.round(contextTokens/1000)+'K / 1M · '+(contextTokens/10000).toFixed(1)+'%</dd></dl><div class="progress-bar" role="progressbar" aria-label="上下文已使用" aria-valuemin="0" aria-valuemax="100" aria-valuenow="'+(contextTokens/10000)+'"><span style="width:'+contextTokens/10000+'%"></span></div><dl><dt>平均缓存命中率</dt><dd>98%</dd><dt>平均生成速度</dt><dd>162 tok/s</dd></dl></div>');
+  if(kind==='context') menu(anchor,contextMetricBox());
 }
-function goalDialog(proposedGoal=goalText) {
+function goalDialog(proposedGoal) {
+  if(proposedGoal===undefined){const goal=currentGoalRecord();if(goal&&goal.text)proposedGoal=String(goal.text);}
+  if(proposedGoal===undefined)proposedGoal=goalText;
   dialog('修改目标','<form id="goalForm" class="goal-edit-dialog"><label for="goalText">调整目标内容</label><textarea id="goalText" name="goal" required rows="8">'+escapeHTML(proposedGoal)+'</textarea><div class="goal-edit-foot"><span>发送后会作为新的目标修正消息进入当前对话。</span><button class="goal-send" type="submit">发送 '+icon('send')+'</button></div></form>',true);
 }
 const questionItems=[
@@ -668,8 +959,18 @@ document.addEventListener('click', event=>{
     case 'compress': compressContext();break;
     case 'goal': openInspector('goal');break;
     case 'edit-goal': goalDialog();$('goalForm')?.elements.goal.focus();break;
-    case 'pause-goal': goalPaused=!goalPaused;renderStrip();renderInspector();break;
-    case 'stop-goal': goalActive=false;goalPaused=false;renderStrip();renderInspector();break;
+    case 'pause-goal': {
+      if(bridgeGoalSid()){
+        const goal=currentGoalRecord(),action=goal&&goal.status==='paused'?'resume':'pause';
+        postGoalAction(action).then(payload=>{if(payload&&action==='pause'&&payload.active_run_id)toast('目标已暂停，运行仍在进行');});
+        break;
+      }
+      goalPaused=!goalPaused;renderStrip();renderInspector();break;
+    }
+    case 'stop-goal': {
+      if(bridgeGoalSid()){postGoalAction('delete');break;}
+      goalActive=false;goalPaused=false;renderStrip();renderInspector();break;
+    }
     case 'attach': {const panel=$('suggestions');if(!panel.hidden&&panel.dataset.mode==='plus'){panel.hidden=true;el.setAttribute('aria-expanded','false');}else{renderReferenceSuggestions('',false);panel.dataset.mode='plus';panel.hidden=false;el.setAttribute('aria-expanded','true');}break;}
     case 'attach-local': $('suggestions').hidden=true;document.querySelector('[data-do=attach]').setAttribute('aria-expanded','false');$('attachment').click();break;
     case 'quote': refs.push(value);renderReferences();$('prompt').focus();break;
@@ -749,7 +1050,26 @@ document.addEventListener('submit',event=>{
     case 'modelForm': {const p=providers[providerIndex],index=Number(form.dataset.index),name=data.get('name');if(index===-1)p.models.push(name);else p.models[index]=name;Object.assign(configFor(name),{context:Number(data.get('context')),image:data.has('image'),search:data.has('search'),efforts:[...efforts]});renderSettings();toast('模型配置已保存');break;}
     case 'workspaceForm': current().workspace=data.get('name');$('workspaceStatus').textContent=data.get('name');closeDialog();renderFeed();break;
     case 'renameForm': sessions.find(s=>s.id===form.dataset.id).name=data.get('name');closeDialog();renderFeed();break;
-    case 'goalForm': {const nextGoal=String(data.get('goal')||'').trim();if(!nextGoal){$('goalText')?.focus();break;}goalActive=true;goalPaused=false;goalText=nextGoal;closeDialog();renderStrip();renderInspector();$('prompt').value='请按这个新目标继续：\n'+nextGoal;send();break;}
+    case 'goalForm': {
+      const nextGoal=String(data.get('goal')||'').trim();
+      if(!nextGoal){$('goalText')?.focus();break;}
+      const bridgeLive=Boolean(window.__budianApiBridge&&typeof window.send==='function'&&String(window.send).includes('bridgeSend'))&&!current()?.demo;
+      if(bridgeLive){
+        // REST 语义：draft/active 目标 → edit；无目标 / 暂停 / 完成 / 删除 → start 新建并激活。
+        (async()=>{
+          if(isHome){
+            try{await newSession();}
+            catch(error){toast('无法创建会话以设定目标');return;}
+          }
+          if(!bridgeGoalSid()){toast('当前会话未连接后端，目标操作不可用');return;}
+          const goal=currentGoalRecord();
+          const payload=await postGoalAction(goal&&(goal.status==='draft'||goal.status==='active')?'edit':'start',nextGoal);
+          if(payload)closeDialog();
+        })();
+        break;
+      }
+      goalActive=true;goalPaused=false;goalText=nextGoal;closeDialog();renderStrip();renderInspector();$('prompt').value='请按这个新目标继续：\n'+nextGoal;send();break;
+    }
     case 'questionForm': {
       saveQuestionAnswer();advanceQuestion();
       break;
@@ -766,7 +1086,12 @@ document.addEventListener('submit',event=>{
 });
 document.addEventListener('change',event=>{
   const el=event.target;
-  if(el.dataset.task!==undefined){tasks[Number(el.dataset.task)]=el.checked;renderInspector();}
+  if(el.dataset.task!==undefined){
+    const session=current(),index=Number(el.dataset.task);
+    if(session?.demo)tasks[index]=el.checked;
+    else if(Array.isArray(session?.plan)&&session.plan[index])session.plan[index].status=el.checked?'completed':'pending';
+    renderInspector();
+  }
   if(el.id==='language')basicSettings.language=el.value;
   if(el.id==='instruction')basicSettings.instruction=el.value;
   if(el.id==='providerSelect'){providerIndex=Number(el.value);renderSettings();}
