@@ -78,6 +78,7 @@
     defaultModel: null,
     lastRunId: null,
     pendingUsers: [],
+    pendingImages: [],
     handledApprovals: new Set(),
     handledQuestions: new Set(),
     originalSend: window.send,
@@ -582,6 +583,7 @@
     if (chosen) body.model = chosen;
     const effort = A.effort;
     if (effort) body.effort = effort;
+    if (bridge.pendingImages.length) body.images = bridge.pendingImages.slice();
     return body;
   }
 
@@ -686,6 +688,7 @@
     if (result.status === 202) {
       dropMessage(session, msg);
       removePendingByMsg(msg);
+      bridge.pendingImages.length = 0;
       pushQueued(bodyText);
       setBusy(true);
       say("运行中，已加入队列");
@@ -719,6 +722,7 @@
       meta.msgIds.set(messageId, existing || msg);
     }
     removePendingByMsg(msg);
+    bridge.pendingImages.length = 0;
     // 200 时不覆盖 busy：极快的运行可能已经通过 WS 结束，避免把状态又设回忙碌
     renderNow();
   }
@@ -2145,6 +2149,32 @@
     }
     boot();
   }
+
+  /* 图片附件：上传到 /api/uploads，发送时带 images 路径。 */
+  document.addEventListener("change", (event) => {
+    const input = event.target;
+    if (!input || input.id !== "attachment" || !input.files) return;
+    const files = Array.from(input.files).filter(file => /^image\//i.test(file.type || ""));
+    if (!files.length) return;
+    files.forEach(async (file) => {
+      try {
+        if (file.size > 10_000_000) {
+          if (typeof toast === "function") toast("图片超过 10MB");
+          return;
+        }
+        const form = new FormData();
+        form.append("file", file, file.name || "image.png");
+        const response = await fetch("/api/uploads", { method: "POST", body: form });
+        const payload = await response.json().catch(() => ({}));
+        if (!response.ok || !payload.path) throw new Error(payload.detail || response.statusText);
+        bridge.pendingImages.push(String(payload.path));
+        if (typeof toast === "function") toast("已附加图片");
+      } catch (e) {
+        warn("upload image", e);
+        if (typeof toast === "function") toast("图片上传失败");
+      }
+    });
+  }, true);
 
   if (document.readyState === "loading") {
     document.addEventListener("DOMContentLoaded", () => { startBridge(); }, { once: true });
