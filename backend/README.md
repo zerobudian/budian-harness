@@ -2,7 +2,7 @@
 
 Python 本地运行时。前端 `dist/` 保持冻结，本目录通过 REST + WebSocket 对接现有 UI；启动时可直接把 `../dist` 挂到 `/`。
 
-当前状态：核心运行时已贯通，**181 项自动化测试通过**；DeepSeek 与 OpenCode Go 均已完成真实文本、工具调用联调，DeepSeek 另完成图片与原生搜索联调；UI 桥接层已在 Chromium + mock 后端完成发送/流式验收。
+当前状态：核心运行时已贯通，**182 项自动化测试通过**；DeepSeek 与 OpenCode Go 均已完成真实文本、工具调用联调，DeepSeek 另完成图片与原生搜索联调；UI 桥接层已在 Chromium + mock 后端完成发送/流式/审批/提问验收。
 
 ## 运行
 
@@ -150,6 +150,8 @@ BUDIAN_PROVIDER=router \
 | POST | `/api/questions/{id}/answer` | 回答 |
 | GET/POST | `/api/skills` | 列表/上传安装 |
 | GET/DELETE | `/api/skills/{name}` | 读取/卸载 |
+| GET | `/api/files?path=` | 本地文件/图片预览 |
+| POST | `/api/uploads` | 上传图片到本地附件目录 |
 | GET/PUT | `/api/providers`、`/api/providers/{id}` | 供应商 CRUD |
 | DELETE | `/api/providers/{id}` | 删除并清 Key |
 | PATCH | `/api/providers/{id}/enabled` | 启用/关闭 |
@@ -165,7 +167,7 @@ BUDIAN_PROVIDER=router \
 
 ```sh
 .venv/bin/python -m pytest -q
-# 181 passed
+# 182 passed
 ```
 
 覆盖：事件顺序/回放、SSE 契约、DeepSeek 请求字段、工具回环、权限允许/拒绝、取消、队列、Goal 自动续跑与上限、压缩、Skill、设置/Key 隔离、供应商路由、图片、子代理只读限制、快捷命令。

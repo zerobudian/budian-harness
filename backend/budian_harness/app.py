@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import mimetypes
 import os
 import tempfile
 from contextlib import asynccontextmanager
@@ -8,6 +9,7 @@ from dataclasses import asdict
 from pathlib import Path
 from typing import Any, Literal
 from urllib.parse import urlsplit
+from uuid import uuid4
 
 import httpx
 from fastapi import (
@@ -40,6 +42,7 @@ from .providers import (
 from .providers.router import ProviderRouter
 from .queue import QueueError
 from .runtime import ActiveRunError, Runtime
+from .media import MediaError, guess_mime
 from .search import SearchClient
 from .settings_store import (
     KeychainSecretStore,
@@ -683,6 +686,39 @@ def create_app(
             except asyncio.CancelledError:
                 pass
             runtime.bus.unsubscribe(session_id, queue)
+
+    @app.post("/api/uploads", dependencies=[Depends(auth)])
+    async def upload_image(file: UploadFile = File(...)) -> dict[str, Any]:
+        suffix = Path(file.filename or "").suffix.lower()
+        if suffix not in {".png", ".jpg", ".jpeg", ".gif", ".webp"}:
+            raise HTTPException(status_code=400, detail="只接受 PNG/JPEG/GIF/WebP 图片")
+        data = await file.read()
+        if len(data) > 10_000_000:
+            raise HTTPException(status_code=413, detail="图片超过 10MB 上限")
+        upload_dir = settings.data_dir / "uploads"
+        upload_dir.mkdir(parents=True, exist_ok=True)
+        target = upload_dir / f"{uuid4().hex}{suffix}"
+        target.write_bytes(data)
+        try:
+            mime = guess_mime(target)
+        except MediaError as exc:
+            target.unlink(missing_ok=True)
+            raise HTTPException(status_code=400, detail=str(exc)) from None
+        return {"path": str(target), "mime": mime, "bytes": len(data)}
+
+    @app.get("/api/files", dependencies=[Depends(auth)])
+    async def get_file(path: str) -> FileResponse:
+        file_path = Path(path).expanduser().resolve()
+        if not file_path.is_file():
+            raise HTTPException(status_code=404, detail="file not found")
+        try:
+            size = file_path.stat().st_size
+        except OSError as exc:
+            raise HTTPException(status_code=404, detail="file not readable") from exc
+        if size > 50_000_000:
+            raise HTTPException(status_code=413, detail="file too large to preview")
+        media_type = mimetypes.guess_type(file_path.name)[0] or "application/octet-stream"
+        return FileResponse(file_path, media_type=media_type)
 
     @app.get("/play")
     async def playground() -> FileResponse:
