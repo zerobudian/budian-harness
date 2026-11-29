@@ -10,8 +10,10 @@ from .base import ToolContext, ToolResult, ToolSpec
 PLAN_STATUSES = ("pending", "in_progress", "completed")
 GOAL_DRAFT = "draft"
 GOAL_ACTIVE = "active"
+GOAL_PAUSED = "paused"
 GOAL_BLOCKED = "blocked"
 GOAL_COMPLETED = "completed"
+GOAL_DELETED = "deleted"
 
 
 class UpdatePlanTool:
@@ -265,3 +267,80 @@ class BlockGoalTool(_GoalTool):
         goal["updated_at"] = now
         ctx.event("goal.updated", goal)
         return ToolResult(f"目标已受阻：{goal.get('text', '')}（{reason}）", data=goal)
+
+
+class PauseGoalTool(_GoalTool):
+    spec = ToolSpec(
+        name="pause_goal",
+        description="暂停当前 active 目标：active -> paused，可稍后用 resume_goal 继续。",
+        parameters={"type": "object", "properties": {}},
+    )
+
+    async def run(self, args: dict[str, Any], ctx: ToolContext) -> ToolResult:
+        current = self._current_goal(ctx)
+        if current is None:
+            return self._no_goal()
+        status = current.get("status")
+        if status == GOAL_PAUSED:
+            return ToolResult("目标已经暂停，无需重复暂停。", is_error=True)
+        if status != GOAL_ACTIVE:
+            return ToolResult(
+                f"只有进行中的目标可以暂停，当前状态为 {status}。",
+                is_error=True,
+            )
+
+        goal = dict(current)
+        goal["status"] = GOAL_PAUSED
+        goal["updated_at"] = utc_now()
+        ctx.event("goal.updated", goal)
+        return ToolResult(f"目标已暂停：{goal.get('text', '')}", data=goal)
+
+
+class ResumeGoalTool(_GoalTool):
+    spec = ToolSpec(
+        name="resume_goal",
+        description="恢复已暂停的目标：paused -> active。",
+        parameters={"type": "object", "properties": {}},
+    )
+
+    async def run(self, args: dict[str, Any], ctx: ToolContext) -> ToolResult:
+        current = self._current_goal(ctx)
+        if current is None:
+            return self._no_goal()
+        status = current.get("status")
+        if status == GOAL_ACTIVE:
+            return ToolResult("目标已经在进行中，无需恢复。", is_error=True)
+        if status != GOAL_PAUSED:
+            return ToolResult(
+                f"只有已暂停的目标可以恢复，当前状态为 {status}。",
+                is_error=True,
+            )
+
+        goal = dict(current)
+        goal["status"] = GOAL_ACTIVE
+        goal["updated_at"] = utc_now()
+        ctx.event("goal.updated", goal)
+        return ToolResult(f"目标已恢复：{goal.get('text', '')}", data=goal)
+
+
+class DeleteGoalTool(_GoalTool):
+    spec = ToolSpec(
+        name="delete_goal",
+        description="删除当前目标（任何状态 -> deleted），不会删除历史事件。",
+        parameters={"type": "object", "properties": {}},
+    )
+
+    async def run(self, args: dict[str, Any], ctx: ToolContext) -> ToolResult:
+        current = self._current_goal(ctx)
+        if current is None:
+            return self._no_goal()
+        if current.get("status") == GOAL_DELETED:
+            return ToolResult("目标已经删除，无需重复删除。", is_error=True)
+
+        now = utc_now()
+        goal = dict(current)
+        goal["status"] = GOAL_DELETED
+        goal["ended_at"] = now
+        goal["updated_at"] = now
+        ctx.event("goal.updated", goal)
+        return ToolResult(f"目标已删除：{goal.get('text', '')}", data=goal)

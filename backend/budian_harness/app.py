@@ -323,6 +323,11 @@ def create_app(
             "compact_threshold": settings.compact_threshold,
         }
 
+    @app.get("/api/remote", dependencies=[Depends(auth)])
+    async def remote_control() -> dict[str, Any]:
+        # Placeholder only: remote device control is not implemented yet.
+        raise HTTPException(status_code=501, detail="此功能开发中")
+
     @app.get("/api/models", dependencies=[Depends(auth)])
     async def models(force: bool = False) -> dict[str, Any]:
         if settings.provider == "router":
@@ -695,7 +700,7 @@ def create_app(
         data = await file.read()
         if len(data) > 10_000_000:
             raise HTTPException(status_code=413, detail="图片超过 10MB 上限")
-        upload_dir = settings.data_dir / "uploads"
+        upload_dir = (settings.data_dir / "uploads").resolve()
         upload_dir.mkdir(parents=True, exist_ok=True)
         target = upload_dir / f"{uuid4().hex}{suffix}"
         target.write_bytes(data)

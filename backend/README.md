@@ -2,7 +2,9 @@
 
 Python 本地运行时。前端 `dist/` 保持冻结，本目录通过 REST + WebSocket 对接现有 UI；启动时可直接把 `../dist` 挂到 `/`。
 
-当前状态：核心运行时已贯通，**182 项自动化测试通过**；DeepSeek 与 OpenCode Go 均已完成真实文本、工具调用联调，DeepSeek 另完成图片与原生搜索联调；UI 桥接层已在 Chromium + mock 后端完成发送/流式/审批/提问/设置页保存/模型选择器/图片预览验收。
+当前状态：核心运行时已贯通，**200 项自动化测试通过**（2026-11-29 实测）；DeepSeek 与 OpenCode Go 均已完成真实文本、工具调用联调，DeepSeek 另完成图片与原生搜索联调；UI 桥接层已在 Chromium + mock 后端完成发送/流式/审批/提问/设置页保存/模型选择器/图片预览验收。
+
+逐页实现情况与缺口见 [`docs/prd-coverage.md`](docs/prd-coverage.md)；前端接入契约见 [`docs/frontend-integration.md`](docs/frontend-integration.md)。
 
 ## 运行
 
@@ -30,6 +32,23 @@ BUDIAN_PROVIDER=router \
 ```
 
 打开 `http://127.0.0.1:8787` 加载现有 `dist/`。API 在 `/api/*`，WebSocket 在 `/ws/sessions/{id}`。
+
+### 脚本入口
+
+```sh
+# 离线 mock，无需 Key
+sh scripts/run-dev.sh
+
+# OpenCode Go；先在当前终端导入你自己的 Key（值不写入仓库），
+# 脚本只检查 BUDIAN_OPENCODE_API_KEY 是否存在，不读取/回显 Key
+sh scripts/run-opencode-go.sh
+
+# 测试
+sh scripts/test.sh
+sh scripts/test.sh -k goal       # 追加参数透传给 pytest
+```
+
+脚本均执行 `set -eu`、切到 `backend/`、使用 `.venv/bin/...`，不写死任何 Key。数据目录可用 `BUDIAN_DEV_DATA_DIR` / `BUDIAN_GO_DATA_DIR` 覆盖。
 
 ## 环境变量
 
@@ -71,12 +90,14 @@ BUDIAN_PROVIDER=router \
 | 工具 | 说明 |
 | --- | --- |
 | `read_file` / `list_dir` | 读取文本（带行号、分页）、列目录 |
+| `read_image` | 读取本地图片（PNG/JPEG/GIF/WebP，≤10 MB）并附加到下一轮模型上下文 |
 | `write_file` / `edit_file` | 写入/精确替换；返回 `+N −M` 与 unified diff，推送 `file.changed` |
 | `shell` | 前台命令，超时/退出码/输出，最长 900s |
 | `shell_start` / `shell_read` / `shell_stop` | 后台 Shell、增量读取、停止 |
 | `wait` | 最长 15 分钟 |
 | `update_plan` | To Do / Plan 状态，推送 `plan.updated` |
 | `set_goal` / `edit_goal` / `start_goal` / `complete_goal` / `block_goal` | 目标状态机；`complete_goal` 二次确认 |
+| `pause_goal` / `resume_goal` / `delete_goal` | 目标暂停/恢复/删除；删除写 `deleted` 状态，不删历史事件 |
 | `ask_user` | 多问题、A/B/C 预设与自补选项；非阻塞，回答在下一工具轮注入或唤醒新运行 |
 | `spawn_agent` | 启动子代理，最多 8 并发 |
 | `send_agent_message` / `broadcast_agent_message` | 非阻塞消息/@all |
@@ -157,6 +178,7 @@ BUDIAN_PROVIDER=router \
 | PATCH | `/api/providers/{id}/enabled` | 启用/关闭 |
 | GET | `/api/providers/{id}/key` | 查看 Key（本机） |
 | GET | `/api/usage` | 仅 OpenCode Go 三窗口额度 |
+| GET | `/api/remote` | 远程控制占位，固定 `501 {"detail":"此功能开发中"}` |
 | WS | `/ws/sessions/{id}?after=0` | 历史回放 + 实时事件 |
 
 事件类型：`session.created`、`user.message`、`run.started`、`assistant.message`、`tool.call`、`tool.result`、`file.changed`、`shell.completed`、`shell.background.*`、`approval.*`、`question.*`、`plan.updated`、`goal.updated`、`goal.continued`、`context.updated`、`context.compacted`、`agent.spawned`、`agent.message`、`agent.completed`、`agent.failed`、`agent.killed`、`run.completed`、`run.failed`、`run.cancelled`。
@@ -166,16 +188,21 @@ BUDIAN_PROVIDER=router \
 ## 测试
 
 ```sh
-.venv/bin/python -m pytest -q
-# 182 passed
+sh scripts/test.sh
+# 200 passed（2026-11-29 撰写时实测；代码变化后以实际输出为准）
 ```
 
-覆盖：事件顺序/回放、SSE 契约、DeepSeek 请求字段、工具回环、权限允许/拒绝、取消、队列、Goal 自动续跑与上限、压缩、Skill、设置/Key 隔离、供应商路由、图片、子代理只读限制、快捷命令。
+覆盖：事件顺序/回放、SSE 契约、DeepSeek 请求字段、工具回环、权限允许/拒绝、取消、队列、Goal 自动续跑与上限、Goal 暂停/恢复/删除、压缩、Skill、`@` 引用解析、设置/Key 隔离、供应商路由、图片、子代理只读限制与 8 并发、快捷命令、远程控制 501 占位。
 
 ## 已知边界
 
 - 前端仍是静态原型，尚未接 REST/WS；接入契约见 `docs/frontend-integration.md`。
-- DeepSeek 直连支持服务端原生搜索；OpenCode Go 文档未提供搜索能力，实测 Go 的搜索参数被忽略，因此 Go 模型不启用原生搜索，需要搜索时请配置 DeepSeek Key 使用 `web_search` / `web_fetch` 客户端工具。
-- 远程控制（实验性）未实现；UI 桥接层点击提示“此功能开发中”。
+- DeepSeek 直连支持服务端原生搜索；OpenCode Go 文档未提供搜索能力，实测 Go 的搜索参数被忽略，因此 Go 模型不启用原生搜索，需要搜索时请配置 DeepSeek Key 使用 `web_search` / `web_fetch` 客户端工具。设置页的 `native_search` 勾选也只对 `api.deepseek.com` 主机模型生效。
+- 远程控制（实验性）未实现；后端 `GET /api/remote` 固定返回 `501 {"detail":"此功能开发中"}`，不返回伪造设备列表；UI 桥接层同样提示“此功能开发中”。
+- 流式 CoT 不推送、不落库：后端只收集 reasoning 用于同轮工具调用透传，并保留 `reasoning_tokens` 计数。因此 P9/P10 的“思考灰字流式展示”目前没有数据源，需产品确认是否开放。
+- `@` 文件/Skill 的解析器（`tools/mentions.py`）已实现并通过测试，但尚未接入 runtime 提示构建；当前需前端解析或后续接线。
+- 模型只有 `read_skill` 可读取已安装 Skill，不能自行安装/卸载；安装走 `POST /api/skills`。子代理列表与描述也需通过 `list_agents` 主动查询，未常驻系统提示。
+- agent shell 内远程 `git fetch` / `git ls-remote` 不可用（本机实测为 DNS 不可达；XPC/trustd/keychain 路径亦未成功），需在宿主终端执行 fetch/push。
+- OpenCode Go 的第三个自定义参数仍未确认，已预留 `BUDIAN_OPENCODE_EFFORT_FIELD`，不猜测字段名。
 - 压缩与 8 并发已做自动化长跑/压力测试；真实生产流量下的长期稳定性仍需持续观察。
 - 自动续跑默认开启，最多 20 次；生产前建议按预算调整。

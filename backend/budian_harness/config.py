@@ -62,4 +62,5 @@ class Settings:
         return self.data_dir / "harness.sqlite3"
 
     def ensure_dirs(self) -> None:
+        self.data_dir = self.data_dir.expanduser().resolve()
         self.data_dir.mkdir(parents=True, exist_ok=True)

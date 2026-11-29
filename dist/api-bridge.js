@@ -562,6 +562,8 @@
     A.active = created.id;
     A.isHome = false;
     A.activeRunMessage = null;
+    // 新会话不应继承上一个会话待发送的图片
+    bridge.pendingImages.length = 0;
     if (!preserveReferences) {
       const refs = A.refs;
       if (Array.isArray(refs)) refs.length = 0;
@@ -741,11 +743,13 @@
       return;
     }
     if (result.status === 202) {
+      bridge.pendingImages.length = 0;
       pushQueued(text);
       say("已加入队列");
       return;
     }
     if (result.ok) {
+      bridge.pendingImages.length = 0;
       say("已发送");
       return;
     }
@@ -1754,6 +1758,16 @@
       });
     });
 
+    // /api/models 是后端当前供应商的真实目录。app.js 的默认供应商/模型
+    // （deepseek-flash）可能不在目录里；此时切到真正拥有目录的供应商，
+    // 否则模型选择器会显示后端并不提供的模型，额度面板也不会出现。
+    const ownsCatalog = provider => models.some(item => String(item.provider || "") === String(provider && provider.id || ""));
+    const currentProvider = target[A.providerIndex];
+    if (!currentProvider || !ownsCatalog(currentProvider)) {
+      const index = target.findIndex(provider => !provider.disabled && ownsCatalog(provider));
+      if (index >= 0) A.providerIndex = index;
+    }
+
     const current = A.providers && A.providers[A.providerIndex];
     if (current) {
       if (!current.models.includes(A.model)) A.model = current.models[0] || "";
@@ -2086,11 +2100,16 @@
         : null;
       if (!target) return;
       const path = target.dataset ? target.dataset.value : "";
-      if (!path || !isImagePath(path)) return;
+      if (!path) return;
+      // app.js 的文件面板用相对路径作 data-value；预览优先用 file.changed 里的绝对路径，
+      // 否则 /api/files 会按后端进程目录解析，找不到工作区里的图片。
+      const entry = A.files && typeof A.files === "object" ? A.files[path] : null;
+      const full = entry && entry.path ? String(entry.path) : String(path);
+      if (!isImagePath(path) && !isImagePath(full)) return;
       event.preventDefault();
       event.stopPropagation();
       if (typeof event.stopImmediatePropagation === "function") event.stopImmediatePropagation();
-      showFilePreview(String(path));
+      showFilePreview(full);
     } catch (e) {
       warn("image preview hook", e);
     }
@@ -2156,6 +2175,23 @@
     if (!input || input.id !== "attachment" || !input.files) return;
     const files = Array.from(input.files).filter(file => /^image\//i.test(file.type || ""));
     if (!files.length) return;
+    // app.js 的 change 监听会把附件名写进 refs，发送时再拼成 "@文件名"。
+    // 图片已经通过 images 路径发送，不应重复变成文本引用。
+    const names = new Set(files.map(file => file.name));
+    setTimeout(() => {
+      try {
+        const refs = A.refs;
+        if (!Array.isArray(refs)) return;
+        let changed = false;
+        for (let index = refs.length - 1; index >= 0; index -= 1) {
+          if (names.has(refs[index])) {
+            refs.splice(index, 1);
+            changed = true;
+          }
+        }
+        if (changed && typeof window.renderReferences === "function") window.renderReferences();
+      } catch (e) { warn("drop image refs", e); }
+    }, 0);
     files.forEach(async (file) => {
       try {
         if (file.size > 10_000_000) {

@@ -310,6 +310,18 @@ class EventStore:
             if row["type"] == "user.message":
                 text = data.get("text")
                 if isinstance(text, str) and text:
+                    mentions = data.get("mentions")
+                    if isinstance(mentions, list) and mentions:
+                        blocks = []
+                        for mention in mentions:
+                            if not isinstance(mention, dict):
+                                continue
+                            blocks.append(
+                                f"[引用 {mention.get('kind', 'file')} {mention.get('name', '')}]\n"
+                                f"{mention.get('content', '')}"
+                            )
+                        if blocks:
+                            text = text + "\n\n" + "\n\n".join(blocks)
                     item: dict[str, Any] = {"role": "user", "content": text}
                     images = data.get("images")
                     if isinstance(images, list) and images:
@@ -331,10 +343,20 @@ class EventStore:
                 content = data.get("content")
                 if not isinstance(tool_call_id, str) or not tool_call_id:
                     continue
+                images = data.get("images")
+                if isinstance(images, list) and images:
+                    from .media import build_content
+                    try:
+                        content = build_content(
+                            content if isinstance(content, str) else "",
+                            [Path(str(path)) for path in images],
+                        )
+                    except Exception:
+                        pass
                 messages.append({
                     "role": "tool",
                     "tool_call_id": tool_call_id,
-                    "content": content if isinstance(content, str) else "",
+                    "content": content if isinstance(content, (str, list)) else "",
                 })
         return messages
 

@@ -13,6 +13,7 @@ from .agents import (
 from .ask import AskUserTool
 from .files import EditFileTool, ListDirTool, ReadFileTool, WriteFileTool
 from .history import ReadHistoryTool, SearchHistoryTool
+from .image import ReadImageTool
 from .skill import ReadSkillTool
 from .web import WebFetchTool, WebSearchTool
 from .shell import (
@@ -26,7 +27,10 @@ from .shell import (
 from .state import (
     BlockGoalTool,
     CompleteGoalTool,
+    DeleteGoalTool,
     EditGoalTool,
+    PauseGoalTool,
+    ResumeGoalTool,
     SetGoalTool,
     StartGoalTool,
     UpdatePlanTool,
@@ -68,6 +72,9 @@ def default_registry(shells: ShellManager) -> ToolRegistry:
         StartGoalTool(),
         CompleteGoalTool(),
         BlockGoalTool(),
+        PauseGoalTool(),
+        ResumeGoalTool(),
+        DeleteGoalTool(),
         AskUserTool(),
         SpawnAgentTool(),
         SendAgentMessageTool(),
@@ -77,6 +84,7 @@ def default_registry(shells: ShellManager) -> ToolRegistry:
         SearchHistoryTool(),
         ReadHistoryTool(),
         ReadSkillTool(),
+        ReadImageTool(),
         WebSearchTool(),
         WebFetchTool(),
     ])

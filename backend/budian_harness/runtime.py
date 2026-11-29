@@ -20,6 +20,7 @@ from .questions import QuestionManager
 from .queue import QueueError, QueueRegistry
 from .store import EventStore, utc_now
 from .tools import ToolContext, ToolRegistry, ToolResult, default_registry
+from .tools.mentions import resolve_mentions
 from .tools.shell import ShellManager
 
 
@@ -41,11 +42,15 @@ READ_ONLY_TOOLS = {
     "start_goal",
     "complete_goal",
     "block_goal",
+    "pause_goal",
+    "resume_goal",
+    "delete_goal",
     "ask_user",
     "send_agent_message",
     "broadcast_agent_message",
     "list_agents",
     "read_skill",
+    "read_image",
     "web_search",
     "web_fetch",
 }
@@ -213,6 +218,37 @@ class Runtime:
             return
         payload = {key: value for key, value in data.items() if key != "session_id"}
         self._append(session_id, event_type, payload)
+        if event_type == "shell.background.completed":
+            asyncio.create_task(self._on_shell_completed(session_id, payload))
+
+    async def _on_shell_completed(self, session_id: str, payload: dict[str, Any]) -> None:
+        try:
+            shell_id = str(payload.get("shell_id") or "")
+            info = self.shells.read(shell_id, limit=4000) if shell_id else None
+            output = (info or {}).get("output") or ""
+            text = (
+                f"[后台 Shell 完成] {shell_id}\n"
+                f"$ {payload.get('command', '')}\n"
+                f"status: {payload.get('status')} · exit {payload.get('exit_code')}\n"
+                f"{output[-3000:]}"
+            )
+        except Exception:
+            text = f"[后台 Shell 完成] {payload.get('shell_id', '')}"
+        if self.store.active_run(session_id) is not None:
+            self._pending_injections.setdefault(session_id, []).append(text)
+            return
+        session = self.store.get_session(session_id) or {}
+        try:
+            await self.start_run(
+                session_id,
+                text=text,
+                model=session.get("model") or self.default_model,
+                effort=session.get("effort"),
+                mode=session.get("mode") or "approval",
+                synthetic=True,
+            )
+        except Exception:
+            pass
 
     def _history_messages(self, session_id: str, model: str) -> list[Message]:
         events = self.store.all_events(session_id)
@@ -337,6 +373,14 @@ class Runtime:
             )
             selected_effort = effort if effort is not None else session.get("effort")
             selected_mode = mode or session.get("mode") or "approval"
+            workspace_value = session.get("workspace")
+            workspace = Path(workspace_value).expanduser() if workspace_value else Path.cwd()
+            mentions: list[dict[str, Any]] = []
+            try:
+                resolved = resolve_mentions(text, workspace, self.skill_manager)
+                mentions = resolved.get("mentions") or []
+            except Exception:
+                mentions = []
             message_id = new_id("msg")
             user_event = self._append(session_id, "user.message", {
                 "message_id": message_id,
@@ -348,6 +392,7 @@ class Runtime:
                 "goal_continuation": goal_continuation,
                 "images": images or [],
                 "injection": injection,
+                "mentions": mentions,
             })
             run = self.store.create_run(session_id, model=selected_model, effort=selected_effort)
             self._append(session_id, "run.started", {
@@ -587,7 +632,7 @@ class Runtime:
             self.store.finish_run(run_id, status="completed", usage=usage_total)
             context_usage = dict(usage_total)
             context_usage["prompt_tokens"] = last_prompt_tokens
-            self._publish_context(session_id, model, context_usage)
+            self._publish_context(session_id, model, context_usage, duration_ms)
             if not await self._flush_injections(
                 session_id=session_id,
                 model=model,
@@ -671,7 +716,7 @@ class Runtime:
         mode: str,
         step: int,
         allowed_tools: set[str] | None = None,
-    ) -> str:
+    ) -> str | list[dict[str, Any]]:
         started = asyncio.get_running_loop().time()
         call_id = str(call.get("id") or new_id("call"))
         function = call.get("function") or {}
@@ -754,7 +799,8 @@ class Runtime:
         stored_content = result.content
         if len(stored_content) > 200_000:
             stored_content = stored_content[:200_000] + "\n\n[storage truncated]"
-        self._append(session_id, "tool.result", {
+        image_path = result.data.get("image_path") if isinstance(result.data, dict) else None
+        tool_result = {
             "tool_call_id": call_id,
             "run_id": run_id,
             "name": name,
@@ -763,14 +809,22 @@ class Runtime:
             "duration_ms": duration_ms,
             "step": step,
             "trace_id": trace_id,
-        })
+        }
+        if isinstance(image_path, str) and image_path:
+            tool_result["images"] = [image_path]
+        self._append(session_id, "tool.result", tool_result)
 
-        model_content = result.content
+        model_content: str | list[dict[str, Any]] = result.content
         if len(model_content) > self.settings.tool_output_limit:
             model_content = (
                 model_content[:self.settings.tool_output_limit]
                 + f"\n\n[truncated; use read_history with trace:{trace_id}]"
             )
+        if isinstance(image_path, str) and image_path:
+            try:
+                model_content = build_content(str(model_content), [Path(image_path)])
+            except Exception:
+                pass
         return model_content
 
     @staticmethod
@@ -821,6 +875,17 @@ class Runtime:
                 current = total.get("completion_tokens_details") or {}
                 current["reasoning_tokens"] = current.get("reasoning_tokens", 0) + reasoning
                 total["completion_tokens_details"] = current
+        prompt_details = step.get("prompt_tokens_details")
+        if isinstance(prompt_details, dict):
+            cached = prompt_details.get("cached_tokens")
+            if isinstance(cached, (int, float)):
+                current = total.get("prompt_tokens_details") or {}
+                current["cached_tokens"] = current.get("cached_tokens", 0) + cached
+                total["prompt_tokens_details"] = current
+        for key in ("prompt_cache_hit_tokens", "prompt_cache_miss_tokens"):
+            value = step.get(key)
+            if isinstance(value, (int, float)):
+                total[key] = total.get(key, 0) + value
         server_tools = step.get("server_tool_use")
         if isinstance(server_tools, dict):
             current = total.get("server_tool_use") or {}
@@ -829,12 +894,32 @@ class Runtime:
                     current[key] = current.get(key, 0) + value
             total["server_tool_use"] = current
 
-    def _publish_context(self, session_id: str, model: str, usage: dict[str, Any]) -> None:
+    def _publish_context(
+        self,
+        session_id: str,
+        model: str,
+        usage: dict[str, Any],
+        duration_ms: int = 0,
+    ) -> None:
         prompt_tokens = int(usage.get("prompt_tokens") or 0)
         limit = self.model_contexts.get(model)
         if not limit:
             return
         percent = min(1.0, prompt_tokens / limit) if limit else 0.0
+        completion_tokens = int(usage.get("completion_tokens") or 0)
+        cached_tokens = int(
+            (usage.get("prompt_tokens_details") or {}).get("cached_tokens")
+            or usage.get("prompt_cache_hit_tokens")
+            or 0
+        )
+        reasoning_tokens = int(
+            (usage.get("completion_tokens_details") or {}).get("reasoning_tokens") or 0
+        )
+        cache_hit_rate = round(cached_tokens / prompt_tokens, 4) if prompt_tokens else 0.0
+        tokens_per_second = (
+            round(completion_tokens / (duration_ms / 1000), 2)
+            if duration_ms > 0 else 0.0
+        )
         self._append(session_id, "context.updated", {
             "model": model,
             "used_tokens": prompt_tokens,
@@ -842,6 +927,13 @@ class Runtime:
             "percent": round(percent, 4),
             "threshold": self.settings.compact_threshold,
             "compaction_required": percent >= self.settings.compact_threshold,
+            "completion_tokens": completion_tokens,
+            "reasoning_tokens": reasoning_tokens,
+            "cached_tokens": cached_tokens,
+            "cache_hit_rate": cache_hit_rate,
+            "tokens_per_second": tokens_per_second,
+            "duration_ms": duration_ms,
+            "cost": usage.get("cost", 0),
         })
 
     async def _maybe_continue_goal(
@@ -1022,7 +1114,7 @@ class Runtime:
             f"{final_text or '（没有文本输出）'}"
         )
         if self.store.active_run(parent_id) is not None:
-            self.enqueue_message(parent_id, text=text, model=model, effort=effort, mode=mode)
+            self._pending_injections.setdefault(parent_id, []).append(text)
         else:
             try:
                 await self.start_run(
@@ -1159,13 +1251,7 @@ class Runtime:
             "message": message,
         })
         if self.store.active_run(child["id"]) is not None:
-            self.enqueue_message(
-                child["id"],
-                text=message,
-                model=child.get("model"),
-                effort=child.get("effort"),
-                mode=child.get("mode"),
-            )
+            self._pending_injections.setdefault(child["id"], []).append(message)
             return {"status": "queued", "target": child["id"], "name": child.get("agent_name")}
         await self.start_run(
             child["id"],
@@ -1188,7 +1274,7 @@ class Runtime:
             if child["id"] == from_session_id:
                 continue
             if self.store.active_run(child["id"]) is not None:
-                self.enqueue_message(child["id"], text=message, model=child.get("model"))
+                self._pending_injections.setdefault(child["id"], []).append(message)
             else:
                 continue
             count += 1
