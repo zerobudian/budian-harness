@@ -15,8 +15,8 @@
 
 | 状态 | 数量 | 占后端项 |
 | --- | ---: | ---: |
-| 完成 | 58 | 96.7% |
-| 降级 | 2 | 3.3% |
+| 完成 | 59 | 98.3% |
+| 降级 | 1 | 1.7% |
 | 阻塞 | 0 | 0% |
 | **后端项合计** | **60** | 100% |
 | 前端（不计入） | 9 | — |
@@ -27,7 +27,6 @@
 
 | 项 | 现状 | 影响 |
 | --- | --- | --- |
-| Go 第三个自定义参数（P6-3） | 已发 `User-Agent`、`x-opencode-session`；思考档位默认以 `reasoning_effort` 下发。原稿所称第三个自定义参数无官方契约 | 不猜参数名；`BUDIAN_OPENCODE_EFFORT_FIELD` 可覆盖档位字段 |
 | OpenCode Go 原生搜索（P6-5） | Go 推理 API 未公布原生搜索接口契约。官方 Console Web Search 是 OpenCode 客户端单独启用、计费的工具，不是 Go 模型原生工具 | Budian 不把 Go 标为原生搜索；另配 `BUDIAN_DEEPSEEK_API_KEY` 可使用 `web_search` / `web_fetch` |
 
 ### 范围裁定（非缺口）
@@ -113,7 +112,7 @@
 | --- | --- | --- | --- | --- | --- |
 | P6-1 | DeepSeek 预设 | `deepseek-flash`、`api.deepseek.com`、图片、low/high/max、原生搜索 | `providers/catalog.py`、`settings_store.py`；`tests/test_provider.py::test_deepseek_adapter_sends_thinking_and_reasoning_effort` | 完成 | — |
 | P6-2 | OpenCode Go 五个模型 | 预设 5 个 + 实时 `/v1/models` | `providers/catalog.py`；`tests/test_provider.py::test_catalog_presets_match_the_handoff` | 完成 | 模型 ID 以目录为准 |
-| P6-3 | Go 三个自定义参数 | 已发 `User-Agent`、`x-opencode-session`；思考档位现默认以 `reasoning_effort` 下发（Gemini 等模型据此返回推理） | `providers/openai_chat.py`、`config.py`、`tests/test_provider.py` | 降级 | 原稿所称第三个自定义参数仍无官方契约，不猜；`BUDIAN_OPENCODE_EFFORT_FIELD` 可覆盖 |
+| P6-3 | Go 三个自定义参数 | 官方 Go 文档要求：典型 agent 流量 + 自有 User-Agent + `x-opencode-session` 稳定会话 ID；前两项均已实现，session header 随请求发送。另默认下发 `reasoning_effort` | [Go 文档](https://opencode.ai/v2/docs/console/go/)、`providers/openai_chat.py`、`tests/test_provider.py` | 完成 | 官方无额外“第三个自定义参数”；档位字段可用 `BUDIAN_OPENCODE_EFFORT_FIELD` 覆盖 |
 | P6-4 | Go 额度查询 | `GET /api/usage` 原样透传 `/v1/usage` | `app.py`（`GET /api/usage`） | 完成 | 仅 Go 模式；无自动化测试 |
 | P6-5 | 模型自带搜索（Go） | Go 无公开的模型原生搜索 API 契约，Budian 不挂载此能力；OpenCode 客户端独立托管搜索不等于 Go 模型原生搜索 | [Console Web Search](https://opencode.ai/docs/console/websearch/)、`tests/test_search.py::test_server_tools_are_not_added_for_mock_or_go` | 降级 | 需 DeepSeek Key 用 `web_search` / `web_fetch` |
 | P6-6 | 图片理解（Base64） | data URL；PNG/JPEG/GIF/WebP；≤8 张、单张 ≤10 MB | `media.py`；`tests/test_media.py` | 完成 | — |
@@ -130,7 +129,7 @@
 | # | 需求 | 实现 | 证据 | 状态 | 缺口/说明 |
 | --- | --- | --- | --- | --- | --- |
 | P8-1 | 上下文详情：占用、缓存命中率、平均速度 | `context.updated` 带 `used_tokens`/`context_limit`/`percent`/`threshold`/`cache_hit_rate`/`tokens_per_second`/`cost` | `runtime.py:_publish_context` | 完成 | 平均值需前端聚合；“以近况为准”；无专门测试 |
-| P8-2 | Goal 展开/修改/开始/停止/删除 | 模型工具 + 会话级 REST `POST /api/sessions/{sid}/goal`（edit/start/pause/resume/delete，复用同一状态机）；pause 不取消在途运行 | `tools/state.py`、`app.py`、`tests/test_goal_api.py` | 完成 | 前端以 `goal.updated` 事件为准刷新 |
+| P8-2 | Goal 展开/修改/开始/停止/删除 | 模型工具 + 会话级 REST `POST /api/sessions/{sid}/goal`；pause 不取消在途运行；8892 真实页面实测 暂停/继续/结束，chip 与面板状态同步 | `tools/state.py`、`app.py`、`tests/test_goal_api.py` | 完成 | 事件序列：goal.updated active→paused→active→deleted（source=user） |
 | P8-3 | 权限常驻、完全权限标红 | 会话 `mode` 字段；PATCH 可切换 | `app.py`（`PATCH /api/sessions/{id}`） | 前端 | 配色/常驻位置属前端 |
 
 ## P9 / IMG_9803 — 状态气泡、流式 CoT、消息队列

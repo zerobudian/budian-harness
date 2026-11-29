@@ -1082,3 +1082,7 @@ body:has(.app.home-mode) {
 .pending-turn .interject-action { color:var(--accent); font-weight:600; }
 .pending-turn .interject-action.muted { color:var(--hint); font-weight:500; }
 .pending-turn .interject-action:hover { text-decoration:underline; }
+
+/* 答案段落：用段距代替 pre-wrap 空行，避免行间距过大 */
+.answer-p { display:block; margin:0 0 .6em; }
+.answer-p:last-child { margin-bottom:0; }

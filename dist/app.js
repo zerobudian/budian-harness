@@ -337,6 +337,15 @@ function traceFocusKey(node) {
 }
 // runtime 每个 step 会产生一条带 tools 的 assistant 消息；同一用户回合合并为一条轨迹：
 // 只显示一个“本轮进展”摘要头（P10 默认折叠），展开后查看各步骤。
+// 答案按空行切段，用可控段距代替 pre-wrap 的整行空白（行间距过大）。
+function answerInnerHTML(text){
+  const parts=String(text??'').split(/\n{2,}/);
+  return parts.map(part=>'<span class="answer-p">'+escapeHTML(part).replace(/\n/g,'<br>')+'</span>').join('');
+}
+function answerMarkup(text,streaming){
+  return '<p class="answer '+(streaming?'streaming-answer':'')+'" '+(streaming?'data-stream-answer="true"':'')+'>'+answerInnerHTML(text)+'</p>';
+}
+window.answerInnerHTML=answerInnerHTML;
 function renderMessageTurns(){
   const messages=current().messages||[];
   const turns=[];
@@ -356,7 +365,7 @@ function renderMessageTurns(){
     const answers=turn.assistants.map(entry=>{
       const text=String(entry.message.text??'');
       if(!text&&!entry.message.streaming)return '';
-      return '<p class="answer '+(entry.message.streaming?'streaming-answer':'')+'" '+(entry.message.streaming?'data-stream-answer="true"':'')+'>'+escapeHTML(text)+'</p>';
+      return answerMarkup(text,entry.message.streaming);
     }).join('');
     const agents=turn.assistants.map(entry=>{
       const launches=agentLaunches(entry.message.agents||[]);

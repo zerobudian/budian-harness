@@ -1128,7 +1128,8 @@
       const turn = document.getElementById("msg" + index);
       const answer = turn && turn.querySelector(".answer");
       if (answer) {
-        answer.textContent = message.text;
+        if (typeof window.answerInnerHTML === "function") answer.innerHTML = window.answerInnerHTML(message.text);
+        else answer.textContent = message.text;
         answer.classList.add("streaming-answer");
         answer.setAttribute("data-stream-answer", "true");
       } else {
