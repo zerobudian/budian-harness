@@ -15,9 +15,9 @@
 
 | 状态 | 数量 | 占后端项 |
 | --- | ---: | ---: |
-| 完成 | 57 | 95.0% |
+| 完成 | 58 | 96.7% |
 | 降级 | 2 | 3.3% |
-| 阻塞 | 1 | 1.7% |
+| 阻塞 | 0 | 0% |
 | **后端项合计** | **60** | 100% |
 | 前端（不计入） | 9 | — |
 
@@ -40,11 +40,7 @@
 
 ### 环境阻塞
 
-| 项 | 实测证据 | 处理方式 |
-| --- | --- | --- |
-| agent shell 远程 `git fetch` / `git ls-remote` | 2026-11-29 在 agent shell 执行 `GIT_TERMINAL_PROMPT=0 git ls-remote github`，返回 `fatal: unable to access ... Could not resolve host: github.com`；此前 XPC/trustd/keychain 路径也未成功 | 远程 fetch/push 由宿主终端执行；agent 侧不修改 remote、不提交 git。该阻塞不影响本地测试与运行 |
-
-> 说明：本次实测报错是 DNS/网络出口不可达；与既有的 keychain/trustd（XPC）问题同属“agent shell 无宿主凭据/网络上下文”。不把未复现的具体原因写成已确认。
+无。早期 agent shell 的 `git fetch` 阻塞（DNS/证书）已消失：2026-11-29 实测 `git ls-remote`、`git fetch`、`git push` 均成功，PR #1 已创建。
 
 ## P1 / IMG_9795 — 定位、工具、权限
 
@@ -55,7 +51,7 @@
 | P1-3 | 图片预览与图片输入 | `GET /api/files` 预览；`POST /api/uploads`；消息 `images` 转 Base64 data URL | `media.py`；`app.py`（`POST /api/uploads`、`GET /api/files`）；`tests/test_media.py`（13）、`tests/test_files_api.py`、`tests/test_api_m1.py::test_image_message_is_encoded_for_the_model` | 完成 | 单张 ≤10 MB、最多 8 张；支持 PNG/JPEG/GIF/WebP |
 | P1-4 | 模型主动查看工作区图片 | `read_image` 读取本地图片并附加到下一轮模型上下文；结果带 `image_path` | `tools/image.py`、`runtime.py`（工具结果 `image_path` 注入）、`media.py` | 完成 | `tests/test_runtime_extra.py::test_read_image_adds_multimodal_tool_message` |
 | P1-5 | 命令行继承系统 CLI | `create_subprocess_shell`，继承环境；前台/后台；超时、退出码、输出 | `tools/shell.py`；`tests/test_tools.py::test_shell_foreground_and_background` | 完成 | 受宿主环境限制，见 P1-6 |
-| P1-6 | agent shell 远程 git | 无 | 2026-11-29 实测见“环境阻塞” | 阻塞 | 需宿主终端 fetch/push |
+| P1-6 | agent shell 远程 git | `shell` 继承系统环境；实测 `git fetch`/`git push github backend/runtime` 成功 | 2026-11-29 实测（PR #1） | 完成 | 早期 XPC/证书问题已消失 |
 | P1-7 | 等待工具最长 15 分钟 | `wait` 钳制 900s，描述提示一般 <60s | `tools/shell.py`；`tests/test_tools.py::test_wait_tool_clamps` | 完成 | — |
 | P1-8 | 写 Plan / 待办 | `update_plan` 整体替换，推送 `plan.updated` | `tools/state.py`；`tests/test_state_tools.py::test_update_plan_emits_normalized_items` | 完成 | — |
 | P1-9 | 目标写入/修改/开始/完成/受阻 | `set_goal`/`edit_goal`/`start_goal`/`complete_goal`/`block_goal`；完成需二次确认 | `tools/state.py`；`tests/test_state_tools.py`、`tests/test_goal_loop.py` | 完成 | 暂停/恢复/删除见 P8-2 |
