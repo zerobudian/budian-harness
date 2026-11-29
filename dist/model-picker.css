@@ -691,6 +691,8 @@ a.about-row:hover strong { color:#3479e3; }
 .about-address { color:var(--muted);font-size:12px;text-align:right;overflow-wrap:anywhere; }
 .about-feedback { margin-top:28px;border-top:0; }
 .about-feedback .agent-info-heading { margin-top:0; }
+.about-footer { margin-top:28px; }
+.about-footer .about-row { border-bottom:0; }
 @media(max-width:480px) { .about-address { max-width:48%;font-size:11px; }.about-header .about-mascot { width:46px;height:46px; } }
 @media(max-width:650px) { .agent-skills-section { margin-top:20px;padding:13px; }.agent-skills-heading { gap:8px; }.agent-skills-heading p { max-width:210px; } }
 @media(max-width:480px) { dialog:has(.skill-install-dialog) { width:calc(100vw - 28px);border-radius:18px; }.skill-install-dialog { gap:11px;padding:1px 14px 14px; } dialog:has(.skill-install-dialog) .dialog-head { padding:12px 14px 7px; } }
