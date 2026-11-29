@@ -140,7 +140,7 @@
 | # | 需求 | 实现 | 证据 | 状态 | 缺口/说明 |
 | --- | --- | --- | --- | --- | --- |
 | P9-1 | Goal 用时、状态气泡、本轮 `+19 −2` | 事件带 `created_at`/`ended_at`、`duration_ms`、`plus`/`minus` | `runtime.py`、`store.py`、`tools/files.py` | 完成 | 计时展示由前端计算 |
-| P9-2 | 思考流式展示（灰色小字、5 行、可滚动） | 供应商公开 reasoning 以瞬时事件流式推送；UI “思考中 N 秒”可展开实时文本；不写入事件库 | `runtime.py`、`dist/app.js`、`dist/api-bridge.js`；真实 Go 浏览器验证 | 完成 | 仅公开推理通道；隐藏 CoT 不返回也不展示 |
+| P9-2 | 思考流式展示（灰色小字、5 行、可滚动） | 供应商公开 reasoning 以瞬时事件流式推送；UI “思考中 N 秒”可展开实时文本；不写入事件库；Go 适配器转发 `reasoning_effort`，Gemini 等模型也能返回推理 | `runtime.py`、`dist/app.js`、`dist/api-bridge.js`；真实 Go 浏览器验证 | 完成 | 仅公开推理通道；隐藏 CoT 不返回也不展示 |
 | P9-3 | 运行中追加消息、下一步发出、撤回 | 202 入队；FIFO；撤回/清空；成功完成后自动取下一条；UI 以“插话”气泡展示并可立即发送（实测：run.cancelled → user.message → run.started → run.completed） | `queue.py`、`app.py`、`dist/app.js`、`dist/api-bridge.js`；`tests/test_queue.py`（8）、`tests/test_api.py::test_message_sent_while_running_is_queued_and_then_sent` | 完成 | 队列内存态，重启丢失；失败/取消不自动抽取 |
 
 ## P10 / IMG_9804 — 工具折叠与展开

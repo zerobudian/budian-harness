@@ -231,3 +231,11 @@ async def test_deepseek_adapter_sends_thinking_and_reasoning_effort():
     assert captured["body"]["model"] == "deepseek-flash"
     assert captured["body"]["reasoning_effort"] == "max"
     assert captured["body"]["thinking"] == {"type": "enabled"}
+
+
+def test_opencode_go_provider_forwards_reasoning_effort():
+    from budian_harness.app import make_provider
+    from budian_harness.config import Settings
+
+    provider = make_provider(Settings(provider="opencode-go", opencode_api_key="test-key"))
+    assert provider.inner.effort_field == "reasoning_effort"

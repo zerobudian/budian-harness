@@ -174,7 +174,7 @@ def make_provider(settings: Settings) -> Provider:
             base_url=settings.opencode_base_url,
             user_agent=settings.user_agent,
             timeout=settings.request_timeout,
-            effort_field=os.getenv("BUDIAN_OPENCODE_EFFORT_FIELD") or None,
+            effort_field=os.getenv("BUDIAN_OPENCODE_EFFORT_FIELD") or "reasoning_effort",
         )
         return RetryingProvider(inner, attempts=settings.retry_attempts, delay=settings.retry_delay)
     raise ValueError(f"unknown provider: {settings.provider}")
