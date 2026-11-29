@@ -2,7 +2,7 @@
 
 Python 本地运行时。前端 `dist/` 保持冻结，本目录通过 REST + WebSocket 对接现有 UI；启动时可直接把 `../dist` 挂到 `/`。
 
-当前状态：核心运行时已贯通，**182 项自动化测试通过**；DeepSeek 与 OpenCode Go 均已完成真实文本、工具调用联调，DeepSeek 另完成图片与原生搜索联调；UI 桥接层已在 Chromium + mock 后端完成发送/流式/审批/提问验收。
+当前状态：核心运行时已贯通，**182 项自动化测试通过**；DeepSeek 与 OpenCode Go 均已完成真实文本、工具调用联调，DeepSeek 另完成图片与原生搜索联调；UI 桥接层已在 Chromium + mock 后端完成发送/流式/审批/提问/设置页保存/模型选择器/图片预览验收。
 
 ## 运行
 

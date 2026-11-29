@@ -38,7 +38,15 @@
     get busy() { try { return typeof busy === "undefined" ? undefined : busy; } catch (_) { return undefined; } },
     set busy(v) { try { busy = v; } catch (e) { warn("assign busy", e); } },
     get model() { try { return typeof model === "undefined" ? undefined : model; } catch (_) { return undefined; } },
+    set model(v) { try { model = v; } catch (e) { warn("assign model", e); } },
     get effort() { try { return typeof effort === "undefined" ? undefined : effort; } catch (_) { return undefined; } },
+    set effort(v) { try { effort = v; } catch (e) { warn("assign effort", e); } },
+    get efforts() { try { return typeof efforts === "undefined" ? null : efforts; } catch (_) { return null; } },
+    set efforts(v) { try { efforts = v; } catch (e) { warn("assign efforts", e); } },
+    get providers() { try { return typeof providers === "undefined" ? null : providers; } catch (_) { return null; } },
+    get providerIndex() { try { return typeof providerIndex === "undefined" ? 0 : providerIndex; } catch (_) { return 0; } },
+    set providerIndex(v) { try { providerIndex = v; } catch (e) { warn("assign providerIndex", e); } },
+    get configFor() { try { return typeof configFor === "function" ? configFor : null; } catch (_) { return null; } },
     get permission() { try { return typeof permission === "undefined" ? undefined : permission; } catch (_) { return undefined; } },
     get goalText() { try { return typeof goalText === "undefined" ? "" : goalText; } catch (_) { return ""; } },
     set goalText(v) { try { goalText = v; } catch (e) { warn("assign goalText", e); } },
@@ -75,7 +83,11 @@
     originalSend: window.send,
     originalNewSession: window.newSession,
     snapshot: null,
-    sessions: new Map()
+    sessions: new Map(),
+    providerIds: new Set(),
+    providerProtocols: new Map(),
+    modelMeta: new Map(),
+    usageInstalled: false
   };
 
   /* ------------------------------------------------------------------ *
@@ -316,19 +328,28 @@
 
     bridge.snapshot = takeSnapshot();
     try {
-      const results = await Promise.all([api("/api/models"), api("/api/sessions")]);
+      const results = await Promise.all([api("/api/models"), api("/api/sessions"), api("/api/providers")]);
       const modelsResult = results[0];
       const sessionsResult = results[1];
-
-      if (!sessionsResult.ok) {
-        warn("sessions endpoint unavailable", sessionsResult.status);
-        return;
-      }
+      const providersResult = results[2];
 
       if (modelsResult.ok && modelsResult.data && Array.isArray(modelsResult.data.models)) {
         bridge.models = modelsResult.data.models;
         const first = bridge.models.find(item => item && item.id);
         bridge.defaultModel = first ? first.id : null;
+      }
+
+      // 后端供应商列表是设置页与模型选择器的数据源；失败时保留原 UI 数据。
+      if (providersResult && providersResult.ok && providersResult.data &&
+        Array.isArray(providersResult.data.providers)) {
+        applyBackendProviders(providersResult.data.providers);
+      } else if (providersResult && !providersResult.ok) {
+        warn("providers endpoint unavailable", providersResult.status);
+      }
+
+      if (!sessionsResult.ok) {
+        warn("sessions endpoint unavailable", sessionsResult.status);
+        return;
       }
 
       const rawSessions = (sessionsResult.data && sessionsResult.data.sessions) || [];
@@ -1534,6 +1555,521 @@
   }
 
   /* ------------------------------------------------------------------ *
+   * 供应商 / 模型目录 / 额度（后端为唯一数据源）
+   *
+   * app.js 的 providers/modelConfigs/model/providerIndex 都是脚本级
+   * let/const，不是 window 属性；这里原地更新它们，让设置页与模型
+   * 选择器继续使用原有渲染逻辑。
+   * ------------------------------------------------------------------ */
+
+  const PROTOCOL_TO_UI = {
+    "openai-chat": "OpenAI Chat",
+    "chat-completions": "OpenAI Chat",
+    "openai-responses": "OpenAI Responses",
+    "responses": "OpenAI Responses",
+    "anthropic-messages": "Anthropic Messages",
+    "messages": "Anthropic Messages"
+  };
+
+  const PROTOCOL_TO_BACKEND = {
+    "OpenAI Chat": "openai-chat",
+    "OpenAI Responses": "openai-responses",
+    "Anthropic Messages": "anthropic-messages"
+  };
+
+  function modelConfigsRef() {
+    try { return typeof modelConfigs === "undefined" ? null : modelConfigs; } catch (_) { return null; }
+  }
+
+  function providersRef() {
+    const list = A.providers;
+    return Array.isArray(list) ? list : null;
+  }
+
+  function providerById(id) {
+    const list = providersRef();
+    if (!list || !id) return null;
+    return list.find(provider => provider && provider.id === id) || null;
+  }
+
+  function activeProvider() {
+    const list = providersRef();
+    if (!list || !list.length) return null;
+    const index = Number(A.providerIndex) || 0;
+    return list[index] || list[0] || null;
+  }
+
+  function mapProvider(raw) {
+    if (!raw || typeof raw !== "object") return null;
+    const id = String(raw.id || "");
+    if (!id) return null;
+    const rawModels = Array.isArray(raw.models) ? raw.models.filter(item => item && item.id) : [];
+    const first = rawModels[0] || {};
+    const provider = {
+      id: id,
+      name: String(raw.name || id),
+      url: String(raw.base_url || ""),
+      protocol: PROTOCOL_TO_UI[String(raw.protocol || "")] || "OpenAI Chat",
+      models: rawModels.map(item => String(item.id)),
+      context: Number(first.context) > 0 ? Number(first.context) : 1000000,
+      image: Boolean(first.image),
+      search: Boolean(first.native_search),
+      key: raw.api_key_configured ? "server-configured" : ""
+    };
+    if (raw.enabled === false) provider.disabled = true;
+    if (id === "opencode-go" || /^opencode[\s-]*go$/i.test(provider.name)) provider.preset = "opencode-go";
+
+    bridge.providerProtocols.set(id, String(raw.protocol || "openai-chat"));
+    rawModels.forEach(model => {
+      const modelId = String(model.id);
+      bridge.modelMeta.set(id + "/" + modelId, {
+        name: String(model.name || modelId),
+        context: Number(model.context) > 0 ? Number(model.context) : Number(provider.context),
+        image: Boolean(model.image),
+        native_search: Boolean(model.native_search),
+        efforts: Array.isArray(model.efforts) && model.efforts.length ? model.efforts.map(String) : [],
+        protocol: model.protocol ? String(model.protocol) : null
+      });
+    });
+    return provider;
+  }
+
+  function writeModelConfigs(provider) {
+    const configs = modelConfigsRef();
+    if (!configs || !provider) return;
+    (provider.models || []).forEach(modelId => {
+      const meta = bridge.modelMeta.get(provider.id + "/" + modelId) || {};
+      configs[provider.id + "/" + modelId] = {
+        context: Number(meta.context) > 0 ? Number(meta.context) : 1000000,
+        image: Boolean(meta.image),
+        search: Boolean(meta.native_search),
+        efforts: Array.isArray(meta.efforts) && meta.efforts.length ? meta.efforts.slice() : ["low", "high", "max"]
+      };
+    });
+  }
+
+  function refreshEffortsFromConfig() {
+    const modelName = String(A.model || "");
+    const configFn = A.configFor;
+    if (!modelName || !configFn) return;
+    let config = null;
+    try { config = configFn(modelName); } catch (e) { warn("configFor", e); }
+    const levels = config && Array.isArray(config.efforts) ? config.efforts.slice() : [];
+    if (!levels.length) return;
+    A.efforts = levels;
+    const current = A.effort;
+    if (!levels.includes(current)) A.effort = levels[levels.length - 1];
+  }
+
+  function renderStripDirect() {
+    try { if (typeof window.renderStrip === "function") window.renderStrip(); } catch (e) { warn("renderStrip", e); }
+  }
+
+  function renderSettingsIfOpen() {
+    try {
+      const page = document.getElementById("settingsPage");
+      if (!page || page.hidden) return;
+      if (typeof window.renderSettings === "function") window.renderSettings();
+    } catch (e) { warn("renderSettings", e); }
+  }
+
+  function applyBackendProviders(rawProviders) {
+    try {
+      const list = (Array.isArray(rawProviders) ? rawProviders : []).map(mapProvider).filter(Boolean);
+      if (!list.length) {
+        warn("backend returned no providers; keeping local catalog");
+        return false;
+      }
+      const target = providersRef();
+      if (!target) {
+        warn("providers array unavailable; keeping local catalog");
+        return false;
+      }
+
+      target.length = 0;
+      list.forEach(provider => {
+        target.push(provider);
+        bridge.providerIds.add(provider.id);
+        writeModelConfigs(provider);
+      });
+
+      const currentModel = String(A.model || "");
+      let index = list.findIndex(provider => !provider.disabled && provider.models.includes(currentModel));
+      if (index < 0) index = list.findIndex(provider => provider.models.includes(currentModel));
+      if (index < 0) index = list.findIndex(provider => !provider.disabled);
+      if (index < 0) index = 0;
+      A.providerIndex = index;
+
+      const chosen = list[index];
+      if (chosen && !chosen.models.includes(currentModel)) A.model = chosen.models[0] || "";
+      refreshEffortsFromConfig();
+
+      renderStripDirect();
+      renderSettingsIfOpen();
+      return true;
+    } catch (e) {
+      warn("apply providers failed", e);
+      return false;
+    }
+  }
+
+  /* ---------------- 设置页 -> 后端同步 ---------------- */
+
+  function buildProviderBody(provider, apiKey) {
+    const id = String(provider && provider.id || "");
+    const configs = modelConfigsRef() || {};
+    const models = (Array.isArray(provider && provider.models) ? provider.models : []).filter(Boolean).map(modelId => {
+      const key = id + "/" + String(modelId);
+      const config = configs[key] || {};
+      const meta = bridge.modelMeta.get(key) || {};
+      const efforts = Array.isArray(config.efforts) && config.efforts.length
+        ? config.efforts.map(String)
+        : (Array.isArray(meta.efforts) && meta.efforts.length ? meta.efforts.slice() : ["high"]);
+      const context = Number(config.context) > 0 ? Number(config.context)
+        : (Number(meta.context) > 0 ? Number(meta.context) : 1000000);
+      return {
+        id: String(modelId),
+        name: String(meta.name || modelId),
+        context: context,
+        output: null,
+        image: config.image !== undefined ? Boolean(config.image) : Boolean(meta.image),
+        native_search: config.search !== undefined ? Boolean(config.search) : Boolean(meta.native_search),
+        efforts: efforts,
+        default_effort: String(efforts[efforts.length - 1] || "high"),
+        protocol: null
+      };
+    });
+
+    const protocol = PROTOCOL_TO_BACKEND[String(provider && provider.protocol || "")]
+      || bridge.providerProtocols.get(id)
+      || "openai-chat";
+    const body = {
+      name: String(provider && provider.name || ""),
+      protocol: protocol,
+      base_url: String(provider && provider.url || ""),
+      enabled: !(provider && provider.disabled),
+      models: models
+    };
+    if (typeof apiKey === "string" && apiKey) body.api_key = apiKey;
+    return body;
+  }
+
+  function rememberProviderPayload(id, payload, body) {
+    try {
+      const source = payload && Array.isArray(payload.models) ? payload : null;
+      bridge.providerProtocols.set(id, String((source && source.protocol) || body.protocol || "openai-chat"));
+      const models = source ? source.models : (body.models || []);
+      models.forEach(model => {
+        if (!model || !model.id) return;
+        bridge.modelMeta.set(id + "/" + model.id, {
+          name: String(model.name || model.id),
+          context: Number(model.context) > 0 ? Number(model.context) : 1000000,
+          image: Boolean(model.image),
+          native_search: Boolean(model.native_search),
+          efforts: Array.isArray(model.efforts) ? model.efforts.map(String) : [],
+          protocol: model.protocol ? String(model.protocol) : null
+        });
+      });
+    } catch (e) {
+      warn("remember provider", e);
+    }
+  }
+
+  async function syncProviderNow(providerId, apiKey, allowCreate) {
+    if (!bridge.ready || !providerId) return;
+    const provider = providerById(providerId);
+    if (!provider) return;
+    // 待保存的预设供应商还没进过后端；只有明确“保存供应商”的表单才创建
+    if (!allowCreate && !bridge.providerIds.has(providerId)) return;
+    const body = buildProviderBody(provider, apiKey);
+    let result;
+    try {
+      result = await api("/api/providers/" + encodeURIComponent(providerId), { method: "PUT", body: body });
+    } catch (e) {
+      warn("provider PUT", e);
+      say("供应商已保存在本地，但后端同步失败：网络错误");
+      return;
+    }
+    if (!result.ok) {
+      say("供应商已保存在本地，但后端同步失败：" + errText(result));
+      return;
+    }
+    bridge.providerIds.add(providerId);
+    if (apiKey) provider.key = "server-configured";
+    rememberProviderPayload(providerId, result.data, body);
+  }
+
+  async function patchProviderEnabled(providerId, enabled) {
+    let result;
+    try {
+      result = await api("/api/providers/" + encodeURIComponent(providerId) + "/enabled", {
+        method: "PATCH",
+        body: { enabled: Boolean(enabled) }
+      });
+    } catch (e) {
+      warn("provider PATCH", e);
+      say("后端同步失败：网络错误");
+      return;
+    }
+    if (!result.ok) say("后端同步失败：" + errText(result));
+  }
+
+  async function deleteProviderOnBackend(providerId) {
+    let result;
+    try {
+      result = await api("/api/providers/" + encodeURIComponent(providerId), { method: "DELETE" });
+    } catch (e) {
+      warn("provider DELETE", e);
+      say("后端删除失败：网络错误");
+      return;
+    }
+    if (result.ok || result.status === 404) {
+      bridge.providerIds.delete(providerId);
+      return;
+    }
+    say("后端删除失败：" + errText(result));
+  }
+
+  async function reconcileProviderAction(providerId, action, beforeDisabled) {
+    if (!bridge.ready || !providerId) return;
+    const provider = providerById(providerId);
+
+    if (action === "delete-provider") {
+      if (provider) {
+        // app.js 在只剩一个供应商时改成了“关闭”而不是删除
+        if (Boolean(provider.disabled) !== beforeDisabled) await patchProviderEnabled(providerId, !provider.disabled);
+        return;
+      }
+      // 只删除后端确实存在、且这次由用户移除的供应商；待保存的新预设不会误删
+      if (!bridge.providerIds.has(providerId)) return;
+      await deleteProviderOnBackend(providerId);
+      return;
+    }
+
+    if (action === "toggle-provider") {
+      if (!provider) return;
+      if (!bridge.providerIds.has(providerId)) return;
+      if (Boolean(provider.disabled) === beforeDisabled) return;
+      await patchProviderEnabled(providerId, !provider.disabled);
+    }
+  }
+
+  function formFieldValue(form, name) {
+    try {
+      const data = new FormData(form);
+      const value = data.get(name);
+      return value === null || value === undefined ? "" : String(value);
+    } catch (e) {
+      warn("read form field", e);
+      return "";
+    }
+  }
+
+  // capture 阶段先记下当前供应商与 Key，等原逻辑更新完本地状态后再同步后端。
+  document.addEventListener("submit", event => {
+    try {
+      const form = event.target;
+      if (!form || !bridge.ready) return;
+      const id = form.id;
+      if (id !== "providerForm" && id !== "modelForm" && id !== "apiSetupForm") return;
+      const provider = activeProvider();
+      if (!provider) return;
+      const providerId = String(provider.id || "");
+      if (!providerId) return;
+
+      let apiKey = "";
+      if (id === "providerForm" || id === "apiSetupForm") {
+        const typed = formFieldValue(form, "key");
+        // 设置页会把 provider.key 回填到输入框；占位值不能当成新 Key 再写回后端
+        if (typed && typed !== "server-configured" && (id === "apiSetupForm" || typed !== String(provider.key || ""))) {
+          apiKey = typed;
+        }
+      }
+      const allowCreate = id === "providerForm" || id === "apiSetupForm";
+      const beforeModels = id === "modelForm" ? (provider.models || []).join("\u0000") : null;
+      setTimeout(() => {
+        if (beforeModels !== null) {
+          const current = providerById(providerId);
+          // settings-page.js 的模型表单只改草稿；模型列表未落到 providers 时不必 PUT
+          if (!current || (current.models || []).join("\u0000") === beforeModels) return;
+        }
+        syncProviderNow(providerId, apiKey, allowCreate).catch(e => warn("provider sync", e));
+      }, 0);
+    } catch (e) {
+      warn("provider submit hook", e);
+    }
+  }, true);
+
+  document.addEventListener("click", event => {
+    try {
+      if (!bridge.ready) return;
+      const target = event.target && event.target.closest
+        ? event.target.closest('[data-do="delete-provider"], [data-do="toggle-provider"]')
+        : null;
+      if (!target) return;
+      const action = target.dataset.do;
+      const provider = activeProvider();
+      if (!provider) return;
+      const providerId = String(provider.id || "");
+      if (!providerId) return;
+      const beforeDisabled = Boolean(provider.disabled);
+      setTimeout(() => {
+        reconcileProviderAction(providerId, action, beforeDisabled).catch(e => warn("provider reconcile", e));
+      }, 0);
+    } catch (e) {
+      warn("provider click hook", e);
+    }
+  }, true);
+
+  /* ---------------- OpenCode Go 额度：改为走本机后端 ---------------- */
+
+  function quotaMap() {
+    try { return typeof quotaCache === "undefined" ? null : quotaCache; } catch (_) { return null; }
+  }
+
+  function renderQuotaSafe(provider) {
+    try { if (typeof renderQuota === "function") renderQuota(provider); } catch (e) { warn("renderQuota", e); }
+  }
+
+  function usageErrorMessage(result) {
+    if (!result) return "暂时无法连接额度接口";
+    if (result.status === 409) return "后端未启用 OpenCode Go 额度接口";
+    if (result.status === 401 || result.status === 403) return "额度接口鉴权失败，请检查 Key";
+    if (result.status === 404 || result.status === 405) return "当前后端不提供额度接口";
+    return errText(result);
+  }
+
+  function installUsageOverride() {
+    if (bridge.usageInstalled) return;
+    const cache = quotaMap();
+    if (!cache) {
+      warn("quotaCache unavailable; usage override skipped");
+      return;
+    }
+    bridge.usageInstalled = true;
+
+    const usageRefresh = async function bridgeRefreshGoUsage(provider, force) {
+      try {
+        if (!provider || !provider.id) return;
+        const id = String(provider.id);
+        const cached = cache.get(id);
+        if (!force && cached && cached.key === "server" &&
+          (cached.status === "loading" || (cached.updatedAt && Date.now() - cached.updatedAt < 60000))) return;
+
+        cache.set(id, Object.assign({}, cached, { provider: id, status: "loading", key: "server" }));
+        renderQuotaSafe(provider);
+
+        let result = null;
+        try {
+          result = await api("/api/usage");
+        } catch (e) {
+          warn("usage request", e);
+        }
+
+        if (result && result.ok && result.data) {
+          const payload = result.data;
+          const usage = payload.usage && typeof payload.usage === "object" ? payload.usage : payload;
+          cache.set(id, { provider: id, status: "ready", usage: usage, updatedAt: Date.now(), key: "server" });
+        } else {
+          cache.set(id, {
+            provider: id,
+            status: "error",
+            message: usageErrorMessage(result),
+            usage: cached && cached.key === "server" ? cached.usage : undefined,
+            updatedAt: Date.now(),
+            key: "server"
+          });
+        }
+        renderQuotaSafe(provider);
+      } catch (e) {
+        warn("refreshGoUsage", e);
+        try {
+          if (provider && provider.id) {
+            cache.set(String(provider.id), { provider: String(provider.id), status: "error", message: "暂时无法连接额度接口", updatedAt: Date.now(), key: "server" });
+            renderQuotaSafe(provider);
+          }
+        } catch (_) { /* noop */ }
+      }
+    };
+
+    try { window.refreshGoUsage = usageRefresh; } catch (e) { warn("assign window.refreshGoUsage", e); }
+    try { refreshGoUsage = usageRefresh; } catch (_) { /* 全局函数绑定不存在时只保留 window 赋值 */ }
+  }
+
+  /* ---------------- 图片文件预览：走 /api/files ---------------- */
+
+  const IMAGE_FILE = /\.(png|jpe?g|gif|webp)$/i;
+
+  function isImagePath(path) {
+    return IMAGE_FILE.test(String(path || "").split(/[?#]/)[0]);
+  }
+
+  function showFilePreview(path) {
+    try {
+      if (typeof window.openInspector === "function") window.openInspector("files");
+      const body = document.getElementById("inspectorBody");
+      if (!body) return;
+      body.innerHTML = '<div class="file-image-preview" style="display:flex;flex-direction:column;align-items:center;justify-content:center;gap:10px;padding:16px;min-height:220px">' +
+        '<img alt="' + safe(path) + '" src="/api/files?path=' + encodeURIComponent(path) + '" style="max-width:100%;max-height:calc(100vh - 220px);height:auto;border-radius:10px;background:var(--surface-2,#f4f4f5)">' +
+        '<p class="quiet" data-image-error hidden style="text-align:center;margin:0">无法加载图片：' + safe(path) + '</p>' +
+        '</div>';
+      const img = body.querySelector("img");
+      const note = body.querySelector("[data-image-error]");
+      if (img) {
+        img.addEventListener("error", () => {
+          img.hidden = true;
+          if (note) note.hidden = false;
+        }, { once: true });
+      }
+    } catch (e) {
+      warn("show file preview", e);
+    }
+  }
+
+  document.addEventListener("click", event => {
+    try {
+      if (!bridge.ready) return;
+      const target = event.target && event.target.closest
+        ? event.target.closest('[data-do="file"], [data-do="open-side-diff"]')
+        : null;
+      if (!target) return;
+      const path = target.dataset ? target.dataset.value : "";
+      if (!path || !isImagePath(path)) return;
+      event.preventDefault();
+      event.stopPropagation();
+      if (typeof event.stopImmediatePropagation === "function") event.stopImmediatePropagation();
+      showFilePreview(String(path));
+    } catch (e) {
+      warn("image preview hook", e);
+    }
+  }, true);
+
+  /* 调试/验证入口：不参与 UI，仅暴露纯函数与只读引用。 */
+  try {
+    window.__budianApiBridgeDebug = {
+      mapProvider: mapProvider,
+      applyBackendProviders: applyBackendProviders,
+      buildProviderBody: buildProviderBody,
+      syncProviderNow: syncProviderNow,
+      reconcileProviderAction: reconcileProviderAction,
+      installUsageOverride: installUsageOverride,
+      isImagePath: isImagePath,
+      providerIds: bridge.providerIds,
+      modelMeta: bridge.modelMeta,
+      state: {
+        get providers() { return providersRef(); },
+        get providerIndex() { return A.providerIndex; },
+        get model() { return A.model; },
+        get effort() { return A.effort; },
+        get efforts() { return A.efforts; },
+        get modelConfigs() { return modelConfigsRef(); }
+      }
+    };
+  } catch (e) {
+    warn("debug api", e);
+  }
+
+  /* ------------------------------------------------------------------ *
    * 页面生命周期
    * ------------------------------------------------------------------ */
 
@@ -1547,10 +2083,16 @@
     }
   });
 
-  if (document.readyState === "loading") {
-    document.addEventListener("DOMContentLoaded", () => { boot(); }, { once: true });
-  } else {
+  // 页面加载完成后再装额度覆盖：model-picker.js 的全局函数此时才存在。
+  function startBridge() {
+    try { installUsageOverride(); } catch (e) { warn("install usage override", e); }
     boot();
+  }
+
+  if (document.readyState === "loading") {
+    document.addEventListener("DOMContentLoaded", () => { startBridge(); }, { once: true });
+  } else {
+    startBridge();
   }
 })();
 
