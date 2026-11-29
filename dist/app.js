@@ -46,6 +46,9 @@ let active='demo', isHome=true, tab='task', selectedFile='App.py', openFiles=['A
 let permission='full', model='deepseek-flash', effort='max', goalPaused=false;
 let runStartedAt=null,runClock=null,thinkingTimer=null,toolTimer=null,streamTimer=null,activeRunMessage=null,cotExpandedStep=null,runToken=0;
 let renderedConversation=null,renderedTraceState=new Map(),selectedTraceDiff=null;
+// P16-1/P11：子代理卡片计时器、子代理详情缓存、文件文本预览缓存。
+let agentClock=null,agentDetail=null;
+const filePreviews=new Map();
 let tasks=[true,true,false,false];
 let goalText='完成工作区首页原型';
 let goalActive=true;
@@ -56,14 +59,116 @@ let onboardingStep='';
 let pendingRun=null;
 let basicSettings={language:'简体中文',instruction:''};
 function selectedAgentRecord() {
-  return (current().agents||[]).find(agent=>agent.id===selectedAgent);
+  const session=current();
+  if(!session)return null;
+  const roster=Array.isArray(session.agents)?session.agents:[];
+  const direct=roster.find(agent=>agent&&(String(agent.id)===String(selectedAgent)||String(agent.agent_id||'')===String(selectedAgent)));
+  if(direct)return direct;
+  // 兜底：名册未覆盖时读回合消息 msg.agents 合并记录（详情面板只读展示用）。
+  return collectCurrentAgents().find(agent=>String(agent.id)===String(selectedAgent))||null;
 }
 function agentLaunches(agents, runningOnly=false) {
   const visibleAgents=runningOnly?agents.filter(agent=>agent.status==='running'):agents;
   return visibleAgents.map(agent=>{
-    const status={running:'运行中',completed:'已完成',stopped:'已结束'}[agent.status]||agent.status;
-    return button('agent','<span class="budian" aria-hidden="true"></span><span class="agent-kind">子智能体</span><span class="agent-name">'+escapeHTML(agent.name)+'</span><span class="agent-state '+(agent.status==='running'?'running':'')+'">'+escapeHTML(status)+'</span>',agent.id,'agent-launch');
+    const status={running:'运行中',completed:'已完成',stopped:'已结束',failed:'已失败',killed:'已终止'}[agent.status]||agent.status;
+    return button('agent','<span class="budian" aria-hidden="true"></span><span class="agent-kind">子智能体</span><span class="agent-name">'+escapeHTML(agent.name)+'</span><span class="agent-state '+(agent.status==='running'?'running':'')+'">'+escapeHTML(status)+'</span>',agent.id||agent.agent_id,'agent-launch');
   }).join('');
+}
+const AGENT_STATUS_LABELS={running:'运行中',completed:'已完成',failed:'已失败',killed:'已终止'};
+function normalizeAgentStatus(status) {
+  const raw=String(status||'').toLowerCase();
+  if(raw==='running'||raw==='active')return 'running';
+  if(raw==='completed'||raw==='complete')return 'completed';
+  if(raw==='failed'||raw==='error')return 'failed';
+  if(raw==='killed'||raw==='stopped'||raw==='cancelled')return 'killed';
+  return raw||'completed';
+}
+// started_at/ended_at 兼容 epoch 毫秒/秒与 ISO 字符串（后端 created_at 为 ISO）。
+function parseAgentTime(value) {
+  if(typeof value==='number'&&Number.isFinite(value))return value>=1e12?value:value*1000;
+  if(typeof value==='string'&&value){
+    const parsed=Date.parse(value);
+    if(Number.isFinite(parsed))return parsed;
+    const numeric=Number(value);
+    if(Number.isFinite(numeric)&&numeric>0)return numeric>=1e12?numeric:numeric*1000;
+  }
+  return null;
+}
+function agentRecordDuration(record) {
+  const started=parseAgentTime(record.started_at),ended=parseAgentTime(record.ended_at);
+  if(started===null||ended===null||ended<started)return '';
+  return formatRunDuration(ended-started);
+}
+function agentStateMarkup(record) {
+  const status=normalizeAgentStatus(record.status);
+  const label=AGENT_STATUS_LABELS[status]||'子代理';
+  if(status==='running'){
+    const started=parseAgentTime(record.started_at);
+    return '<span class="agent-state-running"><span class="spinner" aria-hidden="true"></span>'+label+(started!==null?' <span data-agent-clock="'+started+'">'+escapeHTML(formatRunDuration(Math.max(0,Date.now()-started)))+'</span>':'')+'</span>';
+  }
+  const duration=agentRecordDuration(record);
+  return '<span>'+label+(duration?' · '+escapeHTML(duration):'')+'</span>';
+}
+// P16-1 父回合卡片：合并本回合各消息 msg.agents（后一条记录覆盖前一条，状态以最新为准）。
+function mergeTurnAgents(entries) {
+  const merged=new Map();
+  for(const entry of entries){
+    const list=Array.isArray(entry.message&&entry.message.agents)?entry.message.agents:[];
+    for(const record of list){
+      if(!record||typeof record!=='object')continue;
+      const id=String(record.agent_id??record.id??'');
+      if(!id)continue;
+      merged.set(id,{...merged.get(id),...record,agent_id:id});
+    }
+  }
+  return [...merged.values()];
+}
+function turnAgentCards(agents) {
+  const cards=agents.map(record=>{
+    const id=String(record.agent_id??record.id??'');
+    if(!id)return '';
+    const status=normalizeAgentStatus(record.status);
+    const description=String(record.description||'').trim();
+    const title=description||String(record.name||'子代理');
+    return '<button type="button" class="agent-card" data-do="agent" data-value="'+escapeHTML(id)+'" role="listitem" title="'+escapeHTML(title)+'">'+
+      '<span class="agent-card-icon">'+icon('robot')+'</span>'+
+      '<span class="agent-card-copy"><span class="agent-card-name">'+escapeHTML(String(record.name||'子代理'))+'</span>'+(description?'<small>'+escapeHTML(firstSentence(description))+'</small>':'')+'</span>'+
+      '<span class="agent-card-state '+status+'">'+agentStateMarkup(record)+'</span></button>';
+  }).join('');
+  return cards?'<div class="turn-agents" role="list" aria-label="本轮子代理">'+cards+'</div>':'';
+}
+// 名册：bridge 维护的 session.agents 优先，回合消息 msg.agents 兜底；状态归一为 running|completed|failed|killed。
+function collectCurrentAgents() {
+  const session=current();
+  if(!session)return [];
+  const merged=new Map();
+  const absorb=record=>{
+    if(!record||typeof record!=='object')return;
+    const id=String(record.agent_id??record.id??'');
+    if(!id)return;
+    const next={...merged.get(id),...record,agent_id:id,id};
+    next.status=normalizeAgentStatus(next.status);
+    merged.set(id,next);
+  };
+  (Array.isArray(session.agents)?session.agents:[]).forEach(absorb);
+  (session.messages||[]).forEach(message=>{
+    if(Array.isArray(message&&message.agents))message.agents.forEach(absorb);
+  });
+  return [...merged.values()];
+}
+// 运行中的子代理卡片计时：与 runClock 同思路，渲染后按 data-agent-clock 每秒刷新。
+function syncAgentClock(){
+  if(agentClock&&!document.querySelector('[data-agent-clock]')){clearInterval(agentClock);agentClock=null;return;}
+  if(!agentClock&&document.querySelector('[data-agent-clock]')){
+    agentClock=setInterval(()=>{
+      const nodes=document.querySelectorAll('[data-agent-clock]');
+      if(!nodes.length){clearInterval(agentClock);agentClock=null;return;}
+      for(const node of nodes){
+        const started=Number(node.dataset.agentClock);
+        if(Number.isFinite(started))node.textContent=formatRunDuration(Math.max(0,Date.now()-started));
+      }
+    },1000);
+  }
 }
 // UI starter set transcribed from IMG_9800 in the uploaded PRD ZIP and matched
 // to the current OpenCode Go catalog. Runtime integrations must refresh metadata.
@@ -355,7 +460,13 @@ function renderMessageTurns(){
   });
   return turns.map(turn=>{
     let html='';
-    if(turn.user)html+='<div class="turn user-turn" id="msg'+turn.userIndex+'"><div class="turn-meta">你</div><div class="user-message">'+escapeHTML(turn.user.text)+'</div></div>';
+    if(turn.user){
+      if(turn.user.synthetic||turn.user.injection){
+        html+='<div class="turn note-turn" id="msg'+turn.userIndex+'"><div class="system-note">'+escapeHTML(turn.user.text)+'</div></div>';
+      }else{
+        html+='<div class="turn user-turn" id="msg'+turn.userIndex+'"><div class="turn-meta">你</div><div class="user-message">'+escapeHTML(turn.user.text)+'</div></div>';
+      }
+    }
     if(!turn.assistants.length)return html;
     const tools=turn.assistants.flatMap(entry=>Array.isArray(entry.message.tools)?entry.message.tools:[]);
     const anyLive=turn.assistants.some(entry=>isLiveTrace(entry.message));
@@ -367,11 +478,10 @@ function renderMessageTurns(){
       if(!text&&!entry.message.streaming)return '';
       return answerMarkup(text,entry.message.streaming);
     }).join('');
-    const agents=turn.assistants.map(entry=>{
-      const launches=agentLaunches(entry.message.agents||[]);
-      return launches?'<div class="agent-links">'+launches+'</div>':'';
-    }).join('');
-    return html+'<div class="turn" id="msg'+first.index+'">'+trace+answers+renderRunStatus(last.message)+agents+'</div>';
+    // P16-1 父回合子代理卡片：合并本回合各消息 msg.agents；无真实 agents 不渲染空块。
+    const turnAgents=mergeTurnAgents(turn.assistants);
+    const agentCards=turnAgents.length?turnAgentCards(turnAgents):'';
+    return html+'<div class="turn" id="msg'+first.index+'">'+trace+answers+renderRunStatus(last.message)+agentCards+'</div>';
   }).join('');
 }
 function renderFeed() {
@@ -401,6 +511,7 @@ function renderFeed() {
   html+=queue.map((text,index)=>'<div class="turn user-turn pending-turn" id="queued'+index+'"><div class="turn-meta">你</div><div class="user-message">'+escapeHTML(text)+'</div><div class="interject-row"><span class="interject-label">'+icon('branch')+'插话 · 下一步生效</span><button type="button" class="interject-action" data-do="queue-send" data-value="'+index+'">立即发送</button><button type="button" class="interject-action muted" data-do="remove-queue" data-value="'+index+'">撤回</button></div></div>').join('');
   conversation.innerHTML=html;
   restoreTraceView(conversation);
+  syncAgentClock();
   if(focusKey)[...conversation.querySelectorAll('.run-trace summary,.run-trace button,[data-trace-scroll]')].find(node=>traceFocusKey(node)===focusKey)?.focus({preventScroll:true});
   $('timeline').hidden=isHome;
   renderTimeline();
@@ -528,6 +639,23 @@ function updateSendControl(){
   $('send').setAttribute('aria-label',busy?(queued?'追加消息':'停止运行'):'发送消息');
   $('send').title=busy?(queued?'追加消息':'停止运行'):'发送消息';
 }
+// 兼容 bridge 存的 epoch ms 与后端 ISO 字符串两种 started_at
+function goalStartMs(goal){
+  const raw=goal&&goal.started_at;
+  if(typeof raw==='number'&&Number.isFinite(raw)&&raw>0)return raw;
+  if(typeof raw==='string'){const parsed=Date.parse(raw);if(Number.isFinite(parsed))return parsed;}
+  return NaN;
+}
+let goalTick=null;
+function ensureGoalTicker(){
+  const need=!isHome&&bridgeGoalSid()&&(()=>{const goal=currentGoalRecord();return goal&&String(goal.status||'active')==='active'&&Number.isFinite(goalStartMs(goal));})();
+  if(need&&!goalTick)goalTick=setInterval(()=>{
+    const chip=document.querySelector('.context-chip.goal-chip small');
+    const ms=goalStartMs(currentGoalRecord());
+    if(chip&&Number.isFinite(ms))chip.textContent=formatRunDuration(Date.now()-ms);
+  },1000);
+  else if((!need)&&goalTick){clearInterval(goalTick);goalTick=null;}
+}
 function renderStrip() {
   $('permission').innerHTML=icon(permission==='full'?'shieldAlert':'shield')+(permission==='full'?'完全权限':'持续审批')+icon('down');
   $('permission').classList.toggle('danger',permission==='full');
@@ -555,13 +683,28 @@ function renderStrip() {
     if(bridgeGoalSid()){
       const goal=currentGoalRecord(),status=goal?String(goal.status||'active'):'none';
       const label={active:'目标进行中',draft:'目标待开始',paused:'已暂停的目标',blocked:'目标已阻塞'}[status];
-      if(label)goalChip=button('inspector',icon('target')+'<span>'+label+'</span>','goal','context-chip goal-chip');
+      const started=goalStartMs(goal);
+      const elapsed=(status==='active'&&Number.isFinite(started))?'<small>'+formatRunDuration(Date.now()-started)+'</small>':'';
+      if(label)goalChip=button('inspector',icon('target')+'<span>'+label+'</span>'+elapsed,'goal','context-chip goal-chip');
+      ensureGoalTicker();
     }else if(current().demo&&goalActive)goalChip=button('inspector',icon('target')+'<span>'+(goalPaused?'已暂停的目标':'目标进行中')+'</span>'+(goalPaused?'':'<small>3h 14m 35s</small>'),'goal','context-chip goal-chip');
   }
   $('contextStrip').innerHTML=isHome?button('workspace',icon('folder')+escapeHTML(workspaceLabel(homeWorkspace))+icon('down'),undefined,'chip'):
     (stats.count?button('file','<span>'+stats.count+' 个文件</span><span class="change-add">+'+stats.added+'</span><span class="change-del">−'+stats.removed+'</span>',stats.names[0],'context-chip change-chip'):'')+goalChip;
 }
 
+// 真实 modify 步骤不带 diff：从 bridge 写入的 files（file.changed）里找差异，
+// 键可能 是相对路径而步骤是绝对路径，按 record.path 再匹配一次。
+function diffForStepFile(path){
+  if(typeof path!=='string'||!path)return null;
+  const direct=files[path];
+  if(direct)return direct;
+  for(const name in files){
+    const record=files[name];
+    if(record&&typeof record==='object'&&String(record.path||'')===path)return record;
+  }
+  return null;
+}
 function changedFileStats(latestRun=false){
   const session=current();
   const messages=(session.messages||[]).filter(message=>message.role==='assistant');
@@ -571,11 +714,18 @@ function changedFileStats(latestRun=false){
   if(session.demo&&(!latestRun||!latest))steps.push(...demoTools.filter(step=>step.diff).map(step=>({type:'tool',...step})));
   for(const message of messages){
     if(latestRun&&(latest.runId?message.runId!==latest.runId:message!==latest))continue;
-    if(Array.isArray(message.tools))steps.push(...message.tools.filter(isFileChange));
+    if(!Array.isArray(message.tools))continue;
+    for(const step of message.tools){
+      if(!step||step.type!=='tool')continue;
+      // 真实会话的 modify 步骤不带 diff，差异由 bridge 从 file.changed 写入 files[path]；按需合并。
+      const ownDiff=step.diff&&typeof (step.file||step.diff.path)==='string'?step.diff:null;
+      const joinedDiff=ownDiff?null:diffForStepFile(step.file);
+      if(!ownDiff&&!joinedDiff)continue;
+      steps.push({type:'tool',file:String(ownDiff?(step.file||step.diff.path):step.file),diff:ownDiff||joinedDiff});
+    }
   }
   for(const step of steps){
-    const name=step.file||step.diff.path;
-    changes.set(name,step.diff);
+    changes.set(step.file,step.diff);
   }
   const summary=traceStats(latestRun?steps:[...changes].map(([file,diff])=>({type:'tool',file,diff})));
   return {...summary,changes,names:[...changes.keys()]};
@@ -601,12 +751,24 @@ function currentGoalRecord(){
   const goal=session.goal;
   return goal&&typeof goal==='object'?goal:null;
 }
+async function patchSession(id,body){
+  if(!id)return false;
+  try{
+    const headers={'Content-Type':'application/json'};
+    try{const token=localStorage.getItem('budian-api-token');if(token)headers.Authorization='Bearer '+token;}catch{}
+    const res=await fetch('/api/sessions/'+encodeURIComponent(id),{method:'PATCH',headers,body:JSON.stringify(body)});
+    if(!res.ok){const payload=await res.json().catch(()=>({}));toast(payload.detail||('保存失败（HTTP '+res.status+'）'));return false;}
+    return true;
+  }catch(error){toast('保存失败：无法连接后端');return false;}
+}
 async function postGoalAction(action,text){
   const sid=bridgeGoalSid();
   if(!sid){toast('当前会话未连接后端，目标操作不可用');return null;}
   const body=text===undefined?{action}:{action,text};
   try{
-    const response=await fetch('/api/sessions/'+encodeURIComponent(sid)+'/goal',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
+    const headers={'Content-Type':'application/json'};
+    try{const token=localStorage.getItem('budian-api-token');if(token)headers.Authorization='Bearer '+token;}catch{}
+    const response=await fetch('/api/sessions/'+encodeURIComponent(sid)+'/goal',{method:'POST',headers,body:JSON.stringify(body)});
     let payload=null;
     try{payload=await response.json();}catch{}
     if(!response.ok){
@@ -642,13 +804,145 @@ function openSideDiff(name,step=null) {
   if(tab==='files'&&selectedFile===name&&selectedTraceDiff===step&&!$('app').classList.contains('hide-right')){
     $('app').classList.add('hide-right');updateDrawers();return;
   }
-  selectedTraceDiff=step;selectedFile=name;
+  selectedTraceDiff=step;selectedFile=name;textPreview=null;
   if(!openFiles.includes(name))openFiles.push(name);
   tab='files';$('app').classList.remove('hide-right');renderInspector();updateDrawers();
 }
+// 纯文本文件预览：GET /api/files（P5/P11 文档全文预览，不高亮）
+let textPreview=null;
+function openTextPreview(name,rawPath){
+  const workspace=String(current()?.workspace||homeWorkspace||'');
+  const sessionId=String(current()?.id||'');
+  let target=String(rawPath||name||'');
+  if(!target.startsWith('/')&&workspace.startsWith('/'))target=workspace.replace(/\/+$/,'')+'/'+target.replace(/^\/+/,'');
+  selectedFile=name;selectedTraceDiff=null;
+  const request={file:name,path:target,status:'loading',content:''};
+  textPreview=request;
+  tab='files';$('app').classList.remove('hide-right');
+  renderInspector();updateDrawers();
+  (async()=>{
+    try{
+      const headers={};
+      try{const token=localStorage.getItem('budian-api-token');if(token)headers.Authorization='Bearer '+token;}catch{}
+      const res=await fetch('/api/files?path='+encodeURIComponent(target),{headers});
+      if(!res.ok)throw new Error('HTTP '+res.status);
+      const text=await res.text();
+      if(textPreview!==request||String(current()?.id||'')!==sessionId)return;
+      // ≤400 行截断（P11）：超长文件只展示前 400 行并给出提示。
+      const allLines=text===''?[]:text.split('\n');
+      textPreview={file:name,path:target,status:'ready',lines:allLines.slice(0,400),totalLines:allLines.length,truncated:allLines.length>400};
+    }catch(error){
+      if(textPreview!==request||String(current()?.id||'')!==sessionId)return;
+      textPreview={file:name,path:target,status:'error',content:''};
+    }
+    renderInspector();
+  })();
+}
+function textPreviewHTML(){
+  if(!textPreview)return '';
+  const head='<div class="file-preview-head"><span class="diff-file-mark">'+icon('file')+'</span><span><strong>'+escapeHTML(textPreview.file)+'</strong><small>'+escapeHTML(textPreview.path)+'</small></span></div>';
+  if(textPreview.status==='loading')return '<div class="file-preview">'+head+'<p class="quiet">正在读取文件…</p></div>';
+  if(textPreview.status==='error')return '<div class="file-preview">'+head+'<p class="quiet">无法读取该文件（可能已删除或不在工作区内）。</p></div>';
+  return '<div class="file-preview">'+head+'<pre class="file-preview-body">'+escapeHTML(Array.isArray(textPreview.lines)?textPreview.lines.join('\n'):'')+'</pre>'+(textPreview.truncated?'<p class="quiet">文件共 '+textPreview.totalLines+' 行，仅显示前 400 行。</p>':'')+'</div>';
+}
+// P11 文件面板的“读取过的文件”列表：真实会话工具步骤里带路径、又没有差异的文件。
+// 图片扩展名与 bridge 的图片预览一致（bridge 截获 data-do="file" 走 /api/files 直出）。
+const IMAGE_FILE_PATTERN=/\.(png|jpe?g|gif|webp)$/i;
+function isImageFilePath(path){return IMAGE_FILE_PATTERN.test(String(path||'').split(/[?#]/)[0]);}
+function collectPreviewFiles(excludeNames){
+  const session=current();
+  const excluded=excludeNames instanceof Set?excludeNames:new Set();
+  if(!session||session.demo)return [];
+  const seen=new Set();
+  const out=[];
+  for(const message of session.messages||[]){
+    if(!Array.isArray(message&&message.tools))continue;
+    for(const step of message.tools){
+      if(!step||step.type!=='tool'||typeof step.file!=='string'||!step.file)continue;
+      if(step.kind==='shell')continue;
+      const label=String(step.label||'');
+      if(label.startsWith('浏览 '))continue; // list_dir 是目录，不做文本预览
+      if(seen.has(step.file)||excluded.has(step.file))continue;
+      seen.add(step.file);
+      if(!files[step.file])out.push(step.file);
+    }
+  }
+  return out;
+}
+function filePreviewRow(path){
+  const display=String(path).split('/').filter(Boolean).pop()||String(path);
+  return button('file',icon('file')+'<span class="panel-name" title="'+escapeHTML(path)+'">'+escapeHTML(display)+'</span><span class="file-kind-hint">'+(isImageFilePath(path)?'图片':'文本')+'</span>',path,'panel-row file-preview-row');
+}
+// 真实子代理线程：从子会话事件拉取（P11 右栏子代理回复/工具轨迹）
+const agentThreads=new Map();
+// 同源 REST 统一附加可选 token（后端仅在配置 api_token 时校验）。
+function apiFetchHeaders(extra){
+  const headers={...(extra||{})};
+  try{const token=localStorage.getItem('budian-api-token');if(token)headers.Authorization='Bearer '+token;}catch{}
+  return headers;
+}
+// 活跃 run 推断：最后一个 run.started 未被同 run_id 的 completed/failed/cancelled 收尾。
+function threadActiveRun(events){
+  let active=null;
+  for(const event of Array.isArray(events)?events:[]){
+    const data=event&&typeof event.data==='object'&&event.data?event.data:{};
+    const runId=typeof data.run_id==='string'?data.run_id:'';
+    if(event.type==='run.started'&&runId)active={runId,startedAt:parseAgentTime(event.created_at)};
+    else if(active&&runId&&active.runId===runId&&(event.type==='run.completed'||event.type==='run.failed'||event.type==='run.cancelled'))active=null;
+  }
+  return active;
+}
+function loadAgentThread(agentId,force=false){
+  if(!agentId||String(agentId).indexOf('ses_')!==0)return;
+  const previous=agentThreads.get(agentId);
+  if(previous&&previous.status==='loading')return;
+  if(previous&&!force)return;
+  // force 时保留已显示内容，拉取完成整体替换，避免闪烁。
+  agentThreads.set(agentId,{status:previous?'ready':'loading',messages:previous?previous.messages:[],activeRun:previous?previous.activeRun:null,refreshing:true,refreshedAt:Date.now()});
+  (async()=>{
+    let record;
+    try{
+      const headers=apiFetchHeaders({Accept:'application/json'});
+      const res=await fetch('/api/sessions/'+encodeURIComponent(agentId)+'/events?limit=200',{headers});
+      const payload=await res.json().catch(()=>({}));
+      if(!res.ok)throw new Error(payload.detail||('HTTP '+res.status));
+      const rows=[];
+      const events=Array.isArray(payload.events)?payload.events:[];
+      for(const event of events){
+        const data=event&&typeof event.data==='object'&&event.data?event.data:{};
+        if(event.type==='user.message'&&data.text)rows.push({role:'user',text:String(data.text)});
+        else if(event.type==='assistant.message'&&data.text)rows.push({role:'assistant',text:String(data.text)});
+        else if(event.type==='tool.call')rows.push({role:'tool',text:'调用工具 '+String(data.name||'工具')});
+      }
+      record={status:'ready',messages:rows,activeRun:threadActiveRun(events),refreshedAt:Date.now()};
+    }catch(error){
+      record={status:'error',messages:(previous&&previous.messages)||[],activeRun:null,error:String((error&&error.message)||''),refreshedAt:Date.now()};
+    }
+    agentThreads.set(agentId,record);
+    if(selectedAgent===agentId&&tab==='agent')renderInspector();
+  })();
+}
+function agentThreadHTML(agent){
+  const agentId=agent.id||agent.agent_id;
+  loadAgentThread(agentId);
+  const thread=agentThreads.get(agentId)||{status:'loading',messages:[]};
+  const statusLabel={running:'工作中',completed:'已完成',stopped:'已结束',failed:'已失败',killed:'已终止'}[agent.status]||agent.status;
+  // 名册已收尾但事件里 run 未收尾（拉取早于完成）：冷却 15s 静默刷新一次。
+  if(thread.status==='ready'&&thread.activeRun&&agent.status&&agent.status!=='running'&&!thread.refreshing&&Date.now()-(thread.refreshedAt||0)>15000)
+    loadAgentThread(agentId,true);
+  const rows=thread.messages.map(message=>
+    message.role==='assistant'?'<p class="answer">'+answerInnerHTML(message.text)+'</p>'
+    :message.role==='tool'?'<p class="quiet">'+escapeHTML(message.text)+'</p>'
+    :'<div class="user-message">'+escapeHTML(message.text)+'</div>').join('');
+  return '<p class="quiet">'+escapeHTML(statusLabel)+(agent.description?' · '+escapeHTML(agent.description):'')+'</p>'+
+    (thread.activeRun&&agent.status==='running'?'<p class="quiet agent-run-line"><span class="spinner" aria-hidden="true"></span>运行中'+(thread.activeRun.startedAt!==null?' <span data-agent-clock="'+thread.activeRun.startedAt+'">'+escapeHTML(formatRunDuration(Math.max(0,Date.now()-thread.activeRun.startedAt)))+'</span>':'')+'</p>':'')+
+    (thread.status==='loading'?'<p class="quiet">正在读取子代理记录…</p>'
+    :thread.status==='error'?'<p class="quiet">无法读取子代理记录'+(thread.error?'（'+escapeHTML(thread.error)+'）':'')+'。</p>'
+    :rows||'<p class="quiet">子代理还没有消息。</p>');
+}
 function renderInspector() {
   const planItems=sessionPlanItems(),count=planItems.filter(item=>item.status==='completed').length;
-  const session=current(),agents=session.agents||[],runningAgents=agents.filter(agent=>agent.status==='running').length;
+  const session=current(),agents=collectCurrentAgents(),runningAgents=agents.filter(agent=>agent.status==='running').length;
   const statusTab=tab==='agent'?'agents':tab;
   const statusByTab={
     task:{icon:'list',label:'To Do '+count+'/'+planItems.length},
@@ -681,18 +975,24 @@ function renderInspector() {
   if(tab==='files') {
     const stats=changedFileStats();
     const entries=selectedTraceDiff?[[selectedTraceDiff.file||selectedTraceDiff.diff.path,selectedTraceDiff.diff]]:[...stats.changes];
-    html=entries.length?'<div class="files-diff-list">'+entries.map(([name,diff])=>renderFileDiff(name,'sidebar',diff)).join('')+'</div>':'<div class="panel-empty">'+icon('file')+'<strong>还没有文件改动</strong><span>文件差异会在任务执行后出现在这里。</span></div>';
+    const listedNames=new Set(entries.map(([name])=>String(name)));
+    // P11：读取过、无差异的文件列在差异之后，点开走文本/图片预览。
+    const previewPaths=collectPreviewFiles(listedNames);
+    const previewRows=previewPaths.length?'<div class="files-preview-list"><div class="nav-label">读取过的文件</div>'+previewPaths.map(filePreviewRow).join('')+'</div>':'';
+    if(textPreview&&!selectedTraceDiff) html=textPreviewHTML()+previewRows;
+    else html=(entries.length?'<div class="files-diff-list">'+entries.map(([name,diff])=>renderFileDiff(name,'sidebar',diff)).join('')+'</div>':'')+previewRows;
+    if(!html)html='<div class="panel-empty">'+icon('file')+'<strong>还没有文件改动</strong><span>文件差异会在任务执行后出现在这里。</span></div>';
   }
   if(tab==='goal') html=goalContents();
   if(tab==='agents') html=agents.length?'<div class="inspector-agent-list">'+agentRows()+'</div>':'<div class="panel-empty">'+icon('robot')+'<strong>还没有子代理</strong><span>需要并行处理任务时，代理会显示在这里。</span></div>';
   if(tab==='agent') html='<div class="agent-thread"><button type="button" class="agent-back" data-do="inspector-tab" data-value="agents">'+icon('chevron')+'全部子代理</button>'+
-    (session.demo?toolTrace('demo-agent')+'<p class="answer">好的，我来解决。</p>':'')+'<p class="quiet">'+(agent.status==='running'?'工作中':agent.status==='stopped'?'已结束':'已完成')+'</p>'+
-    (agent.messages||[]).map(message=>'<div class="user-message">'+escapeHTML(message)+'</div>').join('')+'</div><form id="agentForm" '+(agent.status==='running'?'':'hidden')+' class="agent-composer"><textarea name="message" aria-label="向子代理发送消息" placeholder="输入提示…" required></textarea><div class="composer-toolbar">'+button('kill-agent','停止',undefined,'text-btn')+'<button class="send" aria-label="发送给子代理">'+icon('send')+'</button></div></form>';
+    (session.demo?toolTrace('demo-agent')+'<p class="answer">好的，我来解决。</p>':agentThreadHTML(agent))+'</div>'+(session.demo?'<form id="agentForm" '+(agent.status==='running'?'':'hidden')+' class="agent-composer"><textarea name="message" aria-label="向子代理发送消息" placeholder="输入提示…" required></textarea><div class="composer-toolbar">'+button('kill-agent','停止',undefined,'text-btn')+'<button class="send" aria-label="发送给子代理">'+icon('send')+'</button></div></form>':agent.status==='running'?'<form id="agentForm" class="agent-composer"><textarea name="message" aria-label="向子代理发送消息" placeholder="输入提示…" required></textarea><div class="composer-toolbar">'+button('kill-agent','停止',undefined,'text-btn')+'<button class="send" aria-label="发送给子代理">'+icon('send')+'</button></div></form>':'');
   $('inspectorBody').innerHTML=html;
+  syncAgentClock();
 }
 function renderStatusPreview(selected='task'){
   const panel=$('statusPreview');if(!panel)return;
-  const planItems=sessionPlanItems(),completed=planItems.filter(item=>item.status==='completed').length,session=current(),agents=session.agents||[];
+  const planItems=sessionPlanItems(),completed=planItems.filter(item=>item.status==='completed').length,session=current(),agents=collectCurrentAgents();
   const running=agents.filter(agent=>agent.status==='running');
   const stats=changedFileStats();
   const liveGoal=Boolean(bridgeGoalSid());
@@ -732,7 +1032,8 @@ function taskContents() {
 
 function fileRow(name) { const f=files[name];return button('file',icon('file')+'<span class="panel-name">'+escapeHTML(name)+'</span><span class="diff-count"><span class="add">+'+f.plus+'</span><span class="del">−'+f.minus+'</span></span>',name,'panel-row'); }
 function agentRows() {
-  return agentLaunches(current().agents||[]);
+  // 名册优先、msg.agents 兜底：与父回合卡片同一来源，避免名册滞后时列表缺项。
+  return agentLaunches(collectCurrentAgents());
 }
 function openInspector(which) { tab=which||tab; $('app').classList.remove('hide-right'); renderInspector();updateDrawers(); }
 function menu(anchor, html) {
@@ -823,7 +1124,7 @@ function openMenu(kind,anchor) {
 function goalDialog(proposedGoal) {
   if(proposedGoal===undefined){const goal=currentGoalRecord();if(goal&&goal.text)proposedGoal=String(goal.text);}
   if(proposedGoal===undefined)proposedGoal=goalText;
-  dialog('修改目标','<form id="goalForm" class="goal-edit-dialog"><label for="goalText">调整目标内容</label><textarea id="goalText" name="goal" required rows="8">'+escapeHTML(proposedGoal)+'</textarea><div class="goal-edit-foot"><span>发送后会作为新的目标修正消息进入当前对话。</span><button class="goal-send" type="submit">发送 '+icon('send')+'</button></div></form>',true);
+  dialog('修改目标','<form id="goalForm" class="goal-edit-dialog"><label for="goalText">调整目标内容</label><textarea id="goalText" name="goal" required rows="8">'+escapeHTML(proposedGoal)+'</textarea><div class="goal-edit-foot"><span>保存后目标立即生效；暂停只停自动续跑，不影响正在进行的回复。</span><button class="goal-send" type="submit">保存 '+icon('check')+'</button></div></form>',true);
 }
 const questionItems=[
   {title:'你希望优先实现哪一部分？',options:['首页与输入区（推荐）','会话与消息','设置与模型']},
@@ -956,11 +1257,44 @@ document.addEventListener('click', event=>{
     case 'status-open': closeStatusPreview();openInspector(value||tab);break;
     case 'inspector': openInspector(value||tab);break;
     case 'inspector-tab': tab=value;renderInspector();break;
-    case 'file': openSideDiff(value);break;
+    case 'file': if(files[value]||isImageFilePath(value))openSideDiff(value);else openTextPreview(value);break;
     case 'open-side-diff': openSideDiff(value);break;
+    case 'open-trace-diff': {
+      const stepId=String(value||'');
+      let found=null;
+      for(const message of current()?.messages||[]){
+        for(const item of Array.isArray(message.tools)?message.tools:[]){
+          if(item&&item.id===stepId){found=item;break;}
+        }
+        if(found)break;
+      }
+      if(found&&found.diff)openSideDiff(found.file||found.diff.path,{file:found.file||found.diff.path,diff:found.diff});
+      else openSideDiff(stepId);
+      break;
+    }
     case 'close-file': openFiles=openFiles.filter(f=>f!==value);if(!openFiles.length)openFiles=['App.py'];selectedFile=openFiles.at(-1);renderInspector();break;
     case 'agent': selectedAgent=value;if(selectedAgentRecord())openInspector('agent');break;
-    case 'kill-agent': if(selectedAgentRecord())selectedAgentRecord().status='stopped';renderFeed();$('app').classList.add('hide-right');updateDrawers();toast('子代理已停止 · 主代理已收到通知');break;
+    case 'kill-agent': {
+      const agent=selectedAgentRecord();
+      if(!agent)break;
+      if(current().demo){agent.status='stopped';renderFeed();$('app').classList.add('hide-right');updateDrawers();toast('子代理已停止 · 主代理已收到通知');break;}
+      const sid=bridgeGoalSid(),agentId=agent.id||agent.agent_id;
+      if(!sid||!agentId){toast('当前会话未连接后端');break;}
+      (async()=>{
+        try{
+          const headers={};
+          try{const token=localStorage.getItem('budian-api-token');if(token)headers.Authorization='Bearer '+token;}catch{}
+          const res=await fetch('/api/sessions/'+encodeURIComponent(sid)+'/agents/'+encodeURIComponent(agentId)+'/kill',{method:'POST',headers});
+          const payload=await res.json().catch(()=>({}));
+          if(!res.ok)throw new Error(payload.detail||('HTTP '+res.status));
+          toast('子代理已停止');
+          // 立刻失效本地线程缓存，面板重拉真实事件（run.cancelled / agent.killed）。
+          agentThreads.delete(String(agentId));
+          if(selectedAgent===String(agentId)&&tab==='agent')renderInspector();
+        }catch(error){toast('停止失败：'+error.message);}
+      })();
+      break;
+    }
     case 'menu': openMenu(value,el);break;
     case 'permission': permission=value;renderStrip();if(value==='ask')document.querySelector('[data-do="approval"]')?.click();toast(value==='full'?'已切换为完全权限':'已切换为持续审批');break;
     case 'model': { const [p,m]=value.split('|');model=m;providerIndex=Math.max(0,providers.findIndex(v=>v.name===p));efforts=[...configFor(m).efforts];if(!efforts.includes(effort))effort=efforts.at(-1);renderStrip();break; }
@@ -992,8 +1326,8 @@ document.addEventListener('click', event=>{
     case 'choose-folder': chooseWorkspaceFolder();break;
     case 'session-menu': menu(el,'<div class="popup-title">会话操作</div>'+button('rename-session','重命名',value)+button('pin-session','置顶 / 取消置顶',value)+button('archive-session','归档',value));break;
     case 'rename-session': dialog('重命名会话','<form id="renameForm" class="dialog-content" data-id="'+value+'"><label class="field">会话名称<input name="name" required value="'+escapeHTML(sessions.find(s=>s.id===value).name)+'"></label><div class="actions"><button class="primary">保存</button></div></form>');break;
-    case 'pin-session': sessions.find(s=>s.id===value).pin=!sessions.find(s=>s.id===value).pin;renderSessions();break;
-    case 'archive-session': sessions.find(s=>s.id===value).archived=true;if(value===active){isHome=true;renderFeed();}renderSessions();toast('会话已归档');break;
+    case 'pin-session': {const target=sessions.find(s=>s.id===value);target.pin=!target.pin;renderSessions();if(!current()?.demo)patchSession(value,{pinned:Boolean(target.pin)});break;}
+    case 'archive-session': {const target=sessions.find(s=>s.id===value);target.archived=true;if(value===active){isHome=true;renderFeed();}renderSessions();if(!current()?.demo)patchSession(value,{archived:true});toast('会话已归档');break;}
     case 'settings': renderSettings();break;
     case 'settings-tab': settingsTab=value;renderSettings();break;
     case 'provider': providerIndex=Number(value);renderSettings();break;
@@ -1074,7 +1408,7 @@ document.addEventListener('submit',event=>{
       closeDialog();renderStrip();renderSessions();renderFeed();toast('工作区已切换');break;
     }
     case 'workspaceForm': current().workspace=data.get('name');$('workspaceStatus').textContent=data.get('name');closeDialog();renderFeed();break;
-    case 'renameForm': sessions.find(s=>s.id===form.dataset.id).name=data.get('name');closeDialog();renderFeed();break;
+    case 'renameForm': {const target=sessions.find(s=>s.id===form.dataset.id);target.name=String(data.get('name')||target.name);closeDialog();renderFeed();renderSessions();if(!current()?.demo)patchSession(target.id,{title:target.name});break;}
     case 'goalForm': {
       const nextGoal=String(data.get('goal')||'').trim();
       if(!nextGoal){$('goalText')?.focus();break;}
@@ -1101,10 +1435,31 @@ document.addEventListener('submit',event=>{
     }
     case 'agentForm': {
       const agent=selectedAgentRecord();
-      if(!agent||agent.status!=='running')break;
-      if(!agent.messages)agent.messages=[];
-      agent.messages.push(String(data.get('message')));
-      renderInspector();
+      const text=String(data.get('message')||'').trim();
+      if(!agent||!text)break;
+      if(current().demo){
+        if(agent.status!=='running')break;
+        if(!agent.messages)agent.messages=[];
+        agent.messages.push(text);
+        renderInspector();
+        break;
+      }
+      const sid=bridgeGoalSid();
+      const agentId=agent.id||agent.agent_id;
+      if(!sid||!agentId){toast('当前会话未连接后端');break;}
+      (async()=>{
+        try{
+          const headers={'Content-Type':'application/json'};
+          try{const token=localStorage.getItem('budian-api-token');if(token)headers.Authorization='Bearer '+token;}catch{}
+          const res=await fetch('/api/sessions/'+encodeURIComponent(sid)+'/agents/'+encodeURIComponent(agentId)+'/message',{method:'POST',headers,body:JSON.stringify({text})});
+          const payload=await res.json().catch(()=>({}));
+          if(!res.ok)throw new Error(payload.detail||('HTTP '+res.status));
+          toast(payload.status==='queued'?'消息已排队，子代理下一轮收到':'子代理已被唤醒');
+          // 消息会进入子会话（排队注入或新 run），失效缓存让面板重拉真实事件。
+          agentThreads.delete(String(agentId));
+          if(selectedAgent===String(agentId)&&tab==='agent')renderInspector();
+        }catch(error){toast('发送失败：'+error.message);}
+      })();
       break;
     }
   }
@@ -1130,11 +1485,28 @@ document.addEventListener('change',event=>{
   if(el.id==='attachment'){refs.push(...Array.from(el.files).map(f=>f.name));renderReferences();el.value='';}
   if(el.id==='folder'&&el.files.length){const name=el.files[0].webkitRelativePath.split('/')[0];addWorkspaceName(name);el.value='';}
 });
+let installedSkills=null;
+function loadInstalledSkills(){
+  if(installedSkills)return;
+  installedSkills=[];
+  (async()=>{
+    try{
+      const headers={Accept:'application/json'};
+      try{const token=localStorage.getItem('budian-api-token');if(token)headers.Authorization='Bearer '+token;}catch{}
+      const res=await fetch('/api/skills',{headers});
+      const payload=await res.json().catch(()=>({}));
+      if(res.ok&&Array.isArray(payload.skills))installedSkills=payload.skills.map(skill=>skill&&skill.name).filter(Boolean);
+    }catch{}
+    if(!$('suggestions').hidden)renderReferenceSuggestions(String($('prompt').value.match(/@([^\s@]*)$/)?.[1]||''),false);
+  })();
+}
 function renderReferenceSuggestions(query='',includeAgents=false) {
   const term=query.toLowerCase();
   const match=name=>name.toLowerCase().includes(term);
-  const fileNames=Object.keys(files).filter(match);
-  const skillNames=['frontend-design','code-review'].filter(match);
+  const demo=Boolean(current()?.demo);
+  if(!demo)loadInstalledSkills();
+  const fileNames=(demo?Object.keys(files):[...new Set((current().messages||[]).flatMap(message=>(Array.isArray(message.tools)?message.tools:[]).map(step=>step.file).filter(Boolean)))]).filter(match);
+  const skillNames=(demo?['frontend-design','code-review']:(installedSkills||[])).filter(match);
   const agents=includeAgents?['all',...(current().agents||[]).filter(agent=>agent.status==='running').map(agent=>agent.name)].filter(match):[];
   const group=(title,items,render)=>items.length?'<div class="reference-group-label">'+title+'</div>'+items.map(render).join(''):'';
   $('suggestions').classList.add('reference-suggestions');

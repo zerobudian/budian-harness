@@ -1373,6 +1373,8 @@ class Runtime:
         child = self._find_child(root_id, target)
         if child is None:
             return None
+        if child.get("agent_status") in {"completed", "failed", "killed"}:
+            raise RuntimeError("子代理已结束，不能停止")
         active = self.store.active_run(child["id"])
         if active is not None:
             await self.cancel(active["id"])

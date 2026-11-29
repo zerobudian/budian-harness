@@ -596,6 +596,37 @@ def create_app(
             "active_run_id": active["id"] if active else None,
         }
 
+    @app.post("/api/sessions/{session_id}/agents/{agent_id}/message", dependencies=[Depends(auth)])
+    async def send_agent_message(session_id: str, agent_id: str, body: dict[str, Any]) -> dict[str, Any]:
+        text = body.get("text") if isinstance(body, dict) else None
+        if not isinstance(text, str) or not text.strip():
+            raise HTTPException(status_code=400, detail="text must be a non-empty string")
+        if app.state.store.get_session(session_id) is None:
+            raise HTTPException(status_code=404, detail="session not found")
+        try:
+            result = await app.state.runtime.send_agent_message(
+                session_id, target=agent_id, message=text.strip()
+            )
+        except KeyError:
+            raise HTTPException(status_code=404, detail="session not found") from None
+        except RuntimeError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from None
+        except ValueError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from None
+        return result
+
+    @app.post("/api/sessions/{session_id}/agents/{agent_id}/kill", dependencies=[Depends(auth)])
+    async def kill_agent(session_id: str, agent_id: str) -> dict[str, Any]:
+        if app.state.store.get_session(session_id) is None:
+            raise HTTPException(status_code=404, detail="session not found")
+        try:
+            removed = await app.state.runtime.kill_agent(session_id, agent_id)
+        except RuntimeError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from None
+        if removed is None:
+            raise HTTPException(status_code=404, detail="agent not found")
+        return removed
+
     @app.get("/api/skills", dependencies=[Depends(auth)])
     async def list_skills() -> dict[str, Any]:
         return {"skills": app.state.skill_manager.list_skills()}

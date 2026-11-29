@@ -15,18 +15,21 @@
 
 | 状态 | 数量 | 占后端项 |
 | --- | ---: | ---: |
-| 完成 | 59 | 98.3% |
-| 降级 | 1 | 1.7% |
+| 完成 | 58 | 96.7% |
+| 降级 | 2 | 3.3% |
 | 阻塞 | 0 | 0% |
 | **后端项合计** | **60** | 100% |
 | 前端（不计入） | 9 | — |
 
 > 统计由下方表格逐行汇总：`P1`–`P16` 中状态为“完成/降级/阻塞”的行共 60 行；状态为“前端”的行单独列出。
 
+> 此统计仅覆盖后端条目，不代表 UI 全部验收通过。子代理卡片与文本预览的新接线尚待端到端复验；启用 `BUDIAN_API_TOKEN` 时，前端各请求路径的鉴权和令牌安全处理尚未闭环。
+
 ### 显式降级清单
 
 | 项 | 现状 | 影响 |
 | --- | --- | --- |
+| Go 三个自定义参数（P6-3） | 已发送自有 `User-Agent` 和稳定 `x-opencode-session`，另支持 `reasoning_effort`；现有官方客户端要求并未标明手写 PRD 中的三个自定义参数分别是什么 | 第三个参数尚不能确认，不能据此宣称完全满足原稿 |
 | OpenCode Go 原生搜索（P6-5） | Go 推理 API 未公布原生搜索接口契约。官方 Console Web Search 是 OpenCode 客户端单独启用、计费的工具，不是 Go 模型原生工具 | Budian 不把 Go 标为原生搜索；另配 `BUDIAN_DEEPSEEK_API_KEY` 可使用 `web_search` / `web_fetch` |
 
 ### 范围裁定（非缺口）
@@ -59,7 +62,7 @@
 | P1-12 | 模型原生搜索（DeepSeek） | DeepSeek chat 挂 `deepseek_web_search` / `deepseek_read_url`；客户端 `web_search` / `web_fetch` 需 DeepSeek Key | `runtime.py:_server_tools`、`search.py`；`tests/test_search.py::test_native_server_tools_are_added_for_deepseek` | 完成 | 仅 DeepSeek；Go 见 P6-5 |
 | P1-13 | 自动读取工作区 AGENTS.md | 读取 `AGENTS.md`/`Agents.md`/`agents.md` 等并注入系统提示 | `runtime.py:build_system_prompt`、`_read_agents_md` | 完成 | 代码实现，无专门测试 |
 | P1-14 | 两种权限模式 | `approval` 只拦 `write_file`/`edit_file`/`shell`/`shell_start`；`full` 全放行；`allow_always` 记忆 | `permissions.py`；`tests/test_tool_loop.py::test_sensitive_tool_waits_for_approval_then_runs`、`test_denied_tool_is_not_executed_and_model_is_told` | 完成 | 审批只走 REST，WS 不支持 |
-| P1-15 | Skill 使用 | 已安装 Skill 摘要进系统提示；`read_skill` 读全文；主/子代理共用 | `skills.py`、`tools/skill.py`；`tests/test_skills.py`（30）、`tests/test_api_m1.py::test_skill_is_injected_and_readable_by_agent` | 完成 | — |
+| P1-15 | Skill 使用 | 已安装 Skill 摘要进系统提示；`read_skill` 读全文；主/子代理共用 | `skills.py`、`tools/skill.py`；`tests/test_skills.py`（42）、`tests/test_api_m1.py::test_skill_is_injected_and_readable_by_agent` | 完成 | — |
 | P1-16 | 模型自行安装 Skill | 敏感工具 `install_skill` 通过 `SkillManager` 安装工作区内已有的 `.md` 或 `.zip`；用户仍可通过安装 API 上传 | `tools/skill.py`、`tests/test_skills.py` | 完成 | 审批模式须确认；只读子代理不可安装，不下载或执行包内脚本 |
 
 ## P2 / IMG_9796 — 上下文、快捷命令、供应商
@@ -112,8 +115,8 @@
 | --- | --- | --- | --- | --- | --- |
 | P6-1 | DeepSeek 预设 | `deepseek-flash`、`api.deepseek.com`、图片、low/high/max、原生搜索 | `providers/catalog.py`、`settings_store.py`；`tests/test_provider.py::test_deepseek_adapter_sends_thinking_and_reasoning_effort` | 完成 | — |
 | P6-2 | OpenCode Go 五个模型 | 预设 5 个 + 实时 `/v1/models` | `providers/catalog.py`；`tests/test_provider.py::test_catalog_presets_match_the_handoff` | 完成 | 模型 ID 以目录为准 |
-| P6-3 | Go 三个自定义参数 | 官方 Go 文档要求：典型 agent 流量 + 自有 User-Agent + `x-opencode-session` 稳定会话 ID；前两项均已实现，session header 随请求发送。另默认下发 `reasoning_effort` | [Go 文档](https://opencode.ai/v2/docs/console/go/)、`providers/openai_chat.py`、`tests/test_provider.py` | 完成 | 官方无额外“第三个自定义参数”；档位字段可用 `BUDIAN_OPENCODE_EFFORT_FIELD` 覆盖 |
-| P6-4 | Go 额度查询 | `GET /api/usage` 原样透传 `/v1/usage` | `app.py`（`GET /api/usage`） | 完成 | 仅 Go 模式；无自动化测试 |
+| P6-3 | Go 三个自定义参数 | 已发送自有 `User-Agent`、稳定会话 ID，并支持下发 `reasoning_effort` | [Go 文档](https://opencode.ai/v2/docs/console/go/)、`providers/openai_chat.py`、`tests/test_provider.py` | 降级 | 官方三条客户端使用要求不等于三个自定义参数；原稿中的第三个参数尚未确认 |
+| P6-4 | Go 额度查询 | `GET /api/usage` 原样透传 `/v1/usage` | `app.py`（`GET /api/usage`）；`tests/test_local_token_usage.py`（非 Go 409 守卫） | 完成 | 仅 Go 模式；上游透传成功路径无测试 |
 | P6-5 | 模型自带搜索（Go） | Go 无公开的模型原生搜索 API 契约，Budian 不挂载此能力；OpenCode 客户端独立托管搜索不等于 Go 模型原生搜索 | [Console Web Search](https://opencode.ai/docs/console/websearch/)、`tests/test_search.py::test_server_tools_are_not_added_for_mock_or_go` | 降级 | 需 DeepSeek Key 用 `web_search` / `web_fetch` |
 | P6-6 | 图片理解（Base64） | data URL；PNG/JPEG/GIF/WebP；≤8 张、单张 ≤10 MB | `media.py`；`tests/test_media.py` | 完成 | — |
 
@@ -128,7 +131,7 @@
 
 | # | 需求 | 实现 | 证据 | 状态 | 缺口/说明 |
 | --- | --- | --- | --- | --- | --- |
-| P8-1 | 上下文详情：占用、缓存命中率、平均速度 | `context.updated` 带 `used_tokens`/`context_limit`/`percent`/`threshold`/`cache_hit_rate`/`tokens_per_second`/`cost` | `runtime.py:_publish_context` | 完成 | 平均值需前端聚合；“以近况为准”；无专门测试 |
+| P8-1 | 上下文详情：占用、缓存命中率、平均速度 | `context.updated` 带 `used_tokens`/`context_limit`/`percent`/`threshold`/`cache_hit_rate`/`tokens_per_second`/`cost` | `runtime.py:_publish_context`；`tests/test_runtime_extra.py::test_context_updated_has_cache_and_speed` | 完成 | 平均值需前端聚合；“以近况为准” |
 | P8-2 | Goal 展开/修改/开始/停止/删除 | 模型工具 + 会话级 REST `POST /api/sessions/{sid}/goal`；pause 不取消在途运行；8892 真实页面实测 暂停/继续/结束，chip 与面板状态同步 | `tools/state.py`、`app.py`、`tests/test_goal_api.py` | 完成 | 事件序列：goal.updated active→paused→active→deleted（source=user） |
 | P8-3 | 权限常驻、完全权限标红 | 会话 `mode` 字段；PATCH 可切换 | `app.py`（`PATCH /api/sessions/{id}`） | 前端 | 配色/常驻位置属前端 |
 
@@ -199,7 +202,7 @@ sh scripts/test.sh -k goal    # 只跑 Goal 相关
 sh scripts/run-dev.sh         # 离线 mock，http://127.0.0.1:8787
 ```
 
-- 测试数：**200 passed**（2026-11-29 11:36 实测）。若代码继续变化，以 `sh scripts/test.sh` 输出为准。
+- 测试数：**265 passed**（2026-11-29 实测）。若代码继续变化，以 `sh scripts/test.sh` 输出为准。
 - 真实模型联调：DeepSeek / OpenCode Go 的真实文本与工具调用记录见 `README.md`；本文未重新发起付费请求。
 - 未验证项：真实生产流量下的长期压缩/并发稳定性；远程控制仅验收占位。
 - UI 验收：审批/提问贴底卡、思考展示、插话、轨迹顺序已在真实浏览器（离线 fixture）逐项实测；真实 OpenCode Go 联调见 README/HANDOFF。

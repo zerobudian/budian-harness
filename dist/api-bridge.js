@@ -138,10 +138,17 @@
     return Boolean(sid && sid === bridge.sessionId && sid === A.active && !A.isHome);
   }
 
+  // 可选 BUDIAN_API_TOKEN：设置后所有 REST/WS 请求带 Bearer。本地应用存 localStorage 可接受。
+  function apiToken() {
+    try { return window.budianApiToken || localStorage.getItem("budian-api-token") || ""; } catch (_) { return ""; }
+  }
+
   function api(path, options) {
     const init = Object.assign({ method: "GET" }, options || {});
     if (String(init.method).toUpperCase() === "GET") init.cache = "no-store";
     init.headers = Object.assign({ Accept: "application/json" }, init.headers || {});
+    const token = apiToken();
+    if (token) init.headers["Authorization"] = "Bearer " + token;
     if (init.body !== undefined) {
       init.headers["Content-Type"] = "application/json";
       if (typeof init.body !== "string") init.body = JSON.stringify(init.body);
@@ -460,7 +467,7 @@
     closeWS();
     const meta = sessionMeta(id);
     const scheme = location.protocol === "https:" ? "wss:" : "ws:";
-    const url = scheme + "//" + location.host + "/ws/sessions/" + encodeURIComponent(id) + "?after=" + encodeURIComponent(meta.lastSeq);
+    const url = scheme + "//" + location.host + "/ws/sessions/" + encodeURIComponent(id) + "?after=" + encodeURIComponent(meta.lastSeq) + (apiToken() ? "&token=" + encodeURIComponent(apiToken()) : "");
     let ws;
     try {
       ws = new WebSocket(url);
@@ -1023,6 +1030,34 @@
     return message;
   }
 
+  /* 子代理卡片：找当前父回合的 assistant 消息（挂 msg.agents 的落点）。
+   * 优先 meta.lastAssistant / A.activeRunMessage，都没有则回退到
+   * 会话最后一条 assistant 消息；找不到返回 null（只记 session.agents）。 */
+  function parentRunMessage(session, meta) {
+    if (!session || !Array.isArray(session.messages)) return null;
+    const preferred = meta.lastAssistant;
+    if (preferred && session.messages.indexOf(preferred) >= 0) return preferred;
+    const active = A.activeRunMessage;
+    if (active && session.messages.indexOf(active) >= 0) return active;
+    for (let i = session.messages.length - 1; i >= 0; i--) {
+      const item = session.messages[i];
+      if (item && item.role === "assistant") return item;
+    }
+    return null;
+  }
+
+  /* 该 agent_id 是否已挂到本会话任意消息上（避免跨回合重复挂卡）。 */
+  function attachedAgentEntry(session, agentId) {
+    if (!session || !Array.isArray(session.messages) || !agentId) return null;
+    for (const msg of session.messages) {
+      if (msg && Array.isArray(msg.agents)) {
+        const hit = msg.agents.find(item => item && item.agent_id === agentId);
+        if (hit) return hit;
+      }
+    }
+    return null;
+  }
+
   /* 思考状态：原型里的“思考中 N 秒”。只展示耗时，不展示隐藏 CoT。 */
   function startThinking(message, messageId, step) {
     if (!message) return;
@@ -1390,6 +1425,12 @@
             record.step.kind = "modify";
             record.step.label = "修改 " + path;
             record.step.file = path;
+            // isFileChange 需要 step.diff；右栏文件列表/上下文条 chip/轨迹统计全靠它
+            record.step.diff = {
+              path: data.absolute_path || path,
+              plus: Number(data.plus) || 0,
+              minus: Number(data.minus) || 0
+            };
           } else {
             const session = localSession(sid);
             if (session) {
@@ -1403,7 +1444,12 @@
                   kind: "modify",
                   label: "修改 " + path,
                   file: path,
-                  status: "done"
+                  status: "done",
+                  diff: {
+                    path: data.absolute_path || path,
+                    plus: Number(data.plus) || 0,
+                    minus: Number(data.minus) || 0
+                  }
                 });
               }
             }
@@ -1503,10 +1549,12 @@
           const session = localSession(sid);
           if (!session) break;
           if (!Array.isArray(session.agents)) session.agents = [];
+          const startedAt = data.started_at || Date.now();
           const existing = session.agents.find(item => item && item.id === data.agent_id);
           if (existing) {
             existing.name = data.name || existing.name;
             existing.status = "running";
+            existing.started_at = startedAt;
           } else {
             session.agents.push({
               id: data.agent_id,
@@ -1514,8 +1562,25 @@
               status: "running",
               description: data.description || "",
               permission: data.permission || "",
+              started_at: startedAt,
               messages: []
             });
+          }
+          // 同步挂到当前父回合的消息上（msg.agents），供 app.js 渲染卡片；
+          // 已在任意消息上挂过的 agent_id 不重复挂。
+          if (data.agent_id && !attachedAgentEntry(session, data.agent_id)) {
+            const message = parentRunMessage(session, meta);
+            if (message) {
+              if (!Array.isArray(message.agents)) message.agents = [];
+              message.agents.push({
+                agent_id: data.agent_id,
+                name: data.name || "子代理",
+                description: data.description || "",
+                permission: data.permission || "",
+                status: "running",
+                started_at: startedAt
+              });
+            }
           }
           if (isCurrent) {
             scheduleRender(30);
@@ -1528,12 +1593,36 @@
         case "agent.killed": {
           const session = localSession(sid);
           if (!session) break;
+          const status = type === "agent.completed" ? "completed" : type === "agent.failed" ? "failed" : "killed";
+          const endedAt = data.ended_at || Date.now();
           if (!Array.isArray(session.agents)) session.agents = [];
           const agent = session.agents.find(item => item && item.id === data.agent_id);
-          const status = type === "agent.completed" ? "completed" : "stopped";
-          if (agent) agent.status = status;
-          else if (data.agent_id) {
-            session.agents.push({ id: data.agent_id, name: data.name || "子代理", status: status, messages: [] });
+          if (agent) {
+            agent.status = status;
+            agent.ended_at = endedAt;
+            if (data.name) agent.name = data.name;
+          } else if (data.agent_id) {
+            session.agents.push({
+              id: data.agent_id,
+              name: data.name || "子代理",
+              status: status,
+              started_at: data.started_at || endedAt,
+              ended_at: endedAt,
+              messages: []
+            });
+          }
+          // 同步更新所有消息上挂的同 agent_id 条目
+          if (data.agent_id && Array.isArray(session.messages)) {
+            session.messages.forEach(msg => {
+              if (!msg || !Array.isArray(msg.agents)) return;
+              msg.agents.forEach(item => {
+                if (item && item.agent_id === data.agent_id) {
+                  item.status = status;
+                  item.ended_at = endedAt;
+                  if (data.name) item.name = data.name;
+                }
+              });
+            });
           }
           if (isCurrent) {
             if (type === "agent.completed") say("子代理「" + (data.name || "agent") + "」已完成");
@@ -2140,7 +2229,12 @@
           context: Number(item.context) > 0 ? Number(item.context) : 1000000,
           image: Array.isArray(item.input_modalities) && item.input_modalities.includes("image"),
           search: Boolean(item.native_search),
-          efforts: Array.isArray(item.efforts) && item.efforts.length ? item.efforts.map(String) : ["high"],
+          efforts: (() => {
+            const list = Array.isArray(item.efforts) && item.efforts.length ? item.efforts.map(String) : ["high"];
+            // PRD P5：滑杆在 Max 之上再加一档 Ultra；传输仍由 runtime 降为 max
+            if (list.includes("max") && !list.includes("ultra")) list.push("ultra");
+            return list;
+          })(),
         };
         configs[key] = Object.assign({}, configs[key], config);
         bridge.modelMeta.set(key, {
@@ -2596,7 +2690,10 @@
         }
         const form = new FormData();
         form.append("file", file, file.name || "image.png");
-        const response = await fetch("/api/uploads", { method: "POST", body: form });
+        const uploadHeaders = {};
+        const token = apiToken();
+        if (token) uploadHeaders["Authorization"] = "Bearer " + token;
+        const response = await fetch("/api/uploads", { method: "POST", body: form, headers: uploadHeaders });
         const payload = await response.json().catch(() => ({}));
         if (!response.ok || !payload.path) throw new Error(payload.detail || response.statusText);
         bridge.pendingImages.push(String(payload.path));

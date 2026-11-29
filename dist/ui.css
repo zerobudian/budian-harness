@@ -1086,3 +1086,38 @@ body:has(.app.home-mode) {
 /* 答案段落：用段距代替 pre-wrap 空行，避免行间距过大 */
 .answer-p { display:block; margin:0 0 .6em; }
 .answer-p:last-child { margin-bottom:0; }
+
+/* 纯文本文件预览（P5/P11：全文预览，不高亮） */
+.file-preview { display:flex; flex-direction:column; gap:8px; }
+.file-preview-head { display:flex; align-items:flex-start; gap:8px; padding:10px 12px; border:1px solid var(--line); border-radius:10px; background:var(--panel); }
+.file-preview-head span { min-width:0; }
+.file-preview-head strong { display:block; font-size:13px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.file-preview-head small { display:block; font-size:11px; color:var(--hint); overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.file-preview-body { margin:0; padding:12px; border:1px solid var(--line); border-radius:12px; background:var(--soft); color:var(--ink); font:12px/1.7 var(--mono); max-height:min(60dvh,520px); overflow:auto; white-space:pre-wrap; overflow-wrap:anywhere; }
+
+/* P16-1 父回合子代理卡片行（真实会话 msg.agents；demo 仍用 .agent-links） */
+.turn-agents { display:grid; grid-template-columns:repeat(auto-fill,minmax(196px,1fr)); gap:9px; margin:16px 0 20px; }
+.agent-card { display:flex; align-items:center; gap:9px; min-height:47px; padding:8px 11px; text-align:left; background:var(--panel); border:1px solid var(--line); border-radius:11px; color:var(--ink); }
+.agent-card:hover { border-color:var(--accent); }
+.agent-card-icon { display:inline-flex; align-items:center; justify-content:center; width:27px; height:27px; border-radius:8px; background:var(--accent-bg); color:var(--accent); flex:none; }
+.agent-card-icon svg { width:15px; height:15px; }
+.agent-card-copy { display:flex; flex-direction:column; gap:2px; min-width:0; flex:1; }
+.agent-card-name { font-size:13px; font-weight:620; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.agent-card-copy small { color:var(--hint); font-size:11px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.agent-card-state { display:inline-flex; align-items:center; gap:6px; font-size:11px; color:var(--muted); white-space:nowrap; flex:none; }
+.agent-card-state.running { color:var(--accent); }
+.agent-card-state.failed { color:#d85f28; }
+.agent-card-state .spinner { width:11px; height:11px; border-width:2px; }
+@media(max-width:910px) { .turn-agents { grid-template-columns:minmax(0,1fr); } }
+
+/* 子代理详情运行行与文件面板的“读取过的文件”列表 */
+.agent-run-line { display:flex; align-items:center; gap:7px; margin:0 0 4px; }
+.agent-run-line .spinner { width:11px; height:11px; border-width:2px; }
+.files-preview-list { margin-top:16px; }
+.files-preview-list .nav-label { padding:0 3px 6px; }
+.file-kind-hint { margin-left:auto; color:var(--hint); font-size:10px; white-space:nowrap; flex:none; }
+.file-preview-row .panel-name { flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+
+/* 系统/子代理注入消息：不伪装成用户气泡 */
+.note-turn { margin: 10px 0; }
+.system-note { padding: 8px 12px; border-left: 2px solid var(--line); color: var(--muted); font-size: 12.5px; line-height: 1.6; white-space: pre-wrap; overflow-wrap: anywhere; }
