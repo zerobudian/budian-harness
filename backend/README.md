@@ -175,7 +175,7 @@ BUDIAN_PROVIDER=router \
 ## 已知边界
 
 - 前端仍是静态原型，尚未接 REST/WS；接入契约见 `docs/frontend-integration.md`。
-- DeepSeek 直连支持服务端原生搜索；OpenCode Go 文档未提供搜索能力，测试中 Go 的搜索参数被忽略。其他供应商可配置 DeepSeek Key 后使用 `web_search` / `web_fetch` 客户端工具。
-- 远程控制（实验性）未实现；UI 桥接层已点击提示“此功能开发中”。
+- DeepSeek 直连支持服务端原生搜索；OpenCode Go 文档未提供搜索能力，实测 Go 的搜索参数被忽略，因此 Go 模型不启用原生搜索，需要搜索时请配置 DeepSeek Key 使用 `web_search` / `web_fetch` 客户端工具。
+- 远程控制（实验性）未实现；UI 桥接层点击提示“此功能开发中”。
 - 压缩与 8 并发已做自动化长跑/压力测试；真实生产流量下的长期稳定性仍需持续观察。
 - 自动续跑默认开启，最多 20 次；生产前建议按预算调整。

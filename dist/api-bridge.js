@@ -343,6 +343,9 @@
       if (providersResult && providersResult.ok && providersResult.data &&
         Array.isArray(providersResult.data.providers)) {
         applyBackendProviders(providersResult.data.providers);
+        try {
+          applyModelCatalog(modelsResult.data.models, modelsResult.data.source);
+        } catch (e) { warn("apply model catalog", e); }
       } else if (providersResult && !providersResult.ok) {
         warn("providers endpoint unavailable", providersResult.status);
       }
@@ -1614,7 +1617,7 @@
       context: Number(first.context) > 0 ? Number(first.context) : 1000000,
       image: Boolean(first.image),
       search: Boolean(first.native_search),
-      key: raw.api_key_configured ? "server-configured" : ""
+      key: raw.api_key_configured || /opencode/i.test(String(raw.id || "")) ? "server-configured" : ""
     };
     if (raw.enabled === false) provider.disabled = true;
     if (id === "opencode-go" || /^opencode[\s-]*go$/i.test(provider.name)) provider.preset = "opencode-go";
@@ -1714,6 +1717,50 @@
   }
 
   /* ---------------- 设置页 -> 后端同步 ---------------- */
+
+  function applyModelCatalog(rawModels, source) {
+    const models = Array.isArray(rawModels) ? rawModels.filter(item => item && item.id) : [];
+    if (!models.length) return;
+    const target = providersRef();
+    const configs = modelConfigsRef();
+    if (!Array.isArray(target) || !configs) return;
+
+    target.forEach(provider => {
+      const matches = models.filter(item => String(item.provider || "") === String(provider.id || ""));
+      if (!matches.length) return;
+      const ids = [...new Set(matches.map(item => String(item.id)))];
+      provider.models = ids;
+      matches.forEach(item => {
+        const key = String(provider.id) + "/" + String(item.id);
+        const config = {
+          context: Number(item.context) > 0 ? Number(item.context) : 1000000,
+          image: Array.isArray(item.input_modalities) && item.input_modalities.includes("image"),
+          search: Boolean(item.native_search),
+          efforts: Array.isArray(item.efforts) && item.efforts.length ? item.efforts.map(String) : ["high"],
+        };
+        configs[key] = Object.assign({}, configs[key], config);
+        bridge.modelMeta.set(key, {
+          name: String(item.name || item.id),
+          context: config.context,
+          image: config.image,
+          native_search: config.search,
+          efforts: config.efforts.slice(),
+          protocol: item.protocol ? String(item.protocol) : null,
+        });
+      });
+    });
+
+    const current = A.providers && A.providers[A.providerIndex];
+    if (current) {
+      if (!current.models.includes(A.model)) A.model = current.models[0] || "";
+      const config = A.model ? A.configFor && A.configFor(A.model) : null;
+      if (config) {
+        A.efforts = config.efforts.slice();
+        if (!A.efforts.includes(A.effort)) A.effort = A.efforts[A.efforts.length - 1] || "";
+      }
+    }
+    try { if (typeof renderStrip === "function") renderStrip(); } catch (_) { /* noop */ }
+  }
 
   function buildProviderBody(provider, apiKey) {
     const id = String(provider && provider.id || "");
@@ -1953,6 +2000,7 @@
         if (!provider || !provider.id) return;
         const id = String(provider.id);
         const cached = cache.get(id);
+        if (!provider.key) return;
         if (!force && cached && cached.key === "server" &&
           (cached.status === "loading" || (cached.updatedAt && Date.now() - cached.updatedAt < 60000))) return;
 
@@ -2083,9 +2131,18 @@
     }
   });
 
-  // 页面加载完成后再装额度覆盖：model-picker.js 的全局函数此时才存在。
+  // model-picker.js 也是 defer，且在 api-bridge.js 之后执行。
+  // defer 期间 readyState 已是 interactive，直接安装会被后加载的函数声明覆盖，
+  // 因此再在 DOMContentLoaded / load 后强制重装一次。
   function startBridge() {
     try { installUsageOverride(); } catch (e) { warn("install usage override", e); }
+    const reinstallUsage = () => {
+      bridge.usageInstalled = false;
+      try { installUsageOverride(); } catch (e) { warn("reinstall usage override", e); }
+    };
+    if (document.readyState !== "complete") {
+      window.addEventListener("load", reinstallUsage, { once: true });
+    }
     boot();
   }
 
