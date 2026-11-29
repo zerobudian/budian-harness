@@ -1073,3 +1073,13 @@ body:has(.app.home-mode) {
     transition:transform var(--motion-panel) var(--motion-enter),opacity var(--motion-fast) var(--motion-exit),visibility 0s linear var(--motion-panel);
   }
 }
+
+/* 插话：排队消息直接以用户气泡呈现在会话末尾 */
+#queue { display:none !important; }
+.pending-turn .user-message { opacity:.82; }
+.pending-turn .interject-row { display:flex; align-items:center; justify-content:flex-end; gap:14px; margin-top:7px; color:var(--hint); font-size:12.5px; }
+.pending-turn .interject-label { display:inline-flex; align-items:center; gap:6px; }
+.pending-turn .interject-row svg { width:14px; height:14px; }
+.pending-turn .interject-action { color:var(--accent); font-weight:600; }
+.pending-turn .interject-action.muted { color:var(--hint); font-weight:500; }
+.pending-turn .interject-action:hover { text-decoration:underline; }

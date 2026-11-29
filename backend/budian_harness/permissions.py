@@ -8,6 +8,26 @@ from .store import EventStore
 
 Decision = Literal["allow", "allow_always", "deny"]
 
+# Tools that never need an approval prompt: they either ask the user a question,
+# block on a wait, or only touch the session's own plan/goal/history state.
+NON_SENSITIVE_TOOLS = frozenset({
+    "ask_user",
+    "wait",
+    "update_plan",
+    "set_goal",
+    "edit_goal",
+    "start_goal",
+    "complete_goal",
+    "block_goal",
+    "pause_goal",
+    "resume_goal",
+    "delete_goal",
+    "search_history",
+    "read_history",
+    "read_skill",
+    "list_agents",
+})
+
 
 class PermissionManager:
     """Approval gate for sensitive tools.
@@ -42,6 +62,8 @@ class PermissionManager:
     ) -> tuple[bool, str]:
         if mode == "full":
             return True, "full"
+        if tool in NON_SENSITIVE_TOOLS:
+            return True, "non-sensitive"
         if self.store.is_tool_remembered(session_id, tool):
             return True, "remembered"
 

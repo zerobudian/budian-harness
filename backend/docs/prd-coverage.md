@@ -29,7 +29,7 @@
 | --- | --- | --- |
 | OpenCode Go 原生搜索 | 文档未提供搜索能力，实测 Go 的搜索参数被忽略；服务端搜索工具只为 DeepSeek 主机模型挂载 | Go 模型无原生联网搜索；需另配 `BUDIAN_DEEPSEEK_API_KEY` 才能用客户端 `web_search` / `web_fetch` |
 | 远程控制 | `GET /api/remote` 明确返回 `501 {"detail":"此功能开发中"}`，不伪造设备列表 | 仅占位，未实现 Cloudflare 隧道/Workers |
-| 流式 CoT 展示 | 后端收集 reasoning 仅用于同轮工具调用透传，不推送、不落库，只保留 `reasoning_tokens` 计数 | UI 的“思考灰色小字/5 行滚动”没有数据源；与 P9/P10 要求冲突，需产品确认 |
+| 流式 CoT 展示 | 供应商公开返回的 reasoning 通过瞬时事件 `assistant.reasoning.delta` 推给 UI（不落库）；`reasoning_tokens` 单独计数 | 仅展示模型 API 公开的推理通道，不提取隐藏 CoT；切换会话/重连后不重放 |
 | `@` 文件/Skill | `resolve_mentions` 已接入 runtime，用户消息中的 `@文件`/`@Skill` 内容会拼入模型上下文 | 文件优先于同名 Skill，20 KB 截断；见 `tests/test_mentions.py` |
 | 模型自行安装 Skill | 只有 `read_skill`；安装/卸载走 `POST/DELETE /api/skills`（用户或前端） | 模型可“使用”但不能“自己安装” Skill |
 | 子代理列表常驻上下文 | 有 `list_agents` 工具与 `agent.*` 事件；系统提示不注入代理 roster | 不满足 P4“列表与描述常驻所有代理上下文”，代理需主动查询 |
@@ -140,8 +140,8 @@
 | # | 需求 | 实现 | 证据 | 状态 | 缺口/说明 |
 | --- | --- | --- | --- | --- | --- |
 | P9-1 | Goal 用时、状态气泡、本轮 `+19 −2` | 事件带 `created_at`/`ended_at`、`duration_ms`、`plus`/`minus` | `runtime.py`、`store.py`、`tools/files.py` | 完成 | 计时展示由前端计算 |
-| P9-2 | 思考流式展示（灰色小字、5 行、可滚动） | 仅收集 reasoning 用于同轮工具透传；不推送、不落库；只计 `reasoning_tokens` | `runtime.py`（`reasoning` chunk 分支）、`store.py:provider_messages` 注释 | 降级 | UI 无 CoT 数据源；与 P9/P10 要求不一致，需产品确认 |
-| P9-3 | 运行中追加消息、下一步发出、撤回 | 202 入队；FIFO；撤回/清空；成功完成后自动取下一条 | `queue.py`、`app.py`；`tests/test_queue.py`（8）、`tests/test_api.py::test_message_sent_while_running_is_queued_and_then_sent` | 完成 | 队列内存态，重启丢失；失败/取消不自动抽取 |
+| P9-2 | 思考流式展示（灰色小字、5 行、可滚动） | 供应商公开 reasoning 以瞬时事件流式推送；UI “思考中 N 秒”可展开实时文本；不写入事件库 | `runtime.py`、`dist/app.js`、`dist/api-bridge.js`；真实 Go 浏览器验证 | 完成 | 仅公开推理通道；隐藏 CoT 不返回也不展示 |
+| P9-3 | 运行中追加消息、下一步发出、撤回 | 202 入队；FIFO；撤回/清空；成功完成后自动取下一条；UI 以“插话”气泡展示并可立即发送 | `queue.py`、`app.py`、`dist/app.js`、`dist/api-bridge.js`；`tests/test_queue.py`（8）、`tests/test_api.py::test_message_sent_while_running_is_queued_and_then_sent` | 完成 | 队列内存态，重启丢失；失败/取消不自动抽取 |
 
 ## P10 / IMG_9804 — 工具折叠与展开
 

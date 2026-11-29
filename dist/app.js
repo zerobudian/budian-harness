@@ -166,7 +166,7 @@ function renderRunTrace(message) {
   const rows=steps.map(step=>{
     if(step.type==='thinking'){
       const expanded=cotExpandedStep===step.id;
-      return '<div class="thinking-step '+(step.active?'is-active':'')+'"><button type="button" class="thinking-toggle" data-do="toggle-cot" data-value="'+escapeHTML(step.id)+'" aria-expanded="'+expanded+'" aria-label="'+(expanded?'收起':'展开')+'思考过程示例"><span class="thinking-orb" aria-hidden="true"></span><span>思考中 <span class="thinking-seconds" data-step="'+escapeHTML(step.id)+'">'+step.seconds+'</span> 秒</span><span class="thinking-chevron">'+icon('down')+'</span></button>'+(expanded?'<div class="cot-placeholder" data-cot-placeholder aria-label="思考过程示例"></div>':'')+'</div>';
+      return '<div class="thinking-step '+(step.active?'is-active':'')+'"><button type="button" class="thinking-toggle" data-do="toggle-cot" data-value="'+escapeHTML(step.id)+'" aria-expanded="'+expanded+'" aria-label="'+(expanded?'收起':'展开')+'思考过程"><span class="thinking-orb" aria-hidden="true"></span><span>思考中 <span class="thinking-seconds" data-step="'+escapeHTML(step.id)+'">'+step.seconds+'</span> 秒</span><span class="thinking-chevron">'+icon('down')+'</span></button>'+(expanded?'<div class="cot-placeholder" data-cot-placeholder aria-label="思考过程">'+(step.reasoning?escapeHTML(step.reasoning):'')+'</div>':'')+'</div>';
     }
     const running=step.status==='running';
     const stopped=step.status==='stopped';
@@ -210,6 +210,7 @@ function renderFeed() {
     '<p class="answer">首页结构已搭好，当前的改动在 <button class="inline-file" data-do="file" data-value="App.py">App.py</button> 和 <span class="file-reference"><button class="inline-file" data-do="file" data-value="ui.css">ui.css</button>。</span>\n我会按任务需要安排子代理，接着完成任务面板和文件差异预览。</p>'+
     '<div class="agent-links">'+agentLaunches(current().agents||[])+'</div></div>';
   html+=current().messages.map((m,i)=>'<div class="turn '+(m.role==='user'?'user-turn':'')+'" id="msg'+i+'">'+(m.role==='user'?'<div class="turn-meta">你</div><div class="user-message">'+escapeHTML(m.text)+'</div>':'<p class="answer '+(m.streaming?'streaming-answer':'')+'" '+(m.streaming?'data-stream-answer="true"':'')+'>'+escapeHTML(m.text)+'</p>'+(Array.isArray(m.tools)?renderRunTrace(m):m.tools?toolTrace():'')+(busy&&m===activeRunMessage?'<div class="active-line" role="status"><span class="budian" aria-hidden="true"></span><strong>工作中</strong><span id="runElapsed">'+formatRunDuration(Date.now()-runStartedAt)+'</span></div>':'')+'<div class="agent-links">'+agentLaunches(m.agents||[])+'</div>')+'</div>').join('');
+  html+=queue.map((text,index)=>'<div class="turn user-turn pending-turn" id="queued'+index+'"><div class="turn-meta">你</div><div class="user-message">'+escapeHTML(text)+'</div><div class="interject-row"><span class="interject-label">'+icon('branch')+'插话 · 下一步生效</span><button type="button" class="interject-action" data-do="queue-send" data-value="'+index+'">立即发送</button><button type="button" class="interject-action muted" data-do="remove-queue" data-value="'+index+'">撤回</button></div></div>').join('');
   $('conversation').innerHTML=html;
   streamCotPlaceholder();
   $('timeline').hidden=isHome;
@@ -227,7 +228,7 @@ function renderFeed() {
 function streamCotPlaceholder(){
   clearTimeout(cotPlaceholderTimer);
   const node=document.querySelector('[data-cot-placeholder]');
-  if(!node){cotPlaceholderWords=0;return;}
+  if(!node||node.textContent.trim()){cotPlaceholderWords=0;return;}
   const draw=()=>{
     const target=document.querySelector('[data-cot-placeholder]');
     if(!target){cotPlaceholderWords=0;return;}

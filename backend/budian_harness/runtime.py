@@ -557,6 +557,19 @@ class Runtime:
                         })
                     elif chunk.type == "reasoning" and chunk.text:
                         reasoning_parts.append(chunk.text)
+                        # 仅当供应商公开返回推理内容时转发给 UI；不写入事件库。
+                        self.bus.publish(session_id, {
+                            "type": "assistant.reasoning.delta",
+                            "session_id": session_id,
+                            "transient": True,
+                            "created_at": utc_now(),
+                            "data": {
+                                "run_id": run_id,
+                                "message_id": current_assistant_id,
+                                "step": step,
+                                "text": chunk.text,
+                            },
+                        })
                     elif chunk.type == "tool_call" and chunk.tool_call:
                         self._merge_tool_call(tool_states, chunk.tool_call)
                     elif chunk.type == "usage" and chunk.usage:
