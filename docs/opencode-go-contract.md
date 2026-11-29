@@ -1,6 +1,6 @@
-# Backend handoff · budian harness
+# OpenCode Go 与前端交互契约
 
-This repository is a UI prototype. Session persistence, model requests, tools, context accounting, file changes, and agent execution still need runtime implementation. Fixtures and simulated events in `dist/app.js` are examples only.
+This document preserves the original provider and frontend contract. Runtime implementation and current verification status are tracked in `backend/docs/prd-coverage.md` and the current root handoff; historical statements below are not evidence of the current implementation.
 
 ## PRD source and OpenCode Go presets
 

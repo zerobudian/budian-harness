@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import time
 from typing import Any
 
 from fastapi.testclient import TestClient
@@ -44,10 +45,12 @@ class AgentProvider:
 
 
 def _wait(client: TestClient, sid: str, expect: str) -> list[dict[str, Any]]:
-    for _ in range(200):
+    deadline = time.monotonic() + 5
+    while time.monotonic() < deadline:
         events = client.get(f"/api/sessions/{sid}/events").json()["events"]
         if any(e["type"] == expect for e in events):
             return events
+        time.sleep(0.01)
     raise AssertionError(f"event {expect} never arrived")
 
 

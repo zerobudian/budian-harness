@@ -1,5 +1,7 @@
 # 手写 PRD 16 页覆盖矩阵（后端）
 
+> 2026-11-29 UTC 复验：当前环境完整测试 267 passed，1 warning；首页 mock 加载冒烟通过。完整浏览器交互、可选令牌鉴权、真实服务和长期稳定性仍未闭环，详见根目录新交接。下方是历史覆盖快照，不是本轮逐项复验。
+
 - 快照时间：2026-11-29 14:30 CST
 - 代码基线：`backend/runtime` 工作树（HEAD `ef07308` 之上，含本轮 Goal REST、workspace 校验、累计 Tokens、install_skill、agent roster、UI 桥接与轨迹重构等未提交改动）
 - 测试基线：`.venv/bin/python -m pytest -q` → **265 passed**（2026-11-29 实测；后续变化以命令输出为准）

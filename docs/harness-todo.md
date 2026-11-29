@@ -8,7 +8,7 @@
 - 思考强度沿用 PRD 的离散定位点，以稳定的品牌蓝表示已选区间；拖动时滑块跟手，去掉最高档位的流动渐变、扫光和随机粒子。
 - 仅 OpenCode Go 显示三个用量窗口和重置时间。未配置 Key 时标注示例。配置 Key 后 GET https://opencode.ai/inference/go/v1/usage，解析 usage.rolling / weekly / monthly 的 percent、resetsAt。加载、超时、401、403、失败重试均有状态；真实账户联调尚未完成。
 - 设置独立路由 #settings，完整页面整合预设和自定义供应商。模型与供应商使用嵌套草稿，保存供应商后生效；取消丢弃草稿。每供应商五模型上限，拒绝同名模型。
-- OpenCode Go 初始预设按手绘 PRD 的五个模型对齐：DeepSeek V4.1 Flash、GLM-5.3、Kimi 3.1 Pro、Claude Haiku 5.5、GPT-6 Luna。模型 ID 与各自协议、上下文及思考档位已写入 `docs/backend-handoff.md`；接入后端必须改用 Go 模型目录实时元数据。
+- OpenCode Go 初始预设按手绘 PRD 的五个模型对齐：DeepSeek V4.1 Flash、GLM-5.3、Kimi 3.1 Pro、Claude Haiku 5.5、GPT-6 Luna。模型 ID 与各自协议、上下文及思考档位已写入 `docs/opencode-go-contract.md`；接入后端必须改用 Go 模型目录实时元数据。
 - 正在工作的右侧工作台采用 To Do、目标、子代理、文件四个标签页；顶部状态胶囊反映当前栏目。对话中的文件名和代码差异打开同一个右栏，多文件统计显示文件数、总变更行数和增减量。再次点当前文件差异会收起右栏。
 - 目标入口统一为右栏目标面板；修改目标后通过发送把修正内容送回当前对话。已移除旧的独立目标概览弹窗逻辑。
 - 清理旧样式覆盖：居中孤立的工作状态、过时 task detail 入口、READ 红色徽章、旧红色删除行及旧目标概览弹窗样式。
