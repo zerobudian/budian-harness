@@ -1353,6 +1353,116 @@
    * 审批 / 提问（只能走 REST）
    * ------------------------------------------------------------------ */
 
+  function safe(text) {
+    return typeof escapeHTML === "function"
+      ? escapeHTML(String(text ?? ""))
+      : String(text ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+  }
+
+  function openStyledDialog(title, html) {
+    if (typeof dialog !== "function" || !document.getElementById("dialog")) return null;
+    try {
+      dialog(title, html, true);
+      return document.getElementById("dialog");
+    } catch (e) {
+      warn("dialog", e);
+      return null;
+    }
+  }
+
+  function askApproval(data) {
+    const tool = data.tool || "工具";
+    const detail = safe(describeArgs(data.arguments));
+    const root = openStyledDialog(
+      "需要审批",
+      '<div class="approval-dialog"><p>代理请求执行 <strong>' + safe(tool) + '</strong></p>' +
+      '<pre class="code" style="max-height:220px;overflow:auto;white-space:pre-wrap">' + detail + '</pre>' +
+      '<div class="actions" style="display:flex;gap:8px;justify-content:flex-end;margin-top:12px">' +
+      '<button type="button" class="text-btn" id="bridge-approval-deny">不允许</button>' +
+      '<button type="button" class="secondary" id="bridge-approval-always">允许并不再询问</button>' +
+      '<button type="button" class="primary" id="bridge-approval-allow">允许</button>' +
+      '</div></div>'
+    );
+    if (!root) {
+      const allowed = window.confirm("允许执行 " + tool + "？\n\n" + describeArgs(data.arguments));
+      return Promise.resolve(allowed ? "allow" : "deny");
+    }
+    return new Promise(resolve => {
+      let settled = false;
+      const finish = decision => {
+        if (settled) return;
+        settled = true;
+        root.removeEventListener("close", onClose);
+        if (typeof closeDialog === "function") closeDialog();
+        resolve(decision);
+      };
+      const onClose = () => {
+        if (settled) return;
+        settled = true;
+        resolve(null);
+      };
+      root.addEventListener("close", onClose);
+      root.querySelector("#bridge-approval-allow").onclick = () => finish("allow");
+      root.querySelector("#bridge-approval-always").onclick = () => finish("allow_always");
+      root.querySelector("#bridge-approval-deny").onclick = () => finish("deny");
+    });
+  }
+
+  function askQuestions(payload) {
+    const questions = Array.isArray(payload.questions) ? payload.questions : [];
+    let html = '<form id="bridge-question-form" class="question-card"><div class="choice-list">';
+    questions.forEach((question, index) => {
+      html += '<div class="question-block" style="margin-bottom:12px">';
+      html += '<h3 style="margin:0 0 8px">' + safe(question.question || "需要你的选择") + '</h3>';
+      (question.options || []).forEach((option, optionIndex) => {
+        const label = option && option.label ? option.label : "";
+        const letter = String.fromCharCode(65 + optionIndex);
+        html += '<label class="question-choice"><input type="radio" name="bridge-q-' + index + '" value="' + safe(label) + '">' +
+          '<span class="choice-letter">' + letter + '</span><span>' + safe(label) +
+          (option && option.description ? ' <small class="quiet">' + safe(option.description) + '</small>' : '') +
+          '</span></label>';
+      });
+      if (question.allow_custom) {
+        html += '<textarea data-custom="' + index + '" placeholder="自定义回答" rows="2" style="width:100%;margin-top:6px"></textarea>';
+      }
+      html += '</div>';
+    });
+    html += '</div><div class="actions" style="display:flex;gap:8px;justify-content:flex-end">' +
+      '<button type="button" class="secondary" id="bridge-question-skip">忽略</button>' +
+      '<button type="button" class="primary" id="bridge-question-submit">提交</button></div></form>';
+    const root = openStyledDialog("需要你的选择", html);
+    if (!root) return Promise.resolve([]);
+    return new Promise(resolve => {
+      let settled = false;
+      const finish = answers => {
+        if (settled) return;
+        settled = true;
+        root.removeEventListener("close", onClose);
+        if (typeof closeDialog === "function") closeDialog();
+        resolve(answers);
+      };
+      const onClose = () => {
+        if (settled) return;
+        settled = true;
+        resolve([]);
+      };
+      root.addEventListener("close", onClose);
+      root.querySelector("#bridge-question-skip").onclick = () => finish([]);
+      root.querySelector("#bridge-question-submit").onclick = () => {
+        const answers = [];
+        questions.forEach((question, index) => {
+          if (!question || !question.id) return;
+          const selected = root.querySelector('input[name="bridge-q-' + index + '"]:checked');
+          const custom = root.querySelector('textarea[data-custom="' + index + '"]');
+          const customText = custom ? custom.value.trim() : "";
+          if (selected && selected.value) answers.push({ question_id: question.id, choice: selected.value });
+          else if (customText && question.allow_custom) answers.push({ question_id: question.id, choice: "", custom_text: customText });
+        });
+        finish(answers);
+      };
+    });
+  }
+
   async function handleApproval(sid, data) {
     const approvalId = data.approval_id;
     if (!approvalId || bridge.handledApprovals.has(approvalId)) return;
@@ -1362,12 +1472,10 @@
     if (!live.data.approvals.some(item => item && item.approval_id === approvalId)) return; // 回放中的过期审批
 
     bridge.handledApprovals.add(approvalId);
-    const tool = data.tool || "工具";
-    const allowed = window.confirm("允许执行 " + tool + "？\n\n" + describeArgs(data.arguments));
-    let decision = allowed ? "allow" : "deny";
-    if (allowed) {
-      const always = window.confirm("本会话中同一工具以后不再询问？\n\n确定 = 始终允许；取消 = 仅本次");
-      if (always) decision = "allow_always";
+    const decision = await askApproval(data);
+    if (!decision) {
+      say("已忽略审批");
+      return;
     }
 
     let result;
@@ -1400,51 +1508,7 @@
     if (!payload) return;
 
     bridge.handledQuestions.add(questionId);
-    const answers = [];
-    const questions = Array.isArray(payload.questions) ? payload.questions : [];
-
-    for (const question of questions) {
-      if (!question || !question.id) continue;
-      const options = Array.isArray(question.options) ? question.options : [];
-      const labels = options.map(item => (item && item.label) || "").filter(Boolean);
-      if (!labels.length && !question.allow_custom) continue;
-
-      const lines = labels.map((label, index) => {
-        const letter = String.fromCharCode(65 + index);
-        return /^[A-Za-z][.、)]\s*/.test(label) ? label : letter + ". " + label;
-      });
-      const hint = [question.question || "", ""].concat(lines);
-      if (question.allow_custom) hint.push("（也可直接输入自定义内容）");
-      hint.push("输入选项字母或内容：");
-      const promptText = hint.join("\n");
-
-      let choice = "";
-      let custom = "";
-      for (let attempt = 0; attempt < 3; attempt++) {
-        const input = window.prompt(attempt ? promptText + "\n（选项无效，请重试）" : promptText, labels[0] || "");
-        if (input === null) break;
-        const value = String(input).trim();
-        if (!value) break;
-        if (/^[A-Za-z]$/.test(value)) {
-          const position = value.toUpperCase().charCodeAt(0) - 65;
-          if (position >= 0 && position < labels.length) choice = labels[position];
-        }
-        if (!choice) {
-          const folded = value.toLowerCase();
-          const hit = labels.find(label => label.toLowerCase() === folded);
-          if (hit) choice = hit;
-        }
-        if (choice) break;
-        if (question.allow_custom) {
-          custom = value;
-          break;
-        }
-      }
-
-      if (choice) answers.push({ question_id: question.id, choice: choice });
-      else if (custom) answers.push({ question_id: question.id, choice: custom, custom_text: custom });
-    }
-
+    const answers = await askQuestions(payload);
     if (!answers.length) {
       say("已跳过问题");
       return;
