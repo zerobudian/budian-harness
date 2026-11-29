@@ -39,29 +39,13 @@ const WS_BASE = location.origin.replace(/^http/, "ws");
 // WS:   `${WS_BASE}/ws/sessions/{id}`
 ```
 
-前端单独跑开发服务器时，把 `API_BASE` 指向 `http://127.0.0.1:8787` 即可。后端已开启 CORS（允许所有来源、方法和请求头），不依赖 Cookie。
+同源提供的前端使用浏览器会话 Cookie。单独运行的前端可以使用 Bearer 认证调用 REST；跨源浏览器 WebSocket 不支持 Bearer，需同源提供界面。
 
 ### 1.2 可选 `BUDIAN_API_TOKEN`
 
-默认不设置，本机请求不需要认证。设置后：
+默认未启用；设置后访问首页会要求输入令牌，登录成功后使用仅服务进程有效的 HttpOnly、SameSite=Strict 会话 Cookie。浏览器 REST、文件上传/预览和 WebSocket 共用该会话；旧版 localStorage 令牌会被清除。Cookie 模式的跨来源请求被拒绝，修改请求必须携带同源 Origin。HTTPS 时 Cookie 带 Secure。
 
-```sh
-BUDIAN_API_TOKEN='本地随机长字符串' .venv/bin/budian-harness --data-dir .runtime
-```
-
-| 通道 | 认证方式 | 失败表现 |
-| --- | --- | --- |
-| REST | 请求头 `Authorization: Bearer <token>` | `401 {"detail":"unauthorized"}` |
-| WebSocket | 查询参数 `?token=<token>` | 服务端以 `4401` 关闭；浏览器可能只看到握手失败 |
-| `GET /api/health` | 不需要认证 | 始终可访问，可用于探活 |
-| 静态 `dist/` | 不需要认证 | 由 `StaticFiles` 直接返回 |
-
-注意：
-
-- REST 不接受 `?token=`；WebSocket 不接受 `Authorization` 头。两者方式不同。
-- Token 只应放在运行时配置或现有设置页的本地存储中，**不要写进 `dist/` 源码、文档或 git**。
-- 如果绑定到 `0.0.0.0` 或通过反向代理暴露，务必设置 Token，并优先使用 TLS（`wss://`）。
-- `GET /api/health` 是唯一不需要 Token 的 `/api` 端点。
+非浏览器客户端可在 REST 和 WebSocket 握手中使用 `Authorization: Bearer <token>`。WebSocket 不接受 URL 查询参数中的令牌。`GET /api/health` 仍无需认证；登录页与静态资源本身不包含令牌。重启服务后浏览器须重新登录。对于非本机部署需要可信 TLS 终止，且不得将令牌写入仓库或日志。
 
 ## 2. 通用约定
 
@@ -175,7 +159,7 @@ FastAPI 的标准错误体：
 
 ## 3. REST 端点表
 
-除 `GET /api/health` 外，所有 `/api/*` 在设置 `BUDIAN_API_TOKEN` 后都需要 Bearer 认证。
+除 `GET /api/health` 外，所有 `/api/*` 在设置 `BUDIAN_API_TOKEN` 后都需要浏览器会话或 Bearer 认证。
 
 | 方法 | 路径 | 成功 | 说明 |
 | --- | --- | --- | --- |
@@ -794,11 +778,11 @@ GET /api/usage
 
 ```text
 ws://127.0.0.1:8787/ws/sessions/ses_demo?after=0
-ws://127.0.0.1:8787/ws/sessions/ses_demo?after=42&token=<BUDIAN_API_TOKEN>
+ws://127.0.0.1:8787/ws/sessions/ses_demo?after=42
 ```
 
 - `after` 是排他序号，默认 0；非整数按 0 处理。
-- 设置 Token 时必须带 `token` 查询参数；错误会关闭连接，服务端使用关闭码 `4401`（浏览器可能只表现为握手失败）。
+- 设置 Token 时浏览器使用同源会话 Cookie；非浏览器客户端使用 Bearer 请求头。认证失败或浏览器来源不匹配时关闭连接，服务端使用关闭码 `4401`（浏览器可能只表现为握手失败）。
 - 会话不存在使用关闭码 `4404`，同样可能表现为握手失败。
 - 握手成功后，服务端先发送最多 2000 条 `seq > after` 的持久事件，再持续发送实时事件。
 - 服务端在回放前就订阅了实时队列，因此回放与实时之间不会漏事件；但**没有“回放结束”标记**。

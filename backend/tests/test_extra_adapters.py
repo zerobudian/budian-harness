@@ -233,3 +233,70 @@ async def test_openai_responses_failed_event_raises():
         _ = [chunk async for chunk in provider.stream(request)]
     assert "boom" in str(caught.value)
     assert caught.value.retryable is False
+
+@pytest.mark.asyncio
+async def test_responses_tool_roundtrip_and_image_effort():
+    sse = ('data: {"type":"response.output_item.done","output_index":1,"item":{"type":"function_call","call_id":"call_1","name":"read_file","arguments":"{\\"path\\":\\"a\\"}"}}\n\n'
+           'data: {"type":"response.completed","response":{}}\n\n')
+    captured = {}
+    def handler(request):
+        captured['body'] = json.loads(request.content)
+        return httpx.Response(200, content=sse)
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        provider = OpenAIResponsesProvider(api_key='key', client=client)
+        req = ChatRequest(model='gpt-6-luna', session_id='s', effort='none', messages=[
+            Message(role='user',content=[{'type':'text','text':'hi'},{'type':'image_url','image_url':{'url':'data:image/png;base64,AA=='}}]),
+            Message(role='assistant',content='',tool_calls=[{'id':'call_0','function':{'name':'read_file','arguments':'{}'}}]),
+            Message(role='tool',content='done',tool_call_id='call_0'),
+        ], tools=[{'type':'function','function':{'name':'read_file','parameters':{'type':'object'}}}])
+        chunks = [c async for c in provider.stream(req)]
+    body = captured['body']
+    assert body['reasoning'] == {'effort':'none'}
+    assert body['input'][0]['content'][1] == {'type':'input_image','image_url':'data:image/png;base64,AA=='}
+    assert body['input'][1]['type'] == 'function_call'
+    assert body['input'][2] == {'type':'function_call_output','call_id':'call_0','output':'done'}
+    assert body['tools'][0]['name'] == 'read_file'
+    call = next(c.tool_call for c in chunks if c.type == 'tool_call')
+    assert call['id'] == 'call_1' and json.loads(call['function']['arguments']) == {'path':'a'}
+
+
+@pytest.mark.asyncio
+async def test_anthropic_tool_roundtrip_and_image_effort():
+    events = [
+        {'type':'content_block_start','index':1,'content_block':{'type':'tool_use','id':'call_1','name':'read_file','input':{}}},
+        {'type':'content_block_delta','index':1,'delta':{'type':'input_json_delta','partial_json':'{"path":"a"}'}},
+        {'type':'content_block_stop','index':1}, {'type':'message_stop'},
+    ]
+    captured = {}
+    def handler(request):
+        captured['body'] = json.loads(request.content); captured['headers'] = dict(request.headers)
+        return httpx.Response(200, content=''.join('data: '+json.dumps(e)+'\n\n' for e in events))
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        provider = AnthropicMessagesProvider(api_key='key',client=client,bearer_auth=True)
+        req = ChatRequest(model='claude-haiku-5-5',session_id='s',effort='high',messages=[
+            Message(role='user',content=[{'type':'text','text':'hi'},{'type':'image_url','image_url':{'url':'data:image/png;base64,AA=='}}]),
+            Message(role='assistant',content='',tool_calls=[{'id':'call_0','function':{'name':'read_file','arguments':'{}'}}]),
+            Message(role='tool',content='done',tool_call_id='call_0'),
+        ],tools=[{'type':'function','function':{'name':'read_file','parameters':{'type':'object'}}}])
+        chunks = [c async for c in provider.stream(req)]
+    body=captured['body']
+    assert captured['headers']['authorization'] == 'Bearer key'
+    assert body['output_config'] == {'effort':'high'}
+    assert body['messages'][0]['content'][1]['source']['data'] == 'AA=='
+    assert body['messages'][1]['content'][0]['type'] == 'tool_use'
+    assert body['messages'][2]['content'][0]['type'] == 'tool_result'
+    assert body['tools'][0]['input_schema'] == {'type':'object'}
+    call=next(c.tool_call for c in chunks if c.type == 'tool_call')
+    assert call['id'] == 'call_1' and json.loads(call['function']['arguments']) == {'path':'a'}
+
+@pytest.mark.asyncio
+async def test_anthropic_tool_start_with_complete_input():
+    events = [
+        {'type':'content_block_start','index':0,'content_block':{'type':'tool_use','id':'call_1','name':'read_file','input':{'path':'a'}}},
+        {'type':'content_block_stop','index':0}, {'type':'message_stop'},
+    ]
+    async with httpx.AsyncClient(transport=httpx.MockTransport(lambda _: httpx.Response(200,content=''.join('data: '+json.dumps(e)+'\n\n' for e in events)))) as client:
+        provider=AnthropicMessagesProvider(api_key='key',client=client)
+        chunks=[c async for c in provider.stream(ChatRequest(model='fixture',messages=[],session_id='s'))]
+    call=next(c.tool_call for c in chunks if c.type=='tool_call')
+    assert json.loads(call['function']['arguments']) == {'path':'a'}

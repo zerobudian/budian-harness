@@ -105,7 +105,7 @@ def _first_api(record: dict[str, Any]) -> tuple[str, str] | None:
     if not isinstance(api, dict) or not api:
         return None
     for protocol, entry in api.items():
-        if isinstance(entry, dict) and isinstance(entry.get("base_url"), str):
+        if protocol in {"chat-completions", "responses", "messages"} and isinstance(entry, dict) and isinstance(entry.get("base_url"), str):
             return protocol, entry["base_url"]
     return None
 

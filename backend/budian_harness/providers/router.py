@@ -14,6 +14,7 @@ from .anthropic_messages import AnthropicMessagesProvider
 from .base import Provider
 from .openai_chat import OpenAIChatProvider
 from .openai_responses import OpenAIResponsesProvider
+from .opencode_go import OpenCodeGoProvider
 
 DEEPSEEK_HOST = "api.deepseek.com"
 
@@ -93,6 +94,9 @@ class ProviderRouter:
     def _build_adapter(
         self, provider: ProviderConfig, protocol: str, api_key: str
     ) -> Provider:
+        parsed = urlsplit(provider.base_url)
+        if parsed.hostname == "opencode.ai" and parsed.path.rstrip("/") == "/inference/go":
+            return OpenCodeGoProvider(api_key=api_key, base_url=provider.base_url, user_agent=self.user_agent, timeout=self.timeout)
         if protocol == "openai-chat":
             return self._build_openai_chat(provider, api_key)
 

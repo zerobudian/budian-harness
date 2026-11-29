@@ -60,7 +60,9 @@ function nativeSearchAllowed(provider) {
 }
 
 function modelEffortLevels(config) {
-  return Array.isArray(config?.efforts)?[...new Set(config.efforts.filter(level=>typeof level==='string'&&level.trim()))]:[];
+  const levels=Array.isArray(config?.efforts)?[...new Set(config.efforts.filter(level=>typeof level==='string'&&level.trim()))]:[];
+  if(levels.includes('max')&&!levels.includes('ultra'))levels.push('ultra');
+  return levels;
 }
 
 function pickerProviders() {
@@ -83,7 +85,7 @@ function pickerProviders() {
   if(!providerData.catalog||!Object.hasOwn(providerModes,mode))return [];
   return [{
     id:mode,name:providerModes[mode],models:providerData.catalog.filter(m=>m.id).map(m=>({
-      ...m,image:Array.isArray(m.input_modalities)&&m.input_modalities.includes('image')
+      ...m,image:Array.isArray(m.input_modalities)&&m.input_modalities.some(type=>type==='image'||(typeof type==='string'&&type.startsWith('image/')))
     }))
   }];
 }

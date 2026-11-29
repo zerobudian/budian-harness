@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import mimetypes
 import os
+import secrets as secure_random
 import tempfile
 from contextlib import asynccontextmanager
 from dataclasses import asdict
@@ -16,6 +17,7 @@ from fastapi import (
     Depends,
     FastAPI,
     File,
+    Form,
     HTTPException,
     Request,
     Response,
@@ -24,7 +26,7 @@ from fastapi import (
     WebSocketDisconnect,
 )
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, HTMLResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
@@ -40,6 +42,7 @@ from .providers import (
     preset_models,
 )
 from .providers.router import ProviderRouter
+from .providers.opencode_go import OpenCodeGoProvider
 from .queue import QueueError
 from .runtime import ActiveRunError, Runtime
 from .media import MediaError, guess_mime
@@ -182,7 +185,14 @@ def make_provider(settings: Settings) -> Provider:
             reasoning_passthrough=True,
         )
         return RetryingProvider(inner, attempts=settings.retry_attempts, delay=settings.retry_delay)
-    if settings.provider in {"opencode-go", "opencode_go", "openai-chat", "openai"}:
+    if settings.provider in {"opencode-go", "opencode_go"}:
+        inner = OpenCodeGoProvider(
+            api_key=settings.opencode_api_key, base_url=settings.opencode_base_url,
+            user_agent=settings.user_agent, timeout=settings.request_timeout,
+            effort_field=os.getenv("BUDIAN_OPENCODE_EFFORT_FIELD") or "reasoning_effort",
+        )
+        return RetryingProvider(inner, attempts=settings.retry_attempts, delay=settings.retry_delay)
+    if settings.provider in {"openai-chat", "openai"}:
         inner = OpenAIChatProvider(
             api_key=settings.opencode_api_key,
             base_url=settings.opencode_base_url,
@@ -304,6 +314,9 @@ def create_app(
 
     app = FastAPI(title="Budian Harness Backend", version=VERSION, lifespan=lifespan)
     app.state.settings = settings
+    # The browser gets an opaque, process-local session, never the API token.
+    browser_session = secure_random.token_urlsafe(32)
+    cookie_name = "budian_session"
     app.add_middleware(
         CORSMiddleware,
         allow_origins=["*"],
@@ -311,13 +324,53 @@ def create_app(
         allow_headers=["*"],
     )
 
+    def same_origin(origin: str | None, scheme: str, host: str) -> bool:
+        return bool(origin and origin == f"{scheme}://{host}")
+
+    def valid_bearer(header: str) -> bool:
+        return bool(settings.api_token and secure_random.compare_digest(header.encode(), f"Bearer {settings.api_token}".encode()))
+
+    def valid_cookie(value: str | None) -> bool:
+        return bool(value and secure_random.compare_digest(value.encode(), browser_session.encode()))
+
     def auth(request: Request) -> None:
         token = settings.api_token
         if not token:
             return
-        header = request.headers.get("authorization", "")
-        if header != f"Bearer {token}":
-            raise HTTPException(status_code=401, detail="unauthorized")
+        if valid_bearer(request.headers.get("authorization", "")):
+            return
+        if valid_cookie(request.cookies.get(cookie_name)):
+            origin = request.headers.get("origin")
+            if origin and not same_origin(origin, request.url.scheme, request.headers.get("host", "")):
+                raise HTTPException(status_code=403, detail="invalid origin")
+            if request.method not in {"GET", "HEAD", "OPTIONS"} and not origin:
+                raise HTTPException(status_code=403, detail="origin required")
+            return
+        raise HTTPException(status_code=401, detail="unauthorized")
+
+    login_html = """<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Budian Harness 登录</title><style>body{font:16px system-ui;background:#f7f8fa;color:#202535;display:grid;place-items:center;min-height:100vh;margin:0}main{background:white;padding:32px;border-radius:18px;box-shadow:0 8px 32px #18203418;width:min(340px,80vw)}input,button{box-sizing:border-box;width:100%;padding:12px;margin-top:12px;border:1px solid #cdd1da;border-radius:8px}button{background:#3979e8;color:white;border:0;cursor:pointer}</style><main><h1>Budian Harness</h1><p>输入本地服务访问令牌。</p><form method="post" action="/auth/login"><input type="password" name="token" autocomplete="off" required autofocus aria-label="访问令牌"><button type="submit">进入</button></form></main></html>"""
+
+    @app.get("/auth/login", response_class=HTMLResponse)
+    async def login_page() -> HTMLResponse:
+        return HTMLResponse(login_html, headers={"Cache-Control": "no-store"})
+
+    @app.post("/auth/login")
+    async def login(request: Request, token: str = Form(...)) -> Response:
+        if not same_origin(request.headers.get("origin"), request.url.scheme, request.headers.get("host", "")):
+            raise HTTPException(status_code=403, detail="invalid origin")
+        if not settings.api_token or not secure_random.compare_digest(token.encode(), settings.api_token.encode()):
+            return HTMLResponse(login_html.replace("输入本地服务访问令牌。", "令牌不正确，请重试。"), status_code=401, headers={"Cache-Control": "no-store"})
+        response = RedirectResponse("/", status_code=303, headers={"Cache-Control": "no-store"})
+        response.set_cookie(cookie_name, browser_session, httponly=True, secure=request.url.scheme == "https", samesite="strict", path="/")
+        return response
+
+    @app.get("/")
+    async def index(request: Request) -> Response:
+        if settings.api_token and not valid_cookie(request.cookies.get(cookie_name)):
+            return RedirectResponse("/auth/login", status_code=303)
+        if settings.serve_ui and settings.ui_dir and (settings.ui_dir / "index.html").is_file():
+            return FileResponse(settings.ui_dir / "index.html")
+        raise HTTPException(status_code=404, detail="UI not available")
 
     @app.get("/api/health")
     async def health() -> dict[str, Any]:
@@ -742,9 +795,14 @@ def create_app(
 
     @app.websocket("/ws/sessions/{session_id}")
     async def session_socket(websocket: WebSocket, session_id: str) -> None:
-        if settings.api_token and websocket.query_params.get("token") != settings.api_token:
-            await websocket.close(code=4401)
-            return
+        if settings.api_token:
+            authorized = valid_bearer(websocket.headers.get("authorization", ""))
+            if not authorized and valid_cookie(websocket.cookies.get(cookie_name)):
+                scheme = "https" if websocket.url.scheme == "wss" else "http"
+                authorized = same_origin(websocket.headers.get("origin"), scheme, websocket.headers.get("host", ""))
+            if not authorized:
+                await websocket.close(code=4401)
+                return
         store: EventStore = app.state.store
         runtime: Runtime = app.state.runtime
         if store.get_session(session_id) is None:

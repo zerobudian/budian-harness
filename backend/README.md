@@ -2,7 +2,7 @@
 
 Python 本地运行时。前端 `dist/` 保持冻结，本目录通过 REST + WebSocket 对接现有 UI；启动时可直接把 `../dist` 挂到 `/`。
 
-当前状态：核心运行时已贯通，**200 项自动化测试通过**（2026-11-29 实测）；DeepSeek 与 OpenCode Go 均已完成真实文本、工具调用联调，DeepSeek 另完成图片与原生搜索联调；UI 桥接层已在 Chromium + mock 后端完成发送/流式/审批/提问/设置页保存/模型选择器/图片预览验收。
+当前状态：核心运行时和前端桥接已实现。2026-11-29 本环境全量测试 **278 passed**；浏览器使用脚本化供应商验证了带令牌的附件、审批、提问、子代理及文件预览。Go 三种协议和工具回环已离线测试；本轮未使用真实供应商密钥。
 
 逐页实现情况与缺口见 [`docs/prd-coverage.md`](docs/prd-coverage.md)；前端接入契约见 [`docs/frontend-integration.md`](docs/frontend-integration.md)。
 
@@ -56,7 +56,7 @@ sh scripts/test.sh -k goal       # 追加参数透传给 pytest
 | --- | --- | --- |
 | `BUDIAN_DATA_DIR` | `~/.budian-harness` | SQLite、设置、Skill 目录 |
 | `BUDIAN_HOST` / `BUDIAN_PORT` | `127.0.0.1` / `8787` | 默认只绑本机 |
-| `BUDIAN_API_TOKEN` | 无 | REST 需 Bearer，WS 需 `?token=` |
+| `BUDIAN_API_TOKEN` | 无 | 浏览器登录后使用同源会话；REST 和非浏览器 WS 支持 Bearer |
 | `BUDIAN_PROVIDER` | `mock` | `mock`、`deepseek`、`opencode-go`、`router` |
 | `BUDIAN_DEEPSEEK_API_KEY` | 无 | DeepSeek Key |
 | `BUDIAN_DEEPSEEK_BASE_URL` | `https://api.deepseek.com` | DeepSeek 根地址 |

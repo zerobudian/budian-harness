@@ -755,7 +755,6 @@ async function patchSession(id,body){
   if(!id)return false;
   try{
     const headers={'Content-Type':'application/json'};
-    try{const token=localStorage.getItem('budian-api-token');if(token)headers.Authorization='Bearer '+token;}catch{}
     const res=await fetch('/api/sessions/'+encodeURIComponent(id),{method:'PATCH',headers,body:JSON.stringify(body)});
     if(!res.ok){const payload=await res.json().catch(()=>({}));toast(payload.detail||('保存失败（HTTP '+res.status+'）'));return false;}
     return true;
@@ -767,7 +766,6 @@ async function postGoalAction(action,text){
   const body=text===undefined?{action}:{action,text};
   try{
     const headers={'Content-Type':'application/json'};
-    try{const token=localStorage.getItem('budian-api-token');if(token)headers.Authorization='Bearer '+token;}catch{}
     const response=await fetch('/api/sessions/'+encodeURIComponent(sid)+'/goal',{method:'POST',headers,body:JSON.stringify(body)});
     let payload=null;
     try{payload=await response.json();}catch{}
@@ -823,7 +821,6 @@ function openTextPreview(name,rawPath){
   (async()=>{
     try{
       const headers={};
-      try{const token=localStorage.getItem('budian-api-token');if(token)headers.Authorization='Bearer '+token;}catch{}
       const res=await fetch('/api/files?path='+encodeURIComponent(target),{headers});
       if(!res.ok)throw new Error('HTTP '+res.status);
       const text=await res.text();
@@ -875,10 +872,9 @@ function filePreviewRow(path){
 }
 // 真实子代理线程：从子会话事件拉取（P11 右栏子代理回复/工具轨迹）
 const agentThreads=new Map();
-// 同源 REST 统一附加可选 token（后端仅在配置 api_token 时校验）。
+// 同源 REST 使用浏览器会话 cookie。
 function apiFetchHeaders(extra){
   const headers={...(extra||{})};
-  try{const token=localStorage.getItem('budian-api-token');if(token)headers.Authorization='Bearer '+token;}catch{}
   return headers;
 }
 // 活跃 run 推断：最后一个 run.started 未被同 run_id 的 completed/failed/cancelled 收尾。
@@ -1283,7 +1279,6 @@ document.addEventListener('click', event=>{
       (async()=>{
         try{
           const headers={};
-          try{const token=localStorage.getItem('budian-api-token');if(token)headers.Authorization='Bearer '+token;}catch{}
           const res=await fetch('/api/sessions/'+encodeURIComponent(sid)+'/agents/'+encodeURIComponent(agentId)+'/kill',{method:'POST',headers});
           const payload=await res.json().catch(()=>({}));
           if(!res.ok)throw new Error(payload.detail||('HTTP '+res.status));
@@ -1450,7 +1445,6 @@ document.addEventListener('submit',event=>{
       (async()=>{
         try{
           const headers={'Content-Type':'application/json'};
-          try{const token=localStorage.getItem('budian-api-token');if(token)headers.Authorization='Bearer '+token;}catch{}
           const res=await fetch('/api/sessions/'+encodeURIComponent(sid)+'/agents/'+encodeURIComponent(agentId)+'/message',{method:'POST',headers,body:JSON.stringify({text})});
           const payload=await res.json().catch(()=>({}));
           if(!res.ok)throw new Error(payload.detail||('HTTP '+res.status));
@@ -1492,7 +1486,6 @@ function loadInstalledSkills(){
   (async()=>{
     try{
       const headers={Accept:'application/json'};
-      try{const token=localStorage.getItem('budian-api-token');if(token)headers.Authorization='Bearer '+token;}catch{}
       const res=await fetch('/api/skills',{headers});
       const payload=await res.json().catch(()=>({}));
       if(res.ok&&Array.isArray(payload.skills))installedSkills=payload.skills.map(skill=>skill&&skill.name).filter(Boolean);

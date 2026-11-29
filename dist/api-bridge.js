@@ -14,6 +14,9 @@
   if (window.__budianApiBridge) return;
   window.__budianApiBridge = true;
 
+  // Remove the legacy browser-stored API token after upgrading.
+  try { localStorage.removeItem("budian-api-token"); } catch (_) { /* storage may be unavailable */ }
+
   const warn = (...args) => {
     try { console.warn("[api-bridge]", ...args); } catch (_) { /* noop */ }
   };
@@ -138,17 +141,10 @@
     return Boolean(sid && sid === bridge.sessionId && sid === A.active && !A.isHome);
   }
 
-  // 可选 BUDIAN_API_TOKEN：设置后所有 REST/WS 请求带 Bearer。本地应用存 localStorage 可接受。
-  function apiToken() {
-    try { return window.budianApiToken || localStorage.getItem("budian-api-token") || ""; } catch (_) { return ""; }
-  }
-
   function api(path, options) {
     const init = Object.assign({ method: "GET" }, options || {});
     if (String(init.method).toUpperCase() === "GET") init.cache = "no-store";
     init.headers = Object.assign({ Accept: "application/json" }, init.headers || {});
-    const token = apiToken();
-    if (token) init.headers["Authorization"] = "Bearer " + token;
     if (init.body !== undefined) {
       init.headers["Content-Type"] = "application/json";
       if (typeof init.body !== "string") init.body = JSON.stringify(init.body);
@@ -467,7 +463,7 @@
     closeWS();
     const meta = sessionMeta(id);
     const scheme = location.protocol === "https:" ? "wss:" : "ws:";
-    const url = scheme + "//" + location.host + "/ws/sessions/" + encodeURIComponent(id) + "?after=" + encodeURIComponent(meta.lastSeq) + (apiToken() ? "&token=" + encodeURIComponent(apiToken()) : "");
+    const url = scheme + "//" + location.host + "/ws/sessions/" + encodeURIComponent(id) + "?after=" + encodeURIComponent(meta.lastSeq);
     let ws;
     try {
       ws = new WebSocket(url);
@@ -2227,7 +2223,7 @@
         const key = String(provider.id) + "/" + String(item.id);
         const config = {
           context: Number(item.context) > 0 ? Number(item.context) : 1000000,
-          image: Array.isArray(item.input_modalities) && item.input_modalities.includes("image"),
+          image: Array.isArray(item.input_modalities) && item.input_modalities.some(type => type === "image" || (typeof type === "string" && type.startsWith("image/"))),
           search: Boolean(item.native_search),
           efforts: (() => {
             const list = Array.isArray(item.efforts) && item.efforts.length ? item.efforts.map(String) : ["high"];
@@ -2691,8 +2687,6 @@
         const form = new FormData();
         form.append("file", file, file.name || "image.png");
         const uploadHeaders = {};
-        const token = apiToken();
-        if (token) uploadHeaders["Authorization"] = "Bearer " + token;
         const response = await fetch("/api/uploads", { method: "POST", body: form, headers: uploadHeaders });
         const payload = await response.json().catch(() => ({}));
         if (!response.ok || !payload.path) throw new Error(payload.detail || response.statusText);

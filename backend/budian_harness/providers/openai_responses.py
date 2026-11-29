@@ -37,13 +37,24 @@ def _input_items(request: ChatRequest) -> tuple[list[dict[str, Any]], str | None
             if message.content:
                 instructions.append(message.content)
             continue
-        # TODO(tools): emit function_call / function_call_output items with
-        # call_id once the tool contract is wired end-to-end.
+        if message.role == "tool":
+            items.append({"type": "function_call_output", "call_id": message.tool_call_id, "output": message.content})
+            continue
         role = "assistant" if message.role == "assistant" else "user"
-        item: dict[str, Any] = {"role": role, "content": message.content}
-        if message.name:
-            item["name"] = message.name
-        items.append(item)
+        content = message.content
+        if isinstance(content, list):
+            content = [
+                {"type": "input_image", "image_url": part["image_url"]["url"]}
+                if part.get("type") == "image_url" else
+                {"type": "input_text", "text": part.get("text", "")}
+                if part.get("type") == "text" else part
+                for part in content
+            ]
+        if content:
+            items.append({"role": role, "content": content})
+        for call in message.tool_calls or []:
+            function = call.get("function") or {}
+            items.append({"type": "function_call", "call_id": call["id"], "name": function.get("name", ""), "arguments": function.get("arguments", "{}")})
     return items, ("\n\n".join(instructions) if instructions else None)
 
 
@@ -97,8 +108,13 @@ class OpenAIResponsesProvider:
         }
         if instructions:
             body["instructions"] = instructions
-        # TODO(tools): convert ChatRequest.tools to Responses function tools and
-        # forward tool_choice once the tool contract is wired end-to-end.
+        if request.effort:
+            body["reasoning"] = {"effort": request.effort}
+        if request.max_tokens:
+            body["max_output_tokens"] = request.max_tokens
+        if request.tools:
+            body["tools"] = [{"type": "function", **tool["function"]} for tool in request.tools if tool.get("type") == "function"]
+            body["tool_choice"] = request.tool_choice or "auto"
         if request.extra:
             body.update(request.extra)
         return body
@@ -155,6 +171,10 @@ class OpenAIResponsesProvider:
                             text = event.get("text")
                         if isinstance(text, str) and text:
                             yield Chunk(type="text", text=text)
+                    elif event_type == "response.output_item.done":
+                        item = event.get("item") or {}
+                        if item.get("type") == "function_call":
+                            yield Chunk(type="tool_call", tool_call={"index": event.get("output_index", 0), "id": item.get("call_id"), "type": "function", "function": {"name": item.get("name", ""), "arguments": item.get("arguments", "{}")}})
                     elif event_type == "response.completed":
                         raw = event.get("response")
                         raw_usage = raw.get("usage") if isinstance(raw, dict) else None
@@ -186,8 +206,6 @@ class OpenAIResponsesProvider:
                             f"provider error: {message}",
                             retryable=bool(error.get("retryable")),
                         )
-                    # TODO(tools): handle response.output_item.added and
-                    # response.function_call_arguments.delta for function calls.
 
                 if not completed:
                     yield Chunk(type="done")

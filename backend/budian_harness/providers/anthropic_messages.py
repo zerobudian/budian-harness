@@ -47,6 +47,7 @@ class AnthropicMessagesProvider:
         timeout: float = 600,
         messages_path: str = "/anthropic/v1/messages",
         client: httpx.AsyncClient | None = None,
+        bearer_auth: bool = False,
     ):
         self.api_key = api_key
         self.base_url = base_url.rstrip("/")
@@ -54,6 +55,7 @@ class AnthropicMessagesProvider:
         self.timeout = timeout
         self.messages_path = messages_path if messages_path.startswith("/") else f"/{messages_path}"
         self._client = client
+        self.bearer_auth = bearer_auth
 
     @property
     def endpoint(self) -> str:
@@ -68,7 +70,7 @@ class AnthropicMessagesProvider:
             "x-opencode-session": session_id,
         }
         if self.api_key:
-            headers["x-api-key"] = self.api_key
+            headers["Authorization" if self.bearer_auth else "x-api-key"] = f"Bearer {self.api_key}" if self.bearer_auth else self.api_key
         return headers
 
     def _body(self, request: ChatRequest) -> dict[str, Any]:
@@ -79,10 +81,41 @@ class AnthropicMessagesProvider:
                 if message.content:
                     system_parts.append(message.content)
                 continue
-            # TODO(tools): translate assistant tool_use blocks and tool results
-            # into Anthropic content blocks once the tool contract is wired.
-            role = message.role if message.role in ("user", "assistant") else "user"
-            messages.append({"role": role, "content": message.content})
+            if message.role == "tool":
+                role = "user"
+                blocks = [{"type": "tool_result", "tool_use_id": message.tool_call_id, "content": message.content}]
+            else:
+                role = message.role
+                content = message.content
+                if isinstance(content, list):
+                    blocks = []
+                    for part in content:
+                        if part.get("type") == "image_url":
+                            url = part.get("image_url", {}).get("url", "")
+                            if not url.startswith("data:") or ";base64," not in url:
+                                raise ProviderError("Anthropic image must be a base64 data URL")
+                            media_type, data = url[5:].split(";base64,", 1)
+                            blocks.append({"type": "image", "source": {"type": "base64", "media_type": media_type, "data": data}})
+                        elif part.get("type") == "text":
+                            blocks.append({"type": "text", "text": part.get("text", "")})
+                else:
+                    blocks = [{"type": "text", "text": content}] if content else []
+                for call in message.tool_calls or []:
+                    function = call.get("function") or {}
+                    try:
+                        args = json.loads(function.get("arguments", "{}"))
+                    except (TypeError, json.JSONDecodeError):
+                        args = {}
+                    blocks.append({"type": "tool_use", "id": call["id"], "name": function.get("name", ""), "input": args})
+            if messages and messages[-1]["role"] == role:
+                previous = messages[-1]["content"]
+                if isinstance(previous, str):
+                    previous = [{"type": "text", "text": previous}]
+                messages[-1]["content"] = previous + blocks
+            elif blocks:
+                # Keep the simple text form for ordinary messages.
+                value = blocks[0]["text"] if len(blocks) == 1 and blocks[0].get("type") == "text" else blocks
+                messages.append({"role": role, "content": value})
 
         body: dict[str, Any] = {
             "model": request.model,
@@ -92,7 +125,10 @@ class AnthropicMessagesProvider:
         }
         if system_parts:
             body["system"] = "\n\n".join(system_parts)
-        # TODO(tools): send Anthropic-shaped tool definitions and tool_choice.
+        if request.effort:
+            body["output_config"] = {"effort": request.effort}
+        if request.tools:
+            body["tools"] = [{"name": tool["function"]["name"], "description": tool["function"].get("description", ""), "input_schema": tool["function"].get("parameters", {"type": "object"})} for tool in request.tools if tool.get("type") == "function"]
         if request.extra:
             body.update(request.extra)
         return body
@@ -122,6 +158,7 @@ class AnthropicMessagesProvider:
                 usage: dict[str, Any] = {}
                 stop_reason: str | None = None
                 completed = False
+                tool_blocks: dict[int, dict[str, Any]] = {}
                 async for line in response.aiter_lines():
                     if not line:
                         continue
@@ -145,7 +182,11 @@ class AnthropicMessagesProvider:
                         continue
 
                     event_type = event.get("type")
-                    if event_type == "content_block_delta":
+                    if event_type == "content_block_start":
+                        block = event.get("content_block") or {}
+                        if block.get("type") == "tool_use":
+                            tool_blocks[event.get("index", 0)] = {"id": block.get("id"), "name": block.get("name", ""), "arguments": "", "input": block.get("input") or {}}
+                    elif event_type == "content_block_delta":
                         delta = event.get("delta")
                         if not isinstance(delta, dict):
                             continue
@@ -160,7 +201,13 @@ class AnthropicMessagesProvider:
                             thinking = delta.get("thinking")
                             if isinstance(thinking, str) and thinking:
                                 yield Chunk(type="reasoning", text=thinking)
-                        # TODO(tools): handle input_json_delta for tool_use.
+                        elif delta_type == "input_json_delta" and event.get("index") in tool_blocks:
+                            tool_blocks[event["index"]]["arguments"] += delta.get("partial_json", "")
+                    elif event_type == "content_block_stop":
+                        index = event.get("index", 0)
+                        block = tool_blocks.pop(index, None)
+                        if block is not None:
+                            yield Chunk(type="tool_call", tool_call={"index": index, "id": block["id"], "type": "function", "function": {"name": block["name"], "arguments": block["arguments"] or json.dumps(block["input"], ensure_ascii=False)}})
                     elif event_type == "message_start":
                         message = event.get("message")
                         raw_usage = message.get("usage") if isinstance(message, dict) else None
@@ -187,8 +234,6 @@ class AnthropicMessagesProvider:
                             f"provider error: {message}",
                             retryable=_error_is_retryable(error.get("type")),
                         )
-                    # TODO(tools): handle content_block_start / content_block_stop
-                    # with tool_use blocks. "ping" needs no handling.
 
                 if not completed:
                     yield Chunk(type="done", finish_reason=stop_reason)

@@ -6,6 +6,7 @@ from budian_harness.providers.anthropic_messages import (
     AnthropicMessagesProvider,
 )
 from budian_harness.providers.openai_chat import OpenAIChatProvider
+from budian_harness.providers.opencode_go import OpenCodeGoProvider
 from budian_harness.providers.openai_responses import OpenAIResponsesProvider
 from budian_harness.providers.router import ProviderRouter, Route, RouterError
 from budian_harness.settings_store import (
@@ -126,33 +127,14 @@ def test_custom_provider_with_deepseek_host_gets_deepseek_fields(tmp_path):
     assert adapter.endpoint == "https://api.deepseek.com/v1/chat/completions"
 
 
-def test_opencode_go_route_uses_default_chat_path(tmp_path):
+def test_opencode_go_route_uses_dynamic_catalog(tmp_path):
     router, _ = make_router(tmp_path, preset_providers())
-
-    route = router.resolve("glm-5.3")
-
-    assert route.provider_id == "opencode-go"
-    assert route.protocol == "openai-chat"
-    assert route.base_url == "https://opencode.ai/inference/go"
-
-    adapter = route.adapter
-    assert isinstance(adapter, OpenAIChatProvider)
-    assert adapter.api_key == "key-opencode-go"
-    assert adapter.chat_path == "/openai/v1/chat/completions"
-    assert adapter.effort_field is None
-    assert adapter.extra_body == {}
-    assert adapter.reasoning_passthrough is False
-    assert (
-        adapter.endpoint
-        == "https://opencode.ai/inference/go/openai/v1/chat/completions"
-    )
-
-    # A DeepSeek-named model served by OpenCode Go is not the DeepSeek route.
-    deepseek_named = router.resolve("deepseek-v4.1-flash")
-    assert deepseek_named.provider_id == "opencode-go"
-    assert isinstance(deepseek_named.adapter, OpenAIChatProvider)
-    assert deepseek_named.adapter.chat_path == "/openai/v1/chat/completions"
-    assert deepseek_named.adapter.effort_field is None
+    for model_id in ("glm-5.3", "deepseek-v4.1-flash"):
+        route = router.resolve(model_id)
+        assert route.provider_id == "opencode-go"
+        assert isinstance(route.adapter, OpenCodeGoProvider)
+        assert route.adapter.api_key == "key-opencode-go"
+        assert route.adapter.effort_field == "reasoning_effort"
 
 
 def test_anthropic_and_responses_routes_use_their_adapters(tmp_path):
@@ -338,12 +320,5 @@ def test_default_opencode_models_use_per_model_protocols(tmp_path):
     store.upsert_provider(opencode, api_key="test-key")
     router = ProviderRouter(store, secrets)
 
-    assert isinstance(
-        router.resolve("deepseek-v4.1-flash").adapter, OpenAIChatProvider
-    )
-    assert isinstance(
-        router.resolve("claude-haiku-5-5").adapter, AnthropicMessagesProvider
-    )
-    assert isinstance(
-        router.resolve("gpt-6-luna").adapter, OpenAIResponsesProvider
-    )
+    for model_id in ("deepseek-v4.1-flash", "claude-haiku-5-5", "gpt-6-luna"):
+        assert isinstance(router.resolve(model_id).adapter, OpenCodeGoProvider)
