@@ -201,6 +201,8 @@ FastAPI 的标准错误体：
 | POST | `/api/skills` | 200 | 上传安装 `.md` 或 `.zip` |
 | GET | `/api/skills/{name}` | 200 | Skill 详情（含全文） |
 | DELETE | `/api/skills/{name}` | 200 | 卸载 Skill |
+| GET | `/api/files?path=` | 200 | 本地文件/图片预览 |
+| POST | `/api/uploads` | 200 | 上传图片到本地附件目录 |
 | GET | `/api/providers` | 200 | 供应商与模型配置 |
 | PUT | `/api/providers/{provider_id}` | 200 | 新建或整体更新供应商 |
 | DELETE | `/api/providers/{provider_id}` | 200 | 删除供应商并清 Key |
