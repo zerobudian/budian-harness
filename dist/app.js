@@ -144,7 +144,7 @@ function renderSessions() {
   const row=session=>'<div class="session '+(session.id===active&&!isHome?'active':'')+'">'+button('session','<span>'+escapeHTML(session.name)+'</span>',session.id,'')+button('session-menu',icon('more'),session.id,'icon-btn')+'</div>';
   const workspaces=[...new Set([...workspaceNames,...sessions.map(session=>session.workspace)])];
   $('sessions').innerHTML='<div class="nav-group"><div class="nav-label">置顶</div>'+sessions.filter(session=>session.pin&&!session.archived).map(row).join('')+'</div>'+
-    workspaces.map(workspace=>'<details class="nav-group workspace-group" open><summary class="nav-label">'+icon('folder')+escapeHTML(workspace)+icon('down')+'</summary>'+sessions.filter(session=>!session.pin&&!session.archived&&session.workspace===workspace).map(row).join('')+'</details>').join('');
+    workspaces.map(workspace=>'<details class="nav-group workspace-group" open><summary class="nav-label" title="'+escapeHTML(workspace)+'">'+icon('folder')+escapeHTML(workspaceLabel(workspace))+icon('down')+'</summary>'+sessions.filter(session=>!session.pin&&!session.archived&&session.workspace===workspace).map(row).join('')+'</details>').join('');
 }
 
 const demoTools=[
@@ -558,7 +558,7 @@ function renderStrip() {
       if(label)goalChip=button('inspector',icon('target')+'<span>'+label+'</span>','goal','context-chip goal-chip');
     }else if(current().demo&&goalActive)goalChip=button('inspector',icon('target')+'<span>'+(goalPaused?'已暂停的目标':'目标进行中')+'</span>'+(goalPaused?'':'<small>3h 14m 35s</small>'),'goal','context-chip goal-chip');
   }
-  $('contextStrip').innerHTML=isHome?button('workspace',icon('folder')+escapeHTML(homeWorkspace)+icon('down'),undefined,'chip'):
+  $('contextStrip').innerHTML=isHome?button('workspace',icon('folder')+escapeHTML(workspaceLabel(homeWorkspace))+icon('down'),undefined,'chip'):
     (stats.count?button('file','<span>'+stats.count+' 个文件</span><span class="change-add">+'+stats.added+'</span><span class="change-del">−'+stats.removed+'</span>',stats.names[0],'context-chip change-chip'):'')+goalChip;
 }
 
@@ -985,10 +985,10 @@ document.addEventListener('click', event=>{
     case 'quote': refs.push(value);renderReferences();$('prompt').focus();break;
     case 'remove-ref': refs.splice(Number(value),1);renderReferences();break;
     case 'workspace': {
-      const rows=workspaceNames.map(name=>'<button type="button" class="workspace-option" data-do="pick-workspace" data-value="'+escapeHTML(name)+'">'+icon('folder')+'<span>'+escapeHTML(name)+'</span>'+(name===homeWorkspace?icon('check'):'')+'</button>').join('');
+      const rows=workspaceNames.map(name=>'<button type="button" class="workspace-option" data-do="pick-workspace" data-value="'+escapeHTML(name)+'" title="'+escapeHTML(name)+'">'+icon('folder')+'<span>'+escapeHTML(workspaceLabel(name))+'</span>'+(name===homeWorkspace?icon('check'):'')+'</button>').join('');
       menu(el,'<div class="workspace-menu"><div class="workspace-menu-title">工作区</div>'+rows+button('choose-folder',icon('plus')+'<span>添加工作区</span>',undefined,'workspace-add')+'</div>');break;
     }
-    case 'pick-workspace': homeWorkspace=value;renderStrip();break;
+    case 'pick-workspace': homeWorkspace=value;window.budianWorkspacePath=String(value).startsWith('/')?value:'';renderStrip();renderSessions();break;
     case 'choose-folder': chooseWorkspaceFolder();break;
     case 'session-menu': menu(el,'<div class="popup-title">会话操作</div>'+button('rename-session','重命名',value)+button('pin-session','置顶 / 取消置顶',value)+button('archive-session','归档',value));break;
     case 'rename-session': dialog('重命名会话','<form id="renameForm" class="dialog-content" data-id="'+value+'"><label class="field">会话名称<input name="name" required value="'+escapeHTML(sessions.find(s=>s.id===value).name)+'"></label><div class="actions"><button class="primary">保存</button></div></form>');break;
@@ -1030,6 +1030,16 @@ document.addEventListener('toggle',event=>{
     if(step){step.open=details.open;break;}
   }
 },true);
+function workspaceLabel(name){
+  const raw=String(name||'');
+  if(raw.startsWith('/')){const base=raw.split('/').filter(Boolean).pop();return base||raw;}
+  return raw;
+}
+function openWorkspaceDialog(){
+  const currentPath=String(homeWorkspace||'');
+  dialog('添加工作区','<form id="workspacePathForm" class="dialog-content"><label class="field">工作区绝对路径<input id="workspacePath" name="path" type="text" required placeholder="/Users/you/project" value="'+escapeHTML(currentPath)+'" autocomplete="off" spellcheck="false"></label><p class="quiet">会话将在该目录下运行；路径需已存在。</p><div class="actions"><button class="primary" type="submit">使用此工作区</button></div></form>');
+  setTimeout(()=>{const field=$('workspacePath');if(field){field.focus();field.select();}},30);
+}
 function addWorkspaceName(name) {
   if(!name)return;
   if(!workspaceNames.includes(name))workspaceNames.push(name);
@@ -1037,12 +1047,9 @@ function addWorkspaceName(name) {
   try{localStorage.setItem('budian-workspaces',JSON.stringify(workspaceNames));}catch{}
   renderFeed();toast('工作区已添加');
 }
-async function chooseWorkspaceFolder() {
-  // 添加工作区调用系统文件夹选择 API；真实路径授权与持久化由后端接入。
-  if(typeof window.showDirectoryPicker==='function'){
-    try{const folder=await window.showDirectoryPicker({mode:'read'});addWorkspaceName(folder.name);}
-    catch(error){if(error.name!=='AbortError')toast('无法打开文件夹选择器');}
-  }else $('folder').click();
+function chooseWorkspaceFolder() {
+  // 浏览器只能拿到目录名，拿不到绝对路径；改为显式路径输入，交给后端校验。
+  openWorkspaceDialog();
 }
 function renderReferences() {
   $('references').hidden=!refs.length;
@@ -1057,6 +1064,15 @@ document.addEventListener('submit',event=>{
     case 'composer':send();break;
     case 'providerForm': Object.assign(providers[providerIndex],{name:data.get('name'),url:data.get('url'),protocol:data.get('protocol'),key:data.get('key')});renderSettings();if(onboardingStep==='provider'){closeDialog();$('onboarding').hidden=true;onboardingStep='';try{localStorage.setItem('budian-onboarded','true');}catch{}}toast('已保存');break;
     case 'modelForm': {const p=providers[providerIndex],index=Number(form.dataset.index),name=data.get('name');if(index===-1)p.models.push(name);else p.models[index]=name;Object.assign(configFor(name),{context:Number(data.get('context')),image:data.has('image'),search:data.has('search'),efforts:[...efforts]});renderSettings();toast('模型配置已保存');break;}
+    case 'workspacePathForm': {
+      const raw=String(data.get('path')||'').trim();
+      if(!raw.startsWith('/')){toast('请输入绝对路径');$('workspacePath')?.focus();break;}
+      if(!workspaceNames.includes(raw))workspaceNames.push(raw);
+      homeWorkspace=raw;
+      window.budianWorkspacePath=raw;
+      try{localStorage.setItem('budian-workspaces',JSON.stringify(workspaceNames));}catch{}
+      closeDialog();renderStrip();renderSessions();renderFeed();toast('工作区已切换');break;
+    }
     case 'workspaceForm': current().workspace=data.get('name');$('workspaceStatus').textContent=data.get('name');closeDialog();renderFeed();break;
     case 'renameForm': sessions.find(s=>s.id===form.dataset.id).name=data.get('name');closeDialog();renderFeed();break;
     case 'goalForm': {
