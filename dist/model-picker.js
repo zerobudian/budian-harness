@@ -37,7 +37,7 @@ function pickerContents(provider) {
   const percent = efforts.length < 2 ? 100 : rangeIndex/(efforts.length-1)*100;
   const effectLevel = effort === 'none' ? 0 : .2 + .8*percent/100;
   return '<section class="model-picker" role="dialog" aria-label="模型选择器">'+
-    '<button type="button" class="picker-provider" data-do="picker-providers" aria-label="切换供应商">'+providerMark(provider)+'<span>'+escapeHTML(provider.name)+'</span><span class="api-badge">API</span>'+icon('chevron')+'</button>'+
+    '<button type="button" class="picker-provider" data-do="picker-providers" aria-label="切换供应商">'+providerMark(provider)+'<span class="picker-provider-name">'+escapeHTML(provider.name)+'</span><span class="api-badge">API</span>'+icon('chevron')+'</button>'+
     '<div class="picker-models"><div class="picker-section-label">模型</div><div role="group" aria-label="可用模型">'+
       (provider.models.length ? provider.models.map(name=>'<button type="button" class="picker-model" data-do="picker-model" data-value="'+escapeHTML(name)+'" aria-pressed="'+(model===name)+'"><span>'+escapeHTML(name)+'</span>'+(configFor(name).image?'<span class="vision-badge">视觉</span>':'')+(model===name?icon('check'):'')+'</button>').join('') : '<p class="picker-empty">还没有模型</p>'+button('picker-settings','添加模型',undefined,'picker-add'))+
     '</div></div>'+
@@ -58,7 +58,7 @@ function openModelPicker(anchor=$('modelControl')) {
 
 function openPickerProviders() {
   const content = '<section class="model-picker provider-picker" aria-label="选择供应商"><button type="button" class="picker-back" data-do="picker-back">'+icon('chevron')+'<span>供应商</span></button><div class="provider-list">'+
-    providers.map((provider,index)=>'<button type="button" class="picker-provider-option" data-do="picker-provider" data-value="'+index+'" '+(provider.disabled?'disabled':'')+'>'+providerMark(provider)+'<span>'+escapeHTML(provider.name)+(provider.disabled?'<small>已关闭</small>':'')+'</span><span class="api-badge">API</span>'+(index===providerIndex?icon('check'):'')+'</button>').join('')+'</div>'+button('picker-settings',icon('plus')+'管理供应商',undefined,'picker-manage')+'</section>';
+    providers.map((provider,index)=>'<button type="button" class="picker-provider-option" data-do="picker-provider" data-value="'+index+'" '+(provider.disabled?'disabled':'')+'>'+providerMark(provider)+'<span class="picker-provider-name">'+escapeHTML(provider.name)+(provider.disabled?'<small>已关闭</small>':'')+'</span><span class="api-badge">API</span>'+(index===providerIndex?icon('check'):'')+'</button>').join('')+'</div>'+button('picker-settings',icon('plus')+'管理供应商',undefined,'picker-manage')+'</section>';
   menu(pickerAnchor||$('modelControl'),content);
   document.querySelector('.picker-provider-option[data-value="'+providerIndex+'"]')?.focus({preventScroll:true});
 }
