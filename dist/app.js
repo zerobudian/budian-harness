@@ -455,80 +455,80 @@ function traceFocusKey(node) {
 // runtime 每个 step 会产生一条带 tools 的 assistant 消息；同一用户回合合并为一条轨迹：
 // 只显示一个“本轮进展”摘要头（P10 默认折叠），展开后查看各步骤。
 // 答案按空行切段，用可控段距代替 pre-wrap 的整行空白（行间距过大）。
-/* dsh-ui 可视化回答（复刻自 DSH 的可视化回复约定，展示类子集）：
-   模型在回复中输出 ```dsh-ui 围栏 JSON，前端渲染为原生卡片。
+/* budian-harness-VisualUI 可视化回答（budian 自有组件，展示类子集）：
+   模型在回复中输出 ```budian-harness-VisualUI 围栏 JSON，前端渲染为原生卡片。
    防御性渲染：只取白名单字段，所有字符串经 escapeHTML，数字强转。 */
-function dshEscape(value){ return escapeHTML(String(value??'')); }
-function dshNum(value){ const n=Number(value); return Number.isFinite(n)?n:0; }
-function dshToneClass(tone){ return ['good','warn','bad'].includes(tone)?' tone-'+tone:''; }
-function dshRender(node){
+function vuiEscape(value){ return escapeHTML(String(value??'')); }
+function vuiNum(value){ const n=Number(value); return Number.isFinite(n)?n:0; }
+function vuiToneClass(tone){ return ['good','warn','bad'].includes(tone)?' tone-'+tone:''; }
+function vuiRender(node){
   if(!node||typeof node!=='object'||typeof node.type!=='string')return '';
   switch(node.type){
     case 'stack': case 'row': {
-      const kids=Array.isArray(node.children)?node.children.map(dshRender).join(''):'';
-      const title=typeof node.title==='string'?'<div class="dsh-title">'+dshEscape(node.title)+'</div>':'';
-      return '<div class="dsh-stack '+node.type+'">'+title+kids+'</div>';
+      const kids=Array.isArray(node.children)?node.children.map(vuiRender).join(''):'';
+      const title=typeof node.title==='string'?'<div class="vui-title">'+vuiEscape(node.title)+'</div>':'';
+      return '<div class="vui-stack '+node.type+'">'+title+kids+'</div>';
     }
     case 'text':
-      return '<div class="dsh-text">'+dshEscape(node.text)+'</div>';
+      return '<div class="vui-text">'+vuiEscape(node.text)+'</div>';
     case 'metric':
-      return '<div class="dsh-metric'+dshToneClass(node.tone)+'"><span class="dsh-label">'+dshEscape(node.label)+'</span><strong class="dsh-value">'+dshEscape(node.value)+'</strong>'+(node.caption?'<small>'+dshEscape(node.caption)+'</small>':'')+'</div>';
+      return '<div class="vui-metric'+vuiToneClass(node.tone)+'"><span class="vui-label">'+vuiEscape(node.label)+'</span><strong class="vui-value">'+vuiEscape(node.value)+'</strong>'+(node.caption?'<small>'+vuiEscape(node.caption)+'</small>':'')+'</div>';
     case 'callout':
-      return '<div class="dsh-callout'+dshToneClass(node.tone)+'">'+dshEscape(node.text)+'</div>';
+      return '<div class="vui-callout'+vuiToneClass(node.tone)+'">'+vuiEscape(node.text)+'</div>';
     case 'steps': {
       const items=Array.isArray(node.items)?node.items:[];
-      return '<div class="dsh-steps">'+items.map(item=>{
+      return '<div class="vui-steps">'+items.map(item=>{
         if(!item||typeof item!=='object')return '';
         const st=['done','current','todo','failed'].includes(item.status)?item.status:'todo';
-        return '<div class="dsh-step is-'+st+'"><span class="dsh-step-dot"></span><div><strong>'+dshEscape(item.label)+'</strong>'+(item.detail?'<small>'+dshEscape(item.detail)+'</small>':'')+'</div></div>';
+        return '<div class="vui-step is-'+st+'"><span class="vui-step-dot"></span><div><strong>'+vuiEscape(item.label)+'</strong>'+(item.detail?'<small>'+vuiEscape(item.detail)+'</small>':'')+'</div></div>';
       }).join('')+'</div>';
     }
     case 'compare': {
       const items=Array.isArray(node.items)?node.items:[];
-      return '<div class="dsh-compare">'+items.map(item=>{
+      return '<div class="vui-compare">'+items.map(item=>{
         if(!item||typeof item!=='object')return '';
         const rows=Array.isArray(item.rows)?item.rows:[];
-        return '<div class="dsh-compare-item"><div class="dsh-compare-head"><strong>'+dshEscape(item.title)+'</strong>'+(item.badge?'<span class="dsh-badge">'+dshEscape(item.badge)+'</span>':'')+'</div>'
-          +rows.map(row=>Array.isArray(row)&&row.length>=2?'<div class="dsh-compare-row"><span>'+dshEscape(row[0])+'</span><b>'+dshEscape(row[1])+'</b></div>':'').join('')+'</div>';
+        return '<div class="vui-compare-item"><div class="vui-compare-head"><strong>'+vuiEscape(item.title)+'</strong>'+(item.badge?'<span class="vui-badge">'+vuiEscape(item.badge)+'</span>':'')+'</div>'
+          +rows.map(row=>Array.isArray(row)&&row.length>=2?'<div class="vui-compare-row"><span>'+vuiEscape(row[0])+'</span><b>'+vuiEscape(row[1])+'</b></div>':'').join('')+'</div>';
       }).join('')+'</div>';
     }
     case 'chart': {
-      const cats=Array.isArray(node.categories)?node.categories.map(dshEscape):[];
+      const cats=Array.isArray(node.categories)?node.categories.map(vuiEscape):[];
       const kind=['bar','hbar','line','donut'].includes(node.kind)?node.kind:'bar';
       const series=Array.isArray(node.series)&&node.series.length?node.series:[{values:cats.map(()=>0)}];
       if(kind==='donut'){
-        const vals=series[0]&&Array.isArray(series[0].values)?series[0].values.map(dshNum):[];
+        const vals=series[0]&&Array.isArray(series[0].values)?series[0].values.map(vuiNum):[];
         const total=vals.reduce((a,b)=>a+b,0)||1;
-        let acc=0;const segs=vals.map(v=>{const from=acc/total*100;acc+=v;return dshEscape((v/total*100).toFixed(1))+'% '+from.toFixed(1)+'%';});
+        let acc=0;const segs=vals.map(v=>{const from=acc/total*100;acc+=v;return vuiEscape((v/total*100).toFixed(1))+'% '+from.toFixed(1)+'%';});
         const colors=['var(--accent)','#48b478','#e0a13c','#c75d63','#7a6fd0','#4aa3c0'];
         const gradient=segs.map((seg,i)=>colors[i%colors.length]+' '+seg).join(',');
-        return '<div class="dsh-chart dsh-donut"><div class="dsh-donut-ring" style="background:conic-gradient('+gradient+')"><span>'+dshEscape((total?Math.round(vals.reduce((a,b)=>a+b,0)):0))+'</span></div>'
-          +'<div class="dsh-legend">'+cats.map((c,i)=>'<span><i style="background:'+(colors[i%colors.length])+'"></i>'+c+' <b>'+dshNum(vals[i])+'</b></span>').join('')+'</div>'
-          +(node.caption?'<small class="dsh-caption">'+dshEscape(node.caption)+'</small>':'')+'</div>';
+        return '<div class="vui-chart vui-donut"><div class="vui-donut-ring" style="background:conic-gradient('+gradient+')"><span>'+vuiEscape((total?Math.round(vals.reduce((a,b)=>a+b,0)):0))+'</span></div>'
+          +'<div class="vui-legend">'+cats.map((c,i)=>'<span><i style="background:'+(colors[i%colors.length])+'"></i>'+c+' <b>'+vuiNum(vals[i])+'</b></span>').join('')+'</div>'
+          +(node.caption?'<small class="vui-caption">'+vuiEscape(node.caption)+'</small>':'')+'</div>';
       }
       if(kind==='line'){
-        const vals=series[0]&&Array.isArray(series[0].values)?series[0].values.map(dshNum):[];
+        const vals=series[0]&&Array.isArray(series[0].values)?series[0].values.map(vuiNum):[];
         const max=Math.max(1,...vals),min=Math.min(...vals,0);
         const points=vals.map((v,i)=>((i/Math.max(1,vals.length-1))*100).toFixed(2)+','+(100-((v-min)/Math.max(1e-9,max-min))*100).toFixed(2)).join(' ');
-        return '<div class="dsh-chart dsh-line"><svg viewBox="0 0 100 100" preserveAspectRatio="none"><polyline points="'+points+'" fill="none" stroke="var(--accent)" stroke-width="2.5" vector-effect="non-scaling-stroke"/></svg>'
-          +'<div class="dsh-axis">'+cats.map(c=>'<span>'+c+'</span>').join('')+'</div>'
-          +(node.caption?'<small class="dsh-caption">'+dshEscape(node.caption)+'</small>':'')+'</div>';
+        return '<div class="vui-chart vui-line"><svg viewBox="0 0 100 100" preserveAspectRatio="none"><polyline points="'+points+'" fill="none" stroke="var(--accent)" stroke-width="2.5" vector-effect="non-scaling-stroke"/></svg>'
+          +'<div class="vui-axis">'+cats.map(c=>'<span>'+c+'</span>').join('')+'</div>'
+          +(node.caption?'<small class="vui-caption">'+vuiEscape(node.caption)+'</small>':'')+'</div>';
       }
-      const vals=series[0]&&Array.isArray(series[0].values)?series[0].values.map(dshNum):[];
+      const vals=series[0]&&Array.isArray(series[0].values)?series[0].values.map(vuiNum):[];
       const max=Math.max(1,...vals);
-      return '<div class="dsh-chart dsh-'+kind+'">'+cats.map((c,i)=>{
+      return '<div class="vui-chart vui-'+kind+'">'+cats.map((c,i)=>{
         const pct=(vals[i]/max*100).toFixed(1);
-        return '<div class="dsh-bar-col"><div class="dsh-bar-track"><div class="dsh-bar-fill" style="'+(kind==='bar'?'height:':'width:')+pct+'%"></div></div><span>'+c+'</span><b>'+dshEscape(vals[i])+(node.unit?dshEscape(node.unit):'')+'</b></div>';
-      }).join('')+(node.caption?'<small class="dsh-caption">'+dshEscape(node.caption)+'</small>':'')+'</div>';
+        return '<div class="vui-bar-col"><div class="vui-bar-track"><div class="vui-bar-fill" style="'+(kind==='bar'?'height:':'width:')+pct+'%"></div></div><span>'+c+'</span><b>'+vuiEscape(vals[i])+(node.unit?vuiEscape(node.unit):'')+'</b></div>';
+      }).join('')+(node.caption?'<small class="vui-caption">'+vuiEscape(node.caption)+'</small>':'')+'</div>';
     }
     default: return '';
   }
 }
-function dshUiBlock(jsonText){
+function vuiUiBlock(jsonText){
   try{
     const spec=JSON.parse(jsonText);
-    const html=typeof spec==='object'?dshRender(spec):'';
-    return html?'<div class="dsh-ui">'+html+'</div>':'';
+    const html=typeof spec==='object'?vuiRender(spec):'';
+    return html?'<div class="vui-ui">'+html+'</div>':'';
   }catch(_){ return ''; }
 }
 
@@ -563,8 +563,8 @@ function answerInnerHTML(text){
   for(let i=0;i<blocks.length;i+=1){
     // split 产物交替为 [text, lang, code, text, ...]；code 段处理后让 for 的 i+=1 落到下一个 text。
     if(i%3===1){
-      if(String(blocks[i]).toLowerCase()==='dsh-ui'){
-        const card=dshUiBlock(blocks[i+1]||'');
+      if(String(blocks[i]).toLowerCase()==='budian-harness-visualui'){
+        const card=vuiUiBlock(blocks[i+1]||'');
         if(card){html+=card;i+=1;continue;}
       }
       html+='<pre class="code md-code'+(blocks[i]?' lang-'+escapeHTML(blocks[i]):'')+'">'+escapeHTML(blocks[i+1]||'')+'</pre>';i+=1;continue;

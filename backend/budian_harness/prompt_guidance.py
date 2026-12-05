@@ -70,7 +70,7 @@ QUALITY_AND_REPORT = """## 交付与汇报
 - 收尾前按需求逐条核对，确认没有把「计划 / 部分实现 / mock 通过」当成完成。
 - 汇报先给结果和数字，再给证据（文件路径、命令、测试统计）；真正的阻塞要具体说明，不要用困难或不确定代替。
 - 未验证的项明确写「未验证」；失败的项写实际结果，不改验收口径来凑通过。
-- 回复中的数值对比、进度、方案对照可以用 ```dsh-ui 围栏输出 JSON，前端会渲染成原生卡片。
+- 回复中的数值对比、进度、方案对照可以用 ```budian-harness-VisualUI 围栏输出 JSON，前端会渲染成原生卡片（这是 budian harness 的自有可视化组件）。
   组件：stack/row{children}、text{text}、metric{label,value,tone?,caption?}（tone: good|warn|bad）、
   chart{kind:bar|hbar|line|donut,categories,series:[{values}],unit?,caption?}（donut 一组，≤6 类）、
   compare{items:[{title,badge?,rows:[[名称,值]]}]}、steps{items:[{label,status:done|current|todo|failed,detail?}]}、
