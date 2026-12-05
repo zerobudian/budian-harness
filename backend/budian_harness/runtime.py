@@ -235,6 +235,8 @@ class Runtime:
         self._session_locks: dict[str, asyncio.Lock] = {}
         self._goal_continuations: dict[str, int] = {}
         self._pending_injections: dict[str, list[str]] = {}
+        # 最近一次自动压缩的确定性 summary；下一次请求必须把它作为背景注入。
+        self._last_compaction_summary: str | None = None
 
     def _lock_for(self, session_id: str) -> asyncio.Lock:
         lock = self._session_locks.get(session_id)
@@ -287,7 +289,10 @@ class Runtime:
             pass
 
     def _history_messages(self, session_id: str, model: str) -> list[Message]:
-        events = self.store.all_events(session_id)
+        self._last_compaction_summary = None
+        raw_events = self.store.all_events(session_id)
+        # 压缩元事件本身不是模型可见上下文：不参与估算，也不参与摘要生成。
+        events = [event for event in raw_events if event.get("type") != "context.compacted"]
         limit = self.model_contexts.get(model)
         if limit:
             result = compact_events(
@@ -296,15 +301,31 @@ class Runtime:
                 threshold=self.settings.compact_threshold,
             )
             if result.triggered:
-                self._append(session_id, "context.compacted", {
-                    "model": model,
-                    "before_tokens": result.before_tokens,
-                    "after_tokens": result.after_tokens,
-                    "threshold": result.threshold,
-                    "kept_events": len(result.kept_event_ids),
-                    "compacted_events": len(result.compacted_event_ids),
-                    "summary": result.summary[:4000],
-                })
+                summary = result.summary[:4000]
+                self._last_compaction_summary = summary
+                last_compaction = next(
+                    (
+                        event
+                        for event in reversed(raw_events)
+                        if event.get("type") == "context.compacted"
+                    ),
+                    None,
+                )
+                same_projection = bool(
+                    last_compaction
+                    and last_compaction.get("data", {}).get("summary") == summary
+                    and last_compaction.get("data", {}).get("after_tokens") == result.after_tokens
+                )
+                if not same_projection:
+                    self._append(session_id, "context.compacted", {
+                        "model": model,
+                        "before_tokens": result.before_tokens,
+                        "after_tokens": result.after_tokens,
+                        "threshold": result.threshold,
+                        "kept_events": len(result.kept_event_ids),
+                        "compacted_events": len(result.compacted_event_ids),
+                        "summary": summary,
+                    })
                 history = result.messages
             else:
                 history = self.store.provider_messages(session_id)
@@ -575,10 +596,16 @@ class Runtime:
                     self._agent_roster(session_id, agent_descriptions),
                     is_child=bool(parent_session_id),
                 )
+                compaction_context = ""
+                if self._last_compaction_summary:
+                    compaction_context = (
+                        "\n\n[更早会话的确定性压缩摘要（背景事实；需要细节时用 read_history 按 trace ID 回读）]\n"
+                        + self._last_compaction_summary
+                    )
                 request = ChatRequest(
                     model=model,
                     messages=[
-                        Message(role="system", content=base_system_prompt + "\n\n" + roster + plan_suffix),
+                        Message(role="system", content=base_system_prompt + compaction_context + "\n\n" + roster + plan_suffix),
                         *messages,
                     ],
                     session_id=session_id,
@@ -673,6 +700,8 @@ class Runtime:
                         content=tool_content,
                         tool_call_id=call["id"],
                     ))
+                # PRD §12：任务未结束时追加的消息，在当前工具执行后发出（不等到整轮结束）。
+                self._deliver_queued_midrun(session_id, messages, model=model, effort=effort, mode=mode)
                 last_assistant_id = current_assistant_id
             else:
                 raise RuntimeError(
@@ -814,6 +843,7 @@ class Runtime:
                 tool=name,
                 arguments=parsed,
                 mode=mode,
+                sensitive=bool(tool.spec.sensitive),
             )
             if not allowed:
                 result = ToolResult(f"用户未允许该工具调用（{detail}）。", is_error=True)
@@ -1097,6 +1127,43 @@ class Runtime:
             injection=True,
         )
         return True
+
+    def _deliver_queued_midrun(
+        self,
+        session_id: str,
+        messages: list[Message],
+        *,
+        model: str,
+        effort: str | None,
+        mode: str,
+    ) -> None:
+        """Deliver one queued user message after the current tool round.
+
+        The message becomes a normal user turn in the same run, matching the PRD
+        "下一步时发出" behavior, instead of waiting for the whole run to finish.
+        """
+        queued = self.queues.get(session_id).pop_next()
+        if queued is None:
+            return
+        message_id = new_id("msg")
+        self._append(session_id, "user.message", {
+            "message_id": message_id,
+            "text": queued.text,
+            "model": queued.model or model,
+            "effort": queued.effort if queued.effort is not None else effort,
+            "mode": queued.mode or mode,
+            "synthetic": False,
+            "queued": True,
+            "images": queued.images or [],
+        })
+        messages.append(Message(role="user", content=queued.text))
+        self.bus.publish(session_id, {
+            "type": "queue.updated",
+            "session_id": session_id,
+            "transient": True,
+            "created_at": utc_now(),
+            "data": {"queue_id": queued.id, "status": "sent"},
+        })
 
     async def _drain_queue(
         self,

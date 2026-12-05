@@ -604,7 +604,7 @@ def create_app(
             "ok": True,
             "approval_id": approval_id,
             "decision": body.decision,
-            "remember": body.remember or body.decision == "allow_always",
+            "remember": body.decision == "allow_always",
         }
 
     @app.post("/api/sessions/{session_id}/compact", dependencies=[Depends(auth)])

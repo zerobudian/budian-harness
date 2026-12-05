@@ -36,6 +36,8 @@ class SpawnAgentTool:
             },
             "required": ["name", "description", "prompt"],
         },
+        # 子代理可带 full 权限执行工具，属于敏感操作：替我审批模式下需要用户确认。
+        sensitive=True,
     )
 
     async def run(self, args: dict[str, Any], ctx: ToolContext) -> ToolResult:

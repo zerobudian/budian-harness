@@ -59,10 +59,14 @@ class PermissionManager:
         tool: str,
         arguments: dict[str, Any],
         mode: str,
+        sensitive: bool | None = None,
     ) -> tuple[bool, str]:
         if mode == "full":
             return True, "full"
-        if tool in NON_SENSITIVE_TOOLS:
+        # PRD：替我审批只拦截“部分敏感工具”。工具自身的 sensitive 标记是权威来源。
+        if sensitive is False:
+            return True, "non-sensitive"
+        if sensitive is None and tool in NON_SENSITIVE_TOOLS:
             return True, "non-sensitive"
         if self.store.is_tool_remembered(session_id, tool):
             return True, "remembered"
@@ -116,6 +120,8 @@ class PermissionManager:
             return False
         if decision == "allow_always":
             remember = True
+        else:
+            remember = False
         future.set_result((decision, remember))
         return True
 

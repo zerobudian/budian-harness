@@ -657,7 +657,7 @@ function ensureGoalTicker(){
   else if((!need)&&goalTick){clearInterval(goalTick);goalTick=null;}
 }
 function renderStrip() {
-  $('permission').innerHTML=icon(permission==='full'?'shieldAlert':'shield')+(permission==='full'?'完全权限':'持续审批')+icon('down');
+  $('permission').innerHTML=icon(permission==='full'?'shieldAlert':'shield')+(permission==='full'?'完全权限':'替我审批')+icon('down');
   $('permission').classList.toggle('danger',permission==='full');
   $('modelControl').innerHTML='<span class="model-name">'+escapeHTML(model)+'</span> <span class="mono">'+escapeHTML(effort==='ultra'?'Ultra':isHome?effort.charAt(0).toUpperCase()+effort.slice(1):effort.toUpperCase())+'</span>'+icon('down');
   contextTokens=isHome?0:(current().contextTokens??(current().demo?256000:0));
@@ -1113,7 +1113,7 @@ function contextMetricBox(){
   return html;
 }
 function openMenu(kind,anchor) {
-  if(kind==='permission') menu(anchor,'<div class="permission-menu" role="group" aria-label="执行权限">'+[['ask','shield','持续审批','执行需要授权的操作前，先向你请求确认'],['full','shieldAlert','完全权限','允许代理执行工具并联网，无需逐次确认']].map(([value,symbol,title,description])=>'<button type="button" aria-label="'+title+'，'+description+'" class="permission-option '+(value==='full'?'permission-full':'')+'" data-do="permission" data-value="'+value+'" aria-pressed="'+(permission===value)+'">'+icon(symbol)+'<span class="permission-copy"><strong>'+title+'</strong><small>'+description+'</small></span>'+(permission===value?icon('check'):'')+'</button>').join('')+'</div>');
+  if(kind==='permission') menu(anchor,'<div class="permission-menu" role="group" aria-label="执行权限">'+[['ask','shield','替我审批','仅在部分敏感工具时审批'],['full','shieldAlert','完全权限','允许代理执行工具并联网，无需逐次确认']].map(([value,symbol,title,description])=>'<button type="button" aria-label="'+title+'，'+description+'" class="permission-option '+(value==='full'?'permission-full':'')+'" data-do="permission" data-value="'+value+'" aria-pressed="'+(permission===value)+'">'+icon(symbol)+'<span class="permission-copy"><strong>'+title+'</strong><small>'+description+'</small></span>'+(permission===value?icon('check'):'')+'</button>').join('')+'</div>');
   if(kind==='model') openModelPicker(anchor);
   if(kind==='context') menu(anchor,contextMetricBox());
 }
@@ -1240,7 +1240,7 @@ document.addEventListener('click', event=>{
     case 'question-custom-save': submitCustomAnswer();break;
     case 'edit-queue': if($('prompt').value.trim()){toast('请先处理输入框中的草稿');break;}$('prompt').value=queue.splice(Number(value),1)[0];renderQueue();updateSendControl();$('prompt').focus();break;
     case 'remove-queue': queue.splice(Number(value),1);renderQueue();break;
-    case 'home': isHome=true;$('app').classList.add('hide-right');renderFeed();break;
+    case 'home': isHome=true;$('app').classList.add('hide-right');if(innerWidth<=650)$('app').classList.add('hide-left');renderFeed();updateDrawers();break;
     case 'new': {
       if(busy){toast('请先停止当前运行，再新建会话');break;}
       isHome=true;refs=[];queue=[];renderReferences();renderQueue();$('interaction').innerHTML='';$('prompt').value='';$('app').classList.add('hide-right');if(innerWidth<=650)$('app').classList.add('hide-left');renderFeed();updateDrawers();$('prompt').focus();break;
@@ -1291,7 +1291,7 @@ document.addEventListener('click', event=>{
       break;
     }
     case 'menu': openMenu(value,el);break;
-    case 'permission': permission=value;renderStrip();if(value==='ask')document.querySelector('[data-do="approval"]')?.click();toast(value==='full'?'已切换为完全权限':'已切换为持续审批');break;
+    case 'permission': permission=value;renderStrip();if(value==='ask')document.querySelector('[data-do="approval"]')?.click();toast(value==='full'?'已切换为完全权限':'已切换为替我审批');break;
     case 'model': { const [p,m]=value.split('|');model=m;providerIndex=Math.max(0,providers.findIndex(v=>v.name===p));efforts=[...configFor(m).efforts];if(!efforts.includes(effort))effort=efforts.at(-1);renderStrip();break; }
     case 'effort': effort=value;renderStrip();break;
     case 'compress': compressContext();break;

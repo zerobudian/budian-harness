@@ -65,8 +65,10 @@ class OpenAIChatProvider:
             "Content-Type": "application/json",
             "Accept": "text/event-stream",
             "User-Agent": self.user_agent,
-            "x-opencode-session": session_id,
         }
+        # 该头是 OpenCode Go 的客户端要求；其它端点（如 DeepSeek）不发送。
+        if "opencode.ai" in str(getattr(self, "base_url", "")):
+            headers["x-opencode-session"] = session_id
         if self.api_key:
             headers["Authorization"] = f"Bearer {self.api_key}"
         return headers

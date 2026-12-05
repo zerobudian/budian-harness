@@ -2515,7 +2515,8 @@
     if (bridge.usageInstalled) return;
     const cache = quotaMap();
     if (!cache) {
-      warn("quotaCache unavailable; usage override skipped");
+      // 后端未启用 Go 额度缓存属正常路径，不打 warning。
+      try { console.debug("[api-bridge] quotaCache unavailable; usage override skipped"); } catch (_) {}
       return;
     }
     bridge.usageInstalled = true;

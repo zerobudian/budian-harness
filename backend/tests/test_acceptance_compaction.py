@@ -333,12 +333,8 @@ async def test_runtime_auto_compaction_fires_at_85_percent(tmp_path):
     assert "a7" in joined
 
 
-@pytest.mark.xfail(
-    strict=False,
-    reason="KNOWN GAP: runtime persists the deterministic summary in context.compacted "
-           "but never feeds it back to the next model request",
-)
 async def test_runtime_feeds_compaction_summary_back_to_the_model(tmp_path):
+    # 2026-12-05 修复 GAP-1：压缩 summary 现在会作为 system 背景注入下一次请求。
     store = EventStore(tmp_path / "harness.sqlite3")
     session_id = store.create_session(
         title="summary-gap", workspace=str(tmp_path), mode="full",

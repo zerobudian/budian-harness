@@ -50,7 +50,10 @@ class ReadHistoryTool:
     )
 
     async def run(self, args: dict[str, Any], ctx: ToolContext) -> ToolResult:
-        identifier = str(args["event_id"])
+        identifier = str(args["event_id"]).strip()
+        # 截断提示里写的是 trace:trc_xxx；这里兼容该字面量。
+        if identifier.startswith("trace:"):
+            identifier = identifier[len("trace:"):].strip()
         event = ctx.store.event_by_id(identifier)
         if event is None and identifier.startswith("trc_"):
             matches = ctx.store.search_events(ctx.session_id, identifier, limit=1)
