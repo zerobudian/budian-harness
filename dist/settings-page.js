@@ -1,5 +1,102 @@
 "use strict";
 
+// i18n：设置页全部界面文案的英文词典（key 为中文原文；zh 为默认语言时 t() 原样返回）。
+// i18n.js 是首个 defer 脚本，先于本文件执行，这里可直接调用注册。
+if (typeof i18nRegister === 'function') i18nRegister({
+  // 标签页（内部标识符仍是中文原文，仅在展示点套 t()）与基础设置
+  '基础':'Basics','模型':'Models','关于':'About','设置分类':'Settings sections','基础设置':'Basic settings',
+  '界面语言':'Interface language','切换语言后会刷新页面，全部界面文案随之切换。':'Switching language reloads the page and updates all interface text.',
+  '主题':'Theme','选择主题':'Choose theme','跟随系统':'Follow system','浅色':'Light','深色':'Dark',
+  '自定义指令':'Custom instructions','记录你的工作偏好…':'Capture your work preferences…',
+  '仅在本页会话中保留草稿，不会传入后端系统提示。':'Kept as a draft only for this page session; never sent to the backend system prompt.',
+  '重新查看首次引导':'Replay first-run guide',
+  // 供应商与模型
+  '供应商与模型':'Providers & models','共消耗 Tokens':'Total tokens used',
+  '仅统计本地保留、具备用量数据的模型步骤；不含模拟运行，也不是供应商额度。':'Counts only locally kept model steps with usage data; excludes mock runs and is not your provider quota.',
+  '正在读取…':'Loading…','不可用':'Unavailable','暂无可统计记录':'No counted records yet',
+  '正在读取后端配置…':'Loading backend configuration…',
+  '静态预览不连接供应商，也不会接收或保存 API Key。':'Static preview connects to no provider and never receives or stores API keys.',
+  '无法读取后端供应商配置。':'Cannot read backend provider configuration.','重新读取':'Retry','新供应商':'New provider',
+  '当前后端使用此处的供应商配置。保存并不验证供应商连通性；部分运行设置可能需重启后端。':'The backend uses these provider settings. Saving does not verify connectivity; some runtime settings may need a backend restart.',
+  '当前使用{mode}模式。此处保存的供应商及 Key 仅在以 router 模式启动时参与路由，不会更改当前运行配置。':'Currently running in {mode} mode. Providers and keys saved here only join routing when the backend starts in router mode; they do not change the current running configuration.',
+  '供应商':'Providers','已关闭':'Disabled','添加供应商':'Add provider','尚未配置供应商。':'No provider configured yet.',
+  '预设':'Preset','自定义供应商':'Custom provider',
+  '供应商名称':'Provider name','默认协议':'Default protocol','继承供应商协议':'Inherit provider protocol',
+  '输入 API Key':'Enter API key','留空保留后端现有 Key':'Leave blank to keep the stored key',
+  '显示输入的 API Key':'Show entered API key','隐藏输入的 API Key':'Hide entered API key',
+  '查看已保存 Key':'View stored key','前往供应商获取 API Key ↗':'Get an API key from the provider ↗',
+  '模型 · {count}/5':'Models · {count}/5','上下文窗口':'Context window','{size} 上下文':'{size} context',
+  '设置':'Settings','添加模型':'Add model','取消':'Cancel','保存':'Save',
+  '每个供应商最多配置 5 个模型':'Each provider supports up to 5 models',
+  'OpenCode Go 不提供原生搜索。网页搜索工具需要后端单独配置 DeepSeek Key。':'OpenCode Go does not offer native search. The web-search tool needs a separately configured DeepSeek key.',
+  '仅 DeepSeek 官方 API 主机支持原生搜索。':'Only the official DeepSeek API host supports native search.',
+  '原生搜索使用 DeepSeek 官方 API。':'Native search uses the official DeepSeek API.',
+  '模型设置':'Model settings','填写供应商公布的 Token 上限':"Enter the provider's published token limit",
+  '模型协议':'Model protocol','图片理解':'Image understanding','原生搜索':'Native search','高级配置':'Advanced',
+  '按供应商支持的顺序填写思考档位，至少保留一档。可拖动或用箭头调整顺序。':'List thinking tiers in the order the provider supports; keep at least one. Drag or use the arrows to reorder.',
+  '思考档位':'Thinking tier','填写供应商支持的档位':'Enter a tier the provider supports','添加':'Add','保存模型':'Save model',
+  '向前移动 {level}':'Move {level} up','向后移动 {level}':'Move {level} down','删除 {level}':'Delete {level}',
+  '已保存的 API Key':'Stored API key','仅在此窗口临时显示；关闭后清除。':'Shown only in this dialog; cleared when closed.','关闭':'Close',
+  '后端没有可查看的已保存 Key':'No stored key to view on the backend','无法读取已保存 Key':'Could not read the stored key',
+  '关闭供应商':'Disable provider','启用供应商':'Enable provider','删除供应商':'Delete provider',
+  '已删除后端供应商配置':'Backend provider removed','已启用后端供应商配置':'Backend provider enabled','已关闭后端供应商配置':'Backend provider disabled',
+  '无法删除后端供应商配置':'Could not remove backend provider','无法更新后端供应商状态':'Could not update backend provider state',
+  '请输入供应商名称':'Enter a provider name','请输入有效的 HTTP(S) Base URL':'Enter a valid HTTP(S) base URL',
+  '后端拒绝配置，请检查供应商与模型字段':'Backend rejected the configuration; check provider and model fields',
+  '后端保存失败，请重试':'Backend save failed; try again','供应商配置已保存到后端':'Provider configuration saved to backend',
+  '请输入模型名称':'Enter a model name','请输入有效的上下文窗口':'Enter a valid context window',
+  '请按模型能力至少配置一个思考档位':'Configure at least one thinking tier',
+  '此供应商已配置同名模型':'This provider already has a model with that name',
+  '模型已加入草稿，保存供应商后生效':'Model added to draft; takes effect when the provider is saved',
+  // Skill 与 Agents
+  'Skill 已安装：{name}':'Skill installed: {name}','安装失败：{detail}':'Install failed: {detail}',
+  '尚未安装 Skill。':'No skills installed.',
+  '由后端管理，设置页不能开启或关闭协作。':'Managed by the backend; the settings page cannot toggle collaboration.',
+  '子代理并发上限':'Sub-agent concurrency cap',
+  '后端默认每个主会话最多 8 个活动子代理，此处不可修改。':'The backend allows up to 8 active sub-agents per main session; not editable here.',
+  '安装 SKILL.md 或 .zip；模型与用户都可使用已安装的 Skill。':'Install SKILL.md or .zip; installed skills are usable by both models and users.',
+  '安装 Skill':'Install skill','正在读取已安装 Skill…':'Loading installed skills…',
+  '协作与运行环境':'Collaboration & runtime','子代理权限':'Sub-agent permissions',
+  '由启动它的主代理按任务选择。':'Chosen by the spawning main agent per task.',
+  '工作区':'Workspace','代理共享当前工作区，便于协作与交接。':'Agents share the current workspace for collaboration and handoff.',
+  '系统环境':'System environment','可用命令与既有 CLI 登录态取决于后端运行环境。':'Available commands and existing CLI sessions depend on the backend runtime.',
+  '代理通信':'Agent messaging','运行中的代理可向主代理或其他代理发送消息。':'Running agents can message the main agent or other agents.',
+  // 关于
+  '让想法，开始构建。':'Let ideas start building.','用户协议':'User Agreement','使用条款与约定 · 草案':'Terms of use · draft',
+  '用户协议 · 草案':'User Agreement · draft','联系我们':'Contact us',
+  '使用体验与建议':'Feedback & suggestions','分享你对产品的想法':'Share your thoughts on the product',
+  'Bug 反馈':'Bug report','告诉我们遇到的问题':'Tell us what went wrong',
+  'GitHub 仓库':'GitHub repository',
+  '项目官网':'Project website','访问 budian harness 官方网站':'Visit the budian harness website',
+  // 用户协议正文（法律草案，逐节如实翻译）
+  '本协议为 budian harness 的草案，正式发布前将进一步完善。':'This agreement is a draft for budian harness and will be refined before official release.',
+  '使用与责任':'Use & responsibility',
+  '请合法使用本产品，并遵守适用的法律法规及第三方服务条款。你需要确认自己有权访问和处理所选择的文件、工作区与账号。':'Use this product lawfully and comply with applicable laws, regulations, and third-party service terms. You must confirm that you are entitled to access and process the files, workspaces, and accounts you select.',
+  '代理与工具':'Agents & tools',
+  '代理可能读取或修改文件、执行命令和访问网络。请根据任务选择权限，并检查重要操作及生成结果；你应对自己授权的操作负责。':'Agents may read or modify files, run commands, and access the network. Choose permissions per task and review important actions and generated results; you are responsible for the operations you authorize.',
+  '模型与第三方服务':'Models & third-party services',
+  '你可以连接自己的模型供应商。相关服务、使用额度和数据处理受对应供应商的条款约束；请妥善管理 API Key 与登录凭据。':"You can connect your own model providers. The related services, usage quotas, and data handling are governed by each provider's terms; manage your API keys and credentials with care.",
+  '适用法律与用户权利':'Applicable law & user rights',
+  '本产品的使用应遵守你所在地适用的法律法规。若本协议与适用法律中的强制性规定冲突，以该规定为准；本协议不排除或限制法律赋予你的消费者、隐私及其他不可放弃的权利。':'Use of this product must comply with the laws and regulations applicable in your jurisdiction. If this agreement conflicts with mandatory provisions of applicable law, those provisions prevail; this agreement does not exclude or limit your consumer, privacy, or other inalienable rights granted by law.',
+  '免责声明与责任限制':'Disclaimer & limitation of liability',
+  '在法律允许的最大范围内，本产品按“现状”和“可用状态”提供，不保证模型输出准确完整、工具执行持续可用或适合特定用途。对于模型生成内容、你授权的文件与命令操作、第三方服务、网络或系统故障及不可抗力造成的损失，我们在法律允许免责的范围内概不负责；依法不得免除或限制的责任除外。':'To the fullest extent permitted by law, this product is provided "as is" and "as available", with no warranty that model outputs are accurate or complete, that tool execution stays available, or that it fits any particular purpose. To the extent permitted by law, we accept no liability for losses caused by model-generated content, the file and command operations you authorize, third-party services, network or system failures, or force majeure; liabilities that cannot be excluded or limited by law remain unaffected.',
+  '反馈与联系':'Feedback & contact',
+  '如有使用体验建议、问题或疑问，可通过关于页面提供的邮箱联系我们。':'For feedback, suggestions, or questions, contact us via the email address on the About page.',
+  // API 设置引导
+  '正在确认后端运行模式…':'Confirming backend mode…',
+  '在供应商设置中添加你的 API 和模型；保存配置不会验证连接。':'Add your API and models in provider settings; saving does not verify connectivity.',
+  '当前为静态预览，不接收 API Key 或调用真实供应商。':'Static preview: no API keys are accepted and no real provider is called.',
+  '当前使用模拟后端，不需要 API Key，也不调用真实供应商。':'Mock backend: no API key needed and no real provider is called.',
+  '后端已配置凭据；不需要在此输入。':'Backend credentials configured; nothing to enter here.',
+  '后端尚未配置凭据，请在后端启动环境中配置。':'Backend has no credentials yet; configure them in the backend launch environment.',
+  '无法确认后端运行模式，请检查后端后再配置供应商。':'Cannot confirm backend mode; check the backend before configuring providers.',
+  '开始使用 · 1 / 1':'Get started · 1 / 1','配置供应商与模型':'Configure providers & models','开始使用 Budian':'Get started with Budian',
+  '打开供应商设置':'Open provider settings','先逛逛，稍后设置':'Look around first','进入工作区':'Enter the workspace'
+});
+
+// 语言触发器显示当前界面语言（简体中文 / English 是菜单专有名词，不进词典）。
+if (typeof budianLang === 'function' && typeof basicSettings !== 'undefined') basicSettings.language = budianLang()==='en' ? 'English' : '简体中文';
+
 let settingsDraft=null;
 let settingsSelectedProviderId=null;
 let settingsReturnFocus=null;
@@ -15,7 +112,7 @@ const providerPresetDefinitions={
 const settingsProtocols={'openai-chat':'OpenAI Chat','openai-responses':'OpenAI Responses','anthropic-messages':'Anthropic Messages'};
 
 function openProviderPresetMenu(anchor){
-  menu(anchor,'<div class="provider-preset-menu"><div class="preset-caption">添加供应商</div>'+[['deepseek','DeepSeek','预设'],['opencode-go','OpenCode Go','预设'],['custom','自定义供应商','']].map(([id,name,tag])=>button('choose-preset','<span>'+name+'</span><small>'+tag+'</small>',id,'preset-option')).join('')+'</div>');
+  menu(anchor,'<div class="provider-preset-menu"><div class="preset-caption">'+t('添加供应商')+'</div>'+[['deepseek','DeepSeek',t('预设')],['opencode-go','OpenCode Go',t('预设')],['custom',t('自定义供应商'),'']].map(([id,name,tag])=>button('choose-preset','<span>'+name+'</span><small>'+tag+'</small>',id,'preset-option')).join('')+'</div>');
 }
 function beginProviderPreset(kind){
   if(!Object.hasOwn(providerPresetDefinitions,kind)||!providerData.configured||settingsBusy)return;
@@ -52,9 +149,9 @@ function formatContextWindow(value) {
 }
 
 function tokenUsageText() {
-  if(tokenUsage.state==='loading')return '正在读取…';
-  if(tokenUsage.state!=='ready')return '不可用';
-  if(!tokenUsage.counted_steps)return '暂无可统计记录';
+  if(tokenUsage.state==='loading')return t('正在读取…');
+  if(tokenUsage.state!=='ready')return t('不可用');
+  if(!tokenUsage.counted_steps)return t('暂无可统计记录');
   return tokenUsage.total_tokens.toLocaleString('zh-CN')+' Tokens';
 }
 
@@ -71,25 +168,25 @@ async function refreshTokenUsage() {
 }
 
 function renderModelSettings(){
-  const intro='<h3>供应商与模型</h3><section class="settings-usage"><span>共消耗 Tokens</span><strong id="settingsTokenUsage" aria-live="polite">'+tokenUsageText()+'</strong><small>仅统计本地保留、具备用量数据的模型步骤；不含模拟运行，也不是供应商额度。</small></section>';
-  if(providerData.request||providerData.mode==='loading')return intro+'<p class="quiet" role="status">正在读取后端配置…</p>';
-  if(providerData.mode==='preview')return intro+'<p class="quiet">静态预览不连接供应商，也不会接收或保存 API Key。</p>';
-  if(!providerData.configured)return intro+'<p class="quiet" role="status">无法读取后端供应商配置。</p>'+button('settings-retry-providers','重新读取',undefined,'secondary');
+  const intro='<h3>'+t('供应商与模型')+'</h3><section class="settings-usage"><span>'+t('共消耗 Tokens')+'</span><strong id="settingsTokenUsage" aria-live="polite">'+tokenUsageText()+'</strong><small>'+t('仅统计本地保留、具备用量数据的模型步骤；不含模拟运行，也不是供应商额度。')+'</small></section>';
+  if(providerData.request||providerData.mode==='loading')return intro+'<p class="quiet" role="status">'+t('正在读取后端配置…')+'</p>';
+  if(providerData.mode==='preview')return intro+'<p class="quiet">'+t('静态预览不连接供应商，也不会接收或保存 API Key。')+'</p>';
+  if(!providerData.configured)return intro+'<p class="quiet" role="status">'+t('无法读取后端供应商配置。')+'</p>'+button('settings-retry-providers',t('重新读取'),undefined,'secondary');
   if(!settingsSelectedProviderId)selectSettingsProvider(providerData.configured[0]?.id);
   const draft=settingsDraft;
   const rows=providerData.configured.map(p=>({id:p.id,name:p.name,base_url:p.base_url,enabled:p.enabled}));
-  if(draft&&!rows.some(p=>p.id===draft.id))rows.push({...draft,name:draft.name||'新供应商'});
+  if(draft&&!rows.some(p=>p.id===draft.id))rows.push({...draft,name:draft.name||t('新供应商')});
   const isRouter=providerData.mode==='router';
-  const status=isRouter?'当前后端使用此处的供应商配置。保存并不验证供应商连通性；部分运行设置可能需重启后端。':
-    '当前使用'+providerModes[providerData.mode]+'模式。此处保存的供应商及 Key 仅在以 router 模式启动时参与路由，不会更改当前运行配置。';
-  return intro+'<p class="quiet settings-intro">'+status+'</p><div class="provider-workspace"><aside class="provider-sidebar"><div class="provider-list-heading">供应商</div>'+
-    rows.map(p=>'<div class="provider-list-row '+(p.id===settingsSelectedProviderId?'active':'')+'">'+button('settings-provider',providerMark(p,true)+'<span class="provider-list-name">'+escapeHTML(p.name)+'</span>'+(p.enabled===false?'<small>已关闭</small>':''),escapeHTML(p.id),'provider-switch')+
+  const status=isRouter?t('当前后端使用此处的供应商配置。保存并不验证供应商连通性；部分运行设置可能需重启后端。'):
+    t('当前使用{mode}模式。此处保存的供应商及 Key 仅在以 router 模式启动时参与路由，不会更改当前运行配置。',{mode:providerModes[providerData.mode]});
+  return intro+'<p class="quiet settings-intro">'+status+'</p><div class="provider-workspace"><aside class="provider-sidebar"><div class="provider-list-heading">'+t('供应商')+'</div>'+
+    rows.map(p=>'<div class="provider-list-row '+(p.id===settingsSelectedProviderId?'active':'')+'">'+button('settings-provider',providerMark(p,true)+'<span class="provider-list-name">'+escapeHTML(p.name)+'</span>'+(p.enabled===false?'<small>'+t('已关闭')+'</small>':''),escapeHTML(p.id),'provider-switch')+
     (providerData.configured.some(saved=>saved.id===p.id)?button('provider-row-menu',icon('more'),escapeHTML(p.id),'provider-more'):'')+'</div>').join('')+
-    button('add-provider',icon('plus')+'添加供应商',undefined,'provider-add')+'</aside><div class="provider-editor">'+(draft?providerFormMarkup(draft):'<p class="quiet">尚未配置供应商。</p>')+'</div></div>';
+    button('add-provider',icon('plus')+t('添加供应商'),undefined,'provider-add')+'</aside><div class="provider-editor">'+(draft?providerFormMarkup(draft):'<p class="quiet">'+t('尚未配置供应商。')+'</p>')+'</div></div>';
 }
 
 function protocolOptions(selected,inherit=false){
-  return (inherit?'<option value="">继承供应商协议</option>':'')+Object.entries(settingsProtocols).map(([id,label])=>
+  return (inherit?'<option value="">'+t('继承供应商协议')+'</option>':'')+Object.entries(settingsProtocols).map(([id,label])=>
     '<option value="'+id+'" '+(id===selected?'selected':'')+'>'+label+'</option>').join('');
 }
 
@@ -97,20 +194,20 @@ function providerFormMarkup(p){
   const preset=p.preset||(isGoProvider(p)?'opencode-go':p.id==='deepseek'||providerHostname(p.base_url)==='api.deepseek.com'?'deepseek':null);
   const keyUrl=providerPresetDefinitions[preset]?.keyUrl;
   const exists=providerData.configured.some(provider=>provider.id===p.id);
-  return '<form id="providerForm" data-provider-id="'+escapeHTML(p.id)+'" autocomplete="off" method="post"><div class="field-pair"><label class="field">供应商名称<input name="name" required value="'+escapeHTML(p.name)+'"></label><label class="field">默认协议<select name="protocol">'+protocolOptions(p.protocol)+'</select></label></div>'+
+  return '<form id="providerForm" data-provider-id="'+escapeHTML(p.id)+'" autocomplete="off" method="post"><div class="field-pair"><label class="field">'+t('供应商名称')+'<input name="name" required value="'+escapeHTML(p.name)+'"></label><label class="field">'+t('默认协议')+'<select name="protocol">'+protocolOptions(p.protocol)+'</select></label></div>'+
     '<label class="field">Base URL<input name="base_url" type="url" required value="'+escapeHTML(p.base_url)+'" placeholder="https://api.example.com"></label>'+
-    '<div class="field"><label for="providerKey">API Key</label><div class="secret-row"><input id="providerKey" type="password" name="key" autocomplete="new-password" spellcheck="false" placeholder="'+(exists?'留空保留后端现有 Key':'输入 API Key')+'">'+
-    '<button type="button" class="icon-btn" data-do="show-key" aria-label="显示输入的 API Key" aria-pressed="false">'+icon('eye')+'</button></div>'+
-    '<div class="provider-key-actions">'+(p.api_key_configured?button('settings-reveal-key','查看已保存 Key',undefined,'text-btn'):'')+
-    (keyUrl?'<a href="'+keyUrl+'" target="_blank" rel="noopener noreferrer">前往供应商获取 API Key ↗</a>':'')+'</div></div>'+
-    '<div class="panel-title">模型 · '+p.models.length+'/5</div>'+p.models.map((m,i)=>'<div class="model-settings-row"><strong>'+escapeHTML(m.id)+'</strong>'+(m.context?'<small class="model-context" title="上下文窗口">'+formatContextWindow(m.context)+' 上下文</small>':'')+button('edit-model','设置',i,'secondary')+button('delete-model',icon('x'),i,'icon-btn')+'</div>').join('')+
-    button('add-model',icon('plus')+'添加模型',undefined,'text-btn')+'<div class="actions">'+button('close-settings','取消',undefined,'secondary')+'<button type="submit" class="primary" '+(settingsBusy?'disabled':'')+'>保存</button></div></form>';
+    '<div class="field"><label for="providerKey">API Key</label><div class="secret-row"><input id="providerKey" type="password" name="key" autocomplete="new-password" spellcheck="false" placeholder="'+(exists?t('留空保留后端现有 Key'):t('输入 API Key'))+'">'+
+    '<button type="button" class="icon-btn" data-do="show-key" aria-label="'+t('显示输入的 API Key')+'" aria-pressed="false">'+icon('eye')+'</button></div>'+
+    '<div class="provider-key-actions">'+(p.api_key_configured?button('settings-reveal-key',t('查看已保存 Key'),undefined,'text-btn'):'')+
+    (keyUrl?'<a href="'+keyUrl+'" target="_blank" rel="noopener noreferrer">'+t('前往供应商获取 API Key ↗')+'</a>':'')+'</div></div>'+
+    '<div class="panel-title">'+t('模型 · {count}/5',{count:p.models.length})+'</div>'+p.models.map((m,i)=>'<div class="model-settings-row"><strong>'+escapeHTML(m.id)+'</strong>'+(m.context?'<small class="model-context" title="'+t('上下文窗口')+'">'+t('{size} 上下文',{size:formatContextWindow(m.context)})+'</small>':'')+button('edit-model',t('设置'),i,'secondary')+button('delete-model',icon('x'),i,'icon-btn')+'</div>').join('')+
+    button('add-model',icon('plus')+t('添加模型'),undefined,'text-btn')+'<div class="actions">'+button('close-settings',t('取消'),undefined,'secondary')+'<button type="submit" class="primary" '+(settingsBusy?'disabled':'')+'>'+t('保存')+'</button></div></form>';
 }
 
 function renderSettings() {
   const renderers={基础:renderBasicSettings,模型:renderModelSettings,Agents:renderAgentSettings,关于:renderAboutSettings};
   if(settingsTab==='模型'&&!$('settingsTokenUsage'))refreshTokenUsage();
-  mountSettingsPage('<div class="settings-layout"><nav class="settings-nav" aria-label="设置分类">'+Object.keys(renderers).map(tab=>button('settings-tab',tab,tab,tab===settingsTab?'selected':'')).join('')+'</nav><div class="settings-content">'+renderers[settingsTab]()+'</div></div>');
+  mountSettingsPage('<div class="settings-layout"><nav class="settings-nav" aria-label="'+t('设置分类')+'">'+Object.keys(renderers).map(tab=>button('settings-tab',t(tab),tab,tab===settingsTab?'selected':'')).join('')+'</nav><div class="settings-content">'+renderers[settingsTab]()+'</div></div>');
   if(providerData.request)providerData.request.then(()=>{
     if(!$('settingsPage').hidden&&settingsTab==='模型')renderSettings();
   });
@@ -162,7 +259,7 @@ function themePreview(kind,label,active){
 }
 function renderBasicSettings(){
   const chosen=selectedThemePreference();
-  return '<h3>基础设置</h3><div class="basic-section"><div class="basic-label">界面语言</div>'+button('language-menu','<span>'+escapeHTML(basicSettings.language)+'</span>'+icon('down'),undefined,'language-trigger')+'<small class="settings-note">仅更改页面语言标记，界面译文尚未接入。</small></div><div class="basic-section"><div class="basic-label">主题</div><div class="theme-choices" role="group" aria-label="选择主题">'+[['system','跟随系统'],['light','浅色'],['dark','深色']].map(([value,label])=>themePreview(value,label,value===chosen)).join('')+'</div></div><label class="field">自定义指令<textarea id="instruction" rows="4" aria-describedby="instructionNote" placeholder="记录你的工作偏好…">'+escapeHTML(basicSettings.instruction)+'</textarea><small id="instructionNote" class="settings-note">仅在本页会话中保留草稿，不会传入后端系统提示。</small></label>'+button('onboarding','重新查看首次引导',undefined,'secondary');
+  return '<h3>'+t('基础设置')+'</h3><div class="basic-section"><div class="basic-label">'+t('界面语言')+'</div>'+button('language-menu','<span>'+escapeHTML(basicSettings.language)+'</span>'+icon('down'),undefined,'language-trigger')+'<small class="settings-note">'+t('切换语言后会刷新页面，全部界面文案随之切换。')+'</small></div><div class="basic-section"><div class="basic-label">'+t('主题')+'</div><div class="theme-choices" role="group" aria-label="'+t('选择主题')+'">'+[['system',t('跟随系统')],['light',t('浅色')],['dark',t('深色')]].map(([value,label])=>themePreview(value,label,value===chosen)).join('')+'</div></div><label class="field">'+t('自定义指令')+'<textarea id="instruction" rows="4" aria-describedby="instructionNote" placeholder="'+t('记录你的工作偏好…')+'">'+escapeHTML(basicSettings.instruction)+'</textarea><small id="instructionNote" class="settings-note">'+t('仅在本页会话中保留草稿，不会传入后端系统提示。')+'</small></label>'+button('onboarding',t('重新查看首次引导'),undefined,'secondary');
 }
 async function uploadSkillFile(input){
   const file=input.files&&input.files[0];
@@ -173,9 +270,9 @@ async function uploadSkillFile(input){
     const res=await fetch('/api/skills',{method:'POST',body:form});
     const payload=await res.json().catch(()=>({}));
     if(!res.ok)throw new Error(payload.detail||('HTTP '+res.status));
-    toast('Skill 已安装：'+(payload.skill&&payload.skill.name||file.name));
+    toast(t('Skill 已安装：{name}',{name:(payload.skill&&payload.skill.name)||file.name}));
     refreshSkillList();
-  }catch(error){toast('安装失败：'+error.message);}
+  }catch(error){toast(t('安装失败：{detail}',{detail:error.message}));}
   finally{input.value='';}
 }
 async function refreshSkillList(){
@@ -184,41 +281,41 @@ async function refreshSkillList(){
     const payload=await res.json().catch(()=>({}));
     const list=Array.isArray(payload.skills)?payload.skills:[];
     const host=document.getElementById('agentSkillsList');
-    if(host)host.innerHTML=list.length?list.map(skill=>'<div class="agent-skill-row"><strong>'+escapeHTML(skill.name||'')+'</strong><small>'+escapeHTML(String(skill.description||'').slice(0,80))+'</small></div>').join(''):'<p class="quiet">尚未安装 Skill。</p>';
+    if(host)host.innerHTML=list.length?list.map(skill=>'<div class="agent-skill-row"><strong>'+escapeHTML(skill.name||'')+'</strong><small>'+escapeHTML(String(skill.description||'').slice(0,80))+'</small></div>').join(''):'<p class="quiet">'+t('尚未安装 Skill。')+'</p>';
   }catch{}
 }
 function renderAgentSettings(){
   setTimeout(refreshSkillList,0);
-  return '<h3>Agents</h3><div class="agent-setting-group"><div class="agent-setting-row"><span><strong>Ultra Agents Team</strong><small>由后端管理，设置页不能开启或关闭协作。</small></span></div><div class="agent-setting-row"><span><strong>子代理并发上限</strong><small>后端默认每个主会话最多 8 个活动子代理，此处不可修改。</small></span></div></div><section class="agent-skills-section" aria-labelledby="agentSkillsHeading"><div class="agent-skills-heading"><div><h4 id="agentSkillsHeading">Skills</h4><p>安装 SKILL.md 或 .zip；模型与用户都可使用已安装的 Skill。</p></div><button type="button" class="secondary" data-do="install-skill">安装 Skill</button></div><input id="skillFile" type="file" accept=".md,.zip" hidden><div id="agentSkillsList" class="agent-skill-list"><p class="quiet">正在读取已安装 Skill…</p></div></section><div class="agent-info-heading">协作与运行环境</div><div class="agent-info-list"><div><strong>子代理权限</strong><p>由启动它的主代理按任务选择。</p></div><div><strong>工作区</strong><p>代理共享当前工作区，便于协作与交接。</p></div><div><strong>系统环境</strong><p>可用命令与既有 CLI 登录态取决于后端运行环境。</p></div><div><strong>代理通信</strong><p>运行中的代理可向主代理或其他代理发送消息。</p></div></div>';
+  return '<h3>Agents</h3><div class="agent-setting-group"><div class="agent-setting-row"><span><strong>Ultra Agents Team</strong><small>'+t('由后端管理，设置页不能开启或关闭协作。')+'</small></span></div><div class="agent-setting-row"><span><strong>'+t('子代理并发上限')+'</strong><small>'+t('后端默认每个主会话最多 8 个活动子代理，此处不可修改。')+'</small></span></div></div><section class="agent-skills-section" aria-labelledby="agentSkillsHeading"><div class="agent-skills-heading"><div><h4 id="agentSkillsHeading">Skills</h4><p>'+t('安装 SKILL.md 或 .zip；模型与用户都可使用已安装的 Skill。')+'</p></div><button type="button" class="secondary" data-do="install-skill">'+t('安装 Skill')+'</button></div><input id="skillFile" type="file" accept=".md,.zip" hidden><div id="agentSkillsList" class="agent-skill-list"><p class="quiet">'+t('正在读取已安装 Skill…')+'</p></div></section><div class="agent-info-heading">'+t('协作与运行环境')+'</div><div class="agent-info-list"><div><strong>'+t('子代理权限')+'</strong><p>'+t('由启动它的主代理按任务选择。')+'</p></div><div><strong>'+t('工作区')+'</strong><p>'+t('代理共享当前工作区，便于协作与交接。')+'</p></div><div><strong>'+t('系统环境')+'</strong><p>'+t('可用命令与既有 CLI 登录态取决于后端运行环境。')+'</p></div><div><strong>'+t('代理通信')+'</strong><p>'+t('运行中的代理可向主代理或其他代理发送消息。')+'</p></div></div>';
 }
 function renderAboutSettings(){
-  return '<div class="about-header"><span class="budian about-mascot" aria-hidden="true"></span><div><h3>budian harness</h3><p>让想法，开始构建。</p></div></div><div class="about-links"><button type="button" class="about-row about-link-button" data-do="about-agreement"><span><strong>用户协议</strong><small>使用条款与约定 · 草案</small></span>'+icon('chevron')+'</button><a class="about-row" href="https://github.com/zerobudian/budian-harness" target="_blank" rel="noopener noreferrer"><span><strong>GitHub 仓库</strong><small>github.com/zerobudian/budian-harness</small></span><span class="about-address" aria-hidden="true">↗</span></a></div><div class="about-feedback"><div class="agent-info-heading">联系我们</div><a href="mailto:zerobudian@gmail.com?subject=%E4%BD%BF%E7%94%A8%E4%BD%93%E9%AA%8C%E5%8F%8D%E9%A6%88" class="about-row"><span><strong>使用体验与建议</strong><small>分享你对产品的想法</small></span><span class="about-address">zerobudian@gmail.com</span></a><a href="mailto:zerobudian@gmail.com?subject=Bug%20%E5%8F%8D%E9%A6%88" class="about-row"><span><strong>Bug 反馈</strong><small>告诉我们遇到的问题</small></span><span class="about-address">zerobudian@gmail.com</span></a></div><div class="about-footer"><a class="about-row" href="https://www.youtube.com/watch?v=dQw4w9WgXcQ" target="_blank" rel="noopener noreferrer"><span><strong>项目官网</strong><small>访问 budian harness 官方网站</small></span><span class="about-address" aria-hidden="true">↗</span></a></div>';
+  return '<div class="about-header"><span class="budian about-mascot" aria-hidden="true"></span><div><h3>budian harness</h3><p>'+t('让想法，开始构建。')+'</p></div></div><div class="about-links"><button type="button" class="about-row about-link-button" data-do="about-agreement"><span><strong>'+t('用户协议')+'</strong><small>'+t('使用条款与约定 · 草案')+'</small></span>'+icon('chevron')+'</button><a class="about-row" href="https://github.com/zerobudian/budian-harness" target="_blank" rel="noopener noreferrer"><span><strong>'+t('GitHub 仓库')+'</strong><small>github.com/zerobudian/budian-harness</small></span><span class="about-address" aria-hidden="true">↗</span></a></div><div class="about-feedback"><div class="agent-info-heading">'+t('联系我们')+'</div><a href="mailto:zerobudian@gmail.com?subject=%E4%BD%BF%E7%94%A8%E4%BD%93%E9%AA%8C%E5%8F%8D%E9%A6%88" class="about-row"><span><strong>'+t('使用体验与建议')+'</strong><small>'+t('分享你对产品的想法')+'</small></span><span class="about-address">zerobudian@gmail.com</span></a><a href="mailto:zerobudian@gmail.com?subject=Bug%20%E5%8F%8D%E9%A6%88" class="about-row"><span><strong>'+t('Bug 反馈')+'</strong><small>'+t('告诉我们遇到的问题')+'</small></span><span class="about-address">zerobudian@gmail.com</span></a></div><div class="about-footer"><a class="about-row" href="https://www.youtube.com/watch?v=dQw4w9WgXcQ" target="_blank" rel="noopener noreferrer"><span><strong>'+t('项目官网')+'</strong><small>'+t('访问 budian harness 官方网站')+'</small></span><span class="about-address" aria-hidden="true">↗</span></a></div>';
 }
 
 function renderModelEditLevels(){
   $('efforts').innerHTML=modelEditLevels.map((level,i)=>'<span class="effort" draggable="true" data-settings-effort="'+escapeHTML(level)+'"><span>'+escapeHTML(level)+'</span>'+
-    '<button type="button" data-do="move-setting-effort" data-value="'+i+':-1" aria-label="向前移动 '+escapeHTML(level)+'" '+(i===0?'disabled':'')+'>↑</button>'+
-    '<button type="button" data-do="move-setting-effort" data-value="'+i+':1" aria-label="向后移动 '+escapeHTML(level)+'" '+(i===modelEditLevels.length-1?'disabled':'')+'>↓</button>'+
-    '<button type="button" data-do="delete-effort" data-value="'+i+'" aria-label="删除 '+escapeHTML(level)+'">×</button></span>').join('');
+    '<button type="button" data-do="move-setting-effort" data-value="'+i+':-1" aria-label="'+escapeHTML(t('向前移动 {level}',{level}))+'" '+(i===0?'disabled':'')+'>↑</button>'+
+    '<button type="button" data-do="move-setting-effort" data-value="'+i+':1" aria-label="'+escapeHTML(t('向后移动 {level}',{level}))+'" '+(i===modelEditLevels.length-1?'disabled':'')+'>↓</button>'+
+    '<button type="button" data-do="delete-effort" data-value="'+i+'" aria-label="'+escapeHTML(t('删除 {level}',{level}))+'">×</button></span>').join('');
 }
 
 function modelDialog(index){
   if(!settingsDraft||settingsBusy)return;
   stashProviderForm();
-  if(index===-1&&settingsDraft.models.length>=5){toast('每个供应商最多配置 5 个模型');return;}
+  if(index===-1&&settingsDraft.models.length>=5){toast(t('每个供应商最多配置 5 个模型'));return;}
   const config=settingsDraft.models[index];
   modelEditLevels=modelEffortLevels(config);
   const searchAllowed=nativeSearchAllowed(settingsDraft);
-  const searchNotice=isGoProvider(settingsDraft)?'OpenCode Go 不提供原生搜索。网页搜索工具需要后端单独配置 DeepSeek Key。':
-    !searchAllowed?'仅 DeepSeek 官方 API 主机支持原生搜索。':'原生搜索使用 DeepSeek 官方 API。';
-  dialog(index===-1?'添加模型':'模型设置','<form id="modelForm" class="dialog-content" data-index="'+index+'"><label class="field">Model name<input name="name" required value="'+escapeHTML(config?.id||'')+'"></label>'+
-    '<label class="field">上下文窗口<input name="context" type="number" min="1" required value="'+escapeHTML(String(config?.context||''))+'" placeholder="填写供应商公布的 Token 上限"></label>'+
-    '<label class="field">模型协议<select name="protocol">'+protocolOptions(config?.protocol,true)+'</select></label>'+
-    '<div class="checks"><label><input name="image" type="checkbox" '+(config?.image?'checked':'')+'>图片理解</label>'+
-    '<label><input name="search" type="checkbox" '+(!searchAllowed?'disabled':config?.native_search?'checked':'')+'>原生搜索</label></div><p class="quiet">'+searchNotice+'</p>'+
-    '<details '+(!modelEditLevels.length?'open':'')+'><summary>高级配置</summary><p class="quiet">按供应商支持的顺序填写思考档位，至少保留一档。可拖动或用箭头调整顺序。</p><div id="efforts" class="efforts"></div>'+
-    '<div class="effort-row"><input class="field-control" id="newEffort" aria-label="思考档位" placeholder="填写供应商支持的档位">'+button('add-effort','添加',undefined,'secondary')+'</div></details>'+
-    '<div class="actions">'+button('close-dialog','取消',undefined,'secondary')+'<button class="primary">保存模型</button></div></form>');
+  const searchNotice=isGoProvider(settingsDraft)?t('OpenCode Go 不提供原生搜索。网页搜索工具需要后端单独配置 DeepSeek Key。'):
+    !searchAllowed?t('仅 DeepSeek 官方 API 主机支持原生搜索。'):t('原生搜索使用 DeepSeek 官方 API。');
+  dialog(index===-1?t('添加模型'):t('模型设置'),'<form id="modelForm" class="dialog-content" data-index="'+index+'"><label class="field">Model name<input name="name" required value="'+escapeHTML(config?.id||'')+'"></label>'+
+    '<label class="field">'+t('上下文窗口')+'<input name="context" type="number" min="1" required value="'+escapeHTML(String(config?.context||''))+'" placeholder="'+t('填写供应商公布的 Token 上限')+'"></label>'+
+    '<label class="field">'+t('模型协议')+'<select name="protocol">'+protocolOptions(config?.protocol,true)+'</select></label>'+
+    '<div class="checks"><label><input name="image" type="checkbox" '+(config?.image?'checked':'')+'>'+t('图片理解')+'</label>'+
+    '<label><input name="search" type="checkbox" '+(!searchAllowed?'disabled':config?.native_search?'checked':'')+'>'+t('原生搜索')+'</label></div><p class="quiet">'+searchNotice+'</p>'+
+    '<details '+(!modelEditLevels.length?'open':'')+'><summary>'+t('高级配置')+'</summary><p class="quiet">'+t('按供应商支持的顺序填写思考档位，至少保留一档。可拖动或用箭头调整顺序。')+'</p><div id="efforts" class="efforts"></div>'+
+    '<div class="effort-row"><input class="field-control" id="newEffort" aria-label="'+t('思考档位')+'" placeholder="'+t('填写供应商支持的档位')+'">'+button('add-effort',t('添加'),undefined,'secondary')+'</div></details>'+
+    '<div class="actions">'+button('close-dialog',t('取消'),undefined,'secondary')+'<button class="primary">'+t('保存模型')+'</button></div></form>');
   renderModelEditLevels();
 }
 
@@ -242,10 +339,10 @@ async function revealSettingsKey(){
     const result=await providerApi(path);
     if($('providerForm')!==form||settingsDraft?.id!==id)return;
     if(result.ok&&result.data?.provider_id===id&&typeof result.data.api_key==='string'&&result.data.api_key){
-      dialog('已保存的 API Key','<div class="dialog-content"><label class="field">API Key<input id="revealedProviderKey" type="text" readonly autocomplete="off" spellcheck="false"></label><p class="quiet">仅在此窗口临时显示；关闭后清除。</p><div class="actions">'+button('close-dialog','关闭',undefined,'secondary')+'</div></div>');
+      dialog(t('已保存的 API Key'),'<div class="dialog-content"><label class="field">API Key<input id="revealedProviderKey" type="text" readonly autocomplete="off" spellcheck="false"></label><p class="quiet">'+t('仅在此窗口临时显示；关闭后清除。')+'</p><div class="actions">'+button('close-dialog',t('关闭'),undefined,'secondary')+'</div></div>');
       $('revealedProviderKey').value=result.data.api_key;
-    }else toast(result.ok||result.status===404?'后端没有可查看的已保存 Key':'无法读取已保存 Key');
-  }catch{if($('providerForm')===form)toast('无法读取已保存 Key');}
+    }else toast(result.ok||result.status===404?t('后端没有可查看的已保存 Key'):t('无法读取已保存 Key'));
+  }catch{if($('providerForm')===form)toast(t('无法读取已保存 Key'));}
 }
 
 function updateConfiguredProvider(record){
@@ -273,8 +370,8 @@ async function changeConfiguredProvider(action){
     else throw new Error();
     if(settingsSelectedProviderId===p.id)selectSettingsProvider(remove?providerData.configured[0]?.id:p.id);
     if(!$('settingsPage').hidden&&settingsTab==='模型')renderSettings();
-    toast(remove?'已删除后端供应商配置':p.enabled===false?'已启用后端供应商配置':'已关闭后端供应商配置');
-  }catch{toast(remove?'无法删除后端供应商配置':'无法更新后端供应商状态');}
+    toast(remove?t('已删除后端供应商配置'):p.enabled===false?t('已启用后端供应商配置'):t('已关闭后端供应商配置'));
+  }catch{toast(remove?t('无法删除后端供应商配置'):t('无法更新后端供应商状态'));}
   finally{settingsBusy=false;if($('providerForm'))$('providerForm').querySelector('button[type=submit]')?.removeAttribute('disabled');}
 }
 
@@ -282,8 +379,8 @@ async function saveSettingsProvider(form){
   if(settingsBusy||!settingsDraft||!providerData.configured)return;
   stashProviderForm();
   const p=settingsDraft,name=p.name.trim();
-  if(!name){toast('请输入供应商名称');return;}
-  try{if(!['http:','https:'].includes(new URL(p.base_url).protocol))throw new Error();}catch{toast('请输入有效的 HTTP(S) Base URL');return;}
+  if(!name){toast(t('请输入供应商名称'));return;}
+  try{if(!['http:','https:'].includes(new URL(p.base_url).protocol))throw new Error();}catch{toast(t('请输入有效的 HTTP(S) Base URL'));return;}
   const body={name,protocol:p.protocol,base_url:p.base_url,enabled:p.enabled,models:p.models.map(m=>({
     ...m,native_search:nativeSearchAllowed(p)&&m.native_search===true
   }))};
@@ -291,7 +388,7 @@ async function saveSettingsProvider(form){
   if(keyField.value)body.api_key=keyField.value;
   keyField.value='';keyField.type='password';
   const revealButton=form.querySelector('[data-do="show-key"]');
-  revealButton?.setAttribute('aria-pressed','false');revealButton?.setAttribute('aria-label','显示输入的 API Key');
+  revealButton?.setAttribute('aria-pressed','false');revealButton?.setAttribute('aria-label',t('显示输入的 API Key'));
   settingsBusy=true;
   const submit=form.querySelector('button[type=submit]');
   if(submit)submit.disabled=true;
@@ -300,7 +397,7 @@ async function saveSettingsProvider(form){
     delete body.api_key;
     const result=await providerApi('/api/providers/'+encodeURIComponent(p.id),options);
     if(!result.ok||result.data?.id!==p.id){
-      toast(result.status===400||result.status===422?'后端拒绝配置，请检查供应商与模型字段':'后端保存失败，请重试');
+      toast(result.status===400||result.status===422?t('后端拒绝配置，请检查供应商与模型字段'):t('后端保存失败，请重试'));
       return;
     }
     updateConfiguredProvider(result.data);
@@ -309,8 +406,8 @@ async function saveSettingsProvider(form){
       if(onboardingStep==='provider'){finishApiSetup();closeSettingsPage();}
       else renderSettings();
     }
-    toast('供应商配置已保存到后端');
-  }catch{toast('后端保存失败，请重试');}
+    toast(t('供应商配置已保存到后端'));
+  }catch{toast(t('后端保存失败，请重试'));}
   finally{
     delete body.api_key;settingsBusy=false;
     $('providerForm')?.querySelector('button[type=submit]')?.removeAttribute('disabled');
@@ -326,7 +423,7 @@ function handleSettingsPageAction(action,value,element) {
     if(settingsSelectedProviderId!==value){selectSettingsProvider(value);renderSettings();}
     if(!settingsDraft)return true;
     const target=Array.from(document.querySelectorAll('.provider-more')).find(el=>el.dataset.value===value);
-    if(target)menu(target,button('settings-toggle-provider',settingsDraft.enabled?'关闭供应商':'启用供应商')+button('settings-delete-provider','删除供应商'));
+    if(target)menu(target,button('settings-toggle-provider',t(settingsDraft.enabled?'关闭供应商':'启用供应商'))+button('settings-delete-provider',t('删除供应商')));
     return true;
   }
   if(action==='settings-retry-providers'){loadProviderData(true);renderSettings();return true;}
@@ -336,7 +433,7 @@ function handleSettingsPageAction(action,value,element) {
     const input=$('providerKey'),visible=input.type==='password';
     input.type=visible?'text':'password';
     element.setAttribute('aria-pressed',String(visible));
-    element.setAttribute('aria-label',(visible?'隐藏':'显示')+'输入的 API Key');
+    element.setAttribute('aria-label',t(visible?'隐藏输入的 API Key':'显示输入的 API Key'));
     return true;
   }
   if(action==='add-effort'&&$('modelForm')){
@@ -354,9 +451,10 @@ function handleSettingsPageAction(action,value,element) {
   if(action==='configure-api-setup'&&providerData.mode==='router'){
     settingsTab='模型';renderSettings();return true;
   }
-  if(action==='about-agreement'){dialog('用户协议 · 草案','<div class="agreement-copy"><p>本协议为 budian harness 的草案，正式发布前将进一步完善。</p><h3>使用与责任</h3><p>请合法使用本产品，并遵守适用的法律法规及第三方服务条款。你需要确认自己有权访问和处理所选择的文件、工作区与账号。</p><h3>代理与工具</h3><p>代理可能读取或修改文件、执行命令和访问网络。请根据任务选择权限，并检查重要操作及生成结果；你应对自己授权的操作负责。</p><h3>模型与第三方服务</h3><p>你可以连接自己的模型供应商。相关服务、使用额度和数据处理受对应供应商的条款约束；请妥善管理 API Key 与登录凭据。</p><h3>适用法律与用户权利</h3><p>本产品的使用应遵守你所在地适用的法律法规。若本协议与适用法律中的强制性规定冲突，以该规定为准；本协议不排除或限制法律赋予你的消费者、隐私及其他不可放弃的权利。</p><h3>免责声明与责任限制</h3><p>在法律允许的最大范围内，本产品按“现状”和“可用状态”提供，不保证模型输出准确完整、工具执行持续可用或适合特定用途。对于模型生成内容、你授权的文件与命令操作、第三方服务、网络或系统故障及不可抗力造成的损失，我们在法律允许免责的范围内概不负责；依法不得免除或限制的责任除外。</p><h3>反馈与联系</h3><p>如有使用体验建议、问题或疑问，可通过关于页面提供的邮箱联系我们。</p></div>');return true;}
+  if(action==='about-agreement'){dialog(t('用户协议 · 草案'),'<div class="agreement-copy"><p>'+t('本协议为 budian harness 的草案，正式发布前将进一步完善。')+'</p><h3>'+t('使用与责任')+'</h3><p>'+t('请合法使用本产品，并遵守适用的法律法规及第三方服务条款。你需要确认自己有权访问和处理所选择的文件、工作区与账号。')+'</p><h3>'+t('代理与工具')+'</h3><p>'+t('代理可能读取或修改文件、执行命令和访问网络。请根据任务选择权限，并检查重要操作及生成结果；你应对自己授权的操作负责。')+'</p><h3>'+t('模型与第三方服务')+'</h3><p>'+t('你可以连接自己的模型供应商。相关服务、使用额度和数据处理受对应供应商的条款约束；请妥善管理 API Key 与登录凭据。')+'</p><h3>'+t('适用法律与用户权利')+'</h3><p>'+t('本产品的使用应遵守你所在地适用的法律法规。若本协议与适用法律中的强制性规定冲突，以该规定为准；本协议不排除或限制法律赋予你的消费者、隐私及其他不可放弃的权利。')+'</p><h3>'+t('免责声明与责任限制')+'</h3><p>'+t('在法律允许的最大范围内，本产品按“现状”和“可用状态”提供，不保证模型输出准确完整、工具执行持续可用或适合特定用途。对于模型生成内容、你授权的文件与命令操作、第三方服务、网络或系统故障及不可抗力造成的损失，我们在法律允许免责的范围内概不负责；依法不得免除或限制的责任除外。')+'</p><h3>'+t('反馈与联系')+'</h3><p>'+t('如有使用体验建议、问题或疑问，可通过关于页面提供的邮箱联系我们。')+'</p></div>');return true;}
   if(action==='language-menu'){menu(element,'<div class="language-menu">'+['简体中文','English'].map(name=>button('choose-language','<span>'+escapeHTML(name)+'</span>'+(name===basicSettings.language?icon('check'):''),name,'language-option')).join('')+'</div>');return true;}
-  if(action==='choose-language'){basicSettings.instruction=$('instruction')?.value||'';basicSettings.language=value;document.documentElement.lang=value==='English'?'en':'zh-CN';renderSettings();return true;}
+  // 切换语言走 setBudianLang 整页 reload（保存草稿并持久化），不在本地重渲染。
+  if(action==='choose-language'){basicSettings.instruction=$('instruction')?.value||'';basicSettings.language=value;window.setBudianLang(value==='English'?'en':'zh');return true;}
   if(action==='choose-theme'){basicSettings.instruction=$('instruction')?.value||'';applyThemePreference(value);renderSettings();return true;}
   if(action==='close-settings'){closeSettingsPage();return true;}
   if($('settingsPage').hidden)return false;
@@ -377,11 +475,11 @@ function handleSettingsPageSubmit(form,data) {
   if(form.id==='modelForm'){
     if(!settingsDraft||settingsBusy)return true;
     const index=Number(form.dataset.index),id=String(data.get('name')||'').trim(),context=Number(data.get('context'));
-    if(!id){toast('请输入模型名称');return true;}
-    if(!Number.isSafeInteger(context)||context<=0){toast('请输入有效的上下文窗口');return true;}
-    if(!modelEditLevels.length){toast('请按模型能力至少配置一个思考档位');return true;}
-    if(settingsDraft.models.some((item,other)=>item.id===id&&other!==index)){toast('此供应商已配置同名模型');return true;}
-    if(index===-1&&settingsDraft.models.length>=5){toast('每个供应商最多配置 5 个模型');return true;}
+    if(!id){toast(t('请输入模型名称'));return true;}
+    if(!Number.isSafeInteger(context)||context<=0){toast(t('请输入有效的上下文窗口'));return true;}
+    if(!modelEditLevels.length){toast(t('请按模型能力至少配置一个思考档位'));return true;}
+    if(settingsDraft.models.some((item,other)=>item.id===id&&other!==index)){toast(t('此供应商已配置同名模型'));return true;}
+    if(index===-1&&settingsDraft.models.length>=5){toast(t('每个供应商最多配置 5 个模型'));return true;}
     const previous=settingsDraft.models[index];
     const config={id,name:previous?.id===id?previous.name:id,context,output:previous?.output??null,
       image:data.has('image'),native_search:nativeSearchAllowed(settingsDraft)&&data.has('search'),
@@ -389,7 +487,7 @@ function handleSettingsPageSubmit(form,data) {
       efforts:[...modelEditLevels].filter(level=>level!=='ultra'),default_effort:(()=>{const kept=modelEditLevels.filter(level=>level!=='ultra');return kept.includes(previous?.default_effort)?previous.default_effort:kept[0]||'high';})(),
       protocol:data.get('protocol')||null};
     if(index===-1)settingsDraft.models.push(config);else settingsDraft.models[index]=config;
-    renderSettings();toast('模型已加入草稿，保存供应商后生效');return true;
+    renderSettings();toast(t('模型已加入草稿，保存供应商后生效'));return true;
   }
   if(form.id==='providerForm'){
     saveSettingsProvider(form);return true;
@@ -442,13 +540,13 @@ function showApiSetup(){
   $('onboarding').hidden=false;
   $('onboardingContent').classList.add('api-setup-content');
   const mode=providerData.mode,loading=Boolean(providerData.request),router=mode==='router'&&!loading;
-  const status=loading?'正在确认后端运行模式…':router?'在供应商设置中添加你的 API 和模型；保存配置不会验证连接。':
-    mode==='preview'?'当前为静态预览，不接收 API Key 或调用真实供应商。':
-    mode==='mock'?'当前使用模拟后端，不需要 API Key，也不调用真实供应商。':
-    mode==='deepseek'||mode==='opencode-go'?(providerData.hasKey?'后端已配置凭据；不需要在此输入。':'后端尚未配置凭据，请在后端启动环境中配置。'):
-    '无法确认后端运行模式，请检查后端后再配置供应商。';
-  $('onboardingContent').innerHTML='<div class="api-setup"><span class="budian api-logo" aria-hidden="true"></span><div class="api-step">开始使用 · 1 / 1</div><h2>'+(router?'配置供应商与模型':'开始使用 Budian')+'</h2><p role="status">'+status+'</p>'+
-    (router?button('configure-api-setup','打开供应商设置',undefined,'api-start'):'')+button('finish-api-setup',router?'先逛逛，稍后设置':'进入工作区',undefined,router?'setup-skip':'api-start')+'</div>';
+  const status=loading?t('正在确认后端运行模式…'):router?t('在供应商设置中添加你的 API 和模型；保存配置不会验证连接。'):
+    mode==='preview'?t('当前为静态预览，不接收 API Key 或调用真实供应商。'):
+    mode==='mock'?t('当前使用模拟后端，不需要 API Key，也不调用真实供应商。'):
+    mode==='deepseek'||mode==='opencode-go'?(providerData.hasKey?t('后端已配置凭据；不需要在此输入。'):t('后端尚未配置凭据，请在后端启动环境中配置。')):
+    t('无法确认后端运行模式，请检查后端后再配置供应商。');
+  $('onboardingContent').innerHTML='<div class="api-setup"><span class="budian api-logo" aria-hidden="true"></span><div class="api-step">'+t('开始使用 · 1 / 1')+'</div><h2>'+(router?t('配置供应商与模型'):t('开始使用 Budian'))+'</h2><p role="status">'+status+'</p>'+
+    (router?button('configure-api-setup',t('打开供应商设置'),undefined,'api-start'):'')+button('finish-api-setup',router?t('先逛逛，稍后设置'):t('进入工作区'),undefined,router?'setup-skip':'api-start')+'</div>';
   if(loading)providerData.request.then(()=>{if(onboardingStep==='provider'&&!$('onboarding').hidden)showApiSetup();});
 }
 
