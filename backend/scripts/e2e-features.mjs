@@ -56,6 +56,8 @@ async function main() {
   const errors = [];
   page.on('pageerror', (e) => errors.push('pageerror: ' + e.message));
   page.on('console', (m) => { if (m.type() === 'error') errors.push('console: ' + m.text()); });
+  // 404 资源定位：把失败请求的 URL 记进错误列表，便于判断是产品缺陷还是测试自身请求。
+  page.on('response', (r) => { if (r.status() >= 400) errors.push('http ' + r.status() + ': ' + r.url()); });
   await page.goto(BASE + '/', { waitUntil: 'networkidle' });
   await page.waitForTimeout(1800);
   check('后端可达', true, BASE);
@@ -126,26 +128,32 @@ async function main() {
   check('@ 面板含“添加本地文件”', mention.text.includes('添加本地文件'), '');
   await page.fill('#prompt', '');
 
-  // ---------- e) 拖拽文件 → 自动 @（PRD §9） ----------
+  // ---------- e) 拖拽文件 → 真实上传引用（PRD §9，2026-12-05 新契约：字节上传而非 @文件名） ----------
   const dropped = await page.evaluate(async (fileName) => {
     const feed = document.getElementById('feed');
     const dt = new DataTransfer();
-    dt.items.add(new File(['hello'], fileName, { type: 'text/plain' }));
+    dt.items.add(new File(['hello-bytes'], fileName, { type: 'text/plain' }));
     feed.dispatchEvent(new DragEvent('dragover', { bubbles: true, cancelable: true, dataTransfer: dt }));
     const hoverMark = document.documentElement.dataset.fileDrop === 'true';
     feed.dispatchEvent(new DragEvent('drop', { bubbles: true, cancelable: true, dataTransfer: dt }));
+    await new Promise((resolve) => setTimeout(resolve, 1500));
+    const refsBox = document.getElementById('references');
     return {
       hoverMark,
+      refsVisible: !refsBox.hidden,
+      refsText: refsBox.textContent || '',
       prompt: document.getElementById('prompt').value,
-      toast: document.getElementById('toast').hidden ? '' : document.getElementById('toast').textContent,
+      uploaded: typeof refs !== 'undefined' && refs.some((r) => r && r.name === fileName && r.path && !r.error),
+      uploadError: typeof refs !== 'undefined' && (refs.find((r) => r && r.name === fileName) || {}).error,
       dropCleared: document.documentElement.dataset.fileDrop === undefined,
     };
   }, 'drop-me.txt');
   check('拖拽悬停出现投放高亮标记', dropped.hoverMark, 'data-fileDrop');
-  check('松手后输入框自动 @ 该文件', dropped.prompt.includes('@drop-me.txt'), dropped.prompt);
-  check('拖拽后 toast 提示已引用', dropped.toast.includes('已引用') && dropped.toast.includes('1'), dropped.toast);
+  check('松手后出现文件引用 chip', dropped.refsVisible && dropped.refsText.includes('drop-me.txt'), dropped.refsText.trim().slice(0, 40));
+  check('拖拽文件完成真实上传（服务端路径已回填）', dropped.uploaded, String(dropped.uploadError || '').slice(0, 60));
+  check('输入框不再插入 @文件名 文本', !dropped.prompt.includes('@drop-me.txt'), dropped.prompt);
   check('投放后高亮标记清除', dropped.dropCleared, '');
-  await page.fill('#prompt', '');
+  await page.evaluate(() => { if (typeof refs !== 'undefined') refs.length = 0; if (typeof renderReferences === 'function') renderReferences(); });
 
   // ---------- i) REST 设定 goal → 常驻目标 chip（Agent 长循环 UI 面） ----------
   const goal = await rest('POST', `/api/sessions/${sid}/goal`, { action: 'start', text: 'e2e 常驻目标核验' });
@@ -158,6 +166,26 @@ async function main() {
   const t1 = (chip1.match(/(\d+)\s*(秒|分)/g) || []).join('');
   const t2 = (chip2.match(/(\d+)\s*(秒|分)/g) || []).join('');
   check('目标 chip 计时器在跳动', t1 && t2 && t1 !== t2, `${t1} -> ${t2}`);
+
+  // 空闲唤醒会真实启动一轮运行：模型可能调用工具并触发审批卡（approval 模式会话）。
+  // 拒批 + 停跑，避免遮挡输入框和继续花费，随后输入框恢复可见。
+  for (let round = 0; round < 3; round += 1) {
+    const dismissed = await page.evaluate(() => {
+      const sheet = document.querySelector('.bridge-sheet');
+      if (!sheet) return false;
+      const deny = [...sheet.querySelectorAll('label.bridge-option')]
+        .find((label) => (label.textContent || '').includes('不允许') || (label.textContent || '').includes('Deny'));
+      if (deny) deny.click();
+      const confirm = sheet.querySelector('[data-act="confirm"]');
+      if (confirm) confirm.click();
+      return true;
+    });
+    const runId = goal.data?.active_run_id;
+    if (runId) await rest('POST', `/api/runs/${runId}/cancel`).catch(() => {});
+    if (!dismissed && !runId) break;
+    await page.waitForTimeout(600);
+  }
+  await page.locator('#prompt').waitFor({ state: 'visible', timeout: 15000 });
 
   // ---------- h) /compact 命令端到端（bridge → POST /compact，无模型调用） ----------
   await page.fill('#prompt', '/compact');
@@ -176,7 +204,7 @@ async function main() {
   // ---------- f) 选择工作区 ----------
   await page.locator('[data-do="home"]').first().click();
   await page.waitForTimeout(400);
-  await page.locator('#contextStrip [data-do="workspace"]').first().click();
+  await page.locator('#toolbarLeft [data-do="workspace"], #homeWorkspaceBtn').first().click();
   await page.waitForTimeout(300);
   const wsMenu = await page.evaluate(() => document.getElementById('popover').textContent || '');
   check('工作区菜单含“添加工作区/新建文件夹”', wsMenu.includes('添加工作区') && wsMenu.includes('新建文件夹'), wsMenu.slice(0, 60));
@@ -187,7 +215,7 @@ async function main() {
   await page.waitForTimeout(600);
   const wsPicked = await page.evaluate(() => ({
     toast: document.getElementById('toast').hidden ? '' : document.getElementById('toast').textContent,
-    chip: document.querySelector('#contextStrip [data-do="workspace"]')?.textContent || '',
+    chip: (document.querySelector('#homeWorkspaceBtn, #toolbarLeft [data-do="workspace"]')?.textContent || ''),
     path: typeof budianWorkspacePath !== 'undefined' ? String(budianWorkspacePath) : '',
   }));
   check('选择已存在工作区 /tmp 成功', wsPicked.toast.includes('工作区已切换') && wsPicked.chip.includes('tmp') && wsPicked.path === '/tmp',
@@ -196,7 +224,7 @@ async function main() {
   // ---------- g) 新建文件夹 ----------
   const wsDir = await mkdtempSync(path.join(tmpdir(), 'budian-e2e-ws-'));
   const fresh = wsDir + '-created';
-  await page.locator('#contextStrip [data-do="workspace"]').first().click();
+  await page.locator('#toolbarLeft [data-do="workspace"], #homeWorkspaceBtn').first().click();
   await page.waitForTimeout(300);
   await page.locator('#popover [data-do="create-folder"]').first().click();
   await page.waitForSelector('#workspaceCreateForm', { timeout: 5000 });
@@ -205,7 +233,7 @@ async function main() {
   await page.waitForTimeout(800);
   const wsCreated = await page.evaluate(() => ({
     toast: document.getElementById('toast').hidden ? '' : document.getElementById('toast').textContent,
-    chip: document.querySelector('#contextStrip [data-do="workspace"]')?.textContent || '',
+    chip: (document.querySelector('#homeWorkspaceBtn, #toolbarLeft [data-do="workspace"]')?.textContent || ''),
   }));
   check('新建工作区目录并切换', wsCreated.toast.includes('已创建') && wsCreated.chip.includes(path.basename(fresh)), wsCreated.toast);
 
