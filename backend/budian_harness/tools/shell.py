@@ -39,6 +39,30 @@ class BackgroundJob:
     task: asyncio.Task[None] | None = None
 
 
+async def _drain_capped(
+    stream: asyncio.StreamReader | None,
+    cap: int,
+    sink: bytearray,
+) -> int:
+    """边读边截断，只保留最后 cap 字节；返回丢弃的字节数。
+
+    `process.communicate()` 会先把整段输出缓冲在内存里（审计实测 120MB 输出 → +225MB RSS），
+    一条 `yes` / `cat 大文件` 就能把引擎 OOM 掉。这里流式读取，内存恒定在 cap + 一个 chunk。
+    """
+    dropped = 0
+    if stream is None:
+        return 0
+    while True:
+        chunk = await stream.read(65536)
+        if not chunk:
+            return dropped
+        sink.extend(chunk)
+        if len(sink) > cap:
+            extra = len(sink) - cap
+            del sink[:extra]
+            dropped += extra
+
+
 class ShellManager:
     MAX_BUFFER = 2_000_000  # P2-11: align with 2M tool-result storage cap; overflow still counts dropped_bytes
 
@@ -94,19 +118,31 @@ class ShellManager:
 
         timed_out = False
         self._foreground[process.pid] = process
+        buffer = bytearray()
+        dropped_bytes = 0
         try:
+            reader_task = asyncio.create_task(
+                _drain_capped(process.stdout, max_output, buffer)
+            )
             try:
-                raw, _ = await asyncio.wait_for(process.communicate(), timeout=timeout)
+                await asyncio.wait_for(process.wait(), timeout=timeout)
             except asyncio.TimeoutError:
                 timed_out = True
                 await self._kill(process)
-                raw = b""
                 try:
-                    raw, _ = await asyncio.wait_for(process.communicate(), timeout=2)
+                    await asyncio.wait_for(process.wait(), timeout=2)
                 except (asyncio.TimeoutError, ProcessLookupError):
                     pass
+            # 进程结束后把剩余输出读完（有上限，不会撑爆内存）
+            try:
+                dropped_bytes = await asyncio.wait_for(reader_task, timeout=5)
+            except (asyncio.TimeoutError, asyncio.CancelledError):
+                reader_task.cancel()
+            raw = bytes(buffer)
             output = raw.decode("utf-8", errors="replace")
             output, truncated = _clip(output, max_output)
+            # 流式阶段丢弃过字节也算截断（否则 dropped_bytes>0 但 truncated=False，自相矛盾）
+            truncated = truncated or dropped_bytes > 0
             duration_ms = int((time.monotonic() - started) * 1000)
             status = "timeout" if timed_out else ("completed" if process.returncode == 0 else "failed")
             return {
@@ -115,6 +151,7 @@ class ShellManager:
                 "exit_code": process.returncode,
                 "output": output,
                 "truncated": truncated,
+                "dropped_bytes": dropped_bytes,
                 "duration_ms": duration_ms,
                 "started_at": started_at,
                 "ended_at": _now(),

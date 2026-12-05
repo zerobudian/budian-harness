@@ -20,7 +20,7 @@ from __future__ import annotations
 
 import copy
 import json
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any
 
 _TOKEN_OVERHEAD = 4
@@ -28,6 +28,20 @@ _ARGS_PREVIEW_CHARS = 400
 _RUNTIME_PREVIEW_CHARS = 500
 
 _MESSAGE_EVENT_TYPES = {"user.message", "assistant.message"}
+# PRD §4「永久保留区」：这些轨迹不参与压缩，payload 必须完整保留。
+# 用户消息/模型回答始终原文进入投影；goal/plan/file.changed 进入确定性摘要而
+# 不截断其关键字段 —— 三者合起来构成可核对的"永久保留区"。
+PERMANENT_EVENT_TYPES = {
+    "user.message",
+    "assistant.message",
+}
+# 这些不进入消息投影，但关键字段固定在摘要里（goal/plan 当前状态、文件路径与 +N/-N），
+# 它们的原始 payload（如 patch 全文）可以被压掉 —— 与 PRD「永久保留区」互补。
+PINNED_IN_SUMMARY_TYPES = {
+    "goal.updated",
+    "plan.updated",
+    "file.changed",
+}
 _HANDLED_EVENT_TYPES = {
     "user.message",
     "assistant.message",
@@ -50,6 +64,7 @@ class CompactionResult:
     before_tokens: int
     after_tokens: int
     threshold: float
+    permanent_event_ids: list[str] = field(default_factory=list)
 
 
 def estimate_tokens(text: str) -> int:
@@ -527,6 +542,10 @@ def _build_summary(
         "# Deterministic context compaction",
         f"events={len(events)} compacted_region={max(0, min(cutoff, len(events)))} "
         f"before_tokens={before_tokens} threshold_applied={triggered}",
+        f"permanent_zone={len([e for e in events if e.get('type') in PERMANENT_EVENT_TYPES])} "
+        f"user/assistant events kept verbatim; "
+        f"pinned_in_summary={len([e for e in events if e.get('type') in PINNED_IN_SUMMARY_TYPES])} "
+        f"(goal/plan/file-change fields)",
         "",
         *section("Current goal", _describe_goal(_latest_event(events, "goal.updated"))),
         *section("Current plan", _describe_plan(_latest_event(events, "plan.updated"))),
@@ -622,12 +641,18 @@ def compact_events(
         compacted_event_ids = []
 
     after_tokens = estimate_tokens(_generated_text(messages, summary))
+    permanent_ids = [
+        _event_id(event, index)
+        for index, event in enumerate(events)
+        if event.get("type") in PERMANENT_EVENT_TYPES
+    ]
     return CompactionResult(
         triggered=triggered,
         messages=messages,
         summary=summary,
         kept_event_ids=kept_event_ids,
         compacted_event_ids=compacted_event_ids,
+        permanent_event_ids=permanent_ids,
         before_tokens=before_tokens,
         after_tokens=after_tokens,
         threshold=threshold,
