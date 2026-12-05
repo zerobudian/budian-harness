@@ -960,6 +960,11 @@ body:has(.app.home-mode) {
 :root[data-theme="dark"] .home-mode .new-chat,:root[data-theme="dark"] .home-mode .workspace-group > summary { background:#273246;color:#edf3fd;border-color:#3b4860; }
 :root[data-theme="dark"] .home-mode .session > button:first-child { color:#c6d1e2; }
 :root[data-theme="dark"] .home-mode #contextStrip .chip { background:#263246;border-color:#3b4860;color:#edf3fd; }
+:root[data-theme="dark"] .home-mode .composer { background:#212b3e;border-color:#3b4860;box-shadow:0 1px 2px #00000040,0 8px 20px #00000059; }
+:root[data-theme="dark"] .home-mode .composer:focus-within { border-color:#78aaff;box-shadow:0 0 0 3px #78aaff1a,0 8px 20px #00000059; }
+:root[data-theme="dark"] .home-mode .composer textarea { color:#e6ecf7; }
+:root[data-theme="dark"] .home-mode .composer textarea::placeholder { color:#8b97ab; }
+:root[data-theme="dark"] .home-mode .tools > .icon-btn { color:#aab6c7; }
 @media(max-height:680px) and (min-width:651px) {
  .home-mode .stage { padding-top:10vh; }
  .home-mode .home-intro { margin-bottom:32px; }
