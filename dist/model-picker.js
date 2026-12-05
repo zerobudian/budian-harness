@@ -34,14 +34,14 @@ function providerMark(provider) {
 
 function pickerContents(provider) {
   const rangeIndex = Math.max(0,efforts.indexOf(effort));
-  const percent = efforts.length < 2 ? 100 : rangeIndex/(efforts.length-1)*100;
+  const percent = efforts.length < 2 ? 50 : rangeIndex/(efforts.length-1)*100;
   const effectLevel = effort === 'none' ? 0 : .2 + .8*percent/100;
   return '<section class="model-picker" role="dialog" aria-label="模型选择器">'+
     '<button type="button" class="picker-provider" data-do="picker-providers" aria-label="切换供应商">'+providerMark(provider)+'<span class="picker-provider-name">'+escapeHTML(provider.name)+'</span><span class="api-badge">API</span>'+icon('chevron')+'</button>'+
     '<div class="picker-models"><div class="picker-section-label">模型</div><div role="group" aria-label="可用模型">'+
       (provider.models.length ? provider.models.map(name=>'<button type="button" class="picker-model" data-do="picker-model" data-value="'+escapeHTML(name)+'" aria-pressed="'+(model===name)+'"><span>'+escapeHTML(name)+'</span>'+(configFor(name).image?'<span class="vision-badge">视觉</span>':'')+(model===name?icon('check'):'')+'</button>').join('') : '<p class="picker-empty">还没有模型</p>'+button('picker-settings','添加模型',undefined,'picker-add'))+
     '</div></div>'+
-    (efforts.length?'<div class="picker-thinking"><div class="thinking-heading"><label for="effortRange">思考强度</label><output id="effortLabel" for="effortRange">'+escapeHTML(effortLabels[effort]||effort)+'</output></div><div class="thinking-slider '+(efforts.length>1&&rangeIndex===efforts.length-1?'is-maximum':'')+'" style="--progress:'+percent+'%;--intensity:'+effectLevel.toFixed(2)+'"><div class="thinking-track"><div class="thinking-fill"></div><div class="thinking-particles" aria-hidden="true">'+effortParticleMarkup()+'</div></div><div class="thinking-stops" aria-hidden="true">'+efforts.map((level,index)=>'<i style="left:calc('+(efforts.length<2?50:index/(efforts.length-1)*100)+'% + '+(efforts.length<2?0:15-30*index/(efforts.length-1))+'px)"></i>').join('')+'</div><span class="thinking-thumb" aria-hidden="true"></span><input id="effortRange" type="range" min="0" max="'+(efforts.length-1)+'" step="any" value="'+rangeIndex+'" aria-label="思考强度" aria-valuetext="'+escapeHTML(effortLabels[effort]||effort)+'" '+(efforts.length===1?'disabled':'')+'></div></div>':'<p class="picker-no-thinking">此模型未配置思考强度</p>')+
+    (efforts.length?'<div class="picker-thinking"><div class="thinking-heading"><label for="effortRange">思考强度</label><output id="effortLabel" for="effortRange">'+escapeHTML(effortLabels[effort]||effort)+'</output></div><div class="thinking-slider '+(efforts.length>1&&rangeIndex===efforts.length-1?'is-maximum':'')+'" style="--progress:'+percent+'%;--ratio:'+(percent/100)+';--intensity:'+effectLevel.toFixed(2)+'"><div class="thinking-track"><div class="thinking-fill"></div><div class="thinking-particles" aria-hidden="true">'+effortParticleMarkup()+'</div></div><div class="thinking-stops" aria-hidden="true">'+efforts.map((level,index)=>'<i style="left:calc('+(efforts.length<2?50:index/(efforts.length-1)*100)+'% + '+(efforts.length<2?0:.5-index/(efforts.length-1))+' * var(--thumb))"></i>').join('')+'</div><span class="thinking-thumb" aria-hidden="true"></span><input id="effortRange" type="range" min="0" max="'+(efforts.length-1)+'" step="any" value="'+rangeIndex+'" aria-label="思考强度" aria-valuetext="'+escapeHTML(effortLabels[effort]||effort)+'" '+(efforts.length===1?'disabled':'')+'></div></div>':'<p class="picker-no-thinking">此模型未配置思考强度</p>')+
     (isGoProvider(provider)?'<section class="picker-quota" id="pickerQuota" aria-label="OpenCode Go 额度" aria-live="polite">'+quotaMarkup(provider)+'</section>':'')+'</section>';
 }
 
@@ -52,12 +52,15 @@ function openModelPicker(anchor=$('modelControl')) {
   menu(anchor,pickerContents(provider));
   $('modelControl').setAttribute('aria-expanded','true');
   $('modelControl').setAttribute('aria-haspopup','dialog');
-  document.querySelector('.picker-model[aria-pressed="true"]')?.focus({preventScroll:true});
+  const selection=$('popover').querySelector('.picker-model[aria-pressed="true"]')||$('popover').querySelector('.picker-provider');
+  selection.focus({preventScroll:true});
+  const pop=$('popover');
+  pop.scrollTop=Math.max(0,selection.getBoundingClientRect().bottom-pop.getBoundingClientRect().bottom+pop.scrollTop+4);
   if(isGoProvider(provider)) refreshGoUsage(provider);
 }
 
 function openPickerProviders() {
-  const content = '<section class="model-picker provider-picker" aria-label="选择供应商"><button type="button" class="picker-back" data-do="picker-back">'+icon('chevron')+'<span>供应商</span></button><div class="provider-list">'+
+  const content = '<section class="model-picker provider-picker" role="dialog" aria-label="选择供应商"><button type="button" class="picker-back" data-do="picker-back">'+icon('chevron')+'<span>供应商</span></button><div class="provider-list">'+
     providers.map((provider,index)=>'<button type="button" class="picker-provider-option" data-do="picker-provider" data-value="'+index+'" '+(provider.disabled?'disabled':'')+'>'+providerMark(provider)+'<span class="picker-provider-name">'+escapeHTML(provider.name)+(provider.disabled?'<small>已关闭</small>':'')+'</span><span class="api-badge">API</span>'+(index===providerIndex?icon('check'):'')+'</button>').join('')+'</div>'+button('picker-settings',icon('plus')+'管理供应商',undefined,'picker-manage')+'</section>';
   menu(pickerAnchor||$('modelControl'),content);
   document.querySelector('.picker-provider-option[data-value="'+providerIndex+'"]')?.focus({preventScroll:true});
@@ -70,8 +73,9 @@ function updatePickerEffort(value,live=false) {
   effort = efforts[index];
   const slider = document.querySelector('.thinking-slider');
   if(slider){
-    const progress=efforts.length<2?1:(live?raw:index)/(efforts.length-1);
+    const progress=efforts.length<2?.5:(live?raw:index)/(efforts.length-1);
     slider.style.setProperty('--progress',progress*100+'%');
+    slider.style.setProperty('--ratio',String(progress));
     slider.style.setProperty('--intensity',effort==='none'?'0':(.2+.8*progress).toFixed(2));
     slider.classList.toggle('is-maximum',efforts.length>1&&index===efforts.length-1);
     $('effortLabel').textContent=effortLabels[effort]||effort;
@@ -168,40 +172,37 @@ document.addEventListener('keydown',event=>{
     updatePickerEffort(Math.max(0,Math.min(efforts.length-1,next)));
     return;
   }
-  if(event.ctrlKey&&event.key.toLowerCase()==='t'&&!event.altKey&&!event.metaKey){
+  if(event.ctrlKey&&event.key.toLowerCase()==='t'&&!event.altKey&&!event.metaKey&&$('modelControl').getClientRects().length&&$('onboarding').hidden&&!$('dialog').open){
     event.preventDefault();
     if(!$('popover').hidden&&document.querySelector('.thinking-slider'))updatePickerEffort((efforts.indexOf(effort)+1)%efforts.length);
     else {openModelPicker();updatePickerEffort((efforts.indexOf(effort)+1)%efforts.length);}
   }
-  if(event.key==='Escape'&&!$('popover').hidden&&$('popover').classList.contains('model-popover'))$('modelControl').focus();
-});
-window.addEventListener('resize',()=>{
-  if(!$('popover').hidden&&$('popover').classList.contains('model-popover'))closeMenu();
 });
 
 // Track the finger directly, then settle on the nearest configured level.
 document.addEventListener('pointerdown',event=>{
   const input=event.target.closest('#effortRange');
-  if(!input||input.disabled||event.button!==0)return;
+  if(!input||input.disabled||!event.isPrimary||event.button!==0)return;
   event.preventDefault();
   const slider=input.closest('.thinking-slider');
   slider.classList.add('is-dragging');
   input.focus({preventScroll:true});
-  input.setPointerCapture(event.pointerId);
-  const update=e=>{
+  const drag=new AbortController();
+  function updatePosition(pointer){
     const rect=slider.getBoundingClientRect();
-    const thumb=parseFloat(getComputedStyle(slider).getPropertyValue('--thumb'))||26;
-    const ratio=Math.max(0,Math.min(1,(e.clientX-rect.left-thumb/2)/(rect.width-thumb)));
-    updatePickerEffort(ratio*(efforts.length-1),true);
-  };
-  const move=e=>update(e);
-  const finish=e=>{update(e);updatePickerEffort(input.value);slider.classList.remove('is-dragging');input.removeEventListener('pointermove',move);input.removeEventListener('pointerup',finish);input.removeEventListener('pointercancel',cancel);};
-  const cancel=()=>{updatePickerEffort(input.value);slider.classList.remove('is-dragging');input.removeEventListener('pointermove',move);input.removeEventListener('pointerup',finish);input.removeEventListener('pointercancel',cancel);};
-  // Keep the native value synchronized so releasing settles on the live position.
-  const liveMove=e=>{const rect=slider.getBoundingClientRect(),thumb=parseFloat(getComputedStyle(slider).getPropertyValue('--thumb'))||26;input.value=String(Math.max(0,Math.min(1,(e.clientX-rect.left-thumb/2)/(rect.width-thumb)))*(efforts.length-1));move(e);};
-  input.addEventListener('pointermove',liveMove);
-  const end=e=>{input.removeEventListener('pointermove',liveMove);finish(e);input.removeEventListener('pointerup',end);};
-  input.addEventListener('pointerup',end,{once:true});
-  input.addEventListener('pointercancel',()=>{input.removeEventListener('pointermove',liveMove);cancel();},{once:true});
-  liveMove(event);
+    const thumb=slider.querySelector('.thinking-thumb').offsetWidth;
+    const ratio=Math.max(0,Math.min(1,(pointer.clientX-rect.left-thumb/2)/(rect.width-thumb)));
+    input.value=String(ratio*(efforts.length-1));
+    updatePickerEffort(input.value,true);
+  }
+  function finish(){
+    drag.abort();
+    slider.classList.remove('is-dragging');
+    updatePickerEffort(input.value);
+  }
+  input.setPointerCapture(event.pointerId);
+  input.addEventListener('pointermove',updatePosition,{signal:drag.signal});
+  input.addEventListener('pointerup',pointer=>{updatePosition(pointer);finish();},{signal:drag.signal});
+  input.addEventListener('lostpointercapture',finish,{signal:drag.signal});
+  updatePosition(event);
 });
