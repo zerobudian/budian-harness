@@ -817,6 +817,8 @@
     const effort = A.effort;
     if (effort) body.effort = effort;
     if (bridge.pendingImages.length) body.images = bridge.pendingImages.slice();
+    // 界面语言跟随：EN 界面下让模型用英文回复（后端注入语言行；zh 为默认不变）。
+    try { if (typeof budianLang === "function" && budianLang() === "en") body.language = "en"; } catch (e) {}
     return body;
   }
 

@@ -137,14 +137,21 @@ def build_system_prompt(
     agents: list[dict[str, Any]] | None = None,
     model: str | None = None,
     effort: str | None = None,
+    language: str = "zh",
 ) -> str:
     today = datetime.now().astimezone().strftime("%Y-%m-%d")
+    language_line = (
+        "Current language: English (the user's interface language is English; "
+        "reply in English by default unless the user writes Chinese)."
+        if language == "en"
+        else "当前语言：中文（简体）"
+    )
     parts = [
         "你是 Budian Harness 的主代理，一个运行在用户本机的编程 Agent。",
         "保持诚实：不要声称执行了未执行的操作，不要伪造工具结果。",
         "需要读取、修改、执行或等待时，直接调用工具；不要用文字假装执行。",
         f"当前系统：{platform.system()} {platform.release()}",
-        "当前语言：中文（简体）",
+        language_line,
         f"当前日期：{today}",
     ]
     if agent_name:
@@ -231,6 +238,9 @@ class Runtime:
         self._pending_injections: dict[str, list[str]] = {}
         # 最近一次自动压缩的确定性 summary（按会话隔离）；下一次请求必须把它作为背景注入。
         self._last_compaction_summaries: dict[str, str] = {}
+        # 会话级界面语言（'zh' 默认）：用户消息携带 language 时更新，
+        # 续跑/注入等 synthetic run 沿用，保证目标长循环里语言不回退。
+        self._session_languages: dict[str, str] = {}
 
     def _lock_for(self, session_id: str) -> asyncio.Lock:
         lock = self._session_locks.get(session_id)
@@ -379,6 +389,7 @@ class Runtime:
         synthetic: bool = False,
         goal_continuation: bool = False,
         injection: bool = False,
+        language: str | None = None,
     ) -> dict[str, Any]:
         if not text.strip():
             raise ValueError("message text is empty")
@@ -391,6 +402,8 @@ class Runtime:
                 raise ActiveRunError(active["id"])
             if not synthetic:
                 self._goal_continuations[session_id] = 0
+                if language in {"zh", "en"}:
+                    self._session_languages[session_id] = language
 
             command: str | None = None
             plan_mode = False
@@ -572,6 +585,7 @@ class Runtime:
                 skills=self._skill_summaries(),
                 model=model,
                 effort=effort,
+                language=self._session_languages.get(session_id, "zh"),
             ) + native_search_note
             agent_descriptions: dict[str, str] = {}
             messages = self._history_messages(session_id, model)
@@ -1149,6 +1163,11 @@ class Runtime:
             text, model=model, effort=effort, mode=mode, images=images,
         )
 
+    def set_session_language(self, session_id: str, language: str) -> None:
+        """Record the UI language for a session (queued-message path)."""
+        if language in {"zh", "en"}:
+            self._session_languages[session_id] = language
+
     def queue_snapshot(self, session_id: str, status: str | None = None):
         return self.queues.get(session_id).list(status)
 
@@ -1359,6 +1378,10 @@ class Runtime:
             agent_permission=permission,
             agent_status="running",
         )
+        # 子代理继承主会话的界面语言，最终回复语言与主对话一致。
+        parent_language = self._session_languages.get(parent_session_id)
+        if parent_language:
+            self._session_languages[child["id"]] = parent_language
         self._append(parent_session_id, "agent.spawned", {
             "agent_id": child["id"],
             "name": name,

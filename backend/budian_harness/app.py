@@ -114,6 +114,8 @@ class MessageCreate(BaseModel):
     effort: str | None = None
     mode: Literal["approval", "full"] | None = None
     images: list[str] = Field(default_factory=list, max_length=8)
+    # 界面语言跟随：'en' 时系统提示注入英文回复要求；默认 zh 不变。
+    language: Literal["zh", "en"] | None = None
 
 
 class ApprovalDecision(BaseModel):
@@ -594,12 +596,15 @@ def create_app(
                 effort=body.effort,
                 mode=body.mode,
                 images=body.images,
+                language=body.language,
             )
         except KeyError:
             raise HTTPException(status_code=404, detail="session not found") from None
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from None
         except ActiveRunError as exc:
+            if body.language in {"zh", "en"}:
+                runtime.set_session_language(session_id, body.language)
             try:
                 queued = runtime.enqueue_message(
                     session_id,
