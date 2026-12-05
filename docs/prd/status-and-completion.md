@@ -33,12 +33,14 @@
 | CoT 只有约 3 行、不可滚 | 严格 5 行 + overflow-y:auto | 浏览器实测 96px/19.2px=5 行、可滚 |
 | 引导文案弯引号 | `Hi! I'm Budian.` | 代码 + E2E 无报错 |
 | 模型列表缺上下文窗口 | 设置页显示 `1M/1.05M 上下文` | 代码 + 设置页实测 |
+| 模型提问 UI（3 选项 + 提交后注入下一轮） | 补充 E2E 走通 | `e2e-extra.mjs` 8/8：问题 sheet、A/B/C、选 B 注入 |
+| Goal 状态条与文案 | 补充 E2E 走通 | `/goal` → 「目标进行中」+ 文本保存 |
 | 权限文案/启动落点/档位大小写/移动端抽屉 | 已改 | E2E Step a/b/e/g 全过 |
 
 ## 2. 自动化证据（当前 HEAD `602b3f4` + 本地未提交文档）
 
-- 后端：`cd backend && .venv/bin/python -m pytest -q` → **319 passed, 2 warnings**（无 xfail，17:00）。
-- UI E2E：`backend/scripts/e2e-ui.mjs` → **78/78 断言 + 4/4 预检，exit 0，console/pageerror 0**（16:44）。
+- 后端：`cd backend && .venv/bin/python -m pytest -q` → **320 passed, 2 warnings**（无 xfail，17:06）。
+- UI E2E：`backend/scripts/e2e-ui.mjs` → **78/78 + 4/4**；补充旅程 `backend/scripts/e2e-extra.mjs` → **8/8**（模型提问 + Goal，17:05）。
 - 浏览器人工核验：首页标题「今天要构建些什么呢？」、模型选择器 4 档（Low/High/Max/Ultra）、Ultra 独立动效、发送→mock 回复→落库、设置页「共消耗 Tokens」、子代理审批与右侧面板。
 
 ## 3. 仍未解决的真实限制（不掩盖）
