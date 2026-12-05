@@ -484,9 +484,9 @@ dialog::backdrop { background:#00000028;backdrop-filter:none; }
 .queue > span { font-size:12px; }
 .context-strip { min-height:0; }
 .onboarding { position:fixed;inset:0;z-index:20;background:var(--bg);display:grid;place-items:center; }
-#onboardingContent { width:min(420px,calc(100% - 40px));display:flex;flex-direction:column;align-items:center;gap:22px;text-align:center; }
-#onboardingContent h2 { font-size:24px;letter-spacing:0;font-weight:400; }
-#onboardingContent .hero-mark { width:36px;height:36px;box-shadow:none;background:transparent;color:var(--ink); }
+#onboardingContent { width:min(400px,calc(100% - 40px));display:flex;flex-direction:column;align-items:center;gap:18px;text-align:center; }
+#onboardingContent h2 { font-size:26px;letter-spacing:-.02em;font-weight:600; }
+#onboardingContent .hero-mark { width:48px;height:48px;box-shadow:none;border-radius:14px;background:var(--accent);color:#fff; }
 .agreement { display:flex;align-items:center;gap:5px;font-size:13px; }
 .startup-name { display:flex;align-items:center;gap:9px;font-size:20px; }
 .typed { animation:typed .75s steps(14,end);overflow:hidden;white-space:nowrap;max-width:100%; }
@@ -699,7 +699,7 @@ dialog::backdrop { background:#18223030;backdrop-filter:blur(2px); }
 .choice-list { gap:5px; }
 .choice-list label { font-size:13px; }
 .agreement { color:var(--muted); }
-#onboardingContent { gap:24px; }
+#onboardingContent { gap:20px; }
 #onboardingContent h2 { font-weight:550;letter-spacing:-.035em; }
 @media(max-width:1100px) and (min-width:651px) {
  :root { --left:214px;--right:302px; }
@@ -1126,3 +1126,11 @@ body:has(.app.home-mode) {
 /* 系统/子代理注入消息：不伪装成用户气泡 */
 .note-turn { margin: 10px 0; }
 .system-note { padding: 8px 12px; border-left: 2px solid var(--line); color: var(--muted); font-size: 12.5px; line-height: 1.6; white-space: pre-wrap; overflow-wrap: anywhere; }
+
+
+/* 首次引导：品牌/协议/主按钮的排版收敛（PRD P15） */
+#onboardingContent .agreement { display:flex;align-items:center;justify-content:center;gap:8px;color:var(--muted);font-size:12.5px;line-height:1.5; }
+#onboardingContent .agreement input { width:15px;height:15px;accent-color:var(--accent);margin:0; }
+#onboardingContent button[data-do="start"] { min-width:132px;min-height:38px;padding:8px 20px;font-size:13.5px;font-weight:600;border-radius:10px;background:var(--accent);color:#fff;box-shadow:0 4px 12px rgba(52,121,227,.22); }
+#onboardingContent button[data-do="start"]:disabled { opacity:.45;box-shadow:none; }
+#onboardingContent button[data-do="start"]:hover:not(:disabled) { filter:brightness(1.04); }
