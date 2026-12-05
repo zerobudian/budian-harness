@@ -20,6 +20,8 @@ For example, the live Go catalog record for Kimi has `id: "kimi-k3.1-pro"`, `nam
 
 Translate effort slugs only for the human-readable label (for example, `xhigh` → “极高” and `max` → “最高”); persist and send the original catalog slug. These are separate levels and must not collapse into one setting.
 
+> 2026-12-05 update (supersedes the Chinese labels above): model-picker effort labels are **English, first letter capitalized, and only for levels configured on that model** — `None / Minimal / Low / Medium / High / Xhigh / Max / Ultra`. Chinese labels (低/中/高/极高/最高) are retired. `Ultra` is a UI-only level appended after the model's configured levels; it is persisted locally as `ultra` but **sent as the native top value `max`**.
+
 ### Go API request contract
 
 OpenCode Go is a direct API client here; the backend being handed off is OpenCode's Go API, not an intermediary brand selector.
@@ -95,7 +97,7 @@ The current mock fixtures include `files`, `sessions`, `tasks`, example agent re
 ## Runtime work still needed
 
 - Preserve original message order and durable IDs for user/model messages, tool calls, file paths and line deltas, commands, run statuses, and durations. Implement `search_history` and `read_history` by trace/message ID.
-- Implement deterministic trace compaction at the configured 80% threshold while retaining protected context and original history. Truncated commands/results need a reference to their full record. Measure compaction efficiency, recovery accuracy, and long-run stability rather than assuming success.
+- Implement deterministic trace compaction at the configured 85% threshold while retaining protected context and original history. Truncated commands/results need a reference to their full record. Measure compaction efficiency, recovery accuracy, and long-run stability rather than assuming success.
 - Agents settings are currently browser-local preferences. Implement the Ultra Agents Team toggle, bounded maximum concurrency, inherited runtime/CLI authentication, shared workspace and inter-agent communication. Each child agent's permission is selected by the parent agent at launch; do not add a child-agent Skills setting.
 - Keep provider credentials in secure runtime storage. The OpenCode Go provider selector must use per-model catalog metadata for protocol and capabilities.
 
