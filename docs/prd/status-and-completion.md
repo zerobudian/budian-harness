@@ -39,8 +39,8 @@
 
 ## 2. 自动化证据（当前 HEAD `602b3f4` + 本地未提交文档）
 
-- 后端：`cd backend && .venv/bin/python -m pytest -q` → **320 passed, 2 warnings**（无 xfail，17:06）。
-- UI E2E：`backend/scripts/e2e-ui.mjs` → **78/78 + 4/4**；补充旅程 `backend/scripts/e2e-extra.mjs` → **8/8**（模型提问 + Goal，17:05）。
+- 后端：**320 passed, 2 warnings**（无 xfail，17:06）；后端 PRD 复审见 `audit/31-后端PRD差距.md`（37 项硬指标均有测试/接口证据；真实缺口 4 项）。
+- UI E2E：`backend/scripts/e2e-ui.mjs` → **78/78 + 4/4**；补充旅程 `backend/scripts/e2e-extra.mjs` → **8/8**；交互旅程 `backend/scripts/e2e-interactions.mjs` → **18/18**（17:20）。
 - 浏览器人工核验：首页标题「今天要构建些什么呢？」、模型选择器 4 档（Low/High/Max/Ultra）、Ultra 独立动效、发送→mock 回复→落库、设置页「共消耗 Tokens」、子代理审批与右侧面板。
 
 ## 3. 仍未解决的真实限制（不掩盖）

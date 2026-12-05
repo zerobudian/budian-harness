@@ -335,3 +335,63 @@ BASE=http://127.0.0.1:8798/ node /root/workspace/docs/_acc/e2e4.js   # 子代理
 | 离线演示触发词 | — | 文档化 | mock 供应商支持「演示子代理」（spawn→审批→子代理）与「演示提问」（ask_user→回答），仅用于离线走通核心旅程，不影响真实供应商 |
 
 补验后自动化证据：后端 320 项测试（17:06 实测）；补充 E2E **8/8**；主 E2E **78/78 + 4/4**（16:53 一轮）。
+
+---
+
+## 14. 补验 4（2026-12-05 17:20，HEAD `bc0e81d`）
+
+新增交互 E2E `backend/scripts/e2e-interactions.mjs`，覆盖此前只有读码、没有真机点击的交互：
+
+| 项 | 结果 | 证据 |
+|---|---|---|
+| 右栏可打开 / 收起按钮关闭 | 通过 | 18/18 断言，`audit/evidence/23-e2e-interactions-result.json` |
+| 右栏拖宽 + 限位（260–500） | 通过：336 → 500 被正确夹住 | 同上 |
+| 右栏 4 个标签切换（任务/目标/子代理/文件） | 通过 | 同上 |
+| 思考档位：移动排序 / 自定义添加 / 拖动排序 / 删除 | 通过（数据取 `data-settings-effort`） | 同上 |
+| 选中模型输出 → 引用 chip | 通过 | 同上 |
+| 快速索引悬停预览 | 通过（预览可见） | 同上 |
+| 子代理列表 → 单击进入子代理详情 | 通过（thread + 返回全部子代理） | 截图 `23-agent-detail.png` |
+| 全程 console/page error | 0 | 同上 |
+
+说明：交互脚本发现并规避了「设置页有两套思考档位处理逻辑」的测试歧义（真实 UI 走 settings-page 的 `data-settings-effort` 一套）；**这不是产品缺陷**，但建议后续清理 app.js 里同名的死代码（`case 'add-effort'/'delete-effort'` 与 app.js 模型对话框），避免维护混淆。
+
+累计自动化证据：后端 320 passed；主 E2E 78/78+4/4；补充 E2E 8/8；交互 E2E 18/18。
+
+---
+
+## 15. 补验 5：UI 视觉整改（2026-12-05 17:40）
+
+用户反馈「UI 显得廉价、字体太大、空格太大」。已按实测量取做第一轮设计 token 收敛（报告：`audit/33-UI视觉整改.md`，截图 `audit/evidence/ui-polish/before|after/`）。
+
+| 元素 | 改前（computed） | 改后（computed） |
+|---|---|---|
+| 首页主标题 | 46px / letter-spacing -0.035em | **30px** / -0.02em / weight 650 |
+| 输入框 | 18px | **15px** |
+| 品牌 | 19px / weight 760 / -0.055em | **14px** / 600 / -0.01em |
+| 新建对话 | 15px / 47px 高 / 13px 圆角 | **13px / 34px / 8px** |
+| 会话行 | 14px / 34px | **13px / 28px** |
+| 区块标签 | 13px | **11px** |
+| 顶栏 | 60px 高 / padding 20px | **52px / 16px** |
+| 首页输入条 | 圆角 27 / padding 18 | **圆角 16 / padding 12** |
+| 设置页 | h1 32px、字段 15px/44px | **h1 24px、13px/36px** |
+| 选择器模型名 | 18px | **15px** |
+
+同时修掉聊天态输入条残留大写档位 `MAX` → `Max`。新增 `--fs-*`、`--sp-*`、`--radius-*`、`--shadow-soft` token。
+
+回归：主 E2E **78/78+4/4**、补充 E2E **8/8**、交互 E2E **18/18**，全部 exit 0，console/pageerror 0；移动端无横向溢出。
+
+未复核：深色主题逐屏、启动页/引导页、设置页主题预览卡（属示意，未改）。
+
+---
+
+## 16. 补验 6：引导页与深色主题（2026-12-05 17:50）
+
+| 项 | 结果 | 证据 |
+|---|---|---|
+| 首次引导：`Hi! I'm Budian.` + 协议勾选 + 「开始使用」（PRD P15/§16） | 通过；本轮补齐品牌 48px、标题 26px、协议行 12.5px、主按钮实心蓝 132×38 | `audit/evidence/ui-polish/after-extra/onboarding.png`、`onboarding-metrics.json` |
+| 启动 loading → 引导 | 通过（300ms 截图可见 startup，2.5s 后引导） | `startup-250ms.png` |
+| 深色主题首页/设置 | 通过：`data-theme=dark`、文字 `rgb(233,237,243)`，无样式错乱 | `dark-home.png`、`dark-settings.png`、`dark-metrics.json` |
+| 移动端 390×844 抽屉/首页 | 通过：`overflowX=false`，抽屉可打开 | `mobile-drawer.png`、`mobile-drawer-metrics.json` |
+| 后端 PRD 复审 | 37 项硬指标有证据；真实缺口 4 项（真实 Key、语言 i18n、彩蛋后半句、Plan 真实旅程） | `audit/31-后端PRD差距.md` |
+
+累计回归：主 E2E 78/78+4/4、补充 8/8、交互 18/18（均在 UI 改动后复跑，exit 0）。
