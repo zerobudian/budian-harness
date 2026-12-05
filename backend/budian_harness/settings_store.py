@@ -738,6 +738,17 @@ class SettingsStore:
         else:
             raise SettingsError("config must be a ProviderConfig")
 
+        # ultra 是 UI 专属档位（传输时降为 max），不允许落进供应商配置。
+        for model in candidate.models:
+            if "ultra" in model.efforts:
+                kept = [level for level in model.efforts if level != "ultra"]
+                if not kept:
+                    raise SettingsError(
+                        f"model {model.id!r} 只配置了 ultra；ultra 不能持久化，请至少保留一个原生档位"
+                    )
+                if model.default_effort == "ultra":
+                    model.default_effort = kept[-1]
+                model.efforts = kept
         validated = _validate_provider(candidate, self.max_models)
         existing = self._providers.get(validated.id)
 

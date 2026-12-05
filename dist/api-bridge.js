@@ -2296,9 +2296,10 @@
       const key = id + "/" + String(modelId);
       const config = configs[key] || {};
       const meta = bridge.modelMeta.get(key) || {};
-      const efforts = Array.isArray(config.efforts) && config.efforts.length
+      const efforts = (Array.isArray(config.efforts) && config.efforts.length
         ? config.efforts.map(String)
-        : (Array.isArray(meta.efforts) && meta.efforts.length ? meta.efforts.slice() : ["high"]);
+        : (Array.isArray(meta.efforts) && meta.efforts.length ? meta.efforts.slice() : ["high"])
+      ).filter(level => level !== "ultra");
       const context = Number(config.context) > 0 ? Number(config.context)
         : (Number(meta.context) > 0 ? Number(meta.context) : 1000000);
       return {

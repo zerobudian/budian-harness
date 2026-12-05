@@ -85,3 +85,36 @@ def test_save_provider_with_api_key_on_linux(tmp_path: Path):
         secrets_path = tmp_path / "data" / "secrets.json"
         if secrets_path.exists():
             assert secrets_path.stat().st_mode & 0o777 == 0o600
+
+
+def test_provider_upsert_rejects_persistent_ultra(tmp_path: Path):
+    """P1-6：ultra 是 UI 专属档，不得写进供应商配置。"""
+    with _client(tmp_path) as client:
+        body = {
+            "name": "u-provider", "protocol": "openai-chat",
+            "base_url": "https://api.example.com/v1", "enabled": True,
+            "models": [{
+                "id": "m1", "name": "M1", "context": 1000000,
+                "efforts": ["low", "ultra"], "default_effort": "ultra",
+            }],
+        }
+        response = client.put("/api/providers/u-provider", json=body)
+        assert response.status_code == 200, response.text
+        model = response.json()["models"][0]
+        assert "ultra" not in model["efforts"]
+        assert model["default_effort"] != "ultra"
+
+
+def test_provider_upsert_ultra_only_model_rejected(tmp_path: Path):
+    with _client(tmp_path) as client:
+        body = {
+            "name": "u-only", "protocol": "openai-chat",
+            "base_url": "https://api.example.com/v1", "enabled": True,
+            "models": [{
+                "id": "m1", "name": "M1", "context": 1000000,
+                "efforts": ["ultra"], "default_effort": "high",
+            }],
+        }
+        response = client.put("/api/providers/u-only", json=body)
+        assert response.status_code == 400
+        assert "ultra" in response.json()["detail"]

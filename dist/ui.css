@@ -107,7 +107,10 @@ details[open] > summary > .chevron { transform:rotate(90deg); }
 .tool-detail { border-top:1px solid var(--line); }
 .tool-detail summary { display:flex; align-items:center; gap:8px; padding:8px 12px; min-height:35px; font-size:12px; }
 .tool-detail .tool-info { padding:0 12px 10px 35px; color:var(--muted); }
-.code { font:12px/1.65 var(--mono); background:var(--soft); padding:9px 11px; border:1px solid var(--line); border-radius:8px; overflow:auto; white-space:pre; max-height:17em; }
+.code { font:12px/1.65 var(--mono); background:var(--soft); padding:9px 11px; border:1px solid var(--line); border-radius:8px; overflow:auto; white-space:pre; max-height:calc(5 * 1.65em + 18px); }
+/* PRD §13：展开区域（diff/命令/Shell 输出）一律仅 5 行，可滚动；全文用右侧文件面板。 */
+.diff-code.trace-scroll { max-height:calc(5 * 1.65em + 18px); }
+.trace-output { max-height:calc(5 * 1.65em + 18px); }
 .short-code { max-height:calc(5 * 1.65em + 18px); }
 .active-line { display:flex; align-items:center; gap:8px; font-size:12px; color:var(--muted); }
 .active-line strong { color:var(--accent); }
@@ -839,7 +842,6 @@ body:has(.app.home-mode) {
  background:radial-gradient(ellipse at 90% 2%,#e4ecff 0,transparent 56%),linear-gradient(130deg,#f2f5fc,#eaf0fe);
 }
 .app.home-mode {
- --left:218px;
  margin:14px;
  width:calc(100% - 28px);
  height:calc(100dvh - 28px);

@@ -325,7 +325,6 @@ body:has(.app.chat-mode) {
  background:radial-gradient(ellipse at 90% 2%,#e4ecff 0,transparent 56%),linear-gradient(130deg,#f2f5fc,#eaf0fe);
 }
 .app.chat-mode {
- --left:218px;
  margin:14px;
  width:calc(100% - 28px);
  height:calc(100dvh - 28px);
@@ -1593,3 +1592,9 @@ body { font:14px/1.6 var(--font); letter-spacing:normal; }
   overscroll-behavior: contain;
   scrollbar-width: thin;
 }
+
+/* 设置→Agents：Skill 安装与列表 */
+.agent-skill-row { display:flex;flex-direction:column;gap:2px;padding:8px 10px;border:1px solid var(--line);border-radius:8px;margin-bottom:6px;background:var(--panel); }
+.agent-skill-row strong { font-size:13px; }
+.agent-skill-row small { color:var(--muted);font-size:12px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap; }
+.agent-skill-list { margin-top:10px; }

@@ -31,29 +31,20 @@ class ActiveRunError(RuntimeError):
         self.run_id = run_id
 
 
+# PRD:111：只读子代理「只能读文件」。纯读取 + 会话内通信/等待；
+# 写入/Shell/goal/plan/联网工具一律不给。
 READ_ONLY_TOOLS = {
     "read_file",
     "list_dir",
+    "read_image",
+    "read_skill",
     "search_history",
     "read_history",
     "wait",
-    "update_plan",
-    "set_goal",
-    "edit_goal",
-    "start_goal",
-    "complete_goal",
-    "block_goal",
-    "pause_goal",
-    "resume_goal",
-    "delete_goal",
     "ask_user",
     "send_agent_message",
     "broadcast_agent_message",
     "list_agents",
-    "read_skill",
-    "read_image",
-    "web_search",
-    "web_fetch",
 }
 
 
@@ -235,8 +226,8 @@ class Runtime:
         self._session_locks: dict[str, asyncio.Lock] = {}
         self._goal_continuations: dict[str, int] = {}
         self._pending_injections: dict[str, list[str]] = {}
-        # 最近一次自动压缩的确定性 summary；下一次请求必须把它作为背景注入。
-        self._last_compaction_summary: str | None = None
+        # 最近一次自动压缩的确定性 summary（按会话隔离）；下一次请求必须把它作为背景注入。
+        self._last_compaction_summaries: dict[str, str] = {}
 
     def _lock_for(self, session_id: str) -> asyncio.Lock:
         lock = self._session_locks.get(session_id)
@@ -289,7 +280,7 @@ class Runtime:
             pass
 
     def _history_messages(self, session_id: str, model: str) -> list[Message]:
-        self._last_compaction_summary = None
+        self._last_compaction_summaries.pop(session_id, None)
         raw_events = self.store.all_events(session_id)
         # 压缩元事件本身不是模型可见上下文：不参与估算，也不参与摘要生成。
         events = [event for event in raw_events if event.get("type") != "context.compacted"]
@@ -302,7 +293,7 @@ class Runtime:
             )
             if result.triggered:
                 summary = result.summary[:4000]
-                self._last_compaction_summary = summary
+                self._last_compaction_summaries[session_id] = summary
                 last_compaction = next(
                     (
                         event
@@ -537,6 +528,13 @@ class Runtime:
                 if plan_mode else ""
             )
 
+            native_search_note = ""
+            if model in self.server_tool_models:
+                native_search_note = (
+                    "\n\n## 原生搜索\n当前模型已启用供应商内置的 deepseek_web_search / "
+                    "deepseek_read_url 服务端工具；需要联网检索资料时优先使用它们，"
+                    "而不是自己猜测网页内容。"
+                )
             base_system_prompt = build_system_prompt(
                 workspace,
                 ultra=effort == "ultra",
@@ -546,7 +544,7 @@ class Runtime:
                 skills=self._skill_summaries(),
                 model=model,
                 effort=effort,
-            )
+            ) + native_search_note
             agent_descriptions: dict[str, str] = {}
             messages = self._history_messages(session_id, model)
             transport_effort = "max" if effort == "ultra" else effort
@@ -597,10 +595,11 @@ class Runtime:
                     is_child=bool(parent_session_id),
                 )
                 compaction_context = ""
-                if self._last_compaction_summary:
+                session_summary = self._last_compaction_summaries.get(session_id)
+                if session_summary:
                     compaction_context = (
                         "\n\n[更早会话的确定性压缩摘要（背景事实；需要细节时用 read_history 按 trace ID 回读）]\n"
-                        + self._last_compaction_summary
+                        + session_summary
                     )
                 request = ChatRequest(
                     model=model,
@@ -818,7 +817,7 @@ class Runtime:
             "tool_call_id": call_id,
             "run_id": run_id,
             "name": name,
-            "arguments": arguments_text[:20_000],
+            "arguments": arguments_text[:int(self.settings.max_stored_tool_chars)],
             "step": step,
             "sensitive": bool(tool.spec.sensitive) if tool else False,
         })
@@ -1417,6 +1416,22 @@ class Runtime:
         if from_session is None:
             raise KeyError(from_session_id)
         count = 0
+        delivered_to_parent = False
+        if from_session_id != root_id:
+            # PRD §7：@all 是公共消息，主代理同样要看到（运行中注入下一轮，否则唤醒）。
+            if self.store.active_run(root_id) is not None:
+                self._pending_injections.setdefault(root_id, []).append(message)
+            else:
+                parent = self.store.get_session(root_id) or {}
+                try:
+                    await self.start_run(
+                        root_id, text=message,
+                        model=parent.get("model"), effort=parent.get("effort"),
+                        mode=parent.get("mode") or "approval", synthetic=True,
+                    )
+                except Exception:
+                    pass
+            delivered_to_parent = True
         for child in self.store.list_children(root_id):
             if child.get("agent_status") not in {"running", "idle"}:
                 continue

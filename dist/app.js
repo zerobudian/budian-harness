@@ -342,7 +342,17 @@ function renderRunTrace(message,key,extraLive=false) {
     summary.push((thought?'思考中 ':'思考 ')+seconds+' 秒');
   }
   const toolCount=steps.length-thoughts.length;
-  if(toolCount)summary.push('工具 '+toolCount+' 次');
+  if(toolCount){
+    // PRD:196-200：按类型拆分「写入/修改/Shell」次数，而不是笼统的「工具 N 次」。
+    const writes=new Set(steps.filter(step=>step.type==='tool'&&step.kind==='modify'&&/写入/.test(String(step.label||''))).map(step=>step.file||'')).size;
+    const edits=new Set(steps.filter(step=>step.type==='tool'&&step.kind==='modify'&&!/写入/.test(String(step.label||''))).map(step=>step.file||'')).size;
+    const shells=steps.filter(step=>step.type==='tool'&&step.kind==='shell').length;
+    const detail=[];
+    if(writes)detail.push('写入 '+writes+' 个文件');
+    if(edits)detail.push('修改 '+edits+' 个文件');
+    if(shells)detail.push('Shell '+shells+' 次');
+    summary.push(detail.length?detail.join('，'):'工具 '+toolCount+' 次');
+  }
   const stats=count?'<span class="run-trace-stats"><span>修改 '+count+' 个文件</span><span class="run-trace-delta"><b>+'+added+'</b><b>−'+removed+'</b></span></span>':'';
   return '<details class="trace run-trace" data-trace-key="'+escapeHTML(key)+'" data-trace-live="'+live+'" '+(view?.open?'open':'')+'><summary class="run-trace-heading"><span class="run-trace-mark"><span class="budian" aria-hidden="true"></span></span><strong>本轮进展</strong><span class="run-trace-overview">'+summary.join(' · ')+'</span>'+stats+'<span class="run-trace-chevron">'+icon('chevron')+'</span></summary><div class="run-trace-steps">'+rows+'</div></details>';
 }
