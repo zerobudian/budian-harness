@@ -389,6 +389,8 @@
       bridge.installed = true;
       bridge.ready = true;
 
+      // PRD §16：启动完成后落在首页，而不是直接进入上次的会话。
+      A.isHome = true;
       renderNow();
       connectWS(bridge.sessionId);
       refreshQueue(bridge.sessionId);

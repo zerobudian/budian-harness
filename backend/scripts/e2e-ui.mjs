@@ -268,6 +268,51 @@ async function dragSlider(page, toRight) {
   await sleep(280);
 }
 
+async function ensureComposerIdle(page) {
+  // 若有审批/提问浮层，先「稍后处理」，避免遮挡输入区
+  const sheetClose = await page.$('.bridge-sheet [data-act="close"]');
+  if (sheetClose) {
+    await sheetClose.click({ force: true }).catch(() => {});
+    await sleep(250);
+  }
+  // 当前会话若仍在运行，先清空草稿再点停止（避免把消息排进队列）
+  const sendLabel = await page.evaluate(() => document.getElementById('send')?.getAttribute('aria-label') || '');
+  if (sendLabel === '停止运行') {
+    await page.locator('#prompt').fill('').catch(() => {});
+    await page.click('#send', { force: true }).catch(() => {});
+    await waitUntil(
+      async () => (await page.evaluate(() => document.getElementById('send')?.getAttribute('aria-label') || '')) !== '停止运行',
+      15000,
+      250
+    ).catch(() => {});
+  }
+  await page.keyboard.press('Escape').catch(() => {});
+  await sleep(200);
+}
+
+async function openNewChat(page) {
+  await ensureComposerIdle(page);
+  await page.click('[data-do="new"]').catch(async () => {
+    await page.click('[data-do="new"]', { force: true }).catch(() => {});
+  });
+  let ok = await waitUntil(() => page.evaluate(() => document.getElementById('home')?.hidden === false), 6000, 150).catch(() => false);
+  if (!ok) {
+    await page.click('[data-do="new"]', { force: true }).catch(() => {});
+    ok = await waitUntil(() => page.evaluate(() => document.getElementById('home')?.hidden === false), 6000, 150).catch(() => false);
+  }
+  return Boolean(ok);
+}
+
+async function typeInPrompt(page, text) {
+  // 先 Escape 关闭可能打开的抽屉/弹层，再强制聚焦输入框，避免被 #sessions 等元素拦截
+  await page.keyboard.press('Escape').catch(() => {});
+  await sleep(120);
+  const prompt = page.locator('#prompt');
+  await prompt.click({ force: true }).catch(() => {});
+  await prompt.fill(text);
+  return prompt.inputValue();
+}
+
 async function sliderState(page) {
   return page.evaluate(() => {
     const input = document.getElementById('effortRange');
@@ -482,10 +527,8 @@ async function main() {
 
     /* ---------------- Step C：发送消息 + 落库校验 ---------------- */
     await runStep('c', '发送消息收到回答并落库', page, async (step) => {
-      await page.click('[data-do="new"]');
-      await page.waitForFunction(() => document.getElementById('home')?.hidden === false, { timeout: 8000 });
+      const homeVisible = await openNewChat(page);
       await sleep(300);
-      const homeVisible = await page.evaluate(() => document.getElementById('home')?.hidden === false);
       check('新建对话进入首页', homeVisible);
 
       const marker = `E2E落库校验-${Date.now()}`;
@@ -510,10 +553,9 @@ async function main() {
         { timeout: 20000 }
       );
 
-      await page.fill('#prompt', marker);
-      const filled = await page.inputValue('#prompt');
+      const filled = await typeInPrompt(page, marker);
       check('输入框可输入消息', filled === marker, `filled=${filled}`);
-      await page.press('#prompt', 'Enter');
+      await page.locator('#prompt').press('Enter');
 
       const sessionResp = await sessionRespPromise;
       let sid = null;
@@ -638,6 +680,247 @@ async function main() {
         check('用量接口 /api/settings/token-usage 返回 200', usageApi.some((r) => r.status === 200), usageApi.map((r) => r.status).join(',') || '未捕获');
         await shot(page, step, '21-e2e-06-settings-tokens.png');
       }
+
+      // 关闭设置页，回到工作区（后续旅程依赖）
+      const closeBtn = await page.$('[data-do="close-settings"]');
+      check('设置页可返回工作区（关闭按钮存在）', Boolean(closeBtn));
+      if (closeBtn) {
+        await closeBtn.click();
+        await sleep(500);
+      }
+      const backToApp = await page.evaluate(() => document.getElementById('settingsPage')?.hidden === true);
+      check('设置页关闭后回到工作区', backToApp);
+    });
+
+    /* ---------------- Step G：子代理协作 + 审批联调 ---------------- */
+    await runStep('g', '子代理协作 + 审批（允许本次 → 调研子代理）', page, async (step) => {
+      await ensureComposerIdle(page);
+
+      // 切到「替我审批」模式（UI 当前文案为「持续审批」）
+      await page.click('#permission');
+      await page.waitForSelector('.permission-option[data-value="ask"]', { state: 'visible', timeout: 8000 });
+      const permissionOptions = await page.evaluate(() =>
+        [...document.querySelectorAll('.permission-option')].map((b) => (b.innerText || '').replace(/\s+/g, ' ').trim())
+      );
+      await page.click('.permission-option[data-value="ask"]');
+      await sleep(400);
+      const permissionUi = await page.evaluate(() => ({
+        buttonText: (document.getElementById('permission')?.innerText || '').replace(/\s+/g, ' ').trim(),
+        popoverHidden: document.getElementById('popover')?.hidden === true,
+      }));
+      check(
+        '可切换到审批（替我审批）权限模式',
+        /审批/.test(permissionUi.buttonText) && permissionUi.popoverHidden,
+        `button="${permissionUi.buttonText}" options=${permissionOptions.join(' | ')}`
+      );
+      if (!/替我审批/.test(permissionOptions.join(' '))) {
+        note('权限模式 UI 文案为「持续审批」，与需求/PRD 中的「替我审批」不一致（文案口径差异）');
+      }
+
+      const homeVisible = await openNewChat(page);
+      check('审批旅程新建对话进入首页', homeVisible);
+
+      const sessionRespPromise = page.waitForResponse(
+        (r) => {
+          try {
+            return r.request().method() === 'POST' && new URL(r.url()).pathname === '/api/sessions';
+          } catch {
+            return false;
+          }
+        },
+        { timeout: 20000 }
+      );
+      const messageRespPromise = page.waitForResponse(
+        (r) => {
+          try {
+            return r.request().method() === 'POST' && /^\/api\/sessions\/[^/]+\/messages$/.test(new URL(r.url()).pathname);
+          } catch {
+            return false;
+          }
+        },
+        { timeout: 20000 }
+      );
+
+      const filled = await typeInPrompt(page, '请演示子代理协作');
+      check('审批旅程输入框可输入', filled === '请演示子代理协作', `filled=${filled}`);
+      await page.locator('#prompt').press('Enter');
+
+      const sessionResp = await sessionRespPromise;
+      let sid = null;
+      try {
+        sid = (await sessionResp.json())?.id ?? null;
+      } catch {
+        sid = null;
+      }
+      check('审批旅程自动创建会话', sessionResp.status() === 200 && Boolean(sid), `status=${sessionResp.status()} id=${sid}`);
+      const messageResp = await messageRespPromise;
+      check('审批旅程消息已提交', [200, 202].includes(messageResp.status()), `status=${messageResp.status()}`);
+
+      // 等审批卡出现
+      let sheetInfo = null;
+      try {
+        await page.waitForSelector('.bridge-sheet', { state: 'visible', timeout: 25000 });
+        sheetInfo = await page.evaluate(() => {
+          const sheet = document.querySelector('.bridge-sheet');
+          return {
+            title: sheet.querySelector('#bridge-sheet-title')?.textContent || '',
+            tool: sheet.querySelector('.bridge-detail summary')?.textContent || '',
+            options: [...sheet.querySelectorAll('.bridge-option strong')].map((n) => (n.textContent || '').trim()),
+            radioCount: sheet.querySelectorAll('.bridge-option input[type="radio"]').length,
+            confirmText: (sheet.querySelector('[data-act="confirm"]')?.textContent || '').trim(),
+            confirmDisabled: Boolean(sheet.querySelector('[data-act="confirm"]')?.disabled),
+          };
+        });
+      } catch (e) {
+        note(`等待审批卡失败：${e.message}`);
+      }
+      check('审批卡出现', Boolean(sheetInfo), sheetInfo ? `${sheetInfo.title} / ${sheetInfo.tool}` : '未出现 .bridge-sheet');
+      check(
+        '审批卡含三个决定选项（允许本次/允许并不再询问/不允许（单次））',
+        Boolean(sheetInfo) &&
+          sheetInfo.radioCount === 3 &&
+          ['允许本次', '允许并不再询问', '不允许（单次）'].every((label) => sheetInfo.options.includes(label)),
+        sheetInfo ? sheetInfo.options.join(' | ') : '无'
+      );
+      check(
+        '审批卡默认不可直接确认（需先选择）',
+        Boolean(sheetInfo) && sheetInfo.confirmDisabled === true && sheetInfo.confirmText === '确认',
+        sheetInfo ? `confirmDisabled=${sheetInfo.confirmDisabled} confirmText=${sheetInfo.confirmText}` : '无'
+      );
+      await shot(page, step, '21-e2e-09-approval-card.png');
+
+      // 选择「允许本次」并确认
+      await page.click('.bridge-option input[type="radio"]');
+      await sleep(200);
+      const confirmEnabled = await page.evaluate(() => {
+        const b = document.querySelector('.bridge-sheet [data-act="confirm"]');
+        return Boolean(b) && !b.disabled;
+      });
+      check('选择「允许本次」后确认按钮可用', confirmEnabled);
+      const approvalRespPromise = page.waitForResponse(
+        (r) => {
+          try {
+            return r.request().method() === 'POST' && /^\/api\/approvals\/[^/]+$/.test(new URL(r.url()).pathname);
+          } catch {
+            return false;
+          }
+        },
+        { timeout: 15000 }
+      );
+      await page.click('.bridge-sheet [data-act="confirm"]');
+      const approvalResp = await approvalRespPromise;
+      let approvalBody = null;
+      try {
+        approvalBody = await approvalResp.json();
+      } catch {
+        approvalBody = null;
+      }
+      check(
+        '点击确认后审批提交成功（decision=allow）',
+        approvalResp.status() === 200 && approvalBody?.decision === 'allow',
+        `status=${approvalResp.status()} body=${JSON.stringify(approvalBody)}`
+      );
+
+      // 等子代理出现在界面
+      try {
+        await page.waitForFunction(() => document.body.innerText.includes('调研子代理'), { timeout: 30000 });
+      } catch {
+        /* 断言处记录失败 */
+      }
+      const rosterSeen = await page.evaluate(() => document.body.innerText.includes('调研子代理'));
+      check('界面出现「调研子代理」', rosterSeen);
+
+      // 允许后右侧面板是否自动打开（记录事实，不直接判失败）
+      const autoOpen = await page.evaluate(() => {
+        const hidden = document.getElementById('app')?.classList.contains('hide-right');
+        const text = document.getElementById('inspectorBody')?.innerText || '';
+        return { hidden, hasAgent: text.includes('调研子代理'), text: text.slice(0, 80) };
+      });
+      if (!autoOpen.hidden) note(`审批允许后右侧面板已自动展开（含子代理：${autoOpen.hasAgent}）`);
+      else note('审批允许后右侧子代理面板未自动展开，需要点顶栏「子代理」状态后再打开右侧栏（交互发现项）');
+
+      // 打开右侧子代理面板：顶栏状态 → 子代理 → 打开右侧栏
+      if (autoOpen.hidden) {
+        await page.click('.top-task');
+        await sleep(500);
+        const previewVisible = await page.evaluate(() => document.getElementById('statusPreview')?.hidden === false);
+        check('顶栏状态面板可打开', previewVisible);
+        const agentsRow = await page.$('[data-do="status-open"][data-value="agents"]');
+        check('状态面板含「子代理」入口', Boolean(agentsRow));
+        if (agentsRow) {
+          await agentsRow.click();
+          await sleep(700);
+        }
+      }
+      const inspector = await page.evaluate(() => {
+        const visible = (el) => {
+          if (!el) return false;
+          const cs = getComputedStyle(el);
+          if (cs.display === 'none' || cs.visibility === 'hidden' || cs.opacity === '0') return false;
+          const r = el.getBoundingClientRect();
+          return r.width > 0 && r.height > 0;
+        };
+        return {
+          panelVisible: !document.getElementById('app')?.classList.contains('hide-right'),
+          bodyVisible: visible(document.getElementById('inspectorBody')),
+          bodyText: (document.getElementById('inspectorBody')?.innerText || '').replace(/\s+/g, ' ').trim(),
+          rows: [...document.querySelectorAll('#inspectorBody .agent-launch')].map((b) => (b.innerText || '').replace(/\s+/g, ' ').trim()),
+          selectedTab: document.querySelector('.inspector-tab[aria-selected="true"]')?.getAttribute('data-value') || null,
+        };
+      });
+      check('右侧子代理面板可见', inspector.panelVisible && inspector.bodyVisible, `selectedTab=${inspector.selectedTab}`);
+      check('右侧子代理面板出现「调研子代理」', inspector.bodyText.includes('调研子代理'), inspector.bodyText.slice(0, 160));
+      check('子代理列表行包含「调研子代理」', inspector.rows.some((row) => row.includes('调研子代理')), inspector.rows.join(' | ') || '无');
+      await shot(page, step, '21-e2e-10-agents-panel.png');
+
+      // 等子代理完成并回传
+      let finalText = '';
+      try {
+        finalText = await waitUntil(
+          async () => {
+            const text = await page.evaluate(() =>
+              [...document.querySelectorAll('#conversation .answer')].map((a) => a.textContent || '').join('\n')
+            );
+            return text.includes('子代理') && text.includes('已完成') ? text : false;
+          },
+          30000,
+          300
+        );
+      } catch {
+        finalText = '';
+      }
+      check('主代理最终回复包含子代理结果', Boolean(finalText) && /子代理/.test(String(finalText)), String(finalText || '').replace(/\s+/g, ' ').slice(0, 160));
+      await shot(page, step, '21-e2e-11-delegation-done.png');
+
+      // 后端事件校验
+      if (sid) {
+        let events = null;
+        try {
+          events = await waitUntil(
+            async () => {
+              const r = await apiGet(`/api/sessions/${encodeURIComponent(sid)}/events`);
+              if (r.status !== 200 || !Array.isArray(r.body?.events)) return false;
+              const spawned = r.body.events.find((e) => e.type === 'agent.spawned');
+              const completed = r.body.events.find((e) => e.type === 'agent.completed');
+              return spawned && completed ? { spawned, completed } : false;
+            },
+            15000,
+            300
+          );
+        } catch {
+          events = null;
+        }
+        check(
+          '后端事件含 agent.spawned（调研子代理）',
+          Boolean(events?.spawned) && events.spawned.data?.name === '调研子代理',
+          events?.spawned ? JSON.stringify(events.spawned.data).slice(0, 140) : '未捕获'
+        );
+        check(
+          '后端事件含 agent.completed 且有输出',
+          Boolean(events?.completed) && Boolean(events.completed.data?.output),
+          events?.completed ? String(events.completed.data.output).slice(0, 120) : '未捕获'
+        );
+      }
     });
 
     /* ---------------- 桌面错误汇总 ---------------- */
@@ -714,8 +997,7 @@ async function main() {
       check('移动端模型控件已就绪', info.modelControl.length > 0 && !info.modelControl.includes('正在读取'), info.modelControl);
       check('移动端引导层已跳过', info.onboardingHidden);
 
-      await mobilePage.fill('#prompt', '移动端输入检查');
-      const typed = await mobilePage.inputValue('#prompt');
+      const typed = await typeInPrompt(mobilePage, '移动端输入检查');
       check('移动端输入框可输入文字', typed === '移动端输入检查', `value=${typed}`);
       await shot(mobilePage, step, '21-e2e-07-mobile-chat.png');
       await mobilePage.fill('#prompt', '');
@@ -730,10 +1012,26 @@ async function main() {
       check('移动端可打开会话抽屉', drawer.scrimVisible && drawer.homeButtonVisible);
       await mobilePage.click('[data-do="home"]');
       await sleep(500);
-      if (await mobilePage.locator('#scrim').isVisible()) {
-        await mobilePage.click('#scrim');
-        await sleep(400);
+      const drawerAfterHome = await mobilePage.evaluate(() => ({
+        open: !document.getElementById('app')?.classList.contains('hide-left'),
+        scrimHidden: document.getElementById('scrim')?.hidden !== false,
+        sidebarWidth: Math.round(document.querySelector('.sidebar')?.getBoundingClientRect().width || 0),
+        innerWidth: window.innerWidth,
+      }));
+      if (drawerAfterHome.open) {
+        note(`移动端从抽屉点「budian harness」回首页后抽屉未自动关闭（sidebarWidth=${drawerAfterHome.sidebarWidth}），需手动点遮罩关闭（交互发现项）`);
+        if (!drawerAfterHome.scrimHidden) {
+          // 遮罩被侧栏压住，点侧栏右侧的空白区域关闭
+          const clickX = Math.min(
+            drawerAfterHome.innerWidth - 8,
+            Math.max(drawerAfterHome.sidebarWidth + 24, Math.round(drawerAfterHome.innerWidth * 0.92))
+          );
+          await mobilePage.mouse.click(clickX, 420);
+          await sleep(500);
+        }
       }
+      const drawerClosed = await mobilePage.evaluate(() => document.getElementById('app')?.classList.contains('hide-left') === true);
+      check('点击遮罩可关闭移动端抽屉', drawerClosed);
       const home = await mobilePage.evaluate(() => {
         const visible = (el) => {
           if (!el) return false;
@@ -756,8 +1054,7 @@ async function main() {
       check('首页问候语可见', home.greeting.length > 0, home.greeting);
       check('移动端首页输入框仍可用', home.promptVisible);
       check('移动端首页无横向溢出', home.scrollWidth <= home.innerWidth + 1, `scrollWidth=${home.scrollWidth}`);
-      await mobilePage.fill('#prompt', '移动端首页输入检查');
-      const typedHome = await mobilePage.inputValue('#prompt');
+      const typedHome = await typeInPrompt(mobilePage, '移动端首页输入检查');
       check('移动端首页输入框可输入文字', typedHome === '移动端首页输入检查', `value=${typedHome}`);
       await shot(mobilePage, step, '21-e2e-08-mobile-home.png');
 

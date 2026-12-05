@@ -91,6 +91,11 @@ class SessionCreate(BaseModel):
     mode: Literal["approval", "full"] = "approval"
 
 
+class WorkspaceCreate(BaseModel):
+    path: str
+    create: bool = True
+
+
 class SessionPatch(BaseModel):
     title: str | None = None
     workspace: str | None = None
@@ -452,6 +457,27 @@ def create_app(
             effort=body.effort,
             mode=body.mode,
         )
+
+    @app.post("/api/workspaces", dependencies=[Depends(auth)])
+    async def create_workspace(body: WorkspaceCreate) -> dict[str, Any]:
+        """PRD §3：工作区可选择文件夹或创建文件夹。"""
+        raw = (body.path or "").strip()
+        if not raw:
+            raise HTTPException(status_code=400, detail="path 不能是空字符串")
+        if not os.path.isabs(raw):
+            raise HTTPException(status_code=400, detail=f"path 必须是绝对路径：{raw}")
+        target = Path(raw).expanduser()
+        if target.exists():
+            if not target.is_dir():
+                raise HTTPException(status_code=400, detail=f"路径已存在且不是目录：{raw}")
+            return {"path": str(target.resolve()), "created": False}
+        if not body.create:
+            raise HTTPException(status_code=404, detail=f"目录不存在：{raw}")
+        try:
+            target.mkdir(parents=True, exist_ok=True)
+        except OSError as exc:
+            raise HTTPException(status_code=400, detail=f"创建目录失败：{exc}") from exc
+        return {"path": str(target.resolve()), "created": True}
 
     @app.get("/api/sessions", dependencies=[Depends(auth)])
     async def list_sessions(include_archived: bool = False) -> dict[str, Any]:

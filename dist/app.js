@@ -551,11 +551,22 @@ function formatRunDuration(milliseconds){
   if(minutes)return minutes+' 分 '+remaining+' 秒';
   return remaining+' 秒';
 }
+// PRD §9：写入/修改的代码差异实时刷新（每秒）。后端在工具完成时发 file.changed；
+// 这里每秒重算并刷新统计/差异面板，保证运行期间 UI 与最新数据同步（无数据时无副作用）。
+let liveDiffTimer=null;
+function refreshLiveDiffStats(){
+  if(!busy)return;
+  const tools=Array.isArray(activeRunMessage?.tools)?activeRunMessage.tools:[];
+  const editing=tools.some(step=>step.type==='tool'&&(step.kind==='modify'||step.kind==='write'||step.kind==='edit'));
+  if(!editing)return;
+  try{renderStrip();}catch{}
+  try{if(tab==='files')renderInspector();}catch{}
+}
 function startRunClock(){
   clearInterval(runClock);runStartedAt=Date.now();
-  runClock=setInterval(()=>{const target=$('runElapsed');if(busy&&target)target.textContent=formatRunDuration(Date.now()-runStartedAt);if(statusPreviewOpen)renderStatusPreview(tab);},1000);
+  runClock=setInterval(()=>{const target=$('runElapsed');if(busy&&target)target.textContent=formatRunDuration(Date.now()-runStartedAt);if(statusPreviewOpen)renderStatusPreview(tab);refreshLiveDiffStats();},1000);
 }
-function stopRunClock(){clearInterval(runClock);runClock=null;runStartedAt=null;}
+function stopRunClock(){clearInterval(runClock);runClock=null;runStartedAt=null;clearInterval(liveDiffTimer);liveDiffTimer=null;}
 function clearRunTimers(){clearTimeout(timer);clearTimeout(thinkingTimer);clearTimeout(toolTimer);clearTimeout(streamTimer);}
 function finishMockRun(message,text,token){
   if(token!==runToken||!busy)return;
@@ -659,7 +670,8 @@ function ensureGoalTicker(){
 function renderStrip() {
   $('permission').innerHTML=icon(permission==='full'?'shieldAlert':'shield')+(permission==='full'?'完全权限':'替我审批')+icon('down');
   $('permission').classList.toggle('danger',permission==='full');
-  $('modelControl').innerHTML='<span class="model-name">'+escapeHTML(model)+'</span> <span class="mono">'+escapeHTML(effort==='ultra'?'Ultra':isHome?effort.charAt(0).toUpperCase()+effort.slice(1):effort.toUpperCase())+'</span>'+icon('down');
+  const effortLabelForStrip=effort==='ultra'?'Ultra':(effort?effort.charAt(0).toUpperCase()+effort.slice(1):'');
+  $('modelControl').innerHTML='<span class="model-name">'+escapeHTML(model)+'</span> <span class="mono">'+escapeHTML(effortLabelForStrip)+'</span>'+icon('down');
   contextTokens=isHome?0:(current().contextTokens??(current().demo?256000:0));
   // 上下文 gauge：首页隐藏；真实会话 0 也可见，百分比优先读 bridge 写入的 contextDetails。
   let usedPercent=0;
@@ -1315,10 +1327,11 @@ document.addEventListener('click', event=>{
     case 'remove-ref': refs.splice(Number(value),1);renderReferences();break;
     case 'workspace': {
       const rows=workspaceNames.map(name=>'<button type="button" class="workspace-option" data-do="pick-workspace" data-value="'+escapeHTML(name)+'" title="'+escapeHTML(name)+'">'+icon('folder')+'<span>'+escapeHTML(workspaceLabel(name))+'</span>'+(name===homeWorkspace?icon('check'):'')+'</button>').join('');
-      menu(el,'<div class="workspace-menu"><div class="workspace-menu-title">工作区</div>'+rows+button('choose-folder',icon('plus')+'<span>添加工作区</span>',undefined,'workspace-add')+'</div>');break;
+      menu(el,'<div class="workspace-menu"><div class="workspace-menu-title">工作区</div>'+rows+button('choose-folder',icon('plus')+'<span>添加工作区</span>',undefined,'workspace-add')+button('create-folder',icon('folder')+'<span>新建文件夹</span>',undefined,'workspace-add')+'</div>');break;
     }
     case 'pick-workspace': homeWorkspace=value;window.budianWorkspacePath=String(value).startsWith('/')?value:'';renderStrip();renderSessions();break;
     case 'choose-folder': chooseWorkspaceFolder();break;
+    case 'create-folder': dialog('新建工作区文件夹','<form id="workspaceCreateForm" class="dialog-content"><label class="field">目录绝对路径<input name="path" required placeholder="/root/workspace/new-project" value=""></label><p class="quiet" style="margin:6px 2px 10px">目录不存在时会自动创建（含父目录）；已存在则直接使用。</p><div class="actions">'+button('close-dialog','取消',undefined,'secondary')+'<button class="primary">创建并使用</button></div></form>');$('workspaceCreateForm')?.elements.path.focus();break;
     case 'session-menu': menu(el,'<div class="popup-title">会话操作</div>'+button('rename-session','重命名',value)+button('pin-session','置顶 / 取消置顶',value)+button('archive-session','归档',value));break;
     case 'rename-session': dialog('重命名会话','<form id="renameForm" class="dialog-content" data-id="'+value+'"><label class="field">会话名称<input name="name" required value="'+escapeHTML(sessions.find(s=>s.id===value).name)+'"></label><div class="actions"><button class="primary">保存</button></div></form>');break;
     case 'pin-session': {const target=sessions.find(s=>s.id===value);target.pin=!target.pin;renderSessions();if(!current()?.demo)patchSession(value,{pinned:Boolean(target.pin)});break;}
@@ -1403,6 +1416,21 @@ document.addEventListener('submit',event=>{
       closeDialog();renderStrip();renderSessions();renderFeed();toast('工作区已切换');break;
     }
     case 'workspaceForm': current().workspace=data.get('name');$('workspaceStatus').textContent=data.get('name');closeDialog();renderFeed();break;
+    case 'workspaceCreateForm': {
+      const rawPath=String(data.get('path')||'').trim();
+      if(!rawPath)break;
+      fetch('/api/workspaces',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({path:rawPath,create:true})})
+        .then(response=>response.json().then(body=>({ok:response.ok,body})))
+        .then(({ok,body})=>{
+          if(!ok){toast('创建失败：'+(body.detail||'未知错误'));return;}
+          addWorkspaceName(body.path||rawPath);
+          homeWorkspace=body.path||rawPath;
+          window.budianWorkspacePath=body.path||rawPath;
+          closeDialog();renderStrip();renderSessions();toast((body.created?'已创建：':'已选择：')+homeWorkspace);
+        })
+        .catch(()=>toast('创建失败：无法连接后端'));
+      break;
+    }
     case 'renameForm': {const target=sessions.find(s=>s.id===form.dataset.id);target.name=String(data.get('name')||target.name);closeDialog();renderFeed();renderSessions();if(!current()?.demo)patchSession(target.id,{title:target.name});break;}
     case 'goalForm': {
       const nextGoal=String(data.get('goal')||'').trim();
