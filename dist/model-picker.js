@@ -1,11 +1,34 @@
 "use strict";
 
+// i18n：模型选择器界面文案的英文词典（key 为中文原文；zh 为默认语言时 t() 原样返回）。
+// i18n.js 是首个 defer 脚本，先于本文件执行，这里可直接调用注册。
+if (typeof i18nRegister === 'function') i18nRegister({
+  '模拟后端':'Mock backend','DeepSeek 直连':'DeepSeek direct','OpenCode Go 直连':'OpenCode Go direct','自定义路由':'Custom routing',
+  '正在读取模型…':'Loading models…','模型目录不可用':'Model catalog unavailable','选择模型':'Select model',
+  '正在读取模型目录…':'Loading model catalog…','无法连接后端模型目录':'Cannot reach backend model catalog',
+  '静态预览 · 不调用真实供应商':'Static preview · no real provider calls','模拟后端 · 不调用真实供应商':'Mock backend · no real provider calls',
+  '后端模型目录不可用':'Backend model catalog unavailable','后端供应商配置不可用':'Backend provider configuration unavailable',
+  '实时目录不可用，当前为后端预设':'Live catalog unavailable; showing backend presets',
+  '后端预设目录，未验证当前账号可用性':'Backend preset catalog; account availability unverified',
+  '模型选择器':'Model picker','没有可选模型':'No models available','管理供应商':'Manage providers','重新读取':'Retry',
+  '切换供应商':'Switch provider','选择供应商':'Choose provider','供应商':'Providers','模型':'Models','可用模型':'Available models',
+  '视觉':'Vision','还没有模型':'No models yet','思考强度':'Thinking intensity',
+  '此模型未配置思考强度':'No thinking tiers configured for this model','OpenCode Go 额度':'OpenCode Go quota',
+  '此运行模式不提供 Go 额度':'Go quota is not available in this mode','后端未配置 OpenCode Go API Key':'No OpenCode Go API key configured on the backend',
+  '5h 窗口':'5h window','周额度':'Weekly','月额度':'Monthly','{name}已用额度':'{name} used quota','已用额度':'used quota',
+  '后端未返回用量数据':'Backend returned no usage data','正在读取 Go 额度…':'Loading Go quota…','刷新':'Refresh',
+  '即将重置':'Resetting soon','等待更新':'Awaiting update','{d}d {h}h 重置':'resets in {d}d {h}h','{h}h {m}m 重置':'resets in {h}h {m}m',
+  '暂时无法读取 Go 额度':'Cannot read Go quota right now',
+  '当前后端无法查询 Go 额度，请检查运行模式或凭据配置':'This backend cannot query Go quota; check mode or credentials',
+  'Go 额度查询未通过鉴权':'Go quota query failed authentication'
+});
+
 // Runtime catalog and editable router configuration are distinct backend data.
 const providerData={mode:'loading',catalog:null,configured:null,hasKey:false,source:null,request:null};
 const quotaCache = new Map();
 let pickerAnchor = null;
 let pickerProviderId = null;
-const providerModes={mock:'模拟后端',deepseek:'DeepSeek 直连','opencode-go':'OpenCode Go 直连',router:'自定义路由'};
+const providerModes={mock:t('模拟后端'),deepseek:t('DeepSeek 直连'),'opencode-go':t('OpenCode Go 直连'),router:t('自定义路由')};
 const effortLabels = {none:'None',minimal:'Minimal',low:'Low',medium:'Medium',high:'High',xhigh:'Xhigh',max:'Max',ultra:'Ultra'};
 const effortParticleSeeds = [[4,21,2,.36],[9,73,3,.52],[15,45,2,.46],[21,18,3,.58],[27,62,2,.42],[33,34,2,.5],[39,79,3,.52],[45,23,2,.47],[51,55,3,.6],[57,16,2,.38],[63,70,3,.52],[69,41,2,.5],[75,22,3,.56],[81,61,2,.43],[87,32,3,.58],[93,76,2,.45]];
 
@@ -126,7 +149,7 @@ renderStrip=function(){
   const control=$('modelControl');
   const label=control?.querySelector('.model-name');
   const level=control?.querySelector('.mono');
-  if(label)label.textContent=providerData.request||providerData.mode==='loading'?'正在读取模型…':providerData.mode==='unavailable'?'模型目录不可用':model||'选择模型';
+  if(label)label.textContent=providerData.request||providerData.mode==='loading'?t('正在读取模型…'):providerData.mode==='unavailable'?t('模型目录不可用'):model||t('选择模型');
   if(level)level.textContent=providerData.request||['loading','unavailable'].includes(providerData.mode)?'':(effortLabels[effort]||(effort?effort.charAt(0).toUpperCase()+effort.slice(1):''));
 };
 
@@ -139,33 +162,33 @@ function providerMark(provider,hideInitial) {
 }
 
 function pickerNotice() {
-  if(providerData.request||providerData.mode==='loading')return '正在读取模型目录…';
-  if(providerData.mode==='unavailable')return '无法连接后端模型目录';
-  if(providerData.mode==='preview')return '静态预览 · 不调用真实供应商';
-  if(providerData.mode==='mock')return '模拟后端 · 不调用真实供应商';
-  if(providerData.mode!=='router'&&!providerData.catalog)return '后端模型目录不可用';
-  if(providerData.mode==='router'&&!providerData.configured)return '后端供应商配置不可用';
-  if(providerData.source==='preset-fallback')return '实时目录不可用，当前为后端预设';
-  if(providerData.source==='preset')return '后端预设目录，未验证当前账号可用性';
+  if(providerData.request||providerData.mode==='loading')return t('正在读取模型目录…');
+  if(providerData.mode==='unavailable')return t('无法连接后端模型目录');
+  if(providerData.mode==='preview')return t('静态预览 · 不调用真实供应商');
+  if(providerData.mode==='mock')return t('模拟后端 · 不调用真实供应商');
+  if(providerData.mode!=='router'&&!providerData.catalog)return t('后端模型目录不可用');
+  if(providerData.mode==='router'&&!providerData.configured)return t('后端供应商配置不可用');
+  if(providerData.source==='preset-fallback')return t('实时目录不可用，当前为后端预设');
+  if(providerData.source==='preset')return t('后端预设目录，未验证当前账号可用性');
   return '';
 }
 
 function pickerContents(provider) {
   const notice=pickerNotice();
   const note=notice?'<p class="picker-status" role="status">'+escapeHTML(notice)+'</p>':'';
-  if(!provider)return '<section class="model-picker" role="dialog" aria-label="模型选择器">'+(note||'<p class="picker-status">没有可选模型</p>')+
-    (providerData.request?'':button('picker-settings','管理供应商',undefined,'picker-manage')+button('picker-models-retry','重新读取',undefined,'picker-manage'))+'</section>';
+  if(!provider)return '<section class="model-picker" role="dialog" aria-label="'+t('模型选择器')+'">'+(note||'<p class="picker-status">'+t('没有可选模型')+'</p>')+
+    (providerData.request?'':button('picker-settings',t('管理供应商'),undefined,'picker-manage')+button('picker-models-retry',t('重新读取'),undefined,'picker-manage'))+'</section>';
   const rangeIndex = Math.max(0,efforts.indexOf(effort));
   const percent = efforts.length < 2 ? 100 : rangeIndex/(efforts.length-1)*100;
   const effectLevel = effort === 'none' ? 0 : .2 + .8*percent/100;
   const sliderClass = effort==='ultra' ? 'is-ultra' : (efforts.length>1 && (effort==='max' || rangeIndex===efforts.length-1) ? 'is-maximum' : '');
-  return '<section class="model-picker" role="dialog" aria-label="模型选择器">'+
-    '<button type="button" class="picker-provider" data-do="picker-providers" aria-label="切换供应商">'+providerMark(provider)+'<span>'+escapeHTML(provider.name)+'</span>'+icon('chevron')+'</button>'+note+
-    '<div class="picker-models"><div class="picker-section-label">模型</div><div role="group" aria-label="可用模型">'+
-      (provider.models.length ? provider.models.map(({id,image})=>'<button type="button" class="picker-model" data-do="picker-model" data-value="'+escapeHTML(id)+'" aria-pressed="'+(model===id)+'"><span>'+escapeHTML(id)+'</span>'+(image?'<span class="vision-badge">视觉</span>':'')+(model===id?icon('check'):'')+'</button>').join('') : '<p class="picker-empty">还没有模型</p>')+
+  return '<section class="model-picker" role="dialog" aria-label="'+t('模型选择器')+'">'+
+    '<button type="button" class="picker-provider" data-do="picker-providers" aria-label="'+t('切换供应商')+'">'+providerMark(provider)+'<span>'+escapeHTML(provider.name)+'</span>'+icon('chevron')+'</button>'+note+
+    '<div class="picker-models"><div class="picker-section-label">'+t('模型')+'</div><div role="group" aria-label="'+t('可用模型')+'">'+
+      (provider.models.length ? provider.models.map(({id,image})=>'<button type="button" class="picker-model" data-do="picker-model" data-value="'+escapeHTML(id)+'" aria-pressed="'+(model===id)+'"><span>'+escapeHTML(id)+'</span>'+(image?'<span class="vision-badge">'+t('视觉')+'</span>':'')+(model===id?icon('check'):'')+'</button>').join('') : '<p class="picker-empty">'+t('还没有模型')+'</p>')+
     '</div></div>'+
-    (efforts.length?'<div class="picker-thinking"><div class="thinking-heading"><label for="effortRange">思考强度</label><output id="effortLabel" for="effortRange">'+escapeHTML(effortLabels[effort]||effort)+'</output></div><div class="thinking-slider '+sliderClass+'" style="--progress:'+percent+'%;--intensity:'+effectLevel.toFixed(2)+'"><div class="thinking-track"><div class="thinking-fill"></div><div class="thinking-particles" aria-hidden="true">'+effortParticleMarkup()+'</div></div><div class="thinking-stops" aria-hidden="true">'+efforts.map((level,index)=>'<i style="left:calc('+(efforts.length<2?50:index/(efforts.length-1)*100)+'% + '+(efforts.length<2?0:15-30*index/(efforts.length-1))+'px)"></i>').join('')+'</div><span class="thinking-thumb" aria-hidden="true"></span><input id="effortRange" type="range" min="0" max="'+(efforts.length-1)+'" step="any" value="'+rangeIndex+'" aria-label="思考强度" aria-valuetext="'+escapeHTML(effortLabels[effort]||effort)+'" '+(efforts.length===1?'disabled':'')+'></div></div>':'<p class="picker-no-thinking">此模型未配置思考强度</p>')+
-    (isGoProvider(provider)&&providerData.mode!=='preview'?'<section class="picker-quota" id="pickerQuota" aria-label="OpenCode Go 额度" aria-live="polite">'+quotaMarkup()+'</section>':'')+'</section>';
+    (efforts.length?'<div class="picker-thinking"><div class="thinking-heading"><label for="effortRange">'+t('思考强度')+'</label><output id="effortLabel" for="effortRange">'+escapeHTML(effortLabels[effort]||effort)+'</output></div><div class="thinking-slider '+sliderClass+'" style="--progress:'+percent+'%;--intensity:'+effectLevel.toFixed(2)+'"><div class="thinking-track"><div class="thinking-fill"></div><div class="thinking-particles" aria-hidden="true">'+effortParticleMarkup()+'</div></div><div class="thinking-stops" aria-hidden="true">'+efforts.map((level,index)=>'<i style="left:calc('+(efforts.length<2?50:index/(efforts.length-1)*100)+'% + '+(efforts.length<2?0:15-30*index/(efforts.length-1))+'px)"></i>').join('')+'</div><span class="thinking-thumb" aria-hidden="true"></span><input id="effortRange" type="range" min="0" max="'+(efforts.length-1)+'" step="any" value="'+rangeIndex+'" aria-label="'+t('思考强度')+'" aria-valuetext="'+escapeHTML(effortLabels[effort]||effort)+'" '+(efforts.length===1?'disabled':'')+'></div></div>':'<p class="picker-no-thinking">'+t('此模型未配置思考强度')+'</p>')+
+    (isGoProvider(provider)&&providerData.mode!=='preview'?'<section class="picker-quota" id="pickerQuota" aria-label="'+t('OpenCode Go 额度')+'" aria-live="polite">'+quotaMarkup()+'</section>':'')+'</section>';
 }
 
 function openModelPicker(anchor=$('modelControl')) {
@@ -184,8 +207,8 @@ function openModelPicker(anchor=$('modelControl')) {
 }
 
 function openPickerProviders() {
-  const content = '<section class="model-picker provider-picker" aria-label="选择供应商"><button type="button" class="picker-back" data-do="picker-back">'+icon('chevron')+'<span>供应商</span></button><div class="provider-list">'+
-    pickerProviders().map(provider=>'<button type="button" class="picker-provider-option" data-do="picker-provider" data-value="'+escapeHTML(provider.id)+'" '+(provider.id===pickerProviderId?'aria-current="true"':'')+'>'+providerMark(provider)+'<span>'+escapeHTML(provider.name)+'</span>'+(provider.id===pickerProviderId?icon('check'):'')+'</button>').join('')+'</div>'+button('picker-settings',icon('plus')+'管理供应商',undefined,'picker-manage')+'</section>';
+  const content = '<section class="model-picker provider-picker" aria-label="'+t('选择供应商')+'"><button type="button" class="picker-back" data-do="picker-back">'+icon('chevron')+'<span>'+t('供应商')+'</span></button><div class="provider-list">'+
+    pickerProviders().map(provider=>'<button type="button" class="picker-provider-option" data-do="picker-provider" data-value="'+escapeHTML(provider.id)+'" '+(provider.id===pickerProviderId?'aria-current="true"':'')+'>'+providerMark(provider)+'<span>'+escapeHTML(provider.name)+'</span>'+(provider.id===pickerProviderId?icon('check'):'')+'</button>').join('')+'</div>'+button('picker-settings',icon('plus')+t('管理供应商'),undefined,'picker-manage')+'</section>';
   menu(pickerAnchor||$('modelControl'),content);
   document.querySelector('.picker-provider-option[aria-current]')?.focus({preventScroll:true});
 }
@@ -200,9 +223,9 @@ function updatePickerEffort(value,live=false) {
     const progress=efforts.length<2?1:(live?raw:index)/(efforts.length-1);
     slider.style.setProperty('--progress',progress*100+'%');
     slider.style.setProperty('--intensity',effort==='none'?'0':(.2+.8*progress).toFixed(2));
-    const isUltra=efforts[index]==='ultra';
+    const isUltra=effort==='ultra';
     slider.classList.toggle('is-ultra',isUltra);
-    slider.classList.toggle('is-maximum',!isUltra&&efforts.length>1&&(efforts[index]==='max'||index===efforts.length-1));
+    slider.classList.toggle('is-maximum',!isUltra&&efforts.length>1&&(effort==='max'||index===efforts.length-1));
     $('effortLabel').textContent=effortLabels[effort]||effort;
     if(!live)$('effortRange').value=String(index);
     $('effortRange').setAttribute('aria-valuetext',effortLabels[effort]||effort);
@@ -212,10 +235,10 @@ function updatePickerEffort(value,live=false) {
 
 function formatQuotaReset(resetAt) {
   const minutes = Math.max(0,Math.ceil((new Date(resetAt).getTime()-Date.now())/60000));
-  if(!Number.isFinite(minutes))return '等待更新';
-  if(minutes===0)return '即将重置';
-  if(minutes>=1440)return Math.floor(minutes/1440)+'d '+Math.floor(minutes%1440/60)+'h 重置';
-  return Math.floor(minutes/60)+'h '+minutes%60+'m 重置';
+  if(!Number.isFinite(minutes))return t('等待更新');
+  if(minutes===0)return t('即将重置');
+  if(minutes>=1440)return t('{d}d {h}h 重置',{d:Math.floor(minutes/1440),h:Math.floor(minutes%1440/60)});
+  return t('{h}h {m}m 重置',{h:Math.floor(minutes/60),m:minutes%60});
 }
 
 function quotaPercent(value) {
@@ -224,19 +247,19 @@ function quotaPercent(value) {
 }
 
 function quotaMarkup() {
-  if(providerData.mode!=='opencode-go')return '<div class="quota-footer">此运行模式不提供 Go 额度</div>';
-  if(!providerData.hasKey)return '<div class="quota-footer">后端未配置 OpenCode Go API Key</div>';
+  if(providerData.mode!=='opencode-go')return '<div class="quota-footer">'+t('此运行模式不提供 Go 额度')+'</div>';
+  if(!providerData.hasKey)return '<div class="quota-footer">'+t('后端未配置 OpenCode Go API Key')+'</div>';
   const record=quotaCache.get('opencode-go');
-  const windows=[['rolling','5h 窗口'],['weekly','周额度'],['monthly','月额度']];
+  const windows=[['rolling',t('5h 窗口')],['weekly',t('周额度')],['monthly',t('月额度')]];
   const hasUsage=windows.some(([id])=>quotaPercent(record?.usage?.[id]?.percent)!==null);
   const rows=hasUsage?windows.map(([id,label])=>{
     const meter=record.usage[id],percent=quotaPercent(meter?.percent);
     const tone=percent===null?'':percent>=95?'limited':percent>=75?'warning':'';
-    const bar=percent===null?'<span class="quota-bar" aria-hidden="true"></span>':'<span class="quota-bar" role="progressbar" aria-label="'+label+'已用额度" aria-valuenow="'+percent+'" aria-valuemin="0" aria-valuemax="100"><span style="width:'+percent+'%"></span></span>';
+    const bar=percent===null?'<span class="quota-bar" aria-hidden="true"></span>':'<span class="quota-bar" role="progressbar" aria-label="'+escapeHTML(t('{name}已用额度',{name:label}))+'" aria-valuenow="'+percent+'" aria-valuemin="0" aria-valuemax="100"><span style="width:'+percent+'%"></span></span>';
     return '<div class="quota-row '+tone+'"><span class="quota-name">'+label+'</span><span class="quota-percent">'+(percent===null?'—':percent+'%')+'</span>'+bar+'<span class="quota-reset">'+(meter?.resetsAt?formatQuotaReset(meter.resetsAt):'—')+'</span></div>';
   }).join(''):'';
-  const status=record?.status==='error'?record.message:record?.status==='ready'?(hasUsage?'已用额度':'后端未返回用量数据'):'正在读取 Go 额度…';
-  return rows+'<div class="quota-footer"><span>'+escapeHTML(status)+'</span>'+(record?.status&&record.status!=='loading'?button('picker-quota-refresh','刷新',undefined,'quota-refresh'):'')+'</div>';
+  const status=record?.status==='error'?record.message:record?.status==='ready'?(hasUsage?t('已用额度'):t('后端未返回用量数据')):t('正在读取 Go 额度…');
+  return rows+'<div class="quota-footer"><span>'+escapeHTML(status)+'</span>'+(record?.status&&record.status!=='loading'?button('picker-quota-refresh',t('刷新'),undefined,'quota-refresh'):'')+'</div>';
 }
 
 function renderQuota() {
@@ -249,12 +272,12 @@ async function requestGoUsage(force=false) {
   const id='opencode-go',cached=quotaCache.get(id);
   if(cached?.status==='loading'||(!force&&Date.now()-cached?.updatedAt<60000))return;
   quotaCache.set(id,{status:'loading'});renderQuota();
-  let record={status:'error',message:'暂时无法读取 Go 额度'};
+  let record={status:'error',message:t('暂时无法读取 Go 额度')};
   try{
     const result=await providerApi('/api/usage');
     if(result.ok&&result.data)record={status:'ready',usage:result.data.usage||result.data};
-    else if(result.status===409)record.message='当前后端无法查询 Go 额度，请检查运行模式或凭据配置';
-    else if(result.status===401||result.status===403)record.message='Go 额度查询未通过鉴权';
+    else if(result.status===409)record.message=t('当前后端无法查询 Go 额度，请检查运行模式或凭据配置');
+    else if(result.status===401||result.status===403)record.message=t('Go 额度查询未通过鉴权');
   }catch{}
   quotaCache.set(id,{...record,updatedAt:Date.now()});renderQuota();
 }

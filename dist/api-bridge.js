@@ -11,6 +11,138 @@
 (function () {
   "use strict";
 
+  /* i18n：本文件全部用户可见文案的英文词典（key 为中文原文；
+   * zh 为默认语言时 t() 原样返回，中文断言不受影响）。 */
+  if (typeof i18nRegister === "function") i18nRegister({
+    "无法创建会话：{detail}": "Could not create session: {detail}",
+    "后端要求 API Token，实时事件不可用": "The backend requires an API token; live events are unavailable",
+    "会话不存在或已归档": "Session missing or archived",
+    "插话已立即发送": "Interjection sent immediately",
+    "立即发送失败：{detail}": "Send now failed: {detail}",
+    "当前运行尚未停止，消息将在下一步发送": "The current run hasn't stopped yet; it will be sent after the current tool round",
+    "已发送": "Sent",
+    "已加入队列": "Queued for the current run",
+    "发送失败：{detail}": "Send failed: {detail}",
+    "发送失败：网络错误": "Send failed: network error",
+    "已撤回排队消息": "Queued message withdrawn",
+    "消息已开始执行或已被撤回": "The message already started or was withdrawn",
+    "连接后端出错": "Failed to reach the backend",
+    "网络中断，运行仍在继续": "Connection lost; the run is still going",
+    "运行中，已加入队列": "A run is in progress; message queued",
+    "队列已满，请等待当前任务完成": "Queue is full; wait for the current run to finish",
+    "会话不存在，请新建对话": "Session missing; start a new chat",
+    "网络错误，发送状态未知，请先检查队列": "Network error; delivery unclear. Check the queue first",
+    "请先选择会话": "Please select a session first",
+    "压缩失败：网络错误": "Compaction failed: network error",
+    "压缩失败：{detail}": "Compaction failed: {detail}",
+    "上下文已压缩：{a} → {b} tokens": "Context compacted: {a} → {b} tokens",
+    "当前上下文未达到压缩阈值": "Context is below the compaction threshold",
+    "当前没有正在运行的任务": "No run in progress",
+    "停止失败：网络错误": "Stop failed: network error",
+    "停止失败：{detail}": "Stop failed: {detail}",
+    "已请求停止运行": "Stop requested",
+    "运行已结束": "The run already ended",
+    "上下文已压缩": "Context compacted",
+    "审批超时，工具未执行": "Approval timed out; the tool was not run",
+    "已停止目标自动续跑": "Stopped automatic goal continuation",
+    "子代理「{name}」已完成": "Sub-agent “{name}” finished",
+    "子代理「{name}」失败": "Sub-agent “{name}” failed",
+    "未知错误": "Unknown error",
+    "运行失败：{detail}": "Run failed: {detail}",
+    "已停止运行": "Run stopped",
+    "未提交回答，问题仍待回答": "Answer not submitted; the question is still pending",
+    "审批失败：{detail}": "Approval failed: {detail}",
+    "回答提交失败：{detail}": "Answer submission failed: {detail}",
+    "网络错误": "Network error",
+    "审批已失效": "The approval is no longer valid",
+    "问题已失效": "The question is no longer valid",
+    "回答已提交，代理继续工作": "Answer submitted; the agent continues",
+    "回答已提交，将在下一轮注入": "Answer submitted; it will be injected next round",
+    "已拒绝本次工具调用": "Tool call denied",
+    "已允许并在本会话记住该工具": "Allowed and remembered for this session",
+    "已允许本次工具调用": "Tool call allowed",
+    "供应商已保存在本地，但后端同步失败：网络错误": "Provider saved locally, but backend sync failed: network error",
+    "供应商已保存在本地，但后端同步失败：{detail}": "Provider saved locally, but backend sync failed: {detail}",
+    "后端同步失败：网络错误": "Backend sync failed: network error",
+    "后端同步失败：{detail}": "Backend sync failed: {detail}",
+    "后端删除失败：网络错误": "Backend delete failed: network error",
+    "后端删除失败：{detail}": "Backend delete failed: {detail}",
+    "图片超过 10MB": "Image exceeds 10MB",
+    "已附加图片": "Image attached",
+    "图片上传失败": "Image upload failed",
+    "此功能开发中": "Under development",
+    "暂时无法连接额度接口": "Cannot reach the usage endpoint right now",
+    "后端未启用 OpenCode Go 额度接口": "The backend has not enabled the OpenCode Go usage endpoint",
+    "额度接口鉴权失败，请检查 Key": "Usage endpoint rejected the key; please check it",
+    "当前后端不提供额度接口": "This backend does not provide a usage endpoint",
+    "读取 {path}": "Read {path}",
+    "写入 {path}": "Write {path}",
+    "修改 {path}": "Edit {path}",
+    "浏览 {path}": "Browse {path}",
+    "文件": "File",
+    "目录": "directory",
+    "命令": "Command",
+    "读取 Shell 输出": "Read shell output",
+    "停止 Shell": "Stop shell",
+    "后台 Shell · {command}": "Background shell · {command}",
+    "更新计划": "Update plan",
+    "询问用户": "Ask user",
+    "启动子代理 {name}": "Launch sub-agent {name}",
+    "发消息给子代理": "Message the sub-agent",
+    "广播给子代理": "Broadcast to sub-agents",
+    "停止子代理": "Stop sub-agent",
+    "查看子代理": "List sub-agents",
+    "设定目标": "Set goal",
+    "修改目标": "Edit goal",
+    "完成目标": "Complete goal",
+    "阻塞目标": "Block goal",
+    "搜索 {query}": "Search {query}",
+    "读取网页 {url}": "Fetch page {url}",
+    "读取 Skill {name}": "Read skill {name}",
+    "子代理": "Sub-agent",
+    "路径：{v}": "Path: {v}",
+    "命令：{v}": "Command: {v}",
+    "查询：{v}": "Query: {v}",
+    "URL：{v}": "URL: {v}",
+    "内容：{v}": "Content: {v}",
+    "（无参数）": "(no arguments)",
+    "需要审批": "Approval needed",
+    "稍后审批": "Approve later",
+    "工具：": "Tool: ",
+    "工具": "Tool",
+    " · 调用参数": " · arguments",
+    "审批决定": "Approval decision",
+    "选择后确认": "Choose an option, then confirm",
+    "后端未提供可用的审批动作": "The backend offers no approval actions",
+    "确认": "Confirm",
+    "允许本次": "Allow once",
+    "仅执行当前这一次工具调用": "Run only this one tool call",
+    "允许并不再询问": "Allow and don't ask again",
+    "本会话内该工具的后续调用不再询问": "Don't ask again for this tool in this session",
+    "不允许（单次）": "Deny (once)",
+    "不执行当前这次工具调用": "Do not run this tool call",
+    "需要你的回答": "Your answer needed",
+    "上一题": "Previous question",
+    "下一题": "Next question",
+    "稍后回答": "Answer later",
+    "问题不可用": "Question unavailable",
+    "自定义": "Custom",
+    "自定义回答": "Custom answer",
+    "输入回答…": "Type your answer…",
+    "忽略此题": "Skip this question",
+    "提交": "Submit",
+    "下一步": "Next",
+    "此题将省略，提交其余答案": "This question will be skipped; submitting the rest",
+    "选择后提交": "Choose an option, then submit",
+    "可跳过此题": "You can skip this question",
+    "返回待处理审批": "Return to pending approval",
+    "返回待回答问题": "Return to pending question",
+    "无法加载图片：": "Failed to load image: ",
+    "新建对话": "New chat"
+  });
+  // 兜底：i18n.js 缺失时 t() 退化为直通，桥接逻辑不受影响。
+  if (typeof window.t !== "function") window.t = function (str) { return str; };
+
   if (window.__budianApiBridge) return;
   window.__budianApiBridge = true;
 
@@ -273,7 +405,7 @@
     const short = shortWorkspace(workspace) || workspace;
     return {
       id: raw.id,
-      name: raw.title || "新建对话",
+      name: raw.title || t("新建对话"),
       workspace: workspace,
       workspaceShort: short,
       messages: [],
@@ -298,7 +430,7 @@
     const result = await api("/api/sessions", { method: "POST", body: body });
     if (!result.ok) {
       warn("create session failed", result.status, result.data);
-      say("无法创建会话：" + errText(result));
+      say(t("无法创建会话：{detail}", { detail: errText(result) }));
       return null;
     }
     const mapped = toLocalSession(result.data || {});
@@ -379,7 +511,7 @@
       const rawSessions = (sessionsResult.data && sessionsResult.data.sessions) || [];
       let mapped = rawSessions.filter(item => item && !item.parent_session_id).map(toLocalSession);
       if (!mapped.length) {
-        const created = await createSession({ title: "新建对话" });
+        const created = await createSession({ title: t("新建对话") });
         if (created) mapped = [created];
       }
       if (!mapped.length) return;
@@ -492,7 +624,7 @@
       bridge.ws = null;
       bridge.wsSessionId = null;
       if (event && (event.code === 4401 || event.code === 4404)) {
-        say(event.code === 4401 ? "后端要求 API Token，实时事件不可用" : "会话不存在或已归档");
+        say(event.code === 4401 ? t("后端要求 API Token，实时事件不可用") : t("会话不存在或已归档"));
         return;
       }
       if (bridge.sessionId === id) scheduleReconnect(id);
@@ -565,11 +697,11 @@
         const result = await api("/api/sessions/" + encodeURIComponent(sid) + "/messages", {
           method: "POST", body: messageBody(text)
         });
-        if (result.ok) { say("插话已立即发送"); return; }
-        if (result.status !== 409) { say("立即发送失败：" + errText(result)); return; }
+        if (result.ok) { say(t("插话已立即发送")); return; }
+        if (result.status !== 409) { say(t("立即发送失败：{detail}", { detail: errText(result) })); return; }
         await new Promise(resolve => setTimeout(resolve, 250));
       }
-      say("当前运行尚未停止，消息将在下一步发送");
+      say(t("当前运行尚未停止，消息将在下一步发送"));
       pushQueued(text);
       return;
     }
@@ -577,9 +709,9 @@
     const result = await api("/api/sessions/" + encodeURIComponent(sid) + "/messages", {
       method: "POST", body: messageBody(text)
     });
-    if (result.ok) say("已发送");
-    else if (result.status === 409) { pushQueued(text); say("已加入队列"); }
-    else say("发送失败：" + errText(result));
+    if (result.ok) say(t("已发送"));
+    else if (result.status === 409) { pushQueued(text); say(t("已加入队列")); }
+    else say(t("发送失败：{detail}", { detail: errText(result) }));
   }
 
   // 现有 UI 的“撤回 / 编辑排队消息”只改本地数组；这里补一次后端 DELETE。
@@ -621,8 +753,8 @@
     const item = (list.data.messages || []).find(message => message && String(message.text) === text);
     if (!item) { renderConversation(); return; }
     const result = await api("/api/sessions/" + encodeURIComponent(sid) + "/queue/" + encodeURIComponent(item.id), { method: "DELETE" });
-    if (result.ok) say("已撤回排队消息");
-    else if (result.status === 404) say("消息已开始执行或已被撤回");
+    if (result.ok) say(t("已撤回排队消息"));
+    else if (result.status === 404) say(t("消息已开始执行或已被撤回"));
     refreshQueue(sid);
   }
 
@@ -636,7 +768,7 @@
         return await sendImpl(queuedText);
       } catch (e) {
         warn("send failed", e);
-        say("发送失败：" + (e && e.message ? e.message : "连接后端出错"));
+        say(t("发送失败：{detail}", { detail: e && e.message ? e.message : t("连接后端出错") }));
         setBusy(false);
         stopClock();
         renderNow();
@@ -755,7 +887,7 @@
       if (refsBox) refsBox.hidden = true;
     }
 
-    if (session.name === "新建对话") {
+    if (session.name === t("新建对话")) {
       const name = text.replace(/^\/(plan|goal)\s+/, "").slice(0, 18);
       if (name) {
         session.name = name;
@@ -782,12 +914,12 @@
       const nowMeta = sessionMeta(sid);
       if (nowMeta.activeRunId) {
         // 请求可能已到达后端：保留气泡，等 run.* 事件收尾
-        say("网络中断，运行仍在继续");
+        say(t("网络中断，运行仍在继续"));
       } else {
         if (!msg.id) dropMessage(session, msg);
         setBusy(false);
         stopClock();
-        say("发送失败：网络错误");
+        say(t("发送失败：网络错误"));
         renderNow();
       }
       return;
@@ -799,7 +931,7 @@
       bridge.pendingImages.length = 0;
       refreshQueue(sid);
       if (isVisibleSession(sid)) setBusy(true);
-      say("运行中，已加入队列");
+      say(t("运行中，已加入队列"));
       renderNow();
       return;
     }
@@ -809,11 +941,11 @@
       removePendingByMsg(msg);
       if (result.status === 409) {
         // 服务端已有运行：保持忙碌态，只提示队列已满
-        say("队列已满，请等待当前任务完成");
+        say(t("队列已满，请等待当前任务完成"));
         setBusy(true);
       } else {
-        if (result.status === 404) say("会话不存在，请新建对话");
-        else say("发送失败：" + errText(result));
+        if (result.status === 404) say(t("会话不存在，请新建对话"));
+        else say(t("发送失败：{detail}", { detail: errText(result) }));
         setBusy(false);
         stopClock();
       }
@@ -840,30 +972,30 @@
     try {
       result = await api("/api/sessions/" + encodeURIComponent(sid) + "/messages", { method: "POST", body: messageBody(text) });
     } catch (e) {
-      say("网络错误，发送状态未知，请先检查队列");
+      say(t("网络错误，发送状态未知，请先检查队列"));
       refreshQueue(sid);
       return false;
     }
     if (result.status === 202) {
       bridge.pendingImages.length = 0;
       refreshQueue(sid);
-      say("已加入队列");
+      say(t("已加入队列"));
       return true;
     }
     if (result.ok) {
       bridge.pendingImages.length = 0;
-      say("已发送");
+      say(t("已发送"));
       return true;
     }
-    if (result.status === 409) say("队列已满，请等待当前任务完成");
-    else say("发送失败：" + errText(result));
+    if (result.status === 409) say(t("队列已满，请等待当前任务完成"));
+    else say(t("发送失败：{detail}", { detail: errText(result) }));
     return false;
   }
 
   async function compactSession() {
     const sid = bridge.sessionId;
     if (!sid) {
-      say("请先选择会话");
+      say(t("请先选择会话"));
       return;
     }
     const chosen = resolveModel();
@@ -872,11 +1004,11 @@
     try {
       result = await api("/api/sessions/" + encodeURIComponent(sid) + "/compact" + query, { method: "POST" });
     } catch (e) {
-      say("压缩失败：网络错误");
+      say(t("压缩失败：网络错误"));
       return;
     }
     if (!result.ok) {
-      say("压缩失败：" + errText(result));
+      say(t("压缩失败：{detail}", { detail: errText(result) }));
       return;
     }
     const data = result.data || {};
@@ -885,9 +1017,9 @@
     const session = localSession(sid);
     if (session) session.contextTokens = after;
     if (data.triggered) {
-      say("上下文已压缩：" + (Number(data.before_tokens) || 0) + " → " + after + " tokens");
+      say(t("上下文已压缩：{a} → {b} tokens", { a: Number(data.before_tokens) || 0, b: after }));
     } else {
-      say("当前上下文未达到压缩阈值");
+      say(t("当前上下文未达到压缩阈值"));
     }
     renderStripSafe();
     scheduleRender(0);
@@ -898,7 +1030,7 @@
     const meta = sessionMeta(sid || "");
     const runId = meta.activeRunId;
     if (!runId) {
-      say("当前没有正在运行的任务");
+      say(t("当前没有正在运行的任务"));
       setBusy(false);
       renderNow();
       return;
@@ -907,12 +1039,12 @@
     try {
       result = await api("/api/runs/" + encodeURIComponent(runId) + "/cancel", { method: "POST" });
     } catch (e) {
-      say("停止失败：网络错误");
+      say(t("停止失败：网络错误"));
       return;
     }
-    if (result.ok) say("已请求停止运行");
-    else if (result.status === 404) say("运行已结束");
-    else say("停止失败：" + errText(result));
+    if (result.ok) say(t("已请求停止运行"));
+    else if (result.status === 404) say(t("运行已结束"));
+    else say(t("停止失败：{detail}", { detail: errText(result) }));
   }
 
   function removePendingByMsg(msg) {
@@ -957,28 +1089,28 @@
     const path = fileFromArgs(args);
     const command = data.command ? String(data.command).slice(0, 80) : "";
     switch (name) {
-      case "read_file": return "读取 " + (path || "文件");
-      case "write_file": return "写入 " + (path || "文件");
-      case "edit_file": return "修改 " + (path || "文件");
-      case "list_dir": return "浏览 " + (path || "目录");
-      case "shell": return "Shell · " + (command || "命令");
-      case "shell_start": return "后台 Shell · " + (command || "命令");
-      case "shell_read": return "读取 Shell 输出";
-      case "shell_stop": return "停止 Shell";
-      case "update_plan": return "更新计划";
-      case "ask_user": return "询问用户";
-      case "spawn_agent": return "启动子代理 " + (data.name ? String(data.name) : "");
-      case "send_agent_message": return "发消息给子代理";
-      case "broadcast_agent_message": return "广播给子代理";
-      case "kill_agent": return "停止子代理";
-      case "list_agents": return "查看子代理";
-      case "set_goal": return "设定目标";
-      case "edit_goal": return "修改目标";
-      case "complete_goal": return "完成目标";
-      case "block_goal": return "阻塞目标";
-      case "web_search": return "搜索 " + (data.query ? String(data.query).slice(0, 60) : "");
-      case "web_fetch": return "读取网页 " + (data.url ? String(data.url).slice(0, 60) : "");
-      case "read_skill": return "读取 Skill " + (data.name ? String(data.name) : "");
+      case "read_file": return t("读取 {path}", { path: path || t("文件") });
+      case "write_file": return t("写入 {path}", { path: path || t("文件") });
+      case "edit_file": return t("修改 {path}", { path: path || t("文件") });
+      case "list_dir": return t("浏览 {path}", { path: path || t("目录") });
+      case "shell": return "Shell · " + (command || t("命令"));
+      case "shell_start": return t("后台 Shell · {command}", { command: command || t("命令") });
+      case "shell_read": return t("读取 Shell 输出");
+      case "shell_stop": return t("停止 Shell");
+      case "update_plan": return t("更新计划");
+      case "ask_user": return t("询问用户");
+      case "spawn_agent": return t("启动子代理 {name}", { name: data.name ? String(data.name) : "" });
+      case "send_agent_message": return t("发消息给子代理");
+      case "broadcast_agent_message": return t("广播给子代理");
+      case "kill_agent": return t("停止子代理");
+      case "list_agents": return t("查看子代理");
+      case "set_goal": return t("设定目标");
+      case "edit_goal": return t("修改目标");
+      case "complete_goal": return t("完成目标");
+      case "block_goal": return t("阻塞目标");
+      case "web_search": return t("搜索 {query}", { query: data.query ? String(data.query).slice(0, 60) : "" });
+      case "web_fetch": return t("读取网页 {url}", { url: data.url ? String(data.url).slice(0, 60) : "" });
+      case "read_skill": return t("读取 Skill {name}", { name: data.name ? String(data.name) : "" });
       default: return name + (path ? " · " + path : "");
     }
   }
@@ -1122,20 +1254,20 @@
   function describeArgs(args) {
     if (args && typeof args === "object") {
       const parts = [];
-      if (args.path) parts.push("路径：" + args.path);
-      if (args.command) parts.push("命令：" + String(args.command).slice(0, 160));
-      if (args.query) parts.push("查询：" + String(args.query).slice(0, 120));
-      if (args.url) parts.push("URL：" + String(args.url).slice(0, 160));
-      if (args.content) parts.push("内容：" + String(args.content).slice(0, 120));
+      if (args.path) parts.push(t("路径：{v}", { v: args.path }));
+      if (args.command) parts.push(t("命令：{v}", { v: String(args.command).slice(0, 160) }));
+      if (args.query) parts.push(t("查询：{v}", { v: String(args.query).slice(0, 120) }));
+      if (args.url) parts.push(t("URL：{v}", { v: String(args.url).slice(0, 160) }));
+      if (args.content) parts.push(t("内容：{v}", { v: String(args.content).slice(0, 120) }));
       if (!parts.length) {
         try {
           const text = JSON.stringify(args);
           if (text && text !== "{}") parts.push(text.slice(0, 200));
         } catch (_) { /* noop */ }
       }
-      return parts.join("\n") || "（无参数）";
+      return parts.join("\n") || t("（无参数）");
     }
-    return String(args || "").slice(0, 200) || "（无参数）";
+    return String(args || "").slice(0, 200) || t("（无参数）");
   }
 
   function paintStream(message) {
@@ -1441,7 +1573,7 @@
           const record = data.tool_call_id ? meta.stepIndex.get(data.tool_call_id) : null;
           if (record) {
             record.step.kind = "modify";
-            record.step.label = "修改 " + path;
+            record.step.label = t("修改 {path}", { path: path });
             record.step.file = path;
             // isFileChange 需要 step.diff；右栏文件列表/上下文条 chip/轨迹统计全靠它
             record.step.diff = {
@@ -1460,7 +1592,7 @@
                   type: "tool",
                   id: "file-" + path,
                   kind: "modify",
-                  label: "修改 " + path,
+                  label: t("修改 {path}", { path: path }),
                   file: path,
                   status: "done",
                   diff: {
@@ -1493,7 +1625,7 @@
 
         case "context.compacted": {
           if (isCurrent) {
-            if (data.manual) say("上下文已压缩");
+            if (data.manual) say(t("上下文已压缩"));
             renderStripSafe();
           }
           break;
@@ -1506,7 +1638,7 @@
 
         case "approval.resolved": {
           forgetInteraction(sid, "approval", data.approval_id);
-          if (isCurrent && data.decision === "timeout") say("审批超时，工具未执行");
+          if (isCurrent && data.decision === "timeout") say(t("审批超时，工具未执行"));
           if (isCurrent) scheduleRender(30);
           break;
         }
@@ -1559,7 +1691,7 @@
         }
 
         case "goal.continuation.stopped": {
-          if (isCurrent) say("已停止目标自动续跑");
+          if (isCurrent) say(t("已停止目标自动续跑"));
           break;
         }
 
@@ -1576,7 +1708,7 @@
           } else {
             session.agents.push({
               id: data.agent_id,
-              name: data.name || "子代理",
+              name: data.name || t("子代理"),
               status: "running",
               description: data.description || "",
               permission: data.permission || "",
@@ -1592,7 +1724,7 @@
               if (!Array.isArray(message.agents)) message.agents = [];
               message.agents.push({
                 agent_id: data.agent_id,
-                name: data.name || "子代理",
+                name: data.name || t("子代理"),
                 description: data.description || "",
                 permission: data.permission || "",
                 status: "running",
@@ -1622,7 +1754,7 @@
           } else if (data.agent_id) {
             session.agents.push({
               id: data.agent_id,
-              name: data.name || "子代理",
+              name: data.name || t("子代理"),
               status: status,
               started_at: data.started_at || endedAt,
               ended_at: endedAt,
@@ -1643,8 +1775,8 @@
             });
           }
           if (isCurrent) {
-            if (type === "agent.completed") say("子代理「" + (data.name || "agent") + "」已完成");
-            else if (type === "agent.failed") say("子代理「" + (data.name || "agent") + "」失败");
+            if (type === "agent.completed") say(t("子代理「{name}」已完成", { name: data.name || "agent" }));
+            else if (type === "agent.failed") say(t("子代理「{name}」失败", { name: data.name || "agent" }));
             scheduleRender(30);
           }
           break;
@@ -1672,8 +1804,8 @@
             setBusy(false);
             stopClock();
             A.activeRunMessage = null;
-            const error = data.error ? String(data.error) : "未知错误";
-            say("运行失败：" + error.slice(0, 140));
+            const error = data.error ? String(data.error) : t("未知错误");
+            say(t("运行失败：{detail}", { detail: error.slice(0, 140) }));
             scheduleRunFinished(sid);
           }
           break;
@@ -1688,7 +1820,7 @@
             setBusy(false);
             stopClock();
             A.activeRunMessage = null;
-            say("已停止运行");
+            say(t("已停止运行"));
             scheduleRunFinished(sid);
           }
           break;
@@ -1760,9 +1892,9 @@
   }
 
   const approvalActions = [
-    ["allow", "允许本次", "仅执行当前这一次工具调用"],
-    ["allow_always", "允许并不再询问", "本会话内该工具的后续调用不再询问"],
-    ["deny", "不允许（单次）", "不执行当前这次工具调用"]
+    ["allow", t("允许本次"), t("仅执行当前这一次工具调用")],
+    ["allow_always", t("允许并不再询问"), t("本会话内该工具的后续调用不再询问")],
+    ["deny", t("不允许（单次）"), t("不执行当前这次工具调用")]
   ];
 
   function visibleInteractionSession() {
@@ -1867,7 +1999,7 @@
       const node = document.createElement("div");
       node.className = "bridge-resume";
       node.innerHTML = '<button type="button" class="bridge-btn ghost">' +
-        (resume.kind === "approval" ? "返回待处理审批" : "返回待回答问题") + '</button>';
+        (resume.kind === "approval" ? t("返回待处理审批") : t("返回待回答问题")) + '</button>';
       const button = node.querySelector("button");
       button.onclick = () => {
         if (resume.sid !== visibleInteractionSession()) return;
@@ -1909,15 +2041,15 @@
     const actions = approvalActions.filter(([decision]) => offered.includes(decision));
     const selected = actions.findIndex(([decision]) => decision === item.decision);
     node.innerHTML =
-      '<div class="bridge-head"><h2 id="bridge-sheet-title">需要审批</h2>' + closeSheetButton("稍后审批") + '</div>' +
+      '<div class="bridge-head"><h2 id="bridge-sheet-title">' + t("需要审批") + '</h2>' + closeSheetButton(t("稍后审批")) + '</div>' +
       '<div class="bridge-body">' +
-      '<details open class="bridge-detail"><summary>工具：' + safe(payload.tool || "工具") + ' · 调用参数</summary>' +
+      '<details open class="bridge-detail"><summary>' + t("工具：") + safe(payload.tool || t("工具")) + t(" · 调用参数") + '</summary>' +
       '<pre>' + safe(JSON.stringify(payload.arguments ?? {}, null, 2)) + '</pre></details>' +
-      '<div class="bridge-options" role="radiogroup" aria-label="审批决定">' +
+      '<div class="bridge-options" role="radiogroup" aria-label="' + t("审批决定") + '">' +
       actions.map(([, label, description], i) => sheetOption(i, selected, label, description)).join("") +
       '</div></div>' +
-      '<div class="bridge-foot"><span class="bridge-hint">' + (actions.length ? "选择后确认" : "后端未提供可用的审批动作") + '</span>' +
-      '<div class="bridge-actions"><button type="button" class="bridge-btn solid" data-act="confirm" disabled>确认</button></div></div>';
+      '<div class="bridge-foot"><span class="bridge-hint">' + (actions.length ? t("选择后确认") : t("后端未提供可用的审批动作")) + '</span>' +
+      '<div class="bridge-actions"><button type="button" class="bridge-btn solid" data-act="confirm" disabled>' + t("确认") + '</button></div></div>';
     const confirm = node.querySelector('[data-act="confirm"]');
     confirm.disabled = selected < 0;
     node.querySelectorAll('input[type="radio"]').forEach((radio, i) => {
@@ -1957,20 +2089,20 @@
     const last = page === questions.length - 1;
     const answers = () => questions.map((q, i) => questionAnswer(q, state.drafts[i])).filter(Boolean);
     node.innerHTML =
-      '<div class="bridge-head"><h2 id="bridge-sheet-title">需要你的回答</h2>' +
+      '<div class="bridge-head"><h2 id="bridge-sheet-title">' + t("需要你的回答") + '</h2>' +
       (questions.length > 1 ? '<span class="bridge-pager">' +
-        '<button type="button" data-page="prev" aria-label="上一题">‹</button><span>' + (page + 1) + ' / ' + questions.length + '</span>' +
-        '<button type="button" data-page="next" aria-label="下一题">›</button></span>' : '') +
-      closeSheetButton("稍后回答") + '</div>' +
-      '<div class="bridge-body"><p class="bridge-qtext" id="bridge-question-text">' + safe(question.question || "问题不可用") + '</p>' +
+        '<button type="button" data-page="prev" aria-label="' + t("上一题") + '">‹</button><span>' + (page + 1) + ' / ' + questions.length + '</span>' +
+        '<button type="button" data-page="next" aria-label="' + t("下一题") + '">›</button></span>' : '') +
+      closeSheetButton(t("稍后回答")) + '</div>' +
+      '<div class="bridge-body"><p class="bridge-qtext" id="bridge-question-text">' + safe(question.question || t("问题不可用")) + '</p>' +
       '<div class="bridge-options" role="radiogroup" aria-labelledby="bridge-question-text">' +
       options.map((option, i) => sheetOption(i, draft.selected, option.label, option.description)).join("") +
       (question.allow_custom ? '<div class="bridge-option"><label><input type="radio" name="bridge-choice" value="custom"' +
-        (draft.selected === "custom" ? " checked" : "") + '>自定义</label>' +
-        '<input type="text" aria-label="自定义回答" placeholder="输入回答…" value="' + safe(draft.customText) + '"></div>' : '') +
+        (draft.selected === "custom" ? " checked" : "") + '>' + t("自定义") + '</label>' +
+        '<input type="text" aria-label="' + t("自定义回答") + '" placeholder="' + t("输入回答…") + '" value="' + safe(draft.customText) + '"></div>' : '') +
       '</div></div><div class="bridge-foot"><span class="bridge-hint" aria-live="polite"></span>' +
-      '<div class="bridge-actions"><button type="button" class="bridge-btn ghost" data-act="skip">忽略此题</button>' +
-      '<button type="button" class="bridge-btn solid" data-act="submit">' + (last ? "提交" : "下一步") + '</button></div></div>';
+      '<div class="bridge-actions"><button type="button" class="bridge-btn ghost" data-act="skip">' + t("忽略此题") + '</button>' +
+      '<button type="button" class="bridge-btn solid" data-act="submit">' + (last ? t("提交") : t("下一步")) + '</button></div></div>';
 
     const submit = node.querySelector('[data-act="submit"]');
     const skip = node.querySelector('[data-act="skip"]');
@@ -1984,7 +2116,7 @@
       skip.disabled = !question.id || (last && draft.skipped);
       if (prev) prev.disabled = page === 0;
       if (next) next.disabled = last || page === state.furthest || (!hasAnswer && !draft.skipped);
-      hint.textContent = last && draft.skipped ? "此题将省略，提交其余答案" : (last ? "选择后提交" : "可跳过此题");
+      hint.textContent = last && draft.skipped ? t("此题将省略，提交其余答案") : (last ? t("选择后提交") : t("可跳过此题"));
     };
     const go = nextPage => {
       if (item.sending) return;
@@ -2021,7 +2153,7 @@
         // No empty submission / dismiss route: the request remains pending on the server.
         item.questionState = null;
         deferInteraction(item);
-        say("未提交回答，问题仍待回答");
+        say(t("未提交回答，问题仍待回答"));
       }
     };
     submit.onclick = () => {
@@ -2056,17 +2188,17 @@
         current.render();
         current.node.focus({ preventScroll: true });
       }
-      if (isCurrent) say((approval ? "审批失败：" : "回答提交失败：") + (result ? errText(result) : "网络错误"));
+      if (isCurrent) say(t(approval ? "审批失败：{detail}" : "回答提交失败：{detail}", { detail: result ? errText(result) : t("网络错误") }));
       return;
     }
     forgetInteraction(item.sid, item.kind, item.id);
     if (!isCurrent) return;
-    if (result.status === 404) say(approval ? "审批已失效" : "问题已失效");
+    if (result.status === 404) say(approval ? t("审批已失效") : t("问题已失效"));
     else if (!approval) {
-      say(result.data?.delivery === "woken" ? "回答已提交，代理继续工作" : "回答已提交，将在下一轮注入");
-    } else if (body.decision === "deny") say("已拒绝本次工具调用");
-    else if (body.decision === "allow_always") say("已允许并在本会话记住该工具");
-    else say("已允许本次工具调用");
+      say(result.data?.delivery === "woken" ? t("回答已提交，代理继续工作") : t("回答已提交，将在下一轮注入"));
+    } else if (body.decision === "deny") say(t("已拒绝本次工具调用"));
+    else if (body.decision === "allow_always") say(t("已允许并在本会话记住该工具"));
+    else say(t("已允许本次工具调用"));
     scheduleRender(20);
   }
 
@@ -2363,11 +2495,11 @@
       result = await api("/api/providers/" + encodeURIComponent(providerId), { method: "PUT", body: body });
     } catch (e) {
       warn("provider PUT", e);
-      say("供应商已保存在本地，但后端同步失败：网络错误");
+      say(t("供应商已保存在本地，但后端同步失败：网络错误"));
       return;
     }
     if (!result.ok) {
-      say("供应商已保存在本地，但后端同步失败：" + errText(result));
+      say(t("供应商已保存在本地，但后端同步失败：{detail}", { detail: errText(result) }));
       return;
     }
     bridge.providerIds.add(providerId);
@@ -2384,10 +2516,10 @@
       });
     } catch (e) {
       warn("provider PATCH", e);
-      say("后端同步失败：网络错误");
+      say(t("后端同步失败：网络错误"));
       return;
     }
-    if (!result.ok) say("后端同步失败：" + errText(result));
+    if (!result.ok) say(t("后端同步失败：{detail}", { detail: errText(result) }));
   }
 
   async function deleteProviderOnBackend(providerId) {
@@ -2396,14 +2528,14 @@
       result = await api("/api/providers/" + encodeURIComponent(providerId), { method: "DELETE" });
     } catch (e) {
       warn("provider DELETE", e);
-      say("后端删除失败：网络错误");
+      say(t("后端删除失败：网络错误"));
       return;
     }
     if (result.ok || result.status === 404) {
       bridge.providerIds.delete(providerId);
       return;
     }
-    say("后端删除失败：" + errText(result));
+    say(t("后端删除失败：{detail}", { detail: errText(result) }));
   }
 
   async function reconcileProviderAction(providerId, action, beforeDisabled) {
@@ -2508,10 +2640,10 @@
   }
 
   function usageErrorMessage(result) {
-    if (!result) return "暂时无法连接额度接口";
-    if (result.status === 409) return "后端未启用 OpenCode Go 额度接口";
-    if (result.status === 401 || result.status === 403) return "额度接口鉴权失败，请检查 Key";
-    if (result.status === 404 || result.status === 405) return "当前后端不提供额度接口";
+    if (!result) return t("暂时无法连接额度接口");
+    if (result.status === 409) return t("后端未启用 OpenCode Go 额度接口");
+    if (result.status === 401 || result.status === 403) return t("额度接口鉴权失败，请检查 Key");
+    if (result.status === 404 || result.status === 405) return t("当前后端不提供额度接口");
     return errText(result);
   }
 
@@ -2563,7 +2695,7 @@
         warn("refreshGoUsage", e);
         try {
           if (provider && provider.id) {
-            cache.set(String(provider.id), { provider: String(provider.id), status: "error", message: "暂时无法连接额度接口", updatedAt: Date.now(), key: "server" });
+            cache.set(String(provider.id), { provider: String(provider.id), status: "error", message: t("暂时无法连接额度接口"), updatedAt: Date.now(), key: "server" });
             renderQuotaSafe(provider);
           }
         } catch (_) { /* noop */ }
@@ -2589,7 +2721,7 @@
       if (!body) return;
       body.innerHTML = '<div class="file-image-preview" style="display:flex;flex-direction:column;align-items:center;justify-content:center;gap:10px;padding:16px;min-height:220px">' +
         '<img alt="' + safe(path) + '" src="/api/files?path=' + encodeURIComponent(path) + '" style="max-width:100%;max-height:calc(100vh - 220px);height:auto;border-radius:10px;background:var(--surface-2,#f4f4f5)">' +
-        '<p class="quiet" data-image-error hidden style="text-align:center;margin:0">无法加载图片：' + safe(path) + '</p>' +
+        '<p class="quiet" data-image-error hidden style="text-align:center;margin:0">' + t("无法加载图片：") + safe(path) + '</p>' +
         '</div>';
       const img = body.querySelector("img");
       const note = body.querySelector("[data-image-error]");
@@ -2707,7 +2839,7 @@
     files.forEach(async (file) => {
       try {
         if (file.size > 10_000_000) {
-          if (typeof toast === "function") toast("图片超过 10MB");
+          if (typeof toast === "function") toast(t("图片超过 10MB"));
           return;
         }
         const form = new FormData();
@@ -2717,10 +2849,10 @@
         const payload = await response.json().catch(() => ({}));
         if (!response.ok || !payload.path) throw new Error(payload.detail || response.statusText);
         bridge.pendingImages.push(String(payload.path));
-        if (typeof toast === "function") toast("已附加图片");
+        if (typeof toast === "function") toast(t("已附加图片"));
       } catch (e) {
         warn("upload image", e);
-        if (typeof toast === "function") toast("图片上传失败");
+        if (typeof toast === "function") toast(t("图片上传失败"));
       }
     });
   }, true);
@@ -2738,5 +2870,5 @@ document.addEventListener('click', (event) => {
   if (!trigger) return;
   event.preventDefault();
   event.stopImmediatePropagation();
-  if (typeof toast === 'function') toast('此功能开发中');
+  if (typeof toast === 'function') toast(t('此功能开发中'));
 }, true);
