@@ -398,20 +398,46 @@ class CompleteGoalTool(_GoalTool):
 class BlockGoalTool(_GoalTool):
     spec = ToolSpec(
         name="block_goal",
-        description="阻塞当前 active 目标，记录原因与 ended_at。",
+        description=(
+            "标记当前 active 目标受阻，需要二次确认：第一次调用只提示确认，"
+            "同一 run 内第二次调用才会写入 blocked 事件。"
+            "只有存在无法绕开的具体阻塞时才使用；不确定时先继续推进或换路径。"
+        ),
         parameters={
             "type": "object",
-            "properties": {"reason": {"type": "string", "description": "阻塞原因"}},
+            "properties": {"reason": {"type": "string", "description": "具体阻塞条件（缺什么、卡在哪）"}},
             "required": ["reason"],
         },
     )
 
+    def __init__(self) -> None:
+        self._pending_confirmations: set[str] = set()
+
     async def run(self, args: dict[str, Any], ctx: ToolContext) -> ToolResult:
+
+        current = self._current_goal(ctx)
+        if current is None:
+            return self._no_goal()
+        try:
+            reason = str(args.get("reason") or "").strip()
+            goal_blocked(current, reason)  # validate only; nothing is emitted yet
+        except GoalStateError as exc:
+            return ToolResult(str(exc), is_error=True)
+
+        if ctx.run_id not in self._pending_confirmations:
+            self._pending_confirmations.add(ctx.run_id)
+            return ToolResult(
+                f"需要确认：目标「{current.get('text', '')}」将标记为受阻（原因：{reason}）。"
+                "请先确认无法绕开该阻塞；仍要标记请再次调用 block_goal。",
+                data={"needs_confirmation": True, "goal": dict(current), "reason": reason},
+            )
+
+        self._pending_confirmations.discard(ctx.run_id)
         return self._apply(
             ctx,
-            self._current_goal(ctx),
-            lambda current: goal_blocked(current, args.get("reason", "")),
-            lambda goal: f"目标已受阻：{goal.get('text', '')}（{goal['reason']}）",
+            current,
+            lambda goal: goal_blocked(goal, reason),
+            lambda goal: f"目标已标记受阻：{goal.get('text', '')}（{reason}）",
         )
 
 

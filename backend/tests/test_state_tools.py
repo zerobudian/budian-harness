@@ -102,7 +102,14 @@ async def test_goal_lifecycle_create_edit_start_block(tmp_path):
     assert edited_active.data["status"] == "active"
     assert edited_active.data["started_at"] == active_event["started_at"]
 
-    blocked = await BlockGoalTool().run({"reason": "等待外部依赖"}, ctx)
+    # 用户 2026-12-05 口径：block_goal 与 complete_goal 同样需要二次确认。
+    block_tool = BlockGoalTool()  # 生产路径为注册表单例；同一实例内二次确认才有效
+    blocked_first = await block_tool.run({"reason": "等待外部依赖"}, ctx)
+    assert blocked_first.is_error is False
+    assert blocked_first.data.get("needs_confirmation") is True
+    assert _events(store, session["id"], "goal.updated")[-1]["data"]["status"] == "active"
+
+    blocked = await block_tool.run({"reason": "等待外部依赖"}, ctx)
     assert blocked.is_error is False
     blocked_event = _events(store, session["id"], "goal.updated")[-1]["data"]
     assert blocked_event["goal_id"] == goal_id

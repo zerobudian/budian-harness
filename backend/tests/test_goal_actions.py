@@ -143,3 +143,85 @@ async def test_goal_action_tools_error_when_no_goal_exists(tmp_path):
 def test_goal_action_tools_are_registered():
     names = set(default_registry(ShellManager()).names())
     assert {"pause_goal", "resume_goal", "delete_goal"} <= names
+
+
+def test_block_goal_requires_double_confirmation(tmp_path):
+    """用户 2026-12-05 口径：标记受阻与完成一样需要二次确认。"""
+    import asyncio
+    from budian_harness.store import EventStore
+    from budian_harness.tools.state import BlockGoalTool, goal_user_started
+    from budian_harness.tools.base import ToolContext
+
+    store = EventStore(tmp_path / "g.sqlite3")
+    sid = store.create_session(title="block-confirm", workspace=str(tmp_path))["id"]
+    goal = goal_user_started(None, "完成验收收尾")
+    store.append_event(sid, "goal.updated", goal)
+    ctx = ToolContext(
+        session_id=sid, run_id="run_confirm_1", workspace=tmp_path, store=store,
+        emit=lambda event_type, data: store.append_event(sid, event_type, data),
+    )
+    tool = BlockGoalTool()
+
+    first = asyncio.run(tool.run({"reason": "缺 Key"}, ctx))
+    assert first.is_error is False
+    assert first.data.get("needs_confirmation") is True, "首次调用必须只提示确认"
+
+    latest = store.latest_event(sid, "goal.updated")
+    assert latest["data"]["status"] == "active", "首次调用不得写入 blocked"
+
+    second = asyncio.run(tool.run({"reason": "缺 Key"}, ctx))
+    assert second.is_error is False
+    latest = store.latest_event(sid, "goal.updated")
+    assert latest["data"]["status"] == "blocked", "二次调用才正式受阻"
+    assert latest["data"]["reason"] == "缺 Key"
+
+
+def test_active_goal_is_resident_in_system_prompt(tmp_path):
+    """目标模式：active goal 必须常驻注入 system prompt（用户 2026-12-05 口径）。"""
+    import asyncio
+    from pathlib import Path
+    import tempfile
+
+    from budian_harness.config import Settings
+    from budian_harness.providers.base import ChatRequest, Chunk
+    from budian_harness.runtime import Runtime
+    from budian_harness.store import EventStore
+
+    class Scripted:
+        name = "scripted"
+        def __init__(self): self.requests = []
+        async def stream(self, request):
+            self.requests.append(request)
+            yield Chunk(type="text", text="ok")
+
+    async def main():
+        tmp = Path(tempfile.mkdtemp())
+        store = EventStore(tmp / "h.sqlite3")
+        sid = store.create_session(title="resident", workspace=str(tmp), mode="full")["id"]
+        store.append_event(sid, "goal.updated", {"goal_id": "g1", "text": "交付可视化总结", "status": "active"})
+        settings = Settings(data_dir=tmp, provider="mock", serve_ui=False, goal_auto_continue=False)
+        runtime = Runtime(store, Scripted(), settings, default_model="m", model_contexts={"m": 100000})
+        await runtime.start_run(sid, text="开始", model="m", effort="high", mode="full")
+        await asyncio.sleep(0.3)
+        system = runtime_store_requests(runtime) if False else None
+        await runtime.shutdown()
+
+    # 直接捕获：用一个带 requests 的 provider
+    async def run_check():
+        tmp = Path(tempfile.mkdtemp())
+        store = EventStore(tmp / "h.sqlite3")
+        sid = store.create_session(title="resident", workspace=str(tmp), mode="full")["id"]
+        store.append_event(sid, "goal.updated", {"goal_id": "g1", "text": "交付可视化总结", "status": "active"})
+        provider = Scripted()
+        settings = Settings(data_dir=tmp, provider="mock", serve_ui=False, goal_auto_continue=False)
+        runtime = Runtime(store, provider, settings, default_model="m", model_contexts={"m": 100000})
+        await runtime.start_run(sid, text="开始", model="m", effort="high", mode="full")
+        await asyncio.sleep(0.3)
+        await runtime.shutdown()
+        system = provider.requests[0].messages[0].content
+        assert "当前目标（常驻）" in system
+        assert "交付可视化总结" in system
+        assert "二次确认" in system
+        assert "倾向于继续推进" in system
+
+    asyncio.run(run_check())

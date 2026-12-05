@@ -530,6 +530,23 @@ class Runtime:
                 "在用户批准前不要执行修改。"
                 if plan_mode else ""
             )
+            # 目标模式（用户 2026-12-05 口径）：active 目标常驻上下文；
+            # 工作节奏 = 先 todo 拆分 → 迭代 → 系统自动唤醒下一轮；
+            # block/complete 均需二次确认，不确定时倾向继续。
+            goal_suffix = ""
+            if not parent_session_id:
+                goal_event = self.store.latest_event(session_id, "goal.updated")
+                goal_data = (goal_event or {}).get("data") or {}
+                if goal_data.get("status") == "active" and goal_data.get("text"):
+                    goal_suffix = (
+                        "\n\n## 当前目标（常驻）\n"
+                        f"- {str(goal_data['text'])[:2000]}\n"
+                        "- 工作方式：每轮迭代先用 update_plan 把要做的事拆成 todo 清单，再逐项执行；"
+                        "本轮结束时系统会自动唤醒下一轮迭代。\n"
+                        "- 标记完成（complete_goal）或受阻（block_goal）都需要二次确认："
+                        "第一次调用只是确认提醒，需再次调用才生效；"
+                        "不确定目标是否真的完成/受阻时，倾向于继续推进而不是结束。"
+                    )
 
             native_search_note = ""
             if model in self.server_tool_models:
@@ -623,7 +640,7 @@ class Runtime:
                 request = ChatRequest(
                     model=model,
                     messages=[
-                        Message(role="system", content=base_system_prompt + compaction_context + "\n\n" + roster + plan_suffix),
+                        Message(role="system", content=base_system_prompt + compaction_context + "\n\n" + roster + plan_suffix + goal_suffix),
                         *messages,
                     ],
                     session_id=session_id,
@@ -1096,8 +1113,10 @@ class Runtime:
         await self.start_run(
             session_id,
             text=(
-                "继续推进当前目标。检查所有交付项是否完成；如果完成，调用 complete_goal"
-                "（第一次会要求确认，再次调用才会正式结束）。如果受阻，调用 block_goal 并说明原因。"
+                "继续推进当前目标。本轮工作方式：先用 update_plan 把待办拆成 todo 清单，"
+                "再逐项执行并验证。逐条核对目标交付项：确实全部完成才调用 complete_goal；"
+                "存在无法绕开的具体阻塞才调用 block_goal 并写明缺什么。两者首次调用都只是"
+                "确认提醒，需再次调用才正式生效；不确定时不要结束，继续推进。"
             ),
             model=model,
             effort=effort,
