@@ -398,12 +398,25 @@ def create_app(
     # The browser gets an opaque, process-local session, never the API token.
     browser_session = secure_random.token_urlsafe(32)
     cookie_name = "budian_session"
-    app.add_middleware(
-        CORSMiddleware,
-        allow_origins=["*"],
-        allow_methods=["*"],
-        allow_headers=["*"],
-    )
+    # 安全：不再使用 allow_origins=["*"]。UI 与 API 同源，跨域没有正当用途；
+    # 而 * 会让「用户访问的任意网页」跨域读取本机 API（含 /api/providers/{id}/key 的真实 Key）。
+    # 这里改为中间件：只放行同源，跨域一律 403。
+
+    @app.middleware("http")
+    async def guard_cross_origin(request: Request, call_next):
+        origin = request.headers.get("origin")
+        if origin and not same_origin(origin, request.url.scheme, request.headers.get("host", "")):
+            return JSONResponse({"detail": "cross-origin request blocked"}, status_code=403)
+        response = await call_next(request)
+        if origin:
+            response.headers["Access-Control-Allow-Origin"] = origin
+            response.headers["Vary"] = "Origin"
+        return response
+
+    @app.options("/{rest:path}")
+    async def cors_preflight(rest: str, request: Request) -> Response:
+        # 仅同源预检通过（跨域已在中间件被拒）。
+        return Response(status_code=204, headers={"Vary": "Origin"})
 
     @app.middleware("http")
     async def limit_upload_request(request: Request, call_next):
@@ -1071,6 +1084,13 @@ def create_app(
     @app.get("/api/files", dependencies=[Depends(auth)])
     async def get_file(path: str) -> FileResponse:
         file_path = Path(path).expanduser().resolve()
+        # 安全：数据目录里有 secrets.json / settings.json（真实 API Key），
+        # 预览接口绝不能把本机凭据回显给前端或任何调用方。
+        try:
+            file_path.relative_to(settings.data_dir.resolve())
+            raise HTTPException(status_code=403, detail="file is inside the app data directory")
+        except ValueError:
+            pass
         if not file_path.is_file():
             raise HTTPException(status_code=404, detail="file not found")
         try:
