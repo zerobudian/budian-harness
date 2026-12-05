@@ -25,6 +25,14 @@ from .tools.mentions import resolve_mentions
 from .tools.shell import ShellManager
 
 
+class QueuePromoteError(RuntimeError):
+    """「立即发送」无法完成（已有运行 / 已被取走），但消息仍安全保留。"""
+
+
+class QueueItemMissing(KeyError):
+    """队列里根本没有这个 id（区别于"存在但已发送"）。"""
+
+
 class ActiveRunError(RuntimeError):
     def __init__(self, run_id: str):
         super().__init__(f"session already has an active run: {run_id}")
@@ -1344,6 +1352,49 @@ class Runtime:
 
     def clear_queue(self, session_id: str) -> int:
         return self.queues.get(session_id).clear()
+
+    async def promote_queued(self, session_id: str, message_id: str) -> dict[str, Any]:
+        """把队列里的一条消息立刻提升为一次运行（「立即发送」）。
+
+        安全性要点（这是此前不敢启用的原因）：
+        * 用 CAS 把 queued→sent 抢占，重复点击/并发只有一个能成功；
+        * 抢占成功后若无法起运行（已有 run 在跑、参数非法、DB 异常），**立即 revert 回 queued**，
+          绝不删除、绝不丢消息；
+        * 进程若在抢占后崩溃，启动对账会把"sent 但没有 user.message"的行标记 failed 并通知，
+          这是可解释的降级而不是静默丢失；
+        * 锁内不做无界等待，避免和 run 收尾互相等死。
+        """
+        if self.store.get_session(session_id) is None:
+            raise KeyError(session_id)
+        queue = self.queues.get(session_id)
+        claimant = getattr(queue, "claim_for_promotion", None)
+        reverter = getattr(queue, "revert_promotion", None)
+        if claimant is None or reverter is None:
+            raise QueueError("当前队列不支持立即发送")
+        async with self._lock_for(session_id):
+            if not any(item.id == message_id for item in queue.list()):
+                raise QueueItemMissing(message_id)
+            claimed = claimant(message_id)
+            if claimed is None:
+                raise QueuePromoteError("消息已不在队列中（可能已发送或被撤回）")
+            try:
+                result = self._start_run_locked(
+                    session_id, text=claimed.text, model=claimed.model,
+                    effort=claimed.effort, mode=claimed.mode, images=claimed.images,
+                    language=claimed.language,
+                )
+            except ActiveRunError:
+                reverter(message_id)
+                raise QueuePromoteError("当前有运行在进行，已保留在队列中，稍后会自动发送") from None
+            except Exception:
+                reverter(message_id)
+                raise
+            self.bus.publish(session_id, {
+                "type": "queue.updated", "session_id": session_id,
+                "transient": True, "created_at": utc_now(),
+                "data": {"queue_id": message_id, "status": "sent"},
+            })
+            return {"queue_id": message_id, "status": "sent", **(result or {})}
 
     async def on_question_answered(
         self,

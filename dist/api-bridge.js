@@ -200,6 +200,7 @@
   };
 
   const bridge = {
+    queueIds: [],
     installed: false,
     ready: false,
     sessionId: null,
@@ -646,13 +647,37 @@
       if (!isVisibleSession(sid)) return;
       const queue = A.queue;
       if (!Array.isArray(queue)) return;
-      const texts = (result.data.messages || []).map(item => String(item.text == null ? "" : item.text));
+      const rows = result.data.messages || [];
+      // 队列渲染用文本数组（app.js 契约不变），另存一份 id，让「立即发送」按
+      // 队列 id 精确操作 —— 以前按文本匹配，重复文本会选错、也会丢附件。
+      bridge.queueIds = rows.map(item => String(item.id || ""));
+      const texts = rows.map(item => String(item.text == null ? "" : item.text));
       queue.length = 0;
       texts.forEach(text => queue.push(text));
       try { if (typeof window.renderQueue === "function") window.renderQueue(); } catch (e) { warn("renderQueue", e); }
       try { if (typeof window.updateSendControl === "function") window.updateSendControl(); } catch (_) { /* noop */ }
       renderConversation();
     } catch (e) { warn("refresh queue", e); }
+  }
+
+  async function sendQueuedNow(sid, queueId) {
+    // 原子提升：后端用 CAS 把队列项抢占为 sent 再起运行；失败会自动回滚，
+    // 所以这里绝不做"先删本地、再取消、再重发文本"那种会丢消息的动作。
+    const result = await api(
+      "/api/sessions/" + encodeURIComponent(sid) + "/queue/" + encodeURIComponent(queueId) + "/promote",
+      { method: "POST" },
+    );
+    if (result.ok) {
+      say(t("插话已立即发送"));
+    } else if (result.status === 409) {
+      say(t("立即发送失败：{detail}", { detail: errText(result) }));
+    } else if (result.status === 404) {
+      say(t("消息已不在队列中"));
+    } else {
+      say(t("立即发送失败：{detail}", { detail: errText(result) }));
+    }
+    refreshQueue(sid);
+    renderConversation();
   }
 
   function scheduleQueueRefresh(sid) {
@@ -677,15 +702,12 @@
       return;
     }
     if (target.dataset.do === "queue-send") {
-      const queue = A.queue;
-      const text = Array.isArray(queue) ? queue[Number(target.dataset.value)] : null;
-      if (!text) return;
       event.preventDefault();
       event.stopPropagation();
-      // The legacy delete/cancel/repost path can lose or duplicate queued items,
-      // especially attachments. Keep the authoritative queue untouched until
-      // the backend offers an atomic, idempotent handoff.
-      say(t("立即发送暂不可用；消息仍保留在队列中。"));
+      const index = Number(target.dataset.value);
+      const id = Array.isArray(bridge.queueIds) ? bridge.queueIds[index] : null;
+      if (!id) { say(t("立即发送暂不可用；消息仍保留在队列中。")); return; }
+      sendQueuedNow(sid, id).catch(e => warn("send now", e));
       return;
     }
     if (target.dataset.do === "edit-queue") {

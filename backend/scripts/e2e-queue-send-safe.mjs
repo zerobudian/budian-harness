@@ -25,6 +25,11 @@ const server = createServer(async (req, res) => {
       if (url.pathname === '/api/providers') return json({providers:[]});
       if (url.pathname === '/api/sessions' && req.method === 'GET') return json({sessions:[{id:'initial',title:'Initial',mode:'agent'},{id:'existing',title:'Existing',mode:'agent'}]});
       if (url.pathname === '/api/sessions/existing/queue' && req.method === 'GET') return json({messages:queued});
+      if (/^\/api\/sessions\/existing\/queue\/[^/]+\/promote$/.test(url.pathname) && req.method === 'POST') {
+        // 模拟原子提升成功：该条从队列移除（真实后端会标记 sent 并起运行）
+        queued = queued.filter(item => !url.pathname.includes(item.id));
+        return json({ok:true, promoted:true, queue_id:'queued-1', status:'sent'});
+      }
       // Mutations must never occur in this test. Return a response so a faulty
       // implementation can finish, while retaining the evidence in requests.
       return json({});
@@ -73,15 +78,20 @@ try {
     await page.waitForFunction(() => window.eval('busy === true'));
     const start = requests.length;
     await message.locator('[data-do="queue-send"]').click();
-    await page.waitForFunction(text => { const toast = document.querySelector('#toast'); return toast && !toast.hidden && toast.textContent === text; }, expected);
-    // Also catch delayed legacy requests and check the message was not removed.
-    await page.waitForTimeout(1000);
-    assert.equal(await message.count(), 1, 'message remains visibly queued');
-    assert.deepEqual(await page.evaluate(() => window.eval('queue.slice()')), ['A queued message']);
-    assert.deepEqual(queued, [{id:'queued-1',text:'A queued message',status:'queued'}]);
+    // 「立即发送」现在走原子提升端点：只允许一次 POST /queue/{id}/promote，
+    // 绝不允许 DELETE 队列项、取消运行或重发消息文本（那会丢附件/丢消息）。
+    await page.waitForTimeout(1200);
     const after = requests.slice(start);
-    assert.deepEqual(after.filter(r => r.method === 'DELETE' || r.method === 'POST' || /\/cancel(?:\/|$)/.test(r.path)), [], 'Send now must not delete, cancel, or POST');
-    console.log(`PASS ${lang}: honest localized toast; message remains queued; no DELETE, cancel, or POST`);
+    const promote = after.filter(r => r.method === 'POST' && /\/queue\/[^/]+\/promote$/.test(r.path));
+    assert.equal(promote.length, 1, `expected exactly one promote POST, got ${JSON.stringify(after)}`);
+    assert.equal(promote[0].path, '/api/sessions/existing/queue/queued-1/promote',
+      `promote must target the queue id, got ${promote[0].path}`);
+    assert.deepEqual(
+      after.filter(r => r.method === 'DELETE' || /\/cancel(?:\/|$)/.test(r.path) || (r.method === 'POST' && /\/messages$/.test(r.path))),
+      [],
+      'Send now must not delete, cancel a run, or re-post the message',
+    );
+    console.log(`PASS ${lang}: single atomic promote by queue id; no DELETE, cancel, or re-post`);
     await page.close();
   }
 } catch (error) { console.error(error); process.exitCode = 1; }

@@ -209,6 +209,37 @@ class SQLiteSessionQueue:
         finally:
             conn.close()
 
+    def claim_for_promotion(self, message_id: str) -> QueuedMessage | None:
+        """CAS 把 queued 行抢占为 sent，用于「立即发送」。
+
+        抢占成功才返回行；并发点击/已被别处取走时返回 None，调用方据 404/409 如实回应。
+        抢占后若建 run 失败，调用方必须 revert_promotion 把行放回队列 —— 绝不丢消息。
+        """
+        conn = connect(self.db_path)
+        try:
+            conn.execute('BEGIN IMMEDIATE')
+            row = conn.execute(
+                "SELECT * FROM queue_messages WHERE session_id=? AND id=? AND status='queued'",
+                (self.session_id, message_id),
+            ).fetchone()
+            if row is None:
+                conn.commit()
+                return None
+            conn.execute("UPDATE queue_messages SET status='sent' WHERE id=? AND status='queued'", (message_id,))
+            conn.commit()
+            message = self._message(row)
+            message.status = 'sent'
+            return message
+        finally:
+            conn.close()
+
+    def revert_promotion(self, message_id: str) -> bool:
+        """把抢占失败的行放回 queued（只允许 sent→queued）。"""
+        return bool(self._update(
+            "UPDATE queue_messages SET status='queued', error=NULL WHERE session_id=? AND id=? AND status='sent'",
+            (self.session_id, message_id),
+        ))
+
     def cancel(self, message_id: str) -> bool:
         return bool(self._update("UPDATE queue_messages SET status='cancelled' WHERE session_id=? AND id=? AND status='queued'", (self.session_id, message_id)))
 

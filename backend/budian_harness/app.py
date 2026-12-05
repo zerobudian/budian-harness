@@ -746,6 +746,23 @@ def create_app(
             raise HTTPException(status_code=404, detail="queued message not found")
         return {"cancelled": True, "message_id": message_id}
 
+    @app.post("/api/sessions/{session_id}/queue/{message_id}/promote", dependencies=[Depends(auth)])
+    async def promote_queued_message(session_id: str, message_id: str) -> dict[str, Any]:
+        """「立即发送」：原子地把队列项提升为运行；失败时消息仍保留在队列。"""
+        from .runtime import QueueItemMissing, QueuePromoteError
+        runtime: Runtime = app.state.runtime
+        try:
+            result = await runtime.promote_queued(session_id, message_id)
+        except KeyError:
+            raise HTTPException(status_code=404, detail="session not found") from None
+        except QueueItemMissing:
+            raise HTTPException(status_code=404, detail="queued message not found") from None
+        except QueuePromoteError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from None
+        except QueueError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from None
+        return {"ok": True, "promoted": True, **result}
+
     @app.delete("/api/sessions/{session_id}/queue", dependencies=[Depends(auth)])
     async def clear_queue(session_id: str) -> dict[str, Any]:
         return {"cleared": app.state.runtime.clear_queue(session_id)}
