@@ -158,3 +158,58 @@ def test_opencode_session_header_only_for_go():
     assert go_headers.get("x-opencode-session") == "ses_1"
     assert "x-opencode-session" not in ds_headers
     assert ds_headers["User-Agent"]
+
+
+def test_read_history_pages_long_event(tmp_path: Path):
+    """GAP-5：超长事件可用 offset/limit 分页完整回读。"""
+    store = EventStore(tmp_path / "harness.sqlite3")
+    session = store.create_session(title="long", workspace=str(tmp_path), mode="full")
+    event = store.append_event(session["id"], "tool.result", {
+        "tool_call_id": "c1", "content": "Y" * 300_000,
+    })
+    ctx = ToolContext(session_id=session["id"], run_id="r", workspace=tmp_path, store=store)
+    tool = ReadHistoryTool()
+
+    import asyncio
+
+    chunks: list[str] = []
+    offset = 0
+    total = None
+    while True:
+        result = asyncio.run(tool.run({"event_id": event["id"], "offset": offset, "limit": 100_000}, ctx))
+        assert result.is_error is False
+        assert "[truncated]" not in result.content
+        data = result.data or {}
+        total = data.get("total_chars")
+        header, _, body = result.content.partition("\n")
+        assert "next_offset" in header
+        chunks.append(body)
+        offset = data.get("next_offset")
+        if offset is None:
+            break
+    joined = "".join(chunks)
+    assert total == len(joined)
+    assert "Y" * 300_000 in joined
+    assert len(chunks) >= 3
+
+
+def test_large_tool_output_is_stored_untruncated(tmp_path: Path):
+    """GAP-5：工具结果落库上限提高到 2M，30 万字符不再被截断。"""
+    command = "python3 -c \"print('Z' * 300000)\""
+    provider = ScriptedProvider([
+        [_call("shell", {"command": command, "timeout": 30})],
+        [("text", "命令执行完成")],
+    ])
+    with _client(tmp_path, provider) as client:
+        session = client.post("/api/sessions", json={
+            "title": "big-output", "workspace": str(tmp_path), "mode": "full",
+        }).json()
+        client.post(f"/api/sessions/{session['id']}/messages", json={"text": "运行输出测试"})
+        _wait(client, session["id"], "run.completed", timeout=30)
+        events = _events(client, session["id"])
+        result = next(e for e in events if e["type"] == "tool.result")
+        content = result["data"]["content"]
+        assert result["data"]["storage_truncated"] is False
+        assert result["data"]["content_chars"] >= 300_000
+        assert "Z" * 300_000 in content
+        assert "[storage truncated" not in content

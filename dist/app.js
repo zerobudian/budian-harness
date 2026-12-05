@@ -1186,7 +1186,7 @@ function showStartupLoading(onReady) {
 }
 function showOnboardingWelcome() {
   onboardingStep='welcome';
-  $('onboardingContent').innerHTML='<span class="budian hero-mark"></span><h2 class="typed">Hi! I’m Budian.</h2><label class="agreement"><input type="checkbox" id="agreement">我已阅读并同意《用户协议》</label>'+button('start','开始使用',undefined,'secondary');
+  $('onboardingContent').innerHTML='<span class="budian hero-mark"></span><h2 class="typed">Hi! I\'m Budian.</h2><label class="agreement"><input type="checkbox" id="agreement">我已阅读并同意《用户协议》</label>'+button('start','开始使用',undefined,'secondary');
   document.querySelector('[data-do="start"]').disabled=true;
 }
 function startOnboarding() { showStartupLoading(showOnboardingWelcome); }

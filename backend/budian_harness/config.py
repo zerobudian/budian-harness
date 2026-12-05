@@ -49,6 +49,8 @@ class Settings:
     goal_auto_continue: bool = field(default_factory=lambda: _env_bool("BUDIAN_GOAL_AUTO_CONTINUE", True))
     max_goal_continuations: int = field(default_factory=lambda: _env_int("BUDIAN_MAX_GOAL_CONTINUATIONS", 20))
     tool_output_limit: int = field(default_factory=lambda: _env_int("BUDIAN_TOOL_OUTPUT_LIMIT", 50_000))
+    # 工具结果落库上限：PRD 要求原始轨迹可完整回读，默认放宽到 2M 字符。
+    max_stored_tool_chars: int = field(default_factory=lambda: _env_int("BUDIAN_STORED_TOOL_LIMIT", 2_000_000))
 
     # Handwritten PRD P2: 80% of the context window triggers deterministic compaction.
     compact_threshold: float = field(default_factory=lambda: float(os.getenv("BUDIAN_COMPACT_THRESHOLD", "0.85")))

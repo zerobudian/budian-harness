@@ -886,8 +886,13 @@ class Runtime:
                 self._append(session_id, shell_event["type"], shell_data)
 
         stored_content = result.content
-        if len(stored_content) > 200_000:
-            stored_content = stored_content[:200_000] + "\n\n[storage truncated]"
+        store_limit = int(self.settings.max_stored_tool_chars)
+        storage_truncated = len(stored_content) > store_limit
+        if storage_truncated:
+            stored_content = (
+                stored_content[:store_limit]
+                + f"\n\n[storage truncated at {store_limit} chars]"
+            )
         image_path = result.data.get("image_path") if isinstance(result.data, dict) else None
         tool_result = {
             "tool_call_id": call_id,
@@ -898,6 +903,8 @@ class Runtime:
             "duration_ms": duration_ms,
             "step": step,
             "trace_id": trace_id,
+            "content_chars": len(result.content),
+            "storage_truncated": storage_truncated,
         }
         if isinstance(image_path, str) and image_path:
             tool_result["images"] = [image_path]
@@ -907,7 +914,7 @@ class Runtime:
         if len(model_content) > self.settings.tool_output_limit:
             model_content = (
                 model_content[:self.settings.tool_output_limit]
-                + f"\n\n[truncated; use read_history with trace:{trace_id}]"
+                + f"\n\n[truncated; use read_history with event_id {trace_id} (支持 offset/limit 分页)]"
             )
         if isinstance(image_path, str) and image_path:
             try:

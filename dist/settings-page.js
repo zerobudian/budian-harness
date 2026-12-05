@@ -43,6 +43,14 @@ function stashProviderForm() {
   for(const name of ['name','base_url','protocol'])settingsDraft[name]=form.elements[name].value;
 }
 
+function formatContextWindow(value) {
+  const v=Number(value);
+  if(!Number.isFinite(v)||v<=0)return '';
+  if(v>=1_000_000){const m=v/1_000_000;return (Number.isInteger(m)?m.toFixed(0):m.toFixed(1))+'M';}
+  if(v>=1_000)return Math.round(v/1_000)+'K';
+  return String(v);
+}
+
 function tokenUsageText() {
   if(tokenUsage.state==='loading')return '正在读取…';
   if(tokenUsage.state!=='ready')return '不可用';
@@ -95,7 +103,7 @@ function providerFormMarkup(p){
     '<button type="button" class="icon-btn" data-do="show-key" aria-label="显示输入的 API Key" aria-pressed="false">'+icon('eye')+'</button></div>'+
     '<div class="provider-key-actions">'+(p.api_key_configured?button('settings-reveal-key','查看已保存 Key',undefined,'text-btn'):'')+
     (keyUrl?'<a href="'+keyUrl+'" target="_blank" rel="noopener noreferrer">前往供应商获取 API Key ↗</a>':'')+'</div></div>'+
-    '<div class="panel-title">模型 · '+p.models.length+'/5</div>'+p.models.map((m,i)=>'<div class="model-settings-row"><strong>'+escapeHTML(m.id)+'</strong>'+button('edit-model','设置',i,'secondary')+button('delete-model',icon('x'),i,'icon-btn')+'</div>').join('')+
+    '<div class="panel-title">模型 · '+p.models.length+'/5</div>'+p.models.map((m,i)=>'<div class="model-settings-row"><strong>'+escapeHTML(m.id)+'</strong>'+(m.context?'<small class="model-context" title="上下文窗口">'+formatContextWindow(m.context)+' 上下文</small>':'')+button('edit-model','设置',i,'secondary')+button('delete-model',icon('x'),i,'icon-btn')+'</div>').join('')+
     button('add-model',icon('plus')+'添加模型',undefined,'text-btn')+'<div class="actions">'+button('close-settings','取消',undefined,'secondary')+'<button type="submit" class="primary" '+(settingsBusy?'disabled':'')+'>保存</button></div></form>';
 }
 

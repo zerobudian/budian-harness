@@ -40,10 +40,22 @@ class SearchHistoryTool:
 class ReadHistoryTool:
     spec = ToolSpec(
         name="read_history",
-        description="按事件 ID 读取原始消息、工具调用或执行轨迹的完整内容。",
+        description=(
+            "按事件 ID 读取原始消息、工具调用或执行轨迹的完整内容。"
+            "超长事件用 offset/limit 分页读取（limit 默认 200000 字符），返回 next_offset 继续翻页。"
+        ),
         parameters={
             "type": "object",
-            "properties": {"event_id": {"type": "string", "description": "search_history 返回的事件 ID"}},
+            "properties": {
+                "event_id": {"type": "string", "description": "search_history 返回的事件 ID，可带 trace: 前缀"},
+                "offset": {"type": "integer", "minimum": 0, "description": "起始字符偏移，默认 0"},
+                "limit": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 500_000,
+                    "description": "本次最多返回的字符数，默认 200000",
+                },
+            },
             "required": ["event_id"],
         },
         read_only=True,
@@ -63,6 +75,33 @@ class ReadHistoryTool:
         if event["session_id"] != ctx.session_id:
             return ToolResult("该事件不属于当前会话。", is_error=True)
         payload = json.dumps(event, ensure_ascii=False, indent=2)
-        if len(payload) > 120_000:
-            payload = payload[:120_000] + "\n\n[truncated]"
-        return ToolResult(payload, data={"event": event})
+        total = len(payload)
+        try:
+            offset = max(0, int(args.get("offset") or 0))
+        except (TypeError, ValueError):
+            offset = 0
+        try:
+            limit = int(args.get("limit") or 200_000)
+        except (TypeError, ValueError):
+            limit = 200_000
+        limit = max(1, min(500_000, limit))
+        if offset > total:
+            offset = total
+        chunk = payload[offset:offset + limit]
+        next_offset = offset + len(chunk)
+        if next_offset >= total:
+            next_offset = None
+        header = (
+            f"[event {identifier} · total {total} chars · offset {offset} · "
+            f"returned {len(chunk)} chars · next_offset {next_offset}]"
+        )
+        return ToolResult(
+            header + "\n" + chunk,
+            data={
+                "event": event,
+                "total_chars": total,
+                "offset": offset,
+                "returned_chars": len(chunk),
+                "next_offset": next_offset,
+            },
+        )

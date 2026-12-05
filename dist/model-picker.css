@@ -1576,3 +1576,13 @@ body { font:14px/1.6 var(--font); letter-spacing:normal; }
   .thinking-slider.is-ultra .thinking-track:after,
   .thinking-slider.is-ultra .thinking-particles i { animation:none; }
 }
+
+
+/* PRD §12/§13：CoT 最多 5 行、可上下滚动、流式展示 */
+.public-reasoning,
+.thinking-step .cot-placeholder {
+  max-height: calc(5 * 1.6em);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+}

@@ -16,7 +16,7 @@ def _now() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="milliseconds")
 
 
-def _clip(text: str, limit: int = 100_000) -> tuple[str, bool]:
+def _clip(text: str, limit: int = 2_000_000) -> tuple[str, bool]:
     if len(text) <= limit:
         return text, False
     return text[:limit] + f"\n\n[truncated: {len(text) - limit} chars omitted]", True
@@ -64,7 +64,7 @@ class ShellManager:
         *,
         cwd: Path,
         timeout: float = 120,
-        max_output: int = 100_000,
+        max_output: int = 2_000_000,
     ) -> dict[str, Any]:
         started = time.monotonic()
         started_at = _now()
@@ -203,7 +203,7 @@ class ShellManager:
             return None
         text = job.output.decode("utf-8", errors="replace")
         offset = max(0, offset)
-        limit = min(100_000, max(1, limit))
+        limit = min(2_000_000, max(1, limit))
         sliced = text[offset:offset + limit]
         return {
             "shell_id": job.id,
@@ -340,7 +340,7 @@ class ShellReadTool:
             "properties": {
                 "shell_id": {"type": "string", "description": "shell_start 返回的任务 ID"},
                 "offset": {"type": "integer", "minimum": 0, "description": "字符偏移，默认 0"},
-                "limit": {"type": "integer", "minimum": 1, "maximum": 100000, "description": "最多读取字符数，默认 20000"},
+                "limit": {"type": "integer", "minimum": 1, "maximum": 2000000, "description": "最多读取字符数，默认 20000"},
             },
             "required": ["shell_id"],
         },
