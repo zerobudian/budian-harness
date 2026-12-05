@@ -388,6 +388,13 @@ def create_app(
             reconciled += 1
         if reconciled:
             app.state.reconciled_runs = reconciled
+        # 上传附件回收：uploads 目录以前只增不减，长期使用会吃满磁盘。
+        # 只清理超过保留期且未被排队消息引用的文件（见 retention.py）。
+        try:
+            from .retention import gc_uploads
+            app.state.upload_gc = gc_uploads(store, settings)
+        except Exception:
+            app.state.upload_gc = {"deleted": 0, "freed_bytes": 0}
         try:
             yield
         finally:

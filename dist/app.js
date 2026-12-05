@@ -1422,29 +1422,6 @@ function saveQuestionAnswer(){const form=$('questionForm');if(!form)return;const
 function advanceQuestion(){questionIndex++;if(questionIndex<questionItems.length)question();else{$('interaction').innerHTML='';questionIndex=0;questionAnswers=[];toast(t('已提交'));}}
 function submitCustomAnswer(){const input=$('customAnswer'),custom=String(input?.value||'').trim();if(!custom){input?.focus();return;}questionAnswers[questionIndex]={type:'custom',custom,customMode:true};advanceQuestion();}
 
-function renderSettings() {
-  const p=getSettingsProvider();
-  let body='';
-  if(settingsTab==='基础') body=renderBasicSettings();
-  if(settingsTab==='Agents') body=renderAgentSettings();
-  if(settingsTab==='关于') body=renderAboutSettings();
-  if(settingsTab==='模型') body='<h3>'+t('供应商与模型')+'</h3><p class="quiet settings-intro">'+t('在这里管理预设供应商与自定义 API。')+'</p><div class="provider-workspace"><aside class="provider-sidebar"><div class="provider-list-heading">'+t('供应商')+'</div>'+providers.map((provider,index)=>'<div class="provider-list-row '+(index===providerIndex?'active':'')+'">'+button('settings-provider','<span class="provider-avatar">'+(provider.id==='deepseek'?'<img src="assets/dsh.svg" alt="">':provider.id==='opencode'||provider.preset==='opencode-go'?'<img src="assets/opencode.svg" alt="">':escapeHTML(provider.name.slice(0,1)))+'</span><span class="provider-list-name">'+escapeHTML(provider.name)+'</span>'+(provider.disabled?'<small>'+t('已关闭')+'</small>':''),index,'provider-switch')+button('provider-row-menu',icon('more'),index,'provider-more')+'</div>').join('')+button('add-provider',icon('plus')+t('添加供应商'),undefined,'provider-add')+'</aside><div class="provider-editor">'+
-    '<form id="providerForm"><div class="field-pair"><label class="field">'+t('供应商名称')+'<input name="name" required value="'+escapeHTML(p.name)+'"></label><label class="field">'+t('协议')+'<select name="protocol"><option>'+t('按模型自动')+'</option><option>OpenAI Chat</option><option>OpenAI Responses</option><option>Anthropic Messages</option></select></label></div><label class="field">Base URL<input name="url" type="url" value="'+escapeHTML(p.url)+'" placeholder="https://api.example.com"></label><label class="field">API Key<div class="secret-row"><input type="password" name="key" autocomplete="off" value="'+escapeHTML(p.key||'')+'" placeholder="'+t('输入 API Key')+'">'+button('show-key',icon('eye'),undefined,'icon-btn')+'</div></label><div class="panel-title">'+t('模型')+' · '+p.models.length+'/5</div>'+p.models.map((m,i)=>'<div class="model-settings-row"><strong>'+escapeHTML(m)+'</strong>'+button('edit-model',t('设置'),i,'secondary')+button('delete-model',icon('x'),i,'icon-btn')+'</div>').join('')+button('add-model',icon('plus')+t('添加模型'),undefined,'text-btn')+'<div class="actions">'+button('close-settings',t('取消'),undefined,'secondary')+'<button class="primary">'+t('保存')+'</button></div></form></div></div>';
-  mountSettingsPage('<div class="settings-layout"><nav class="settings-nav" aria-label="'+t('设置分类')+'">'+['基础','模型','Agents','关于'].map(s=>button('settings-tab',t(s),s,s===settingsTab?'selected':'')).join('')+'</nav><div class="settings-content">'+body+'</div></div>');
-  if($('providerForm')) {
-    $('providerForm').elements.protocol.value=t(p.protocol);
-
-  }
-}
-function modelDialog(index) {
-  stashProviderForm();
-  const provider=getSettingsProvider();
-  if(index===-1&&provider.models.length>=5){toast(t('每个供应商最多配置 5 个模型'));return;}
-  const name=index===-1?'':provider.models[index];
-  const p=settingsModelConfig(name);
-  efforts=[...p.efforts];
-  dialog(index===-1?t('添加模型'):t('模型设置'),'<form id="modelForm" class="dialog-content" data-index="'+index+'"><label class="field">Model name<input name="name" required value="'+escapeHTML(name)+'"></label><label class="field">'+t('上下文窗口')+'<input name="context" type="number" min="1" required value="'+p.context+'"></label><div class="checks"><label><input name="image" type="checkbox" '+(p.image?'checked':'')+'>'+t('图片理解')+'</label><label><input name="search" type="checkbox" '+(p.search?'checked':'')+'>'+t('原生搜索')+'</label></div><details><summary>'+t('高级配置')+'</summary><p class="quiet" style="margin:8px 0">'+t('思考等级可拖动排序，点击 × 删除。')+'</p><div id="efforts" class="efforts">'+efforts.map(e=>'<span class="effort" draggable="true" data-effort="'+escapeHTML(e)+'">'+escapeHTML(e)+button('delete-effort','×',e,'')+'</span>').join('')+'</div><div class="effort-row"><input class="field-control" id="newEffort" placeholder="'+t('自定义等级')+'">'+button('add-effort',t('添加'),undefined,'secondary')+'</div></details><div class="actions">'+button('settings',t('取消'),undefined,'secondary')+'<button class="primary">'+t('保存模型')+'</button></div></form>');
-}
 function showStartupLoading(onReady) {
   if(typeof closeSettingsPage==='function')closeSettingsPage();
   $('onboarding').hidden=false;

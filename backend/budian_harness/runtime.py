@@ -19,7 +19,7 @@ from .providers.retry import RetryingProvider
 from .providers.router import ProviderRouter, RouterError
 from .questions import QuestionManager
 from .queue import QueueError, QueueRegistry
-from .store import EventStore, utc_now
+from .store import EventStore, repair_tool_call_pairs, utc_now
 from .tools import ToolContext, ToolRegistry, ToolResult, default_registry
 from .tools.mentions import resolve_mentions
 from .tools.shell import ShellManager
@@ -339,6 +339,9 @@ class Runtime:
                 history = self.store.provider_messages(session_id)
         else:
             history = self.store.provider_messages(session_id)
+        # 压缩投影是直接从事件重建的，会绕过 provider_messages 的配对修复；
+        # 这里统一再补一次，确保任何历史都满足 tool_calls→tool 结果的约束。
+        history = repair_tool_call_pairs(history)
         messages: list[Message] = []
         for item in history:
             content: str | list[dict[str, Any]] = item.get("content") or ""
@@ -485,21 +488,47 @@ class Runtime:
         if not synthetic and language in {"zh", "en"}:
             self.set_session_language(session_id, language)
         run = self.store.create_run(session_id, model=selected_model, effort=selected_effort)
+        # create_run 之后任何异常（磁盘满、DB 锁、compact 抛错）都会留下一个
+        # status='running' 但没有 task 的“进程内孤儿”run：之后所有消息都被
+        # ActiveRunError 拒绝、cancel() 又没有 task 可取消——会话当场锁死。
+        # 所以这一段必须自己兜底收尾，不能靠调用方。
+        try:
+            return self._launch_run_locked(
+                session_id, session=session, run=run, message_id=message_id,
+                user_event=user_event, command=command, plan_mode=plan_mode,
+                model=selected_model, effort=selected_effort, mode=selected_mode,
+            )
+        except Exception as exc:  # noqa: BLE001 - 必须收尾，否则会话永久锁死
+            self.store.finish_run(run["id"], status="failed", error=str(exc)[:2000])
+            try:
+                self._append(session_id, "run.failed", {
+                    "run_id": run["id"],
+                    "error": str(exc)[:2000],
+                    "retryable": False,
+                })
+            except Exception:
+                pass
+            raise
+
+    def _launch_run_locked(
+        self, session_id: str, *, session: dict[str, Any], run: dict[str, Any],
+        message_id: str, user_event: dict[str, Any], command: str | None,
+        plan_mode: bool, model: str, effort: str | None, mode: str | None,
+    ) -> dict[str, Any]:
+        # 调用方持有会话锁，且 run 行已创建；本方法只负责发出 run.started 与起 task。
         self._append(session_id, "run.started", {
             "run_id": run["id"],
-            "model": selected_model,
-            "effort": selected_effort,
-            "mode": selected_mode,
+            "model": model,
+            "effort": effort,
+            "mode": mode,
             "user_message_id": message_id,
             "command": command,
             "plan_mode": plan_mode,
         })
-        if selected_model != session.get("model") or selected_effort != session.get("effort"):
-            self.store.update_session(
-                session_id, model=selected_model, effort=selected_effort,
-            )
+        if model != session.get("model") or effort != session.get("effort"):
+            self.store.update_session(session_id, model=model, effort=effort)
         if command == "compact":
-            result = self.compact_session(session_id, selected_model)
+            result = self.compact_session(session_id, model)
             self._append(session_id, "run.completed", {
                 "run_id": run["id"],
                 "message_id": None,
@@ -521,9 +550,9 @@ class Runtime:
                 session_id=session_id,
                 run_id=run["id"],
                 user_message_id=message_id,
-                model=selected_model,
-                effort=selected_effort,
-                mode=selected_mode,
+                model=model,
+                effort=effort,
+                mode=mode,
                 plan_mode=plan_mode,
             ),
             name=f"run:{run['id']}",

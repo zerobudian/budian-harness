@@ -25,6 +25,44 @@ def _loads(value: str | bytes | None) -> dict[str, Any]:
     return parsed if isinstance(parsed, dict) else {}
 
 
+def repair_tool_call_pairs(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """给每个 assistant.tool_calls 补齐配对的 tool 消息。
+
+    OAI/DeepSeek 都要求 tool_calls 之后必须有对应 tool 结果，否则整条请求 400。
+    取消（Stop / kill_agent / 进程被杀）可能发生在 assistant.message(tool_calls)
+    落库之后、tool.result 落库之前，而事件日志是 append-only，这个缺口会永久留在
+    历史里——之后每次发送都会 400，会话彻底不能用。所以必须在投影层修复。
+    """
+    out: list[dict[str, Any]] = []
+    index = 0
+    while index < len(messages):
+        message = messages[index]
+        calls = message.get("tool_calls") if message.get("role") == "assistant" else None
+        if not calls:
+            out.append(message)
+            index += 1
+            continue
+        out.append(message)
+        cursor = index + 1
+        answered: set[str] = set()
+        while cursor < len(messages) and messages[cursor].get("role") == "tool":
+            out.append(messages[cursor])
+            tool_call_id = messages[cursor].get("tool_call_id")
+            if isinstance(tool_call_id, str):
+                answered.add(tool_call_id)
+            cursor += 1
+        for call in calls:
+            call_id = call.get("id") if isinstance(call, dict) else None
+            if isinstance(call_id, str) and call_id and call_id not in answered:
+                out.append({
+                    "role": "tool",
+                    "tool_call_id": call_id,
+                    "content": "[interrupted: no tool result was recorded]",
+                })
+        index = cursor
+    return out
+
+
 class EventStore:
     """Append-only session event log plus small projections.
 
@@ -417,7 +455,7 @@ class EventStore:
                     "tool_call_id": tool_call_id,
                     "content": content if isinstance(content, (str, list)) else "",
                 })
-        return messages
+        return repair_tool_call_pairs(messages)
 
     def remember_tool(self, session_id: str, tool: str) -> None:
         conn = connect(self.db_path)
