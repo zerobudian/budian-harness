@@ -1036,24 +1036,24 @@ body:has(.app.home-mode) {
   :root[data-motion-ready="true"] .sidebar,
   :root[data-motion-ready="true"] .inspector {
     opacity:1;
-    transition:opacity var(--motion-ui) var(--motion-enter),visibility 0s linear;
+    transition:opacity var(--motion-ui) var(--motion-enter);
   }
   :root[data-motion-ready="true"] .hide-left .sidebar,
   :root[data-motion-ready="true"] .hide-right .inspector {
     opacity:0;
     visibility:hidden;
     pointer-events:none;
-    transition:opacity var(--motion-fast) var(--motion-exit),visibility 0s linear var(--motion-panel);
+    transition:opacity var(--motion-fast) var(--motion-exit);
   }
 }
 @media (max-width:910px) and (min-width:651px) {
   :root[data-motion-ready="true"] .inspector {
     transform:translateX(0);
-    transition:transform var(--motion-panel) var(--motion-enter),opacity var(--motion-ui) var(--motion-enter),visibility 0s linear;
+    transition:transform var(--motion-panel) var(--motion-enter),opacity var(--motion-ui) var(--motion-enter);
   }
   :root[data-motion-ready="true"] .hide-right .inspector {
     transform:translateX(12px);
-    transition:transform var(--motion-panel) var(--motion-enter),opacity var(--motion-fast) var(--motion-exit),visibility 0s linear var(--motion-panel);
+    transition:transform var(--motion-panel) var(--motion-enter),opacity var(--motion-fast) var(--motion-exit);
   }
 }
 @media (max-width:650px) {
@@ -1062,21 +1062,21 @@ body:has(.app.home-mode) {
   :root[data-motion-ready="true"] .inspector {
     transform:translateX(0);
     opacity:1;
-    transition:transform var(--motion-panel) var(--motion-enter),opacity var(--motion-ui) var(--motion-enter),visibility 0s linear;
+    transition:transform var(--motion-panel) var(--motion-enter),opacity var(--motion-ui) var(--motion-enter);
   }
   :root[data-motion-ready="true"] .hide-left .sidebar {
     transform:translateX(-12px);
     opacity:0;
     visibility:hidden;
     pointer-events:none;
-    transition:transform var(--motion-panel) var(--motion-enter),opacity var(--motion-fast) var(--motion-exit),visibility 0s linear var(--motion-panel);
+    transition:transform var(--motion-panel) var(--motion-enter),opacity var(--motion-fast) var(--motion-exit);
   }
   :root[data-motion-ready="true"] .hide-right .inspector {
     transform:translateX(12px);
     opacity:0;
     visibility:hidden;
     pointer-events:none;
-    transition:transform var(--motion-panel) var(--motion-enter),opacity var(--motion-fast) var(--motion-exit),visibility 0s linear var(--motion-panel);
+    transition:transform var(--motion-panel) var(--motion-enter),opacity var(--motion-fast) var(--motion-exit);
   }
 }
 
