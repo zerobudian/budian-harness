@@ -455,9 +455,129 @@ function traceFocusKey(node) {
 // runtime 每个 step 会产生一条带 tools 的 assistant 消息；同一用户回合合并为一条轨迹：
 // 只显示一个“本轮进展”摘要头（P10 默认折叠），展开后查看各步骤。
 // 答案按空行切段，用可控段距代替 pre-wrap 的整行空白（行间距过大）。
+/* dsh-ui 可视化回答（复刻自 DSH 的可视化回复约定，展示类子集）：
+   模型在回复中输出 ```dsh-ui 围栏 JSON，前端渲染为原生卡片。
+   防御性渲染：只取白名单字段，所有字符串经 escapeHTML，数字强转。 */
+function dshEscape(value){ return escapeHTML(String(value??'')); }
+function dshNum(value){ const n=Number(value); return Number.isFinite(n)?n:0; }
+function dshToneClass(tone){ return ['good','warn','bad'].includes(tone)?' tone-'+tone:''; }
+function dshRender(node){
+  if(!node||typeof node!=='object'||typeof node.type!=='string')return '';
+  switch(node.type){
+    case 'stack': case 'row': {
+      const kids=Array.isArray(node.children)?node.children.map(dshRender).join(''):'';
+      const title=typeof node.title==='string'?'<div class="dsh-title">'+dshEscape(node.title)+'</div>':'';
+      return '<div class="dsh-stack '+node.type+'">'+title+kids+'</div>';
+    }
+    case 'text':
+      return '<div class="dsh-text">'+dshEscape(node.text)+'</div>';
+    case 'metric':
+      return '<div class="dsh-metric'+dshToneClass(node.tone)+'"><span class="dsh-label">'+dshEscape(node.label)+'</span><strong class="dsh-value">'+dshEscape(node.value)+'</strong>'+(node.caption?'<small>'+dshEscape(node.caption)+'</small>':'')+'</div>';
+    case 'callout':
+      return '<div class="dsh-callout'+dshToneClass(node.tone)+'">'+dshEscape(node.text)+'</div>';
+    case 'steps': {
+      const items=Array.isArray(node.items)?node.items:[];
+      return '<div class="dsh-steps">'+items.map(item=>{
+        if(!item||typeof item!=='object')return '';
+        const st=['done','current','todo','failed'].includes(item.status)?item.status:'todo';
+        return '<div class="dsh-step is-'+st+'"><span class="dsh-step-dot"></span><div><strong>'+dshEscape(item.label)+'</strong>'+(item.detail?'<small>'+dshEscape(item.detail)+'</small>':'')+'</div></div>';
+      }).join('')+'</div>';
+    }
+    case 'compare': {
+      const items=Array.isArray(node.items)?node.items:[];
+      return '<div class="dsh-compare">'+items.map(item=>{
+        if(!item||typeof item!=='object')return '';
+        const rows=Array.isArray(item.rows)?item.rows:[];
+        return '<div class="dsh-compare-item"><div class="dsh-compare-head"><strong>'+dshEscape(item.title)+'</strong>'+(item.badge?'<span class="dsh-badge">'+dshEscape(item.badge)+'</span>':'')+'</div>'
+          +rows.map(row=>Array.isArray(row)&&row.length>=2?'<div class="dsh-compare-row"><span>'+dshEscape(row[0])+'</span><b>'+dshEscape(row[1])+'</b></div>':'').join('')+'</div>';
+      }).join('')+'</div>';
+    }
+    case 'chart': {
+      const cats=Array.isArray(node.categories)?node.categories.map(dshEscape):[];
+      const kind=['bar','hbar','line','donut'].includes(node.kind)?node.kind:'bar';
+      const series=Array.isArray(node.series)&&node.series.length?node.series:[{values:cats.map(()=>0)}];
+      if(kind==='donut'){
+        const vals=series[0]&&Array.isArray(series[0].values)?series[0].values.map(dshNum):[];
+        const total=vals.reduce((a,b)=>a+b,0)||1;
+        let acc=0;const segs=vals.map(v=>{const from=acc/total*100;acc+=v;return dshEscape((v/total*100).toFixed(1))+'% '+from.toFixed(1)+'%';});
+        const colors=['var(--accent)','#48b478','#e0a13c','#c75d63','#7a6fd0','#4aa3c0'];
+        const gradient=segs.map((seg,i)=>colors[i%colors.length]+' '+seg).join(',');
+        return '<div class="dsh-chart dsh-donut"><div class="dsh-donut-ring" style="background:conic-gradient('+gradient+')"><span>'+dshEscape((total?Math.round(vals.reduce((a,b)=>a+b,0)):0))+'</span></div>'
+          +'<div class="dsh-legend">'+cats.map((c,i)=>'<span><i style="background:'+(colors[i%colors.length])+'"></i>'+c+' <b>'+dshNum(vals[i])+'</b></span>').join('')+'</div>'
+          +(node.caption?'<small class="dsh-caption">'+dshEscape(node.caption)+'</small>':'')+'</div>';
+      }
+      if(kind==='line'){
+        const vals=series[0]&&Array.isArray(series[0].values)?series[0].values.map(dshNum):[];
+        const max=Math.max(1,...vals),min=Math.min(...vals,0);
+        const points=vals.map((v,i)=>((i/Math.max(1,vals.length-1))*100).toFixed(2)+','+(100-((v-min)/Math.max(1e-9,max-min))*100).toFixed(2)).join(' ');
+        return '<div class="dsh-chart dsh-line"><svg viewBox="0 0 100 100" preserveAspectRatio="none"><polyline points="'+points+'" fill="none" stroke="var(--accent)" stroke-width="2.5" vector-effect="non-scaling-stroke"/></svg>'
+          +'<div class="dsh-axis">'+cats.map(c=>'<span>'+c+'</span>').join('')+'</div>'
+          +(node.caption?'<small class="dsh-caption">'+dshEscape(node.caption)+'</small>':'')+'</div>';
+      }
+      const vals=series[0]&&Array.isArray(series[0].values)?series[0].values.map(dshNum):[];
+      const max=Math.max(1,...vals);
+      return '<div class="dsh-chart dsh-'+kind+'">'+cats.map((c,i)=>{
+        const pct=(vals[i]/max*100).toFixed(1);
+        return '<div class="dsh-bar-col"><div class="dsh-bar-track"><div class="dsh-bar-fill" style="'+(kind==='bar'?'height:':'width:')+pct+'%"></div></div><span>'+c+'</span><b>'+dshEscape(vals[i])+(node.unit?dshEscape(node.unit):'')+'</b></div>';
+      }).join('')+(node.caption?'<small class="dsh-caption">'+dshEscape(node.caption)+'</small>':'')+'</div>';
+    }
+    default: return '';
+  }
+}
+function dshUiBlock(jsonText){
+  try{
+    const spec=JSON.parse(jsonText);
+    const html=typeof spec==='object'?dshRender(spec):'';
+    return html?'<div class="dsh-ui">'+html+'</div>':'';
+  }catch(_){ return ''; }
+}
+
+// 微型 Markdown 渲染（模型回复常见子集，先转义再插标签，无第三方依赖）：
+// 围栏代码块 / 行内 code / 粗斜体 / 标题 / 列表 / 链接（仅 http(s)）/ @文件粗体。
+function mdInline(escaped){
+  const codes=[];
+  let out=escaped.replace(/`([^`\n]+)`/g,(m,code)=>{codes.push(code);return '\u0000'+(codes.length-1)+'\u0000';});
+  out=out.replace(/\*\*([^*\n]+)\*\*/g,'<strong>$1</strong>')
+         .replace(/(^|[^*])\*([^*\n]+)\*(?![*])/g,'$1<em>$2</em>')
+         .replace(/\[([^\]\n]+)\]\((https?:\/\/[^)\s]+)\)/g,'<a href="$2" target="_blank" rel="noopener noreferrer">$1</a>');
+  out=out.replace(/\u0000(\d+)\u0000/g,(m,i)=>'<code class="md-code-inline">'+codes[Number(i)]+'</code>');
+  return out;
+}
+function mdBlockLines(escaped){
+  return escaped.split('\n').map(line=>{
+    const heading=line.match(/^(#{1,4})\s+(.*)$/);
+    if(heading)return '<span class="md-h md-h'+heading[1].length+'">'+mdInline(heading[2])+'</span>';
+    const bullet=line.match(/^\s*[-*•]\s+(.*)$/);
+    if(bullet)return '<span class="md-li">'+mdInline(bullet[1])+'</span>';
+    const ordered=line.match(/^\s*(\d+)[.、)]\s+(.*)$/);
+    if(ordered)return '<span class="md-li md-ol"><small>'+ordered[1]+'</small>'+mdInline(ordered[2])+'</span>';
+    return mdInline(line);
+  }).join('<br>');
+}
 function answerInnerHTML(text){
-  const parts=String(text??'').split(/\n{2,}/);
-  return parts.map(part=>'<span class="answer-p">'+escapeHTML(part).replace(/\n/g,'<br>')+'</span>').join('');
+  const raw=String(text??'');
+  const mention=/(^|[\s(（【])@([\w./\-]+\.[A-Za-z0-9]{1,10})/g;
+  const blocks=raw.split(/(?:^|\n)```[ \t]*([\w-]*)[ \t]*\n([\s\S]*?)\n```(?:\n|$)/);
+  // split 产物交替为 [text, lang, code, text, ...]
+  let html='';
+  for(let i=0;i<blocks.length;i+=1){
+    // split 产物交替为 [text, lang, code, text, ...]；code 段处理后让 for 的 i+=1 落到下一个 text。
+    if(i%3===1){
+      if(String(blocks[i]).toLowerCase()==='dsh-ui'){
+        const card=dshUiBlock(blocks[i+1]||'');
+        if(card){html+=card;i+=1;continue;}
+      }
+      html+='<pre class="code md-code'+(blocks[i]?' lang-'+escapeHTML(blocks[i]):'')+'">'+escapeHTML(blocks[i+1]||'')+'</pre>';i+=1;continue;
+    }
+    const parts=blocks[i].split(/\n{2,}/);
+    html+=parts.map(part=>{
+      if(!part.trim())return '';
+      const escaped=escapeHTML(part);
+      return '<span class="answer-p">'+mdBlockLines(escaped)
+        .replace(mention,(m,lead,path)=>lead+'<strong class="file-reference">@'+path+'</strong>')+'</span>';
+    }).join('');
+  }
+  return html||'<span class="answer-p"></span>';
 }
 function answerMarkup(text,streaming){
   return '<p class="answer '+(streaming?'streaming-answer':'')+'" '+(streaming?'data-stream-answer="true"':'')+'>'+answerInnerHTML(text)+'</p>';

@@ -69,7 +69,12 @@ DELEGATION_POLICY = """## 多智能体协作（Ultra-Agents-Team）
 QUALITY_AND_REPORT = """## 交付与汇报
 - 收尾前按需求逐条核对，确认没有把「计划 / 部分实现 / mock 通过」当成完成。
 - 汇报先给结果和数字，再给证据（文件路径、命令、测试统计）；真正的阻塞要具体说明，不要用困难或不确定代替。
-- 未验证的项明确写「未验证」；失败的项写实际结果，不改验收口径来凑通过。"""
+- 未验证的项明确写「未验证」；失败的项写实际结果，不改验收口径来凑通过。
+- 回复中的数值对比、进度、方案对照可以用 ```dsh-ui 围栏输出 JSON，前端会渲染成原生卡片。
+  组件：stack/row{children}、text{text}、metric{label,value,tone?,caption?}（tone: good|warn|bad）、
+  chart{kind:bar|hbar|line|donut,categories,series:[{values}],unit?,caption?}（donut 一组，≤6 类）、
+  compare{items:[{title,badge?,rows:[[名称,值]]}]}、steps{items:[{label,status:done|current|todo|failed,detail?}]}、
+  callout{text,tone?}。根节点可带 title。数据必须真实，估算值在 caption 里说明；一个围栏一个 JSON 对象，无注释无尾逗号。"""
 
 CHILD_BEHAVIOR = """## 子代理职责
 - 你由主代理启动，专注完成交给你的任务；完成后用简洁的最终回复汇报结果、证据和未完成项。

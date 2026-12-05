@@ -1006,6 +1006,16 @@ class Runtime:
             value = step.get(key)
             if isinstance(value, (int, float)):
                 total[key] = total.get(key, 0) + value
+        # OpenCode Go 流：缓存命中记录在 usage.opencode.tokens（官方 inference 文档 #cost）。
+        opencode = step.get("opencode")
+        if isinstance(opencode, dict):
+            tokens = opencode.get("tokens")
+            if isinstance(tokens, dict):
+                cache_read = tokens.get("cache_read")
+                if isinstance(cache_read, (int, float)):
+                    details = total.get("prompt_tokens_details") or {}
+                    details["cached_tokens"] = details.get("cached_tokens", 0) + cache_read
+                    total["prompt_tokens_details"] = details
         server_tools = step.get("server_tool_use")
         if isinstance(server_tools, dict):
             current = total.get("server_tool_use") or {}
