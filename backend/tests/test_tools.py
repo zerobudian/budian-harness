@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import asyncio
+import os
+import time
 
 import pytest
 
@@ -97,6 +99,81 @@ async def test_shell_foreground_and_background(tmp_path):
         assert stopped["status"] == "stopped"
     finally:
         await manager.shutdown()
+
+
+def _pid_uses_slash_proc() -> bool:
+    return os.path.isdir("/proc")
+
+
+def _pid_alive(pid: int) -> bool:
+    """/proc/<pid> survives until the OS reaps the child (zombies included)."""
+    if _pid_uses_slash_proc():
+        return os.path.exists(f"/proc/{pid}")
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    return True
+
+
+async def _wait_for_pid_file(pid_file, timeout: float = 5) -> int:
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        try:
+            text = pid_file.read_text().strip()
+        except FileNotFoundError:
+            text = ""
+        if text:
+            return int(text)
+        await asyncio.sleep(0.02)
+    raise AssertionError(f"child pid file was not written: {pid_file}")
+
+
+async def _wait_pid_gone(pid: int, timeout: float = 5) -> bool:
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if not _pid_alive(pid):
+            return True
+        await asyncio.sleep(0.02)
+    return False
+
+
+@pytest.mark.asyncio
+async def test_foreground_cancel_reaps_process_group(tmp_path):
+    """Stop button cancels the run task; the started shell process must die."""
+    manager = ShellManager()
+    pid_file = tmp_path / "child.pid"
+    task = asyncio.create_task(
+        manager.run_foreground(f"echo $$ > {pid_file}; sleep 120", cwd=tmp_path, timeout=120)
+    )
+    pid = await _wait_for_pid_file(pid_file)
+    assert _pid_alive(pid)
+
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+
+    assert await _wait_pid_gone(pid), f"foreground shell process {pid} leaked after cancel"
+    assert not manager._foreground
+
+
+@pytest.mark.asyncio
+async def test_shutdown_reaps_live_foreground_process(tmp_path):
+    """runtime.shutdown() kills foreground shells instead of orphaning them."""
+    manager = ShellManager()
+    pid_file = tmp_path / "child.pid"
+    task = asyncio.create_task(
+        manager.run_foreground(f"echo $$ > {pid_file}; sleep 120", cwd=tmp_path, timeout=120)
+    )
+    pid = await _wait_for_pid_file(pid_file)
+    assert _pid_alive(pid)
+
+    await manager.shutdown()
+
+    assert await _wait_pid_gone(pid), f"foreground shell process {pid} leaked after shutdown"
+    result = await asyncio.wait_for(task, timeout=5)
+    assert result["status"] == "failed"
+    assert result["exit_code"] is not None and result["exit_code"] < 0
 
 
 @pytest.mark.asyncio

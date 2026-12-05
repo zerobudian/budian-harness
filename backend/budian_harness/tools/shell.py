@@ -45,6 +45,11 @@ class ShellManager:
     def __init__(self, emit: Callable[[str, dict[str, Any]], dict[str, Any]] | None = None):
         self.emit = emit
         self.jobs: dict[str, BackgroundJob] = {}
+        # Foreground processes run in their own session (start_new_session=True).
+        # Cancelling the awaiting task cancels communicate() but does NOT signal
+        # that session, so the OS process (and its children) would leak forever.
+        # Track them here so cancellation and shutdown can kill the process group.
+        self._foreground: dict[int, asyncio.subprocess.Process] = {}
         self._counter = 0
 
     def _new_id(self) -> str:
@@ -88,30 +93,66 @@ class ShellManager:
             }
 
         timed_out = False
+        self._foreground[process.pid] = process
         try:
-            raw, _ = await asyncio.wait_for(process.communicate(), timeout=timeout)
-        except asyncio.TimeoutError:
-            timed_out = True
-            await self._kill(process)
-            raw = b""
             try:
-                raw, _ = await asyncio.wait_for(process.communicate(), timeout=2)
-            except (asyncio.TimeoutError, ProcessLookupError):
-                pass
-        output = raw.decode("utf-8", errors="replace")
-        output, truncated = _clip(output, max_output)
-        duration_ms = int((time.monotonic() - started) * 1000)
-        status = "timeout" if timed_out else ("completed" if process.returncode == 0 else "failed")
-        return {
-            "command": command,
-            "status": status,
-            "exit_code": process.returncode,
-            "output": output,
-            "truncated": truncated,
-            "duration_ms": duration_ms,
-            "started_at": started_at,
-            "ended_at": _now(),
-        }
+                raw, _ = await asyncio.wait_for(process.communicate(), timeout=timeout)
+            except asyncio.TimeoutError:
+                timed_out = True
+                await self._kill(process)
+                raw = b""
+                try:
+                    raw, _ = await asyncio.wait_for(process.communicate(), timeout=2)
+                except (asyncio.TimeoutError, ProcessLookupError):
+                    pass
+            output = raw.decode("utf-8", errors="replace")
+            output, truncated = _clip(output, max_output)
+            duration_ms = int((time.monotonic() - started) * 1000)
+            status = "timeout" if timed_out else ("completed" if process.returncode == 0 else "failed")
+            return {
+                "command": command,
+                "status": status,
+                "exit_code": process.returncode,
+                "output": output,
+                "truncated": truncated,
+                "duration_ms": duration_ms,
+                "started_at": started_at,
+                "ended_at": _now(),
+            }
+        except asyncio.CancelledError:
+            # Stop button / kill_agent / runtime.shutdown(): the caller is gone but
+            # the process group still owns real OS processes. Reap before re-raising.
+            await self._terminate_foreground(process)
+            raise
+        except BaseException:
+            # Any other escape (including KeyboardInterrupt) must not leak the child.
+            await self._terminate_foreground(process)
+            raise
+        finally:
+            self._foreground.pop(process.pid, None)
+
+    def _kill_group(self, process: asyncio.subprocess.Process) -> None:
+        """SIGKILL the whole process group, falling back to the direct child."""
+        if process.returncode is not None:
+            return
+        try:
+            os.killpg(os.getpgid(process.pid), signal.SIGKILL)
+            return
+        except OSError:
+            pass
+        try:
+            process.kill()
+        except (ProcessLookupError, OSError):
+            pass
+
+    async def _terminate_foreground(self, process: asyncio.subprocess.Process) -> None:
+        """Kill a foreground process group and await the reap (bounded)."""
+        self._kill_group(process)
+        try:
+            await asyncio.wait_for(asyncio.shield(process.wait()), timeout=2)
+        except (asyncio.TimeoutError, ProcessLookupError, asyncio.CancelledError):
+            pass
+
 
     async def _kill(self, process: asyncio.subprocess.Process) -> None:
         if process.returncode is not None:
@@ -236,6 +277,10 @@ class ShellManager:
         return self.read(shell_id, limit=0)
 
     async def shutdown(self) -> None:
+        # Foreground runs are owned by run tasks the caller is cancelling; kill
+        # their process groups here so a shutdown never leaves OS processes.
+        for process in list(self._foreground.values()):
+            await self._terminate_foreground(process)
         for job in list(self.jobs.values()):
             if job.status == "running":
                 job.status = "stopped"

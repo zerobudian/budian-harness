@@ -19,7 +19,7 @@ from .providers.retry import RetryingProvider
 from .providers.router import ProviderRouter, RouterError
 from .questions import QuestionManager
 from .queue import QueueError, QueueRegistry
-from .store import EventStore, repair_tool_call_pairs, utc_now
+from .store import EventStore, is_terminal_run_status, repair_tool_call_pairs, utc_now
 from .tools import ToolContext, ToolRegistry, ToolResult, default_registry
 from .tools.mentions import resolve_mentions
 from .tools.shell import ShellManager
@@ -354,6 +354,16 @@ class Runtime:
                     except (MediaError, TypeError, ValueError):
                         parts.append({"type": "text", "text": f"[Historical image unavailable: {path}]"})
                 content = parts
+            # 历史回放也要守输出上限：审计实测一个 1MB 工具结果会在之后每次请求里
+            # 重复带上（≈250k tokens），直接把上下文顶爆；这里按 tool_output_limit
+            # 截断并保留可回读事件的提示（用户消息原文不动，符合 PRD 永久保留要求）。
+            if item.get("role") == "tool" and isinstance(content, str):
+                limit = int(self.settings.tool_output_limit)
+                if limit > 0 and len(content) > limit:
+                    content = (
+                        content[:limit]
+                        + "\n\n[truncated in history; the full record is in the event log]"
+                    )
             message = _message_from_history({**item, "content": content})
             if message is not None:
                 messages.append(message)
@@ -365,11 +375,35 @@ class Runtime:
         limit = self.model_contexts.get(selected_model)
         if not limit:
             raise ValueError(f"unknown context limit for model: {selected_model}")
+        # 手动 /compact 必须真的压缩：以前这里沿用 0.85 阈值，未达阈值时什么都不做，
+        # 用户点「压缩上下文」实际是个 no-op（验收审计 P0）。手动路径强制触发。
         result = compact_events(
             events,
             context_limit=limit,
-            threshold=self.settings.compact_threshold,
+            threshold=0.0,
         )
+        # 压缩不能反而变大：若投影后 token 更多（大结果、CJK 低估、摘要过长），
+        # 就不注入这份摘要，如实标记未压缩，避免"压缩成功"却把上下文顶爆。
+        if result.after_tokens >= result.before_tokens:
+            event = self._append(session_id, "context.compacted", {
+                "model": selected_model,
+                "manual": True,
+                "before_tokens": result.before_tokens,
+                "after_tokens": result.after_tokens,
+                "threshold": result.threshold,
+                "triggered": False,
+                "reason": "no_gain",
+                "kept_events": len(result.kept_event_ids),
+                "compacted_events": len(result.compacted_event_ids),
+                "summary": "",
+            })
+            return {
+                "before_tokens": result.before_tokens,
+                "after_tokens": result.after_tokens,
+                "triggered": False,
+                "reason": "no_gain",
+                "event": event,
+            }
         event = self._append(session_id, "context.compacted", {
             "model": selected_model,
             "manual": True,
@@ -499,15 +533,18 @@ class Runtime:
                 model=selected_model, effort=selected_effort, mode=selected_mode,
             )
         except Exception as exc:  # noqa: BLE001 - 必须收尾，否则会话永久锁死
-            self.store.finish_run(run["id"], status="failed", error=str(exc)[:2000])
-            try:
-                self._append(session_id, "run.failed", {
-                    "run_id": run["id"],
-                    "error": str(exc)[:2000],
-                    "retryable": False,
-                })
-            except Exception:
-                pass
+            # 这个 run 可能已经自己收尾（同步 /compact 在 append 完成后抛错），
+            # 终态不可再改写，也不能补发第二个 run.failed。
+            if not is_terminal_run_status((self.store.get_run(run["id"]) or {}).get("status")):
+                self.store.finish_run(run["id"], status="failed", error=str(exc)[:2000])
+                try:
+                    self._append(session_id, "run.failed", {
+                        "run_id": run["id"],
+                        "error": str(exc)[:2000],
+                        "retryable": False,
+                    })
+                except Exception:
+                    pass
             raise
 
     def _launch_run_locked(
@@ -662,6 +699,9 @@ class Runtime:
 
             while step < self.settings.max_tool_steps:
                 step += 1
+                # PRD §4/§13：轨迹里要保留"模型思考时长"。此前完全没记（审计 P0-4），
+                # 只在 UI 端由瞬时事件假装计时；这里按步骤落库真实耗时。
+                step_started = asyncio.get_running_loop().time()
                 for injection in self._pending_injections.pop(session_id, []):
                     self._append(session_id, "user.message", {
                         "message_id": new_id("msg"),
@@ -771,6 +811,7 @@ class Runtime:
                         "effort": effort,
                         "step": step,
                         "usage": step_usage,
+                        "thinking_ms": int((asyncio.get_running_loop().time() - step_started) * 1000),
                         # DeepSeek 官方：带 tools 的请求必须完整回传历史 reasoning_content（截断会 400）。
                         "reasoning": reasoning_summary or None,
                     })
@@ -789,6 +830,7 @@ class Runtime:
                     "effort": effort,
                     "step": step,
                     "usage": step_usage,
+                    "thinking_ms": int((asyncio.get_running_loop().time() - step_started) * 1000),
                     "reasoning": reasoning_summary or None,
                 })
                 current_persisted = True
@@ -884,6 +926,12 @@ class Runtime:
             self.permissions.cancel_run(run_id)
             self.questions.cancel_run(run_id)
             message = str(exc)
+            # 终态不可改写：run.completed / run.cancelled 已经落库后，后面的
+            # _flush_injections / _drain_queue / _maybe_continue_goal 再抛错，
+            # 这里不能再发 run.failed（同一 run 出现两个终态事件）或把
+            # completed 改写成 failed。store.finish_run 也会拒绝，这里提前退出。
+            if is_terminal_run_status((self.store.get_run(run_id) or {}).get("status")):
+                return
             if parent_session_id:
                 self.store.update_session(session_id, agent_status="failed")
                 try:

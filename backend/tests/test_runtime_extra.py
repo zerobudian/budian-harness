@@ -167,3 +167,49 @@ def test_context_updated_has_cache_and_speed(tmp_path):
         assert "tokens_per_second" in data
         assert data["duration_ms"] >= 0
         assert data["completion_tokens"] > 0
+
+
+TERMINAL_EVENTS = {"run.completed", "run.failed", "run.cancelled", "run.interrupted"}
+
+
+@pytest.mark.asyncio
+async def test_post_completion_error_cannot_flip_a_completed_run(tmp_path):
+    """run.completed is final: a later queue/goal side-effect error must not rewrite it."""
+    store = EventStore(tmp_path / "harness.sqlite3")
+    session = store.create_session(title="flip", workspace=str(tmp_path), mode="full")
+    settings = Settings(data_dir=tmp_path, provider="mock", serve_ui=False, goal_auto_continue=False)
+    runtime = Runtime(
+        store, MockProvider(), settings,
+        default_model="mock-model", model_contexts={"mock-model": 1_000_000},
+    )
+
+    async def explode(**_kwargs):
+        raise RuntimeError("queue drain exploded after completion")
+
+    runtime._drain_queue = explode  # type: ignore[assignment]
+    try:
+        launched = await runtime.start_run(session["id"], text="hello")
+        run_id = launched["run"]["id"]
+        deadline = time.monotonic() + 5
+        while time.monotonic() < deadline:
+            if store.get_run(run_id)["status"] != "running":
+                break
+            await asyncio.sleep(0.02)
+        # Give the outer failure handler time to (incorrectly) write a second terminal state.
+        await asyncio.sleep(0.2)
+        run = store.get_run(run_id)
+        events = store.all_events(session["id"])
+        terminal = [
+            event["type"] for event in events
+            if event["type"] in TERMINAL_EVENTS
+            and event["data"].get("run_id") == run_id
+        ]
+        assert run["status"] == "completed", run
+        assert terminal == ["run.completed"], terminal
+        assert not any(
+            event["type"] == "run.failed" and event["data"].get("run_id") == run_id
+            for event in events
+        )
+        assert run["error"] is None
+    finally:
+        await runtime.shutdown()

@@ -282,6 +282,11 @@ def _build_messages(
             if not content and not calls:
                 continue
             message: dict[str, Any] = {"role": "assistant", "content": content}
+            # DeepSeek 要求：带 tools 的请求必须完整回传历史 reasoning_content，
+            # 压缩投影此前把它丢了 —— 任何一次压缩后的请求都会 400（不可自愈）。
+            reasoning = data.get("reasoning")
+            if isinstance(reasoning, str) and reasoning:
+                message["reasoning_content"] = reasoning
             if calls:
                 message["tool_calls"] = calls
                 declared.update(call["id"] for call in calls)
@@ -498,6 +503,16 @@ def _build_summary(
         for index, event in enumerate(events)
         if event.get("type") not in _HANDLED_EVENT_TYPES
     ]
+    # PRD §4：轨迹里要保留"模型思考时长"。此前完全没进摘要（审计 P0-4）。
+    thinking = [
+        f"- step {_data(event).get('step')}: "
+        f"{int(_data(event).get('thinking_ms') or 0)} ms "
+        f"{_trace(_event_id(event, index))}"
+        for index, event in enumerate(events)
+        if event.get("type") == "assistant.message"
+        and isinstance(_data(event).get("thinking_ms"), int)
+        and _data(event).get("thinking_ms") > 0
+    ]
     truncated = _describe_truncated_results(
         events,
         triggered=triggered,
@@ -516,6 +531,7 @@ def _build_summary(
         *section("Current goal", _describe_goal(_latest_event(events, "goal.updated"))),
         *section("Current plan", _describe_plan(_latest_event(events, "plan.updated"))),
         *section("File changes", file_changes),
+        *section("Thinking duration", thinking),
         *section("Tool calls", tool_calls),
         *section("Runtime events", runtime_events),
         *section("Truncated tool results", truncated),

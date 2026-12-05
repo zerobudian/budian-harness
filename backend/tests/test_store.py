@@ -42,3 +42,23 @@ def test_runs_have_durable_status_and_usage(tmp_path):
     assert finished["status"] == "completed"
     assert finished["usage"]["prompt_tokens"] == 10
     assert store.active_run(session["id"]) is None
+
+
+def test_finish_run_cannot_overwrite_a_terminal_status(tmp_path):
+    store = EventStore(tmp_path / "harness.sqlite3")
+    session = store.create_session(title="demo")
+    run = store.create_run(session["id"], model="kimi-k3.1-pro", effort="high")
+
+    completed = store.finish_run(run["id"], status="completed", usage={"prompt_tokens": 10})
+    late = store.finish_run(run["id"], status="failed", error="late failure")
+
+    assert late == completed
+    assert late["status"] == "completed"
+    assert late["error"] is None
+    assert late["usage"]["prompt_tokens"] == 10
+    assert late["ended_at"] == completed["ended_at"]
+    # Every terminal status is sticky, not just completed.
+    for terminal in ("failed", "cancelled", "interrupted"):
+        other = store.create_run(session["id"], model="m", effort=None)
+        store.finish_run(other["id"], status=terminal)
+        assert store.finish_run(other["id"], status="completed")["status"] == terminal

@@ -15,6 +15,17 @@ def utc_now() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="milliseconds")
 
 
+# A run may only leave 'running' once. After run.completed is emitted the runtime
+# still flushes injections / drains the queue / continues goals; if one of those
+# raised, the run boundary used to rewrite the finished run as failed (two
+# terminal events for one run). finish_run now refuses to leave a terminal state.
+TERMINAL_RUN_STATUSES = frozenset({"completed", "failed", "cancelled", "interrupted"})
+
+
+def is_terminal_run_status(status: Any) -> bool:
+    return isinstance(status, str) and status in TERMINAL_RUN_STATUSES
+
+
 def _loads(value: str | bytes | None) -> dict[str, Any]:
     if not value:
         return {}
@@ -303,11 +314,18 @@ class EventStore:
         usage: dict[str, Any] | None = None,
         error: str | None = None,
     ) -> dict[str, Any] | None:
+        """Transition a run to a terminal status at most once.
+
+        Terminal runs are immutable: a late failure handler (or startup
+        reconciliation racing a just-finished run) gets the existing row back
+        unchanged instead of overwriting the real outcome.
+        """
         conn = connect(self.db_path)
         try:
             with conn:
                 conn.execute(
-                    "UPDATE runs SET status=?, usage=?, error=?, ended_at=? WHERE id=?",
+                    "UPDATE runs SET status=?, usage=?, error=?, ended_at=? "
+                    "WHERE id=? AND status NOT IN ('completed','failed','cancelled','interrupted')",
                     (status, json.dumps(usage or {}, ensure_ascii=False), error, utc_now(), run_id),
                 )
         finally:
