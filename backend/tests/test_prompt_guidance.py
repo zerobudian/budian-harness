@@ -174,3 +174,10 @@ def test_children_do_not_get_tier_tuning():
     assert "子代理职责" in prompt
 
 
+
+
+def test_base_behavior_engineering_disciplines():
+    """吸收自工程纪律（AGENTS.md）：计划先行、何时问用户、失败熔断、根因优先。"""
+    prompt = build_guidance(model="m", effort="low")
+    for marker in ["定位根因", "做完怎么验证", "只在会改变方向", "连续失败两次"]:
+        assert marker in prompt, marker
