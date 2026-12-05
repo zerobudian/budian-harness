@@ -291,16 +291,33 @@ def create_app(
             MockProvider() if router_mode else make_provider(settings)
         )
         skill_manager = SkillManager(settings.data_dir)
+        # web_search 工具与 web_fetch 回退使用的 DeepSeek Search API Key：
+        # 环境变量优先；未设置时用设置页保存的 DeepSeek 供应商 Key（与额度/原生搜索同一密钥库）。
+        search_api_key = settings.deepseek_api_key
+        search_base_url = settings.deepseek_base_url
+        if not search_api_key:
+            for configured in settings_store.list_providers():
+                if not configured.enabled or not configured.api_key_ref:
+                    continue
+                if urlsplit(configured.base_url).hostname != "api.deepseek.com":
+                    continue
+                stored_key = settings_store.secrets.get(configured.api_key_ref)
+                if stored_key:
+                    search_api_key = stored_key
+                    search_base_url = configured.base_url
+                    break
         search_client = SearchClient(
-            api_key=settings.deepseek_api_key,
-            base_url=settings.deepseek_base_url,
+            api_key=search_api_key,
+            base_url=search_base_url,
             user_agent=settings.user_agent,
         )
         if settings.provider == "deepseek":
             server_tool_models = {
                 model["id"] for model in presets if model.get("native_search")
             }
-        elif settings.provider == "router":
+        elif effective_provider == "router":
+            # P1-01 同源坑：--mock 启动会自动升级为 router，门控必须看升级后的值，
+            # 否则设置页保存的 DeepSeek 原生搜索永远不生效。
             server_tool_models = {
                 model.id
                 for configured_provider in settings_store.list_providers()
@@ -340,6 +357,8 @@ def create_app(
         app.state.search_client = search_client
         app.state.settings_store = settings_store
         app.state.provider_router = router
+        # /api/models 等路由据此区分“自动升级后的 router”与原始启动参数。
+        app.state.router_mode = router_mode
         try:
             yield
         finally:
@@ -441,7 +460,7 @@ def create_app(
 
     @app.get("/api/models", dependencies=[Depends(auth)])
     async def models(force: bool = False) -> dict[str, Any]:
-        if settings.provider == "router":
+        if getattr(app.state, "router_mode", False):
             items = [
                 {
                     "id": model.id,

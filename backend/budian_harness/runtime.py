@@ -549,11 +549,19 @@ class Runtime:
                     )
 
             native_search_note = ""
+            web_fetch_available = allowed_tools is None or "web_fetch" in allowed_tools
             if model in self.server_tool_models:
                 native_search_note = (
                     "\n\n## 原生搜索\n当前模型已启用供应商内置的 deepseek_web_search / "
                     "deepseek_read_url 服务端工具；需要联网检索资料时优先使用它们，"
                     "而不是自己猜测网页内容。"
+                    + ("读取特定已知 URL 的网页正文时，可用 web_fetch 工具直接抓取。" if web_fetch_available else "")
+                )
+            elif web_fetch_available:
+                native_search_note = (
+                    "\n\n## 联网读取\n当前模型未启用供应商原生搜索。"
+                    "已知 URL 的文档或页面，直接调用 web_fetch 抓取正文，"
+                    "不要凭记忆猜测网页内容；需要搜索而原生搜索不可用时，向用户说明局限。"
                 )
             base_system_prompt = build_system_prompt(
                 workspace,

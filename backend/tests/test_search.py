@@ -71,8 +71,10 @@ async def test_search_client_requires_key_and_validates():
 
 
 @pytest.mark.asyncio
-async def test_web_search_tool_formats_results():
+async def test_web_search_tool_formats_results(monkeypatch):
     def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/v1/tools/fetch":
+            return httpx.Response(200, json={"title": "Example result", "content": "full page content"})
         return httpx.Response(200, json=SEARCH_RESPONSE)
 
     client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
@@ -86,8 +88,17 @@ async def test_web_search_tool_formats_results():
     assert "Example result" in result.content
     assert "https://example.com/a" in result.content
 
+    # web_fetch 现在默认直连抓取；测试里打桩让直连失败，走 DeepSeek Fetch API 回退。
+    from budian_harness.tools import web as web_mod
+
+    async def _failing_direct(url, *, transport=None):
+        raise ValueError("stubbed: direct fetch disabled in unit test")
+
+    monkeypatch.setattr(web_mod, "_direct_fetch", _failing_direct)
     fetch = await WebFetchTool().run({"url": "https://example.com/a"}, ctx)
     assert fetch.is_error is False
+    assert "已回退 DeepSeek Fetch API" in fetch.content
+    assert "full page content" in fetch.content
 
 
 class ScriptedProvider:
