@@ -61,7 +61,7 @@ function openModelPicker(anchor=$('modelControl')) {
 
 function openPickerProviders() {
   const content = '<section class="model-picker provider-picker" role="dialog" aria-label="选择供应商"><button type="button" class="picker-back" data-do="picker-back">'+icon('chevron')+'<span>供应商</span></button><div class="provider-list">'+
-    providers.map((provider,index)=>'<button type="button" class="picker-provider-option" data-do="picker-provider" data-value="'+index+'" '+(provider.disabled?'disabled':'')+'>'+providerMark(provider)+'<span class="picker-provider-name">'+escapeHTML(provider.name)+(provider.disabled?'<small>已关闭</small>':'')+'</span><span class="api-badge">API</span>'+(index===providerIndex?icon('check'):'')+'</button>').join('')+'</div>'+button('picker-settings',icon('plus')+'管理供应商',undefined,'picker-manage')+'</section>';
+    providers.map((provider,index)=>'<button type="button" class="picker-provider-option" data-do="picker-provider" data-value="'+index+'" aria-pressed="'+(index===providerIndex)+'" '+(provider.disabled?'disabled':'')+'>'+providerMark(provider)+'<span class="picker-provider-name">'+escapeHTML(provider.name)+(provider.disabled?'<small>已关闭</small>':'')+'</span><span class="api-badge">API</span>'+(index===providerIndex?icon('check'):'')+'</button>').join('')+'</div>'+button('picker-settings',icon('plus')+'管理供应商',undefined,'picker-manage')+'</section>';
   menu(pickerAnchor||$('modelControl'),content);
   document.querySelector('.picker-provider-option[data-value="'+providerIndex+'"]')?.focus({preventScroll:true});
 }
@@ -109,7 +109,7 @@ function quotaMarkup(provider) {
     return '<div class="quota-row '+tone+'"><span class="quota-name">'+label+'</span><span class="quota-percent">'+(percent===null?'—':percent+'%')+'</span><span class="quota-bar" role="progressbar" aria-label="'+label+'已用额度" '+(percent===null?'':'aria-valuenow="'+percent+'"')+' aria-valuemin="0" aria-valuemax="100"><span style="width:'+(percent||0)+'%"></span></span><span class="quota-reset">'+(meter?formatQuotaReset(meter.resetsAt):'—')+'</span></div>';
   }).join('');
   let status = demo?'示例额度':record?.status==='loading'?'正在更新额度…':record?.status==='error'?record.message:'已用额度';
-  return rows+'<div class="quota-footer"><span>'+escapeHTML(status)+'</span>'+button(demo?'picker-settings':'picker-quota-refresh',demo?'连接 API':'刷新',undefined,'quota-refresh')+'</div>';
+  return '<div class="quota-footer"><span>'+escapeHTML(status)+'</span>'+button(demo?'picker-settings':'picker-quota-refresh',demo?'连接 API':'刷新',undefined,'quota-refresh')+'</div>'+rows;
 }
 
 function renderQuota(provider) {

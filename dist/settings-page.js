@@ -17,6 +17,17 @@ function discardPendingProvider(){
   pendingProviderId=null;
   settingsDraft=null;
 }
+function compactProviderControls(selectedId){
+  const options=providers.map(provider=>{
+    const selected=provider.id===selectedId?' selected':'';
+    const label=provider.name+(provider.disabled?' · 已关闭':'');
+    return '<option value="'+escapeHTML(provider.id)+'"'+selected+'>'+escapeHTML(label)+'</option>';
+  }).join('');
+  return '<div class="compact-providers"><label for="compactProvider">供应商</label><div class="compact-provider-row">'+
+    '<select id="compactProvider">'+options+'</select>'+
+    '<button type="button" class="icon-btn" data-do="provider-options" aria-label="当前供应商操作">'+icon('more')+'</button>'+
+    '<button type="button" class="icon-btn" data-do="add-provider" aria-label="添加供应商">'+icon('plus')+'</button></div></div>';
+}
 function openProviderPresetMenu(anchor){
   menu(anchor,'<div class="provider-preset-menu"><div class="preset-caption">添加供应商</div>'+[['deepseek','DeepSeek','预设'],['opencode-go','OpenCode Go','预设'],['custom','自定义供应商','']].map(([id,name,tag])=>button('choose-preset','<span>'+name+'</span><small>'+tag+'</small>',id,'preset-option')).join('')+'</div>');
 }
@@ -68,7 +79,7 @@ function mountSettingsPage(content) {
   page.querySelector('.settings-nav .selected')?.setAttribute('aria-current','page');
   if(opening||previousTab!==settingsTab)page.scrollTop=0;
   const target=opening?page.querySelector('.settings-return'):
-    [...page.querySelectorAll('[data-do]')].find(el=>el.dataset.do===focused?.dataset.do&&el.dataset.value===focused?.dataset.value);
+    [...page.querySelectorAll('[data-do]')].find(el=>el.getClientRects().length&&el.dataset.do===focused?.dataset.do&&el.dataset.value===focused?.dataset.value);
   target?.focus({preventScroll:true});
 }
 function closeSettingsPage() {
@@ -206,6 +217,13 @@ window.addEventListener('popstate',()=>{
   if(location.hash==='#settings')renderSettings();else if(!$('settingsPage').hidden)closeSettingsPage();
 });
 document.addEventListener('change',event=>{
+  if(event.target.id==='compactProvider'){
+    const selected=providers.findIndex(provider=>provider.id===event.target.value);
+    if(selected>=0){
+      handleSettingsPageAction('settings-provider',selected,event.target);
+      $('compactProvider').focus({preventScroll:true});
+    }
+  }
   if(event.target.id==='skillFilePicker'){const file=event.target.files?.[0],status=document.getElementById('skillInstallStatus');if(file&&status)status.textContent='已选择 '+file.name+'；文件导入与注册功能待开发。';}
   if(event.target.id==='agentTeamEnabled'){agentPreferences.enabled=event.target.checked;saveAgentPreferences();}
   if(event.target.id==='agentMaxConcurrent'){const input=event.target;agentPreferences.maxConcurrent=Math.max(1,Math.min(8,Math.round(Number(input.value)||1)));input.value=agentPreferences.maxConcurrent;saveAgentPreferences();}
@@ -227,27 +245,41 @@ let setupModels=[];
 function showApiSetup(){
   $('onboarding').hidden=false;
   $('onboardingContent').classList.add('api-setup-content');
-  $('onboardingContent').innerHTML='<div class="api-setup"><span class="budian api-logo" aria-hidden="true"></span><h2>配置模型供应商</h2><p>可以现在填写 API 信息，也可以进入工作区后再设置。</p><div class="api-choice-label">从一个供应商开始</div><div class="setup-picker"><button type="button" class="setup-picker-trigger" id="setupPickerTrigger" aria-controls="setupPickerMenu" aria-expanded="false"><span>选择供应商</span>'+icon('down')+'</button><div class="setup-picker-menu" id="setupPickerMenu" hidden>'+[['deepseek','DeepSeek','预设'],['opencode-go','OpenCode Go','预设'],['custom','自定义供应商','']].map(([id,name,tag])=>'<button type="button" data-setup-choice="'+id+'"><span>'+name+'</span><small>'+tag+'</small></button>').join('')+'</div></div><form id="apiSetupForm" hidden><label class="field" id="setupNameField" hidden>供应商名称<input name="name" placeholder="输入供应商名称"></label><label class="field">Base URL<input name="url" type="url" placeholder="https://api.example.com" required></label><label class="field">API Key<input name="key" type="password" autocomplete="off" placeholder="输入 API Key" required></label><div class="setup-model-heading"><span>模型</span><span id="setupModelCount"></span></div><div id="setupModels"></div><div class="setup-add-model"><input id="setupModelInput" aria-label="模型名称" placeholder="输入模型名称"><button type="button" id="setupAddModel">添加模型</button></div><p class="setup-model-hint">最多添加 5 个模型，可稍后在设置中调整。</p><button class="api-start">保存配置</button></form><button type="button" id="setupSkip" class="setup-skip">先逛逛，稍后设置</button></div>';
+  $('onboardingContent').innerHTML='<div class="api-setup"><header class="api-setup-head"><span class="budian api-logo" aria-hidden="true"></span><div><h2>配置模型供应商</h2><p>填写 API 信息，或稍后在设置中添加。</p></div></header><div class="api-choice-label">供应商</div><div class="setup-picker"><button type="button" class="setup-picker-trigger" id="setupPickerTrigger" aria-controls="setupPickerMenu" aria-expanded="false"><span>选择供应商</span>'+icon('down')+'</button><div class="setup-picker-menu" id="setupPickerMenu" hidden>'+[['deepseek','DeepSeek','预设'],['opencode-go','OpenCode Go','预设'],['custom','自定义供应商','']].map(([id,name,tag])=>'<button type="button" data-setup-choice="'+id+'"><span>'+name+'</span><small>'+tag+'</small></button>').join('')+'</div></div><form id="apiSetupForm" hidden><label class="field" id="setupNameField" hidden>供应商名称<input name="name" placeholder="输入供应商名称"></label><label class="field">Base URL<input name="url" type="url" placeholder="https://api.example.com" required></label><label class="field">API Key<input name="key" type="password" autocomplete="off" placeholder="输入 API Key" required></label><div class="setup-model-heading"><span>模型</span><span id="setupModelCount"></span></div><div id="setupModels"></div><div class="setup-add-model"><input id="setupModelInput" aria-label="模型名称" placeholder="输入模型名称"><button type="button" id="setupAddModel">添加模型</button></div><p class="setup-model-hint">最多添加 5 个模型，可稍后在设置中调整。</p><button class="api-start">保存配置</button></form><button type="button" id="setupSkip" class="setup-skip">先逛逛，稍后设置</button></div>';
   setupChoice=null;setupModels=[];
   $('setupPickerTrigger').focus({preventScroll:true});
 }
 function renderSetupModels(){
   $('setupModels').innerHTML=setupModels.map((name,index)=>'<div class="setup-model-row"><span>'+escapeHTML(name)+'</span><button type="button" data-remove-setup-model="'+index+'" aria-label="移除 '+escapeHTML(name)+'">'+icon('x')+'</button></div>').join('');
   $('setupModelCount').textContent=setupModels.length+' / 5';
+  $('setupAddModel').disabled=setupModels.length>=5;
+  $('setupModelInput').disabled=setupModels.length>=5;
+}
+function completeApiSetup(){
+  onboardingStep='';
+  $('onboarding').hidden=true;
+  $('app').inert=false;
+  $('onboardingContent').classList.remove('api-setup-content');
+  $('onboardingContent').replaceChildren();
+  try{localStorage.setItem('budian-onboarded','true');}catch{}
+  if(location.hash==='#settings')renderSettings();
 }
 document.addEventListener('click',event=>{
   if($('onboarding').hidden)return;
-  if(event.target.closest('#setupSkip')){onboardingStep='';$('onboarding').hidden=true;$('app').inert=false;$('onboardingContent').classList.remove('api-setup-content');try{localStorage.setItem('budian-onboarded','true');}catch{}return;}
+  if(event.target.closest('#setupSkip')){completeApiSetup();return;}
   const trigger=event.target.closest('#setupPickerTrigger');
   if(trigger){const open=$('setupPickerMenu').hidden;$('setupPickerMenu').hidden=!open;trigger.setAttribute('aria-expanded',String(open));return;}
   const option=event.target.closest('[data-setup-choice]');
   if(option){
-    setupChoice=option.dataset.setupChoice;const preset=providerPresetDefinitions[setupChoice];
     $('setupPickerMenu').hidden=true;$('setupPickerTrigger').setAttribute('aria-expanded','false');
+    $('setupPickerTrigger').focus({preventScroll:true});
+    if(option.dataset.setupChoice===setupChoice)return;
+    setupChoice=option.dataset.setupChoice;const preset=providerPresetDefinitions[setupChoice];
     $('setupPickerTrigger').innerHTML='<span>'+escapeHTML(preset.name)+'</span>'+icon('down');
     $('apiSetupForm').hidden=false;$('apiSetupForm').elements.url.value=preset.url;
     $('apiSetupForm').elements.key.value='';$('apiSetupForm').elements.name.value=setupChoice==='custom'?'':preset.name;
     $('setupNameField').hidden=setupChoice!=='custom';$('apiSetupForm').elements.name.required=setupChoice==='custom';
+    $('setupModelInput').value='';
     setupModels=[...preset.models];renderSetupModels();return;
   }
   const remove=event.target.closest('[data-remove-setup-model]');
@@ -262,6 +294,9 @@ document.addEventListener('click',event=>{
   if(!event.target.closest('.setup-picker')&&$('setupPickerMenu')){$('setupPickerMenu').hidden=true;$('setupPickerTrigger').setAttribute('aria-expanded','false');}
 });
 document.addEventListener('keydown',event=>{
+  if(event.key==='Enter'&&!event.isComposing&&event.target.id==='setupModelInput'){
+    event.preventDefault();$('setupAddModel').click();return;
+  }
   if(event.key==='Escape'&&$('setupPickerMenu')&&!$('setupPickerMenu').hidden){$('setupPickerMenu').hidden=true;$('setupPickerTrigger').setAttribute('aria-expanded','false');$('setupPickerTrigger').focus();}
 });
 document.addEventListener('submit',event=>{
@@ -274,6 +309,5 @@ document.addEventListener('submit',event=>{
   if(index<0){providers.push({...preset,id:'provider-'+crypto.randomUUID(),models:[...setupModels],protocol:preset.protocol||'OpenAI Chat'});index=providers.length-1;}
   providerIndex=index;Object.assign(providers[index],{name:form.elements.name.value.trim(),url:form.elements.url.value,key:form.elements.key.value,models:[...setupModels],disabled:false});
   model=providers[index].models[0]||'';pickerModel();renderStrip();
-  onboardingStep='';$('onboarding').hidden=true;$('app').inert=false;$('onboardingContent').classList.remove('api-setup-content');
-  try{localStorage.setItem('budian-onboarded','true');}catch{}
+  completeApiSetup();
 });

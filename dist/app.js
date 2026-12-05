@@ -60,9 +60,10 @@ function selectedAgentRecord() {
 }
 function agentLaunches(agents, runningOnly=false) {
   const visibleAgents=runningOnly?agents.filter(agent=>agent.status==='running'):agents;
-  return visibleAgents.map(agent=>{
+  if(!visibleAgents.length)return '';
+  return '<span class="agent-list-title">子代理</span>'+visibleAgents.map(agent=>{
     const status={running:'运行中',completed:'已完成',stopped:'已结束'}[agent.status]||agent.status;
-    return button('agent','<span class="budian" aria-hidden="true"></span><span class="agent-kind">子智能体</span><span class="agent-name">'+escapeHTML(agent.name)+'</span><span class="agent-state '+(agent.status==='running'?'running':'')+'">'+escapeHTML(status)+'</span>',agent.id,'agent-launch');
+    return button('agent','<span class="budian" aria-hidden="true"></span><span class="agent-name">'+escapeHTML(agent.name)+'</span><span class="agent-state '+(agent.status==='running'?'running':'')+'">'+escapeHTML(status)+'</span>',agent.id,'agent-launch');
   }).join('');
 }
 // UI starter set transcribed from IMG_9800 in the uploaded PRD ZIP and matched
@@ -134,7 +135,7 @@ function openConversation(id, fresh=false) {
     $('feed').scrollTop=draft?.scroll??$('feed').scrollHeight;
   }
   $('app').classList.add('hide-right');
-  if(innerWidth<=650)$('app').classList.add('hide-left');
+  if(mobileSidebar.matches)$('app').classList.add('hide-left');
   updateDrawers();
   if(fresh)$('prompt').focus({preventScroll:true});
   else if(id){$('feed').tabIndex=-1;$('feed').focus({preventScroll:true});}
@@ -177,7 +178,7 @@ function dialog(title, content, wide=false) {
   if(!$('dialog').open) $('dialog').showModal();
 }
 function closeDialog() { $('dialog').close(); }
-const mobileSidebar = matchMedia('(max-width:650px)');
+const mobileSidebar = matchMedia('(max-width:650px), (max-width:910px) and (max-height:460px)');
 const overlayInspector = matchMedia('(max-width:910px)');
 function updateDrawers() {
   const sidebarOpen = !$('app').classList.contains('hide-left');
@@ -220,7 +221,8 @@ function renderSessions() {
   }
 }
 
-function toolTrace(working=false) {
+const traceDisclosure=new Map();
+function toolTrace(key='sample') {
   const tools=[];
   for(const operation of [
     {kind:'read',label:'读取 AGENTS.md'},
@@ -229,12 +231,12 @@ function toolTrace(working=false) {
     {kind:'modify',label:'修改 plan.md',file:'plan.md'},
     {kind:'shell',label:'Shell · 3 秒'}
   ]) {
-    tools.push({type:'thinking',id:'sample-thought-'+tools.length,seconds:5,active:false});
+    tools.push({type:'thinking',id:key+'-thought-'+tools.length,seconds:5,active:false});
     tools.push({type:'tool',...operation,status:'done'});
   }
-  return renderRunTrace({tools,summarySeconds:15});
+  return renderRunTrace({tools},key);
 }
-function renderRunTrace(message) {
+function renderRunTrace(message,key) {
   const steps=Array.isArray(message.tools)?message.tools:[];
   if(!steps.length)return '';
   const rows=steps.map(step=>{
@@ -257,7 +259,10 @@ function renderRunTrace(message) {
   const added=changed.reduce((sum,name)=>sum+(files[name]?.plus||0),0);
   const removed=changed.reduce((sum,name)=>sum+(files[name]?.minus||0),0);
   const stats=changed.length?'<span class="run-trace-stats"><span>修改 '+changed.length+' 个文件</span><span>共 '+(added+removed)+' 行</span><span class="run-trace-delta"><b>+'+added+'</b><b>−'+removed+'</b></span></span>':'';
-  return '<div class="trace run-trace"><div class="run-trace-heading"><span class="run-trace-mark"><span class="budian" aria-hidden="true"></span></span><strong>本轮进展</strong>'+stats+'</div>'+rows+'</div>';
+  const traceKey=current().id+'/'+key;
+  const open=traceDisclosure.get(traceKey)??(message===activeRunMessage);
+  return '<details class="trace run-trace" '+(open?'open':'')+'><summary class="run-trace-heading" data-trace-key="'+escapeHTML(traceKey)+'">'+
+    '<span class="trace-disclosure" aria-hidden="true">'+icon('chevron')+'</span><strong>本轮进展</strong>'+stats+'</summary><div class="run-steps">'+rows+'</div></details>';
 }
 function renderFileDiff(name,origin='conversation') {
   const file=files[name]||files['App.py'];
@@ -285,7 +290,7 @@ function renderFeed() {
     '<div class="turn" id="turn1"><p class="answer">好的。我先读取工作区约定，再整理三栏布局和输入框交互。</p>'+toolTrace()+
     '<p class="answer">首页结构已搭好，当前的改动在 <button class="inline-file" data-do="file" data-value="App.py">App.py</button> 和 <span class="file-reference"><button class="inline-file" data-do="file" data-value="ui.css">ui.css</button>。</span>\n我会按任务需要安排子代理，接着完成任务面板和文件差异预览。</p>'+
     '<div class="agent-links">'+agentLaunches(current().agents||[])+'</div></div>';
-  html+=current().messages.map((m,i)=>'<div class="turn '+(m.role==='user'?'user-turn':'')+'" id="msg'+i+'">'+(m.role==='user'?'<div class="turn-meta">你</div><div class="user-message">'+escapeHTML(m.text)+'</div>':'<p class="answer '+(m.streaming?'streaming-answer':'')+'" '+(m.streaming?'data-stream-answer="true"':'')+'>'+escapeHTML(m.text)+'</p>'+(Array.isArray(m.tools)?renderRunTrace(m):m.tools?toolTrace():'')+(busy&&m===activeRunMessage?'<div class="active-line" role="status"><span class="budian" aria-hidden="true"></span><strong>工作中</strong><span id="runElapsed">'+formatRunDuration(Date.now()-runStartedAt)+'</span></div>':'')+'<div class="agent-links">'+agentLaunches(m.agents||[])+'</div>')+'</div>').join('');
+  html+=current().messages.map((m,i)=>'<div class="turn '+(m.role==='user'?'user-turn':'')+'" id="msg'+i+'">'+(m.role==='user'?'<div class="turn-meta">你</div><div class="user-message">'+escapeHTML(m.text)+'</div>':'<p class="answer '+(m.streaming?'streaming-answer':'')+'" '+(m.streaming?'data-stream-answer="true"':'')+'>'+escapeHTML(m.text)+'</p>'+(Array.isArray(m.tools)?renderRunTrace(m,'message-'+i):m.tools?toolTrace('message-'+i):'')+(busy&&m===activeRunMessage?'<div class="active-line" role="status"><span class="budian" aria-hidden="true"></span><strong>工作中</strong><span id="runElapsed">'+formatRunDuration(Date.now()-runStartedAt)+'</span></div>':'')+'<div class="agent-links">'+agentLaunches(m.agents||[])+'</div>')+'</div>').join('');
   $('conversation').innerHTML=html||(!isHome?'<div class="conversation-empty"><strong>还没有消息</strong><p>在下方输入第一条消息。</p></div>':'');
   streamCotPlaceholder();
   $('timeline').hidden=isHome;
@@ -438,7 +443,10 @@ function updateSendControl(){
   $('send').title=busy?(queued?'追加消息':'停止运行'):'发送消息';
 }
 function renderStrip() {
-  $('permission').innerHTML=icon(permission==='full'?'shieldAlert':'shield')+(permission==='full'?'完全权限':'持续审批')+icon('down');
+  const permissionLabel=permission==='full'?'完全权限':'持续审批';
+  $('permission').innerHTML=icon(permission==='full'?'shieldAlert':'shield')+'<span class="permission-label">'+permissionLabel+'</span>'+icon('down');
+  $('permission').setAttribute('aria-label','执行权限，'+permissionLabel);
+  $('permission').title=permissionLabel;
   $('permission').classList.toggle('danger',permission==='full');
   $('modelControl').innerHTML='<span class="model-name">'+escapeHTML(model||'选择模型')+'</span>'+(effort?' <span class="mono">'+(isHome?effort.charAt(0).toUpperCase()+effort.slice(1):effort.toUpperCase())+'</span>':'')+icon('down');
   const modelLabel=model?'模型 '+model+(effort?'，思考强度 '+(typeof effortLabels==='undefined'?effort:effortLabels[effort]||effort):''):'选择模型';
@@ -507,7 +515,7 @@ function renderInspector() {
   const agent=selectedAgentRecord();
   if(tab==='agent'&&!agent)tab='agents';
   $('rightTitle').textContent='工作区';
-  const tabNames=[['task','list','To Do'],['goal','target','目标'],['agents','robot','子代理'],['files','file','文件']];
+  const tabNames=[['task','list','任务'],['goal','target','目标'],['agents','robot','子代理'],['files','file','文件']];
   $('inspectorTabs').hidden=false;
   $('inspectorTabs').setAttribute('role','tablist');
   $('inspectorTabs').setAttribute('aria-label','工作区面板');
@@ -526,7 +534,7 @@ function renderInspector() {
   }
   if(tab==='goal') html=goalContents();
   if(tab==='agents') html=agents.length?'<div class="inspector-agent-list">'+agentRows()+'</div>':'<div class="panel-empty">'+icon('robot')+'<strong>还没有子代理</strong><span>需要并行处理任务时，代理会显示在这里。</span></div>';
-  if(tab==='agent') html='<div class="agent-thread"><button type="button" class="agent-back" data-do="inspector-tab" data-value="agents">'+icon('chevron')+'全部子代理</button><p class="answer">好的，我来解决。</p>'+toolTrace()+'<p class="quiet">'+(agent.status==='running'?'工作中':agent.status==='stopped'?'已结束':'已完成')+'</p>'+
+  if(tab==='agent') html='<div class="agent-thread"><button type="button" class="agent-back" data-do="inspector-tab" data-value="agents">'+icon('chevron')+'全部子代理</button><p class="answer">好的，我来解决。</p>'+toolTrace('agent-'+agent.id)+'<p class="quiet">'+(agent.status==='running'?'工作中':agent.status==='stopped'?'已结束':'已完成')+'</p>'+
     (agent.messages||[]).map(message=>'<div class="user-message">'+escapeHTML(message)+'</div>').join('')+'</div><form id="agentForm" '+(agent.status==='running'?'':'hidden')+' class="agent-composer"><textarea name="message" aria-label="向子代理发送消息" placeholder="输入提示…" required></textarea><div class="composer-toolbar">'+button('kill-agent','停止',undefined,'text-btn')+'<button class="send" aria-label="发送给子代理">'+icon('send')+'</button></div></form>';
   if($('inspectorBody').dataset.session!==session.id||$('inspectorBody')._markup!==html){
     $('inspectorBody').innerHTML=html;
@@ -555,7 +563,7 @@ function taskContents() {
   const plan=session.plan||[];
   if(!plan.length)return '<div class="panel-empty">'+icon('list')+'<strong>当前没有 To Do 计划</strong><span>输入 /plan 描述步骤，即可建立本轮任务清单。</span>'+button('revise-plan','创建计划',undefined,'panel-empty-action')+'</div>';
   const completed=plan.filter(item=>item.done).length,total=plan.length;
-  return '<section class="todo-panel"><div class="todo-summary"><div><span>本轮计划</span><strong>To Do</strong></div><span class="todo-count">'+completed+' / '+total+'</span></div><div class="todo-progress" role="progressbar" aria-label="计划完成度" aria-valuemin="0" aria-valuemax="'+total+'" aria-valuenow="'+completed+'"><span style="width:'+Math.round(completed/total*100)+'%"></span></div><div class="checklist">'+plan.map((item,index)=>'<label><input type="checkbox" data-task="'+index+'" '+(item.done?'checked':'')+'><span>'+escapeHTML(item.text)+'</span></label>').join('')+'</div><div class="todo-plan-link">'+button('file',icon('file')+'<span>打开 plan.md</span>'+icon('chevron'),'plan.md','panel-row')+'</div></section>';
+  return '<section class="todo-panel"><div class="todo-summary"><strong>本轮计划</strong><span class="todo-count">'+completed+' / '+total+'</span></div><div class="todo-progress" role="progressbar" aria-label="计划完成度" aria-valuemin="0" aria-valuemax="'+total+'" aria-valuenow="'+completed+'"><span style="width:'+Math.round(completed/total*100)+'%"></span></div><div class="checklist">'+plan.map((item,index)=>'<label><input type="checkbox" data-task="'+index+'" '+(item.done?'checked':'')+'><span>'+escapeHTML(item.text)+'</span></label>').join('')+'</div><div class="todo-plan-link">'+button('file',icon('file')+'<span>打开 plan.md</span>'+icon('chevron'),'plan.md','panel-row')+'</div></section>';
 }
 
 function fileRow(name) { const f=files[name];return button('file',icon('file')+'<span class="panel-name">'+escapeHTML(name)+'</span><span class="diff-count"><span class="add">+'+f.plus+'</span><span class="del">−'+f.minus+'</span></span>',name,'panel-row'); }
@@ -674,7 +682,7 @@ function renderSettings() {
   if(settingsTab==='基础') body=renderBasicSettings();
   if(settingsTab==='Agents') body=renderAgentSettings();
   if(settingsTab==='关于') body=renderAboutSettings();
-  if(settingsTab==='模型') body='<h3>供应商与模型</h3><p class="quiet settings-intro">在这里管理预设供应商与自定义 API。</p><div class="provider-workspace"><aside class="provider-sidebar"><div class="provider-list-heading">供应商</div>'+providers.map((provider,index)=>'<div class="provider-list-row '+(provider.id===p.id?'active':'')+'">'+button('settings-provider','<span class="provider-avatar">'+(provider.id==='deepseek'?'<img src="assets/dsh.svg" alt="">':provider.id==='opencode'||provider.preset==='opencode-go'?'<img src="assets/opencode.svg" alt="">':escapeHTML(provider.name.slice(0,1)))+'</span><span class="provider-list-name">'+escapeHTML(provider.name)+'</span>'+(provider.disabled?'<small>已关闭</small>':''),index,'provider-switch')+button('provider-row-menu',icon('more'),index,'provider-more')+'</div>').join('')+button('add-provider',icon('plus')+'添加供应商',undefined,'provider-add')+'</aside><div class="provider-editor">'+
+  if(settingsTab==='模型') body='<h3>供应商与模型</h3><div class="provider-workspace">'+compactProviderControls(p.id)+'<aside class="provider-sidebar"><div class="provider-list-heading">供应商</div>'+providers.map((provider,index)=>'<div class="provider-list-row '+(provider.id===p.id?'active':'')+'">'+button('settings-provider','<span class="provider-avatar">'+(provider.id==='deepseek'?'<img src="assets/dsh.svg" alt="">':provider.id==='opencode'||provider.preset==='opencode-go'?'<img src="assets/opencode.svg" alt="">':escapeHTML(provider.name.slice(0,1)))+'</span><span class="provider-list-name">'+escapeHTML(provider.name)+'</span>'+(provider.disabled?'<small>已关闭</small>':''),index,'provider-switch')+button('provider-row-menu',icon('more'),index,'provider-more')+'</div>').join('')+button('add-provider',icon('plus')+'添加供应商',undefined,'provider-add')+'</aside><div class="provider-editor">'+
     '<form id="providerForm"><div class="field-pair"><label class="field">供应商名称<input name="name" required value="'+escapeHTML(p.name)+'"></label><label class="field">协议<select name="protocol"><option>按模型自动</option><option>OpenAI Chat</option><option>OpenAI Responses</option><option>Anthropic Messages</option></select></label></div><label class="field">Base URL<input name="url" type="url" value="'+escapeHTML(p.url)+'" placeholder="https://api.example.com"></label><label class="field">API Key<div class="secret-row"><input type="password" name="key" autocomplete="off" value="'+escapeHTML(p.key||'')+'" placeholder="输入 API Key">'+button('show-key',icon('eye'),undefined,'icon-btn')+'</div></label><div class="panel-title">模型 · '+p.models.length+'/5</div>'+p.models.map((m,i)=>'<div class="model-settings-row"><strong>'+escapeHTML(m)+'</strong>'+button('edit-model','设置',i,'secondary')+button('delete-model',icon('x'),i,'icon-btn')+'</div>').join('')+button('add-model',icon('plus')+'添加模型',undefined,'text-btn')+'<div class="actions">'+button('close-settings','取消',undefined,'secondary')+'<button class="primary">保存</button></div></form></div></div>';
   mountSettingsPage('<div class="settings-layout"><nav class="settings-nav" aria-label="设置分类">'+['基础','模型','Agents','关于'].map(s=>button('settings-tab',s,s,s===settingsTab?'selected':'')).join('')+'</nav><div class="settings-content">'+body+'</div></div>');
   if($('providerForm')) {
@@ -754,6 +762,8 @@ function send(queued) {
   else {const start=pendingRun;pendingRun=null;start();}
 }
 document.addEventListener('click', event=>{
+  const traceSummary=event.target.closest('summary[data-trace-key]');
+  if(traceSummary)traceDisclosure.set(traceSummary.dataset.traceKey,!traceSummary.parentElement.open);
   const el=event.target.closest('[data-do]');
   if(!event.target.closest('.top-actions'))closeStatusPreview();
   if(!event.target.closest('#suggestions')&&!event.target.closest('[data-do=attach]')&&!event.target.closest('#prompt')){$('suggestions').hidden=true;document.querySelector('[data-do=attach]').setAttribute('aria-expanded','false');}
@@ -824,7 +834,7 @@ document.addEventListener('click', event=>{
     case 'edit-goal': goalDialog();$('goalForm')?.elements.goal.focus();break;
     case 'pause-goal': if(current().goal)current().goal.paused=!current().goal.paused;renderStrip();renderInspector();break;
     case 'stop-goal': delete current().goal;renderStrip();renderInspector();break;
-    case 'attach': {const panel=$('suggestions');if(!panel.hidden&&panel.dataset.mode==='plus'){panel.hidden=true;el.setAttribute('aria-expanded','false');}else{renderReferenceSuggestions('',false);panel.dataset.mode='plus';panel.hidden=false;el.setAttribute('aria-expanded','true');}break;}
+    case 'attach': {const panel=$('suggestions');if(!panel.hidden&&panel.dataset.mode==='plus'){panel.hidden=true;el.setAttribute('aria-expanded','false');}else{renderReferenceSuggestions('',false);panel.dataset.mode='plus';panel.hidden=false;el.setAttribute('aria-expanded','true');positionComposerSuggestions();}break;}
     case 'attach-local': $('suggestions').hidden=true;document.querySelector('[data-do=attach]').setAttribute('aria-expanded','false');$('attachment').click();break;
     case 'quote': refs.push(value);renderReferences();$('prompt').focus();break;
     case 'remove-ref': refs.splice(Number(value),1);renderReferences();break;
@@ -940,6 +950,24 @@ document.addEventListener('change',event=>{
   if(el.id==='attachment'){refs.push(...Array.from(el.files).map(f=>f.name));renderReferences();el.value='';}
   if(el.id==='folder'&&el.files.length){const name=el.files[0].webkitRelativePath.split('/')[0];addWorkspaceName(name);el.value='';}
 });
+function positionComposerSuggestions() {
+  const suggestions=$('suggestions');
+  if(suggestions.hidden)return;
+  const viewport=window.visualViewport;
+  const stage=$('stage').getBoundingClientRect();
+  const composer=$('composer').getBoundingClientRect();
+  const top=Math.max(stage.top,viewport?.offsetTop||0);
+  const bottom=Math.min(stage.bottom,(viewport?.offsetTop||0)+(viewport?.height||innerHeight));
+  const above=composer.top-top-8;
+  const below=bottom-composer.bottom-8;
+  const height=suggestions.scrollHeight+2;
+  const showBelow=above<height&&below>above;
+  suggestions.classList.toggle('suggestions-below',showBelow);
+  suggestions.style.setProperty('--suggestion-room',Math.max(0,showBelow?below:above)+'px');
+}
+window.addEventListener('resize',positionComposerSuggestions);
+window.visualViewport?.addEventListener('resize',positionComposerSuggestions);
+$('stage').addEventListener('scroll',positionComposerSuggestions);
 function renderReferenceSuggestions(query='',includeAgents=false) {
   const term=query.toLowerCase();
   const match=name=>name.toLowerCase().includes(term);
@@ -968,6 +996,7 @@ $('prompt').addEventListener('input',()=>{
   document.querySelector('[data-do=attach]').setAttribute('aria-expanded','false');
   updateSendControl();
   sizePrompt();
+  positionComposerSuggestions();
 });
 $('suggestions').addEventListener('keydown',event=>{
   const options=Array.from($('suggestions').querySelectorAll('button'));
