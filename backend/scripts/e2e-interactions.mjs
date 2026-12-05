@@ -140,11 +140,12 @@ async function main() {
   await page.waitForFunction(() => (typeof busy !== 'undefined' ? !busy : true), { timeout: 15000 });
   await page.waitForTimeout(400);
   const selected = await page.evaluate(() => {
-    const answers = [...document.querySelectorAll('#feed .answer')];
+    const answers = [...document.querySelectorAll('#feed .answer')].filter((node) => (node.textContent || '').trim().length > 4);
     const answer = answers[answers.length - 1];
     if (!answer) return false;
     const walker = document.createTreeWalker(answer, NodeFilter.SHOW_TEXT);
-    const textNode = walker.nextNode();
+    let textNode = walker.nextNode();
+    while (textNode && !(textNode.textContent || '').trim()) textNode = walker.nextNode();
     if (!textNode || !(textNode.textContent || '').trim()) return false;
     const range = document.createRange();
     range.setStart(textNode, 0);
@@ -155,7 +156,7 @@ async function main() {
     document.getElementById('feed').dispatchEvent(new MouseEvent('mouseup', { bubbles: true }));
     return true;
   });
-  await page.waitForTimeout(300);
+  await page.waitForFunction(() => document.querySelector('#references .chip')?.textContent?.includes('引用'), { timeout: 5000 }).catch(() => {});
   const refChip = await page.evaluate(() => document.querySelector('#references .chip')?.textContent || '');
   check('选中输出出现引用 chip', Boolean(selected) && refChip.includes('引用'), refChip);
 
