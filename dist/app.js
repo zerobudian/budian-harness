@@ -528,7 +528,7 @@ function vuiUiBlock(jsonText){
   try{
     const spec=JSON.parse(jsonText);
     const html=typeof spec==='object'?vuiRender(spec):'';
-    return html?'<div class="vui-ui">'+html+'</div>':'';
+    return html?'<div class="vui-root">'+html+'</div>':'';
   }catch(_){ return ''; }
 }
 

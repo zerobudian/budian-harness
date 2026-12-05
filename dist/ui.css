@@ -1162,7 +1162,7 @@ body:has(.app.home-mode) {
 .answer pre.md-code { margin:6px 0;max-height:none;white-space:pre; }
 
 /* budian-harness-VisualUI 可视化回答卡片 */
-.vui-ui { display:flex;flex-direction:column;gap:8px;margin:8px 0;padding:10px 12px;border:1px solid var(--line);border-radius:12px;background:var(--soft); }
+.vui-root { display:flex;flex-direction:column;gap:8px;margin:8px 0;padding:10px 12px;border:1px solid var(--line);border-radius:12px;background:var(--soft); }
 .vui-stack { display:flex;flex-direction:column;gap:8px;min-width:0; }
 .vui-stack.row { flex-direction:row;flex-wrap:wrap; }
 .vui-title { font-weight:650;font-size:13px; }
