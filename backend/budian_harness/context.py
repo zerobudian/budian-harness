@@ -68,9 +68,23 @@ class CompactionResult:
 
 
 def estimate_tokens(text: str) -> int:
-    """Deterministic character-based token estimate (chars / 4 + fixed cost)."""
+    """Deterministic token estimate that is honest about CJK.
 
-    return _TOKEN_OVERHEAD + len(text) // 4
+    纯 len//4 对中文低估 1.7–2.4 倍（审计实测；DeepSeek 自身约 0.6 token/字符），
+    导致 85% 阈值迟迟不触发、上下文先一步超限。这里按字符类别分别估算：
+    CJK/全角字符按 1 字符 ≈ 0.6 token，ASCII 仍按 4 字符 ≈ 1 token。
+    仍是确定性估算（不用分词器），但比单一 //4 更接近真实占用。
+    """
+    if not text:
+        return _TOKEN_OVERHEAD
+    wide = 0
+    for char in text:
+        code = ord(char)
+        if 0x2E80 <= code <= 0x9FFF or 0xF900 <= code <= 0xFAFF or 0xFF00 <= code <= 0xFFEF:
+            wide += 1
+    narrow = len(text) - wide
+    estimated = int(wide * 0.6 + narrow / 4)
+    return _TOKEN_OVERHEAD + max(1, estimated)
 
 
 # -- small helpers --------------------------------------------------------

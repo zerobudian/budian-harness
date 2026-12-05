@@ -708,6 +708,26 @@ class Runtime:
 
             while step < self.settings.max_tool_steps:
                 step += 1
+                # 运行中重压缩：历史只在 run 开始时压一次，长工具循环（审计实测 13 步
+                # 从 2KB 涨到 603KB）会在中途顶爆上下文。这里用上一轮真实的
+                # prompt_tokens 判断是否越过阈值，越过就重建一次历史（会触发压缩）。
+                limit = self.model_contexts.get(model)
+                if (
+                    limit
+                    and step > 1
+                    and last_prompt_tokens
+                    and last_prompt_tokens > int(limit * self.settings.compact_threshold)
+                ):
+                    try:
+                        messages = self._history_messages(session_id, model)
+                        self._append(session_id, "context.recompacted", {
+                            "step": step,
+                            "prompt_tokens": last_prompt_tokens,
+                            "context_limit": limit,
+                            "threshold": self.settings.compact_threshold,
+                        })
+                    except Exception:
+                        pass
                 # PRD §4/§13：轨迹里要保留"模型思考时长"。此前完全没记（审计 P0-4），
                 # 只在 UI 端由瞬时事件假装计时；这里按步骤落库真实耗时。
                 step_started = asyncio.get_running_loop().time()
