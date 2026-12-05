@@ -48,6 +48,7 @@ from .runtime import ActiveRunError, Runtime
 from .media import MediaError, guess_mime
 from .search import SearchClient
 from .settings_store import (
+    default_secret_store,
     KeychainSecretStore,
     ModelConfig,
     ProviderConfig,
@@ -223,7 +224,7 @@ def create_app(
         store = EventStore(settings.db_path)
         settings_store = SettingsStore(
             settings.data_dir / "settings.json",
-            secrets if secrets is not None else KeychainSecretStore(),
+            secrets if secrets is not None else default_secret_store(settings.data_dir),
         )
         try:
             if not settings_store.load():

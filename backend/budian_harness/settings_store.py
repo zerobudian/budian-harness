@@ -122,7 +122,14 @@ class KeychainSecretStore:
             raise SettingsError("Secret ref must not contain NUL")
 
     def _call(self, *args: str) -> subprocess.CompletedProcess:
-        return self._runner(["security", *args])
+        try:
+            return self._runner(["security", *args])
+        except FileNotFoundError as exc:
+            # Linux/Android 没有 macOS 的 security 二进制：转成可控错误而不是裸 500。
+            raise SettingsError(
+                "macOS Keychain 不可用（未找到 security 命令）；"
+                "请使用默认的文件密钥存储"
+            ) from exc
 
     def set(self, ref: str, value: str) -> None:
         self._check_ref(ref)
@@ -165,6 +172,87 @@ class KeychainSecretStore:
                 f"Could not delete secret {ref!r} from Keychain "
                 f"(security exit {result.returncode})"
             )
+
+
+class FileSecretStore:
+    """文件密钥存储（Linux/Android 默认）。
+
+    密钥写入 ``data_dir/secrets.json``，文件权限 0600、原子替换。
+    仅本机用户可读；不落日志、不随 settings.json 分发。
+    """
+
+    def __init__(self, path: Path) -> None:
+        self.path = Path(path)
+        self._cache: dict[str, str] | None = None
+
+    @staticmethod
+    def _check_ref(ref: str) -> None:
+        if not isinstance(ref, str) or not ref.strip():
+            raise SettingsError("Secret ref must be a non-empty string")
+        if "\x00" in ref:
+            raise SettingsError("Secret ref must not contain NUL")
+
+    def _load(self) -> dict[str, str]:
+        if self._cache is not None:
+            return self._cache
+        try:
+            raw = json.loads(self.path.read_text(encoding="utf-8"))
+        except FileNotFoundError:
+            self._cache = {}
+            return self._cache
+        except (OSError, json.JSONDecodeError) as exc:
+            raise SettingsError(f"无法读取密钥存储：{exc}") from exc
+        if not isinstance(raw, dict):
+            raise SettingsError("密钥存储格式损坏")
+        self._cache = {str(k): str(v) for k, v in raw.items()}
+        return self._cache
+
+    def _save(self, data: dict[str, str]) -> None:
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        fd, temp_name = tempfile.mkstemp(dir=self.path.parent, suffix=".tmp")
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as handle:
+                json.dump(data, handle, ensure_ascii=False, indent=2)
+            os.chmod(temp_name, 0o600)
+            os.replace(temp_name, self.path)
+        except OSError as exc:
+            try:
+                os.unlink(temp_name)
+            except OSError:
+                pass
+            raise SettingsError(f"无法写入密钥存储：{exc}") from exc
+        try:
+            os.chmod(self.path, 0o600)
+        except OSError:
+            pass
+        self._cache = dict(data)
+
+    def set(self, ref: str, value: str) -> None:
+        self._check_ref(ref)
+        if not isinstance(value, str):
+            raise SettingsError("Secret value must be a string")
+        data = self._load()
+        data[ref] = value
+        self._save(data)
+
+    def get(self, ref: str) -> str | None:
+        self._check_ref(ref)
+        return self._load().get(ref)
+
+    def delete(self, ref: str) -> None:
+        self._check_ref(ref)
+        data = self._load()
+        if data.pop(ref, None) is not None:
+            self._save(data)
+
+
+def default_secret_store(data_dir: Path) -> SecretStore:
+    """macOS 用 Keychain；其余平台（Linux/Android/Windows）用 0600 文件存储。"""
+    import sys
+
+    if sys.platform == "darwin":
+        return KeychainSecretStore()
+    return FileSecretStore(Path(data_dir) / "secrets.json")
 
 
 def _require_non_empty_str(value: Any, label: str) -> str:

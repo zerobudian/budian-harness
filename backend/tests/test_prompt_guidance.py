@@ -144,3 +144,33 @@ def test_ultra_effort_request_carries_full_ultra_tuning_and_max_transport(tmp_pa
     assert "主动多智能体协作" in system.content
     assert "不得盲目信任子智能体的完成报告" in system.content
     assert "实际传输值：max" in system.content
+
+
+def test_standard_tiers_each_get_own_tuning():
+    """用户 2026-12-05：调优不能只在 Ultra 生效；Low/Medium/High/Max 各有分档口径。"""
+    from budian_harness.prompt_guidance import EFFORT_TUNING, build_guidance
+
+    for effort, heading in [
+        ("low", "档位执行期望（Low）"),
+        ("medium", "档位执行期望（Medium）"),
+        ("high", "档位执行期望（High）"),
+        ("max", "档位执行期望（Max）"),
+    ]:
+        prompt = build_guidance(model="m", effort=effort)
+        assert heading in prompt, f"{effort} 档缺少分档调优"
+        assert "Ultra Mode" not in prompt
+    assert set(EFFORT_TUNING) == {"none", "minimal", "low", "medium", "high", "max"}
+
+
+def test_ultra_does_not_stack_tier_tuning():
+    prompt = build_guidance(ultra=True, model="m", effort="ultra")
+    assert "Ultra Mode" in prompt
+    assert "档位执行期望" not in prompt  # Ultra 用原文全文，不叠加分档表
+
+
+def test_children_do_not_get_tier_tuning():
+    prompt = build_guidance(is_child=True, model="m", effort="high")
+    assert "档位执行期望" not in prompt
+    assert "子代理职责" in prompt
+
+

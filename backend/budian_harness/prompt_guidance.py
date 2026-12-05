@@ -74,6 +74,43 @@ CHILD_BEHAVIOR = """## 子代理职责
 - 不要启动新的子代理，也不要把主代理的工作重做一遍。"""
 
 
+# 标准档位（非 Ultra）行为调优：每档一段递进的执行期望。
+# 用户 2026-12-05 要求：调优不能只在 Ultra 生效，Low/Medium/High/Max 也要有对应口径。
+# 强度随档位单调递增；Ultra 仍注入用户原文全文（覆盖本表最高档要求），不与本表叠加。
+EFFORT_TUNING: dict[str, str] = {
+    "none": """## 档位执行期望（None）
+- 最轻执行：直接回答，不启动工具链，不派子代理，不写文件。
+- 只在用户明确要求时才执行操作；不确定就说不知道。""",
+    "minimal": """## 档位执行期望（Minimal）
+- 一步做完：能用一次读取或一次命令回答的，不要拆成多轮。
+- 不派子代理、不做额外验证；回答后即结束，不展开无关内容。""",
+    "low": """## 档位执行期望（Low）
+- 轻快执行：优先最短路径；只跑与结论直接相关的一次验证（一条命令或一个文件）。
+- 简单修改直接做；不委派、不写额外文档；发现范围变大时明确告知用户而不是悄悄扩大。""",
+    "medium": """## 档位执行期望（Medium）
+- 平衡执行：动手前先取证（读相关代码/配置），完成改动后跑一次针对性验证。
+- 中型任务（多文件、需要调查的）考虑派一个只读子代理收集信息，自己实现与验证。
+- 汇报给结果与证据，不铺陈过程。""",
+    "high": """## 档位执行期望（High）
+- 深入执行：先比较可行方案再选，说明取舍；改动后跑完整相关测试，检查回归。
+- 复杂或可并行的工作主动派子代理（探索、实现、验证分开），派发后不空等。
+- 对关键结论交叉核对证据；修复后复测，确认原问题解决。""",
+    "max": """## 档位执行期望（Max）
+- 最高标准（Ultra 之下）：全面拆解任务，可并行的部分全部并行委派，写范围不重叠。
+- 方案评估不满足于第一个可行解；对关键实现安排独立复核（另一个子代理或自查清单）。
+- 主动运行并检查测试结果；发现缺陷继续修复-测试-验证循环，不以部分实现代替交付。""",
+}
+
+
+def effort_tuning_guidance(effort: str | None) -> str:
+    """Per-tier behavior tuning for the main agent (Ultra excluded: it gets the
+    user's verbatim ULTRA_MODE_TUNING instead, which covers the same ground at
+    the top tier)."""
+    if not effort or effort == "ultra":
+        return ""
+    return EFFORT_TUNING.get(effort.lower(), "")
+
+
 def model_effort_guidance(model: str | None, effort: str | None) -> str:
     """Model/effort note for the prompt (the 'harness × model' coordination).
 
@@ -116,4 +153,8 @@ def build_guidance(
         parts.append(note)
     if ultra and not is_child:
         parts.append(ULTRA_MODE_TUNING)
+    elif not is_child:
+        tier = effort_tuning_guidance(effort)
+        if tier:
+            parts.append(tier)
     return "\n\n".join(parts)
