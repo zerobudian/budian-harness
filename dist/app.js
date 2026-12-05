@@ -696,6 +696,11 @@ function renderSettings() {
     document.querySelector('[data-do="show-key"]').setAttribute('aria-label','显示 API Key');
   }
 }
+function effortChip(name) {
+  const label=escapeHTML(name);
+  return '<span class="effort" draggable="true" data-effort="'+label+'"><span class="effort-name" title="'+label+'">'+label+'</span>'+
+    '<button type="button" data-do="delete-effort" data-value="'+label+'" aria-label="移除思考等级 '+label+'">'+icon('x')+'</button></span>';
+}
 function modelDialog(index) {
   stashProviderForm();
   const provider=getSettingsProvider();
@@ -703,7 +708,7 @@ function modelDialog(index) {
   const name=index===-1?'':provider.models[index];
   const p=settingsModelConfig(name);
   editingEfforts=[...p.efforts];
-  dialog(index===-1?'添加模型':'模型设置','<form id="modelForm" class="dialog-content" data-index="'+index+'"><label class="field">模型名称<input name="name" required value="'+escapeHTML(name)+'"></label><label class="field">上下文窗口<input name="context" type="number" min="1" required value="'+p.context+'"></label><div class="checks"><label><input name="image" type="checkbox" '+(p.image?'checked':'')+'>图片理解</label><label><input name="search" type="checkbox" '+(p.search?'checked':'')+'>原生搜索</label></div><details><summary>高级配置</summary><p class="quiet" style="margin:8px 0">思考等级可拖动排序，点击 × 删除。</p><div id="efforts" class="efforts">' +editingEfforts.map(e=>'<span class="effort" draggable="true" data-effort="'+escapeHTML(e)+'">'+escapeHTML(e)+button('delete-effort','×',e,'')+'</span>').join('')+'</div><div class="effort-row"><input class="field-control" id="newEffort" placeholder="自定义等级">'+button('add-effort','添加',undefined,'secondary')+'</div></details><div class="actions">'+button('settings','取消',undefined,'secondary')+'<button class="primary">保存模型</button></div></form>');
+  dialog(index===-1?'添加模型':'模型设置','<form id="modelForm" class="dialog-content" data-index="'+index+'"><label class="field">模型名称<input name="name" required value="'+escapeHTML(name)+'"></label><label class="field">上下文窗口<input name="context" type="number" min="1" required value="'+p.context+'"></label><div class="checks"><label><input name="image" type="checkbox" '+(p.image?'checked':'')+'>图片理解</label><label><input name="search" type="checkbox" '+(p.search?'checked':'')+'>原生搜索</label></div><details class="model-advanced"><summary>高级配置'+icon('down')+'</summary><p class="quiet" style="margin:8px 0">思考等级可拖动排序，点击 × 删除。</p><div id="efforts" class="efforts">' +editingEfforts.map(effortChip).join('')+'</div><div class="effort-row"><input class="field-control" id="newEffort" aria-label="自定义思考等级" placeholder="自定义等级">'+button('add-effort','添加',undefined,'secondary')+'</div></details><div class="actions">'+button('settings','取消',undefined,'secondary')+'<button class="primary">保存模型</button></div></form>');
 }
 function showStartupLoading(onReady) {
   if(!$('settingsPage').hidden)closeSettingsPage();
@@ -839,7 +844,7 @@ document.addEventListener('click', event=>{
     case 'quote': refs.push(value);renderReferences();$('prompt').focus();break;
     case 'remove-ref': refs.splice(Number(value),1);renderReferences();break;
     case 'workspace': {
-      const rows=workspaceNames.map(name=>'<button type="button" class="workspace-option" data-do="pick-workspace" data-value="'+escapeHTML(name)+'">'+icon('folder')+'<span>'+escapeHTML(name)+'</span>'+(name===homeWorkspace?icon('check'):'')+'</button>').join('');
+      const rows=workspaceNames.map(name=>'<button type="button" class="workspace-option" data-do="pick-workspace" data-value="'+escapeHTML(name)+'" title="'+escapeHTML(name)+'">'+icon('folder')+'<span>'+escapeHTML(name)+'</span>'+(name===homeWorkspace?icon('check'):'')+'</button>').join('');
       menu(el,'<div class="workspace-menu"><div class="workspace-menu-title">工作区</div>'+rows+button('choose-folder',icon('plus')+'<span>添加工作区</span>',undefined,'workspace-add')+'</div>');break;
     }
     case 'pick-workspace': homeWorkspace=value;renderStrip();break;
@@ -865,8 +870,23 @@ document.addEventListener('click', event=>{
     case 'edit-model': modelDialog(Number(value));break;
     case 'delete-model': providers[providerIndex].models.splice(Number(value),1);renderSettings();break;
     case 'show-key': { const input=el.previousElementSibling;input.type=input.type==='password'?'text':'password';el.setAttribute('aria-label',input.type==='password'?'显示 API Key':'隐藏 API Key');break; }
-    case 'add-effort': { const name=$('newEffort').value.trim();if(name&&!editingEfforts.includes(name)){editingEfforts.push(name);$('efforts').insertAdjacentHTML('beforeend','<span class="effort" draggable="true" data-effort="'+escapeHTML(name)+'">'+escapeHTML(name)+button('delete-effort','×',name,'')+'</span>');$('newEffort').value='';}break; }
-    case 'delete-effort': if(editingEfforts.length>1){editingEfforts=editingEfforts.filter(e=>e!==value);el.parentElement.remove();}break;
+    case 'add-effort': {
+      const input=$('newEffort');
+      const name=input.value.trim();
+      if(!name){input.focus();break;}
+      if(editingEfforts.includes(name)){toast('这个思考等级已存在');input.focus();break;}
+      editingEfforts.push(name);
+      $('efforts').insertAdjacentHTML('beforeend',effortChip(name));
+      input.value='';input.focus();
+      break;
+    }
+    case 'delete-effort': {
+      if(editingEfforts.length===1){toast('请至少保留一个思考等级');break;}
+      editingEfforts=editingEfforts.filter(e=>e!==value);
+      el.parentElement.remove();
+      if(event.detail===0)$('newEffort').focus({preventScroll:true});
+      break;
+    }
     case 'close-dialog': closeDialog();break;
     case 'remote': dialog('远程控制 · 实验性','<div class="dialog-content"><p class="quiet">此功能开发中。</p><div class="actions">'+button('close-dialog','知道了',undefined,'primary')+'</div></div>');break;
     case 'question': questionIndex=0;questionAnswers=[];question();break;
@@ -1024,6 +1044,11 @@ $('prompt').addEventListener('keydown',event=>{
   if(event.key==='Escape')$('suggestions').hidden=true;
 });
 document.addEventListener('keydown',event=>{
+  if(event.target.id==='newEffort'&&event.key==='Enter'&&!event.isComposing){
+    event.preventDefault();
+    $('modelForm').querySelector('[data-do="add-effort"]').click();
+    return;
+  }
   if((event.metaKey||event.ctrlKey)&&event.key.toLowerCase()==='k'&&$('settingsPage').hidden&&$('onboarding').hidden&&!$('dialog').open){event.preventDefault();document.querySelector('[data-do="new"]').click();}
   const panelTab=event.target.closest?.('.inspector-tab');
   if(panelTab&&(event.key==='ArrowRight'||event.key==='ArrowLeft')){

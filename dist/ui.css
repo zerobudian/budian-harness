@@ -252,7 +252,21 @@ dialog::backdrop { background:#17172955; backdrop-filter:blur(3px); }
 .model-settings-row strong { margin-right:auto; overflow-wrap:anywhere; font:12px var(--mono); }
 .efforts { display:flex; flex-wrap:wrap; gap:5px; margin:7px 0; }
 .effort { cursor:grab; display:inline-flex; align-items:center; padding:3px 5px 3px 8px; border:1px solid var(--line); border-radius:7px; background:var(--soft); font:11px var(--mono); }
-.effort button { margin-left:5px; padding:2px 3px; }
+.effort { min-width:0;max-width:100%; }
+.effort-name { overflow:hidden;text-overflow:ellipsis;white-space:nowrap; }
+.effort button {
+  display:grid;place-items:center;flex:none;
+  width:25px;height:25px;margin-left:4px;border-radius:5px;color:var(--muted);
+}
+.effort button svg { width:13px;height:13px; }
+.effort button:hover { background:var(--hover);color:var(--ink); }
+@media(pointer:coarse) { .effort button { width:32px;height:32px; } }
+.model-advanced > summary {
+  display:flex;align-items:center;justify-content:space-between;
+  min-height:38px;padding:0 8px;border-radius:7px;background:var(--soft);
+}
+.model-advanced > summary svg { width:14px;height:14px;color:var(--muted); }
+.model-advanced:not([open]) > summary svg { transform:rotate(-90deg); }
 .welcome { text-align:center; padding:34px 20px; }
 .welcome h2 { margin:10px 0 14px; font-size:30px; letter-spacing:-.06em; }
 .welcome .checks,.welcome .actions { justify-content:center; }
@@ -1240,7 +1254,10 @@ body:has(.app.home-mode) {
 #app .composer .model-control svg:last-child,
 #app .composer .permission svg:last-child { display:block;width:12px;height:12px;color:var(--muted); }
 #app .composer .model-control { max-width:none;color:var(--ink);font-weight:600; }
-#app .composer .model-control .mono { font:500 11px var(--mono);color:var(--muted); }
+#app .composer .model-control .mono {
+  max-width:9ch;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;
+  font:500 11px var(--mono);color:var(--muted);
+}
 #app .composer [aria-expanded="true"] { background:var(--control-active); }
 #app .composer .send:not(:disabled) {
   background:var(--action);
@@ -1271,6 +1288,8 @@ body:has(.app.home-mode) {
 @media (max-width:650px) {
   #app .topbar { min-height:52px; }
   #app .composer .model-control,#app .composer .permission { min-height:38px; }
+  dialog :is(.field input,.field-control,textarea,select),
+  #app .agent-composer textarea { font-size:16px; }
 }
 @media (pointer:coarse) {
   #app .composer .tools > .icon-btn,#app .composer .model-control,
