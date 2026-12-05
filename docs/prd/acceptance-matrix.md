@@ -308,3 +308,18 @@ BASE=http://127.0.0.1:8798/ node /root/workspace/docs/_acc/e2e4.js   # 子代理
 4. **逐秒增量 diff 未做后端流式**：前端 ticker 已按秒刷新，但后端只在工具完成时发一次 `file.changed`。
 
 当前自动化证据：后端 `pytest -q` → **317 passed, 2 warnings**（2026-12-05 16:44）；UI E2E `backend/scripts/e2e-ui.mjs` → **全部 78/78 断言 + 4/4 预检通过，exit 0，console/pageerror 0**（16:44 一轮，证据 `audit/evidence/21-e2e-ui-result.json`）。
+
+---
+
+## 12. 补验 2（2026-12-05 17:00，HEAD `cfad265`）
+
+| 原缺口 | 原状态 | 补验结果 | 证据 |
+|---|---|---|---|
+| GAP-5 历史回读截断 | 未实现/破损 | **已修复** | 落库上限 200k → **2,000,000**（`config.max_stored_tool_chars`，可 `BUDIAN_STORED_TOOL_LIMIT` 调整）；`read_history` 增加 `offset`/`limit` 分页，返回 `total_chars/next_offset`，无 `[truncated]` 静默截断；`test_gap_fixes.py` 覆盖 30 万字符完整回读 |
+| A-98 CoT 只有约 3 行、不可滚 | 部分 | **已修复（严格 5 行 + 可滚动）** | `dist/model-picker.css`：`max-height: calc(5 * 1.6em)` + `overflow-y:auto`；浏览器实测 `maxHeight=96px / lineHeight=19.2px`（正好 5 行）、`scrollable=true` |
+| A-125 引导文案弯引号 | 部分 | **已修复** | `Hi! I'm Budian.`（ASCII 撇号） |
+| A-73 模型列表缺上下文窗口 | 部分 | **已修复** | 设置页模型行显示 `1M/1.05M 上下文`（`formatContextWindow`） |
+
+自动化证据（本轮）：后端 `pytest -q` → **319 passed**（17:00）；UI E2E → **78/78 断言 + 4/4 预检，exit 0，console/pageerror 0**（17:03，`audit/evidence/21-e2e-ui-result.json`）。
+
+**仍存在的限制（未变）**：真实供应商未联调；6:00–8:00 彩蛋后半句未提供；逐秒 diff 无后端流式增量；真实模型「主动派子代理」触发率未统计。

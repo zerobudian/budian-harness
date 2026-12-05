@@ -9,7 +9,7 @@
 | 资料整理（16 页转录 + 13 份文档） | 100% | 完成 | 16 页转录、01–09/14–17 |
 | 源码审计（旧原型） | 100% | 完成 | 2 P0 / 13 P1 / 22 P2 |
 | 纯文本交接包 | 100% | 完成 | `handover/`，sha256 校验通过 |
-| **运行时集成（Python + UI 桥接）** | **100%（可运行）** | 完成 | 312→**317** 测试通过；mock 服务 + 真实浏览器核心链路 |
+| **运行时集成（Python + UI 桥接）** | **100%（可运行）** | 完成 | **319** 测试通过；mock 服务 + 真实浏览器核心链路 |
 | 系统提示 / Ultra 行为调优 | **完成** | 完成 | `prompt_guidance.py`；Ultra 调优原文注入；7 项测试 |
 | 主动子代理（Ultra-Agents-Team） | **完成（mock 端到端）** | 完成 | spawn→审批→子代理→回报；HTTP 实测 2 spawn / 1 审批 / 2 完成 |
 | PRD 逐条验收 | **主体完成，4 项真实缺口** | 进行中 | `docs/acceptance-matrix.md` + 补验 §11 |
@@ -29,11 +29,15 @@
 | Ultra 档无独立动效 | `is-ultra` 独立 1.6s 动效（max 为 4s） | 浏览器实测：顶部 Ultra、`is-ultra`、aria=Ultra |
 | 工作区不能建文件夹 | `POST /api/workspaces` + UI「新建文件夹」 | 5 项 API 测试 + 浏览器实测创建成功 |
 | 差异不每秒刷新 | 运行中 1s ticker 刷新统计/右栏 | 代码 + E2E 回归 |
+| 历史回读截断（GAP-5） | 落库上限 2M + read_history offset/limit 分页 | 30 万字符完整回读测试通过 |
+| CoT 只有约 3 行、不可滚 | 严格 5 行 + overflow-y:auto | 浏览器实测 96px/19.2px=5 行、可滚 |
+| 引导文案弯引号 | `Hi! I'm Budian.` | 代码 + E2E 无报错 |
+| 模型列表缺上下文窗口 | 设置页显示 `1M/1.05M 上下文` | 代码 + 设置页实测 |
 | 权限文案/启动落点/档位大小写/移动端抽屉 | 已改 | E2E Step a/b/e/g 全过 |
 
 ## 2. 自动化证据（当前 HEAD `602b3f4` + 本地未提交文档）
 
-- 后端：`cd backend && .venv/bin/python -m pytest -q` → **317 passed, 2 warnings**（无 xfail）。
+- 后端：`cd backend && .venv/bin/python -m pytest -q` → **319 passed, 2 warnings**（无 xfail，17:00）。
 - UI E2E：`backend/scripts/e2e-ui.mjs` → **78/78 断言 + 4/4 预检，exit 0，console/pageerror 0**（16:44）。
 - 浏览器人工核验：首页标题「今天要构建些什么呢？」、模型选择器 4 档（Low/High/Max/Ultra）、Ultra 独立动效、发送→mock 回复→落库、设置页「共消耗 Tokens」、子代理审批与右侧面板。
 
@@ -41,9 +45,8 @@
 
 1. **无真实供应商 Key**：DeepSeek / OpenCode Go 的真实请求、图片、工具调用、额度接口未联调；现有证据为 mock/录制级。
 2. **6:00–8:00 彩蛋后半句**未提供（PRD 标注待补 @codex），当前显示占位「你说的对，但是」。
-3. **历史回读上限（GAP-5）**：工具结果落库截断 20 万字符、`read_history` 再截 12 万，超长轨迹不能完整取回。
-4. **逐秒 diff 无后端流式增量**：前端已按秒刷新，但后端只在工具完成时发 `file.changed`。
-5. 真实模型的「主动派子代理」触发率未统计（提示已给触发场景，需真实流量评估）。
+3. **逐秒 diff 无后端流式增量**：前端已按秒刷新，但后端只在工具完成时发 `file.changed`。
+4. 真实模型的「主动派子代理」触发率未统计（提示已给触发场景，需真实流量评估）。
 
 ## 4. 仓库与分支
 
