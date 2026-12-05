@@ -181,11 +181,14 @@ def _message_from_history(item: dict[str, Any]) -> Message | None:
     role = item.get("role")
     if role not in {"user", "assistant", "tool"}:
         return None
+    reasoning = item.get("reasoning_content")
     return Message(
         role=role,
         content=item.get("content") or "",
         tool_calls=item.get("tool_calls"),
         tool_call_id=item.get("tool_call_id"),
+        # DeepSeek 工具循环要求：历史 assistant 轮完整回传 reasoning_content。
+        reasoning_content=reasoning if isinstance(reasoning, str) and reasoning else None,
     )
 
 
@@ -679,8 +682,8 @@ class Runtime:
                         "effort": effort,
                         "step": step,
                         "usage": step_usage,
-                        # P2-13/21：公开思考随消息落库（限 4000 字符），刷新/重连后可回放。
-                        "reasoning": reasoning_summary[:4000] or None,
+                        # DeepSeek 官方：带 tools 的请求必须完整回传历史 reasoning_content（截断会 400）。
+                        "reasoning": reasoning_summary or None,
                     })
                     current_persisted = True
                     last_assistant_id = current_assistant_id
@@ -697,7 +700,7 @@ class Runtime:
                     "effort": effort,
                     "step": step,
                     "usage": step_usage,
-                    "reasoning": reasoning_summary[:4000] or None,
+                    "reasoning": reasoning_summary or None,
                 })
                 current_persisted = True
                 messages.append(Message(

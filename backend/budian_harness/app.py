@@ -407,11 +407,13 @@ def create_app(
 
     @app.get("/api/health")
     async def health() -> dict[str, Any]:
-        if settings.provider == "router":
+        if settings.provider in {"router", "mock"}:
+            # 已保存（secrets 里真实存在）Key 的启用供应商即视为已配置；
+            # 只看 api_key_ref 会产生 P2-08 的假阳性/假阴性。
             key_configured = any(
-                provider.api_key_ref
+                provider.enabled and provider.api_key_ref
+                and app.state.settings_store.secrets.get(provider.api_key_ref)
                 for provider in app.state.settings_store.list_providers()
-                if provider.enabled
             )
         else:
             key_configured = bool(active_api_key(settings))

@@ -332,9 +332,9 @@ class EventStore:
     def provider_messages(self, session_id: str) -> list[dict[str, Any]]:
         """Ordered model-visible turns, including tool calls and tool results.
 
-        Reasoning content is deliberately not stored, so it cannot be rebuilt
-        here. Callers that need it for an in-flight DeepSeek tool loop keep it
-        in memory only.
+        DeepSeek 官方要求：带 tools 的请求必须完整回传历史 assistant 的
+        reasoning_content（含未发生工具调用的轮次），否则 API 返回 400。
+        runtime 落库完整 reasoning，此处一并重建。
         """
         conn = connect(self.db_path)
         try:
@@ -376,6 +376,9 @@ class EventStore:
                 if not text and not tool_calls:
                     continue
                 item: dict[str, Any] = {"role": "assistant", "content": text}
+                reasoning = data.get("reasoning")
+                if isinstance(reasoning, str) and reasoning:
+                    item["reasoning_content"] = reasoning
                 if tool_calls:
                     item["tool_calls"] = tool_calls
                 messages.append(item)
