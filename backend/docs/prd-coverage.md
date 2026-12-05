@@ -60,7 +60,7 @@
 | P1-8 | 写 Plan / 待办 | `update_plan` 整体替换，推送 `plan.updated` | `tools/state.py`；`tests/test_state_tools.py::test_update_plan_emits_normalized_items` | 完成 | — |
 | P1-9 | 目标写入/修改/开始/完成/受阻 | `set_goal`/`edit_goal`/`start_goal`/`complete_goal`/`block_goal`；完成需二次确认 | `tools/state.py`；`tests/test_state_tools.py`、`tests/test_goal_loop.py` | 完成 | 暂停/恢复/删除见 P8-2 |
 | P1-10 | 问用户（多问题、ABC 预设、自补） | `ask_user`；`question.asked/answered`；回答注入下一工具轮 | `tools/ask.py`、`questions.py`；`tests/test_questions.py`（19） | 完成 | 非阻塞，无后端超时 |
-| P1-11 | 派发子代理、发消息、Kill | `spawn_agent`、`send_agent_message`、`broadcast_agent_message`、`list_agents`、`kill_agent` | `tools/agents.py`；`tests/test_agents.py`（13） | 完成 | 细节见 P4 |
+| P1-11 | 派发子代理、发消息、Kill | `spawn_agent`、`send_agent_message`、`broadcast_agent_message`、`list_agents`、`kill_agent` | `tools/agents.py`；`tests/test_agents_runtime.py`、`tests/test_agents_stress.py` | 完成 | 细节见 P4；原 `tests/test_agents.py`（13）随死代码 `budian_harness/agents.py` 清理删除 |
 | P1-12 | 模型原生搜索（DeepSeek） | DeepSeek chat 挂 `deepseek_web_search` / `deepseek_read_url`；客户端 `web_search` / `web_fetch` 需 DeepSeek Key | `runtime.py:_server_tools`、`search.py`；`tests/test_search.py::test_native_server_tools_are_added_for_deepseek` | 完成 | 仅 DeepSeek；Go 见 P6-5 |
 | P1-13 | 自动读取工作区 AGENTS.md | 读取 `AGENTS.md`/`Agents.md`/`agents.md` 等并注入系统提示 | `runtime.py:build_system_prompt`、`_read_agents_md` | 完成 | 代码实现，无专门测试 |
 | P1-14 | 两种权限模式 | `approval` 只拦 `write_file`/`edit_file`/`shell`/`shell_start`；`full` 全放行；`allow_always` 记忆 | `permissions.py`；`tests/test_tool_loop.py::test_sensitive_tool_waits_for_approval_then_runs`、`test_denied_tool_is_not_executed_and_model_is_told` | 完成 | 审批只走 REST，WS 不支持 |
@@ -80,7 +80,7 @@
 | P2-7 | 每供应商最多 5 个模型 | 创建/更新时校验 | `settings_store.py`；`tests/test_settings_store.py::test_rejects_more_than_five_models` | 完成 | — |
 | P2-8 | 模型级上下文/图片/协议/原生搜索 | 字段存储、路由、模型目录 | `settings_store.py`、`app.py`（`server_tool_models` 构建） | 完成 | 原生搜索勾选仅对 DeepSeek 主机生效（P6-5） |
 | P2-9 | 思考档位 low/m/high/max 可编辑 | 每模型有序 `efforts` 数组；非法档位拒绝 | `settings_store.py`；`tests/test_settings_store.py::test_rejects_invalid_efforts` | 完成 | — |
-| P2-10 | 子代理只读 / 完全权限 | read-only 工具白名单；full 不能再 `spawn_agent` | `agents.py`、`runtime.py`；`tests/test_agents_runtime.py::test_read_only_child_cannot_write` | 完成 | — |
+| P2-10 | 子代理只读 / 完全权限 | read-only 工具白名单；full 不能再 `spawn_agent` | `runtime.py`；`tests/test_agents_runtime.py::test_read_only_child_cannot_write` | 完成 | — |
 
 ## P3 / IMG_9797 — 系统提示、工作区、设置、后台任务
 
@@ -97,11 +97,11 @@
 
 | # | 需求 | 实现 | 证据 | 状态 | 缺口/说明 |
 | --- | --- | --- | --- | --- | --- |
-| P4-1 | 默认挂载、主代理最多 8 子代理 | `spawn_agent` 常驻；`max_concurrent=8`；第 9 个拒绝 | `agents.py`；`tests/test_agents_stress.py::test_eight_concurrent_children_and_ninth_rejected`、`tests/test_agents.py::test_spawn_rejects_ninth_active_agent_per_session` | 完成 | — |
+| P4-1 | 默认挂载、主代理最多 8 子代理 | `spawn_agent` 常驻；`max_concurrent=8`；第 9 个拒绝 | `runtime.py`；`tests/test_agents_stress.py::test_eight_concurrent_children_and_ninth_rejected` | 完成 | 上限逻辑由 Runtime 自带 |
 | P4-2 | 子代理列表与描述常驻所有代理上下文 | 主、子代理每次请求模型前刷新团队名册；包含主代理和运行中/空闲子代理，保留派工描述 | `runtime.py`、`tests/test_agents_runtime.py`、`tests/test_system_prompt.py` | 完成 | 已结束的代理保留在历史中，不列为可操作对象 |
-| P4-3 | 代理间消息/提问/`@all`，非阻塞 | `send_agent_message`、`broadcast_agent_message`；运行中入注入队列 | `tools/agents.py`、`runtime.py`；`tests/test_agents.py::test_broadcast_reaches_only_active_others` | 完成 | — |
-| P4-4 | 只列 running/idle；完成不可唤醒 | 列表过滤；已完成/已停止拒绝消息 | `runtime.py:list_agents`、`send_agent_message`；`tests/test_agents.py::test_completed_and_killed_agents_cannot_receive_messages` | 完成 | — |
-| P4-5 | 子代理参数：名字、描述、提示、权限 | `spawn_agent` 参数校验 | `tools/agents.py`；`tests/test_agents.py::test_spawn_validates_name_and_permission` | 完成 | — |
+| P4-3 | 代理间消息/提问/`@all`，非阻塞 | `send_agent_message`、`broadcast_agent_message`；运行中入注入队列 | `tools/agents.py`、`runtime.py` | 完成 | 广播只达活跃代理的原单测在 `tests/test_agents.py`，该死代码测试已删除，暂无替代单测 |
+| P4-4 | 只列 running/idle；完成不可唤醒 | 列表过滤；已完成/已停止拒绝消息 | `runtime.py:list_agents`、`send_agent_message` | 完成 | 完成/停止代理拒收消息的原单测在 `tests/test_agents.py`，该死代码测试已删除，暂无替代单测 |
+| P4-5 | 子代理参数：名字、描述、提示、权限 | `spawn_agent` 参数校验 | `tools/agents.py`；`tests/test_agents_runtime.py::test_spawn_agent_runs_child_and_notifies_parent`（合法参数端到端） | 完成 | 非法参数拒绝的原单测在 `tests/test_agents.py`，该死代码测试已删除 |
 
 ## P5 / IMG_9799 — Ultra code mode、实时差异、右栏
 
@@ -180,7 +180,7 @@
 | --- | --- | --- | --- | --- | --- |
 | P14-1 | 模型名与上下文窗口可修改 | 同上，providers PUT 整体更新 | `settings_store.py`、`app.py`（`PUT /api/providers/{id}`） | 完成 | — |
 | P14-2 | 小蓝动画、引导页、用户协议 | 静态资源与前端流程 | `dist/app.js`、`dist/assets/` | 前端 | 不计后端 |
-| P14-3 | 子代理标识与名字 | `agent.spawned` 带 `name`/`description`/`permission` | `runtime.py`（`agent.spawned` 写入）；`tests/test_agents.py::test_spawn_record_and_event` | 完成 | — |
+| P14-3 | 子代理标识与名字 | `agent.spawned` 带 `name`/`description`/`permission` | `runtime.py`（`agent.spawned` 写入）；`tests/test_agents_runtime.py::test_spawn_agent_runs_child_and_notifies_parent` | 完成 | — |
 
 ## P15 / IMG_9809 — 引导顺序
 
