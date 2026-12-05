@@ -1101,13 +1101,13 @@ body:has(.app.home-mode) {
 .file-preview-body { margin:0; padding:12px; border:1px solid var(--line); border-radius:12px; background:var(--soft); color:var(--ink); font:12px/1.7 var(--mono); max-height:min(60dvh,520px); overflow:auto; white-space:pre-wrap; overflow-wrap:anywhere; }
 
 /* P16-1 父回合子代理卡片行（真实会话 msg.agents；demo 仍用 .agent-links） */
-.turn-agents { display:grid; grid-template-columns:repeat(auto-fill,minmax(196px,1fr)); gap:9px; margin:16px 0 20px; }
-.agent-card { display:flex; align-items:center; gap:9px; min-height:47px; padding:8px 11px; text-align:left; background:var(--panel); border:1px solid var(--line); border-radius:11px; color:var(--ink); }
-.agent-card:hover { border-color:var(--accent); }
-.agent-card-icon { display:inline-flex; align-items:center; justify-content:center; width:27px; height:27px; border-radius:8px; background:var(--accent-bg); color:var(--accent); flex:none; }
-.agent-card-icon svg { width:15px; height:15px; }
+.turn-agents { display:flex; flex-direction:column; gap:2px; margin:14px 0 18px; }
+.agent-card { display:flex; align-items:center; gap:8px; min-height:34px; padding:6px 9px; text-align:left; background:transparent; border:1px solid transparent; border-radius:8px; color:var(--ink); }
+.agent-card:hover { background:var(--soft); border-color:var(--line); }
+.agent-card .agent-card-mark { width:16px; height:16px; border-radius:5px; }
+.agent-kind { font-size:11px; color:var(--muted); flex:none; letter-spacing:.01em; }
 .agent-card-copy { display:flex; flex-direction:column; gap:2px; min-width:0; flex:1; }
-.agent-card-name { font-size:13px; font-weight:620; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.agent-card-name { font-size:13px; font-weight:600; flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
 .agent-card-copy small { color:var(--hint); font-size:11px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
 .agent-card-state { display:inline-flex; align-items:center; gap:6px; font-size:11px; color:var(--muted); white-space:nowrap; flex:none; }
 .agent-card-state.running { color:var(--accent); }

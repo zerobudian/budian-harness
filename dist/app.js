@@ -130,9 +130,11 @@ function turnAgentCards(agents) {
     const status=normalizeAgentStatus(record.status);
     const description=String(record.description||'').trim();
     const title=description||String(record.name||'子代理');
+    // P16 原稿：主对话里逐行显示「子智能体 + 主代理起的名字 + 状态/时长」，多个子代理并列。
     return '<button type="button" class="agent-card" data-do="agent" data-value="'+escapeHTML(id)+'" role="listitem" title="'+escapeHTML(title)+'">'+
-      '<span class="agent-card-icon">'+icon('robot')+'</span>'+
-      '<span class="agent-card-copy"><span class="agent-card-name">'+escapeHTML(String(record.name||'子代理'))+'</span>'+(description?'<small>'+escapeHTML(firstSentence(description))+'</small>':'')+'</span>'+
+      '<span class="budian agent-card-mark" aria-hidden="true"></span>'+
+      '<span class="agent-kind">子智能体</span>'+
+      '<span class="agent-card-name">'+escapeHTML(String(record.name||'子代理'))+'</span>'+
       '<span class="agent-card-state '+status+'">'+agentStateMarkup(record)+'</span></button>';
   }).join('');
   return cards?'<div class="turn-agents" role="list" aria-label="本轮子代理">'+cards+'</div>':'';
