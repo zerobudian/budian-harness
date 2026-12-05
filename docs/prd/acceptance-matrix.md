@@ -444,3 +444,26 @@ BASE=http://127.0.0.1:8798/ node /root/workspace/docs/_acc/e2e4.js   # 子代理
 | F-P1-2 子代理卡片不呈现 | **审计误报关闭**：审计截图基线是旧 dist；当前 HEAD 真实路径实测「子智能体 调研子代理 已完成」启动行正常出现 | 交互 E2E 19/19（含「主对话出现子智能体启动行」断言） |
 
 回归：后端 **332 passed**。剩余待办收敛为：P1-09（Go/DeepSeek 参数口径，等外部资料与 Key）、彩蛋 6–8 后半句（等内容）、真实 Key 联调。
+
+## 20. 补验 10：P2 批量修复 + 行为评估协议（2026-12-05 19:50）
+
+| 项 | 修复 | 验证 |
+|---|---|---|
+| B-P2-01 空 answers 500 | 400 + QuestionError 透出 | 全量回归 |
+| B-P2-04 Ultra 不达子代理 | U-01 口径：全文对所有代理生效（spawn 剥离仍由工具层兜底） | prompt 测试 19 项 |
+| B-P2-05 ultra→max 硬编码 | 传输档 = 目录 efforts 末项（支持自定义档位，PRD:146） | 代码 + 回归 |
+| B-P2-06 max_tokens 从未传递 | router.output_limit(model) → ChatRequest（三适配器本就尊重该字段） | 回归 |
+| B-P2-07 并发 8 硬编码 | `Settings.max_subagents`（默认 8，`BUDIAN_MAX_SUBAGENTS` 可调） | 回归 |
+| B-P2-08 api_key_configured 假阳性 | 以 secrets 真实 Key 为准（无 Key=false） | `test_secret_store.py` 9 项 |
+| B-P2-11 Shell 缓冲 200k | 2M（dropped_bytes 照记） | 回归 |
+| B-P2-13/21 reasoning 不落库 | assistant.message 携带 reasoning（限 4000），刷新可回放 | 回归 |
+| B-P2-17/18 | x-opencode-session 三适配器均只发 Go；router models 去重 | 回归 |
+| F-P2-1 首页 gauge 隐藏 | 五项常驻（PRD:176），首页显示 | E2E 78/78 |
+| F-P2-3 提问卡过大 | 高度收敛 184px 内滚（接近输入框尺寸） | E2E 回归 |
+| F-P2-5/6 状态行缺空格 | CSS 间距 | 截图复核 |
+| F-P2-7 供应商名重复首字 | 列表行隐藏首字母徽标 | E2E |
+| F-P2-10 彩蛋无占位提示 | 「你说的对，但是……（整句待补）」 | greeting 输出验证 |
+| 新增 | **行为评估协议** `scripts/behavior_eval.py` + `behavior_cases.json`（10 用例：该委派×4/不该委派×3/诚实性×3，档位对比模式，mock 守卫拒绝冒充） | mock 下正确拒绝（exit 2） |
+
+回归：后端 **333 passed**；E2E 78/78+4/4、8/8、19/19 全部 exit 0。
+未修登记：P2-02（提问超时对非阻塞无效——语义待裁）、P2-12（压缩摘要含全量事件——核心算法改动风险高）、P2-14（逐秒后端流式——架构级）、P2-15/16/19/23（低收益或依赖真实模型）、F-P2-2（标签单独关闭——语义待裁）、F-P2-8/9（PRD 未要求/大工程）。
