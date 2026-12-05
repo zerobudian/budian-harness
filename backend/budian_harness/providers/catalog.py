@@ -27,7 +27,11 @@ PRESETS: list[dict[str, Any]] = [
         "base_url": "https://opencode.ai/inference/go",
         "context": 1_000_000,
         "output": 131_072,
-        "input_modalities": ["text"],
+        # PRD §6 的 OpenCode Go 表格标明这 5 个模型都支持图片理解；此前 glm-5.3
+        # 被标成纯文本，与 PRD 不符，导致保存该模型时图片被禁用。
+        # 原生搜索仍不开启：实测 Go 网关会静默忽略 deepseek_web_search 服务端工具
+        # （无 tool_calls / 无 server_tool_use），开启只会让模型误以为能联网。
+        "input_modalities": ["text", "image"],
         "efforts": ["low", "high", "max"],
         "tools": True,
         "source": "preset",
