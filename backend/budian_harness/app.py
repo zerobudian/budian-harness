@@ -753,10 +753,11 @@ def create_app(
         runtime: Runtime = app.state.runtime
         try:
             result = await runtime.promote_queued(session_id, message_id)
+        except QueueItemMissing:
+            # 必须排在 KeyError 之前：QueueItemMissing 继承 KeyError
+            raise HTTPException(status_code=404, detail="queued message not found") from None
         except KeyError:
             raise HTTPException(status_code=404, detail="session not found") from None
-        except QueueItemMissing:
-            raise HTTPException(status_code=404, detail="queued message not found") from None
         except QueuePromoteError as exc:
             raise HTTPException(status_code=409, detail=str(exc)) from None
         except QueueError as exc:
