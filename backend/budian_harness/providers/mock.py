@@ -17,10 +17,28 @@ class MockProvider:
 
     # 演示触发词：让离线 mock 也能跑通「主代理主动派子代理」的完整链路。
     DELEGATION_MARKER = "演示子代理"
+    # 演示触发词：走通「向用户提问（多问题/选项/自补）」链路。
+    QUESTION_MARKER = "演示提问"
 
     async def stream(self, request: ChatRequest) -> AsyncIterator[Chunk]:
         last_message = request.messages[-1] if request.messages else None
         last = last_message.content if last_message is not None else ""
+        if self._wants_question(last_message):
+            yield Chunk(type="tool_call", tool_call={
+                "index": 0,
+                "id": "call_demo_question",
+                "type": "function",
+                "function": {
+                    "name": "ask_user",
+                    "arguments": (
+                        '{"questions":[{"question":"演示：请选择一个方案",'
+                        '"options":[{"label":"A 方案"},{"label":"B 方案"},{"label":"C 方案"}],'
+                        '"allow_custom":true}]}'
+                    ),
+                },
+            })
+            yield Chunk(type="done")
+            return
         if self._wants_delegation(last_message):
             yield Chunk(type="tool_call", tool_call={
                 "index": 0,
@@ -59,3 +77,11 @@ class MockProvider:
         content = getattr(message, "content", "")
         text = content if isinstance(content, str) else ""
         return self.DELEGATION_MARKER in text
+
+    def _wants_question(self, message: object) -> bool:
+        role = getattr(message, "role", None)
+        if role != "user":
+            return False
+        content = getattr(message, "content", "")
+        text = content if isinstance(content, str) else ""
+        return self.QUESTION_MARKER in text
