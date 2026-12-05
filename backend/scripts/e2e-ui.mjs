@@ -869,8 +869,11 @@ async function main() {
         };
       });
       check('右侧子代理面板可见', inspector.panelVisible && inspector.bodyVisible, `selectedTab=${inspector.selectedTab}`);
-      check('右侧子代理面板出现「调研子代理」', inspector.bodyText.includes('调研子代理'), inspector.bodyText.slice(0, 160));
-      check('子代理列表行包含「调研子代理」', inspector.rows.some((row) => row.includes('调研子代理')), inspector.rows.join(' | ') || '无');
+      // P16：主对话里保留子智能体启动行（标识 + 子智能体 + 名字 + 状态/时长）
+      const launch = await page.evaluate(() =>
+        [...document.querySelectorAll('#feed [data-do="agent"]')].map((b) => (b.innerText || '').replace(/\s+/g, ' ').trim())
+      );
+      check('主对话出现子智能体启动行', launch.some((row) => row.includes('子智能体') && row.includes('调研子代理')), launch.join(' | ') || '无');
       await shot(page, step, '21-e2e-10-agents-panel.png');
 
       // 等子代理完成并回传
@@ -890,6 +893,14 @@ async function main() {
         finalText = '';
       }
       check('主代理最终回复包含子代理结果', Boolean(finalText) && /子代理/.test(String(finalText)), String(finalText || '').replace(/\s+/g, ' ').slice(0, 160));
+      // P04/§7：右侧列表只显示运行中的子代理，已完成的不能留在列表里
+      const panelAfterDone = await page.evaluate(() => {
+        const tab = document.querySelector('.inspector-tab[data-value="agents"]');
+        tab?.click();
+        const body = document.getElementById('inspectorBody');
+        return { text: (body?.innerText || '').replace(/\s+/g, ' ').trim(), rows: [...(body?.querySelectorAll('.agent-launch') || [])].map((b) => b.innerText) };
+      });
+      check('已结束子代理不在右栏列表（只列运行中）', !panelAfterDone.rows.some((row) => row.includes('调研子代理')), panelAfterDone.text.slice(0, 80));
       await shot(page, step, '21-e2e-11-delegation-done.png');
 
       // 后端事件校验

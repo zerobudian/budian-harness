@@ -196,13 +196,17 @@ async function main() {
     const done = await page.evaluate(() => [...document.querySelectorAll('[data-do="agent"]')].some((b) => /已完成/.test(b.textContent || '')));
     if (done) break;
   }
+  // P16：主对话里保留「子智能体 + 名字 + 状态/时长」启动行；P04/§7：右栏列表只显示运行中的子代理。
+  const launchRow = page.locator('#feed [data-do="agent"]').first();
+  const launchText = (await launchRow.count()) ? (await launchRow.textContent()) || '' : '';
+  check('主对话出现子智能体启动行', launchText.includes('子智能体') && launchText.includes('调研子代理'), launchText.trim().slice(0, 40));
   await page.evaluate(() => window.openInspector('agents'));
   await page.waitForTimeout(300);
-  const agentBtn = page.locator('#inspectorBody [data-do="agent"]').first();
-  check('子代理列表非空', (await agentBtn.count()) > 0);
-  if (await agentBtn.count()) {
-    await agentBtn.click();
-    await page.waitForTimeout(400);
+  const panelEmpty = await page.evaluate(() => document.querySelector('#inspectorBody .panel-empty')?.textContent || '');
+  check('已结束子代理不在右栏列表（只列运行中）', panelEmpty.includes('没有运行中的子代理'), panelEmpty.trim().slice(0, 30));
+  if (await launchRow.count()) {
+    await launchRow.click();
+    await page.waitForTimeout(500);
     const detail = await page.evaluate(() => ({
       thread: Boolean(document.querySelector('#inspectorBody .agent-thread')),
       back: Boolean(document.querySelector('#inspectorBody .agent-back')),

@@ -977,7 +977,7 @@ function renderInspector() {
   $('inspectorTabs').hidden=false;
   $('inspectorTabs').setAttribute('role','tablist');
   $('inspectorTabs').setAttribute('aria-label','工作区面板');
-  $('inspectorTabs').innerHTML=tabNames.map(([id,symbol,label])=>'<button type="button" class="inspector-tab" role="tab" id="panel-tab-'+id+'" data-do="inspector-tab" data-value="'+id+'" aria-controls="inspectorBody" aria-selected="'+(statusTab===id)+'" tabindex="'+(statusTab===id?'0':'-1')+'">'+icon(symbol)+'<span>'+label+'</span>'+(id==='agents'&&agents.length?'<small>'+agents.length+'</small>':'')+'</button>').join('');
+  $('inspectorTabs').innerHTML=tabNames.map(([id,symbol,label])=>'<button type="button" class="inspector-tab" role="tab" id="panel-tab-'+id+'" data-do="inspector-tab" data-value="'+id+'" aria-controls="inspectorBody" aria-selected="'+(statusTab===id)+'" tabindex="'+(statusTab===id?'0':'-1')+'">'+icon(symbol)+'<span>'+label+'</span>'+(id==='agents'&&runningAgentCount()?'<small>'+runningAgentCount()+'</small>':'')+'</button>').join('');
   $('inspectorBody').setAttribute('role','tabpanel');
   $('inspectorBody').setAttribute('aria-labelledby','panel-tab-'+(statusTab==='agent'?'agents':statusTab));
   let html='';
@@ -994,7 +994,8 @@ function renderInspector() {
     if(!html)html='<div class="panel-empty">'+icon('file')+'<strong>还没有文件改动</strong><span>文件差异会在任务执行后出现在这里。</span></div>';
   }
   if(tab==='goal') html=goalContents();
-  if(tab==='agents') html=agents.length?'<div class="inspector-agent-list">'+agentRows()+'</div>':'<div class="panel-empty">'+icon('robot')+'<strong>还没有子代理</strong><span>需要并行处理任务时，代理会显示在这里。</span></div>';
+  const runningAgentsCount=runningAgentCount();
+  if(tab==='agents') html=runningAgentsCount?'<div class="inspector-agent-list">'+agentRows()+'</div>':'<div class="panel-empty">'+icon('robot')+'<strong>没有运行中的子代理</strong><span>子代理启动后会出现在这里；已结束的子代理仍在主对话的启动行里可点开查看。</span></div>';
   if(tab==='agent') html='<div class="agent-thread"><button type="button" class="agent-back" data-do="inspector-tab" data-value="agents">'+icon('chevron')+'全部子代理</button>'+
     (session.demo?toolTrace('demo-agent')+'<p class="answer">好的，我来解决。</p>':agentThreadHTML(agent))+'</div>'+(session.demo?'<form id="agentForm" '+(agent.status==='running'?'':'hidden')+' class="agent-composer"><textarea name="message" aria-label="向子代理发送消息" placeholder="输入提示…" required></textarea><div class="composer-toolbar">'+button('kill-agent','停止',undefined,'text-btn')+'<button class="send" aria-label="发送给子代理">'+icon('send')+'</button></div></form>':agent.status==='running'?'<form id="agentForm" class="agent-composer"><textarea name="message" aria-label="向子代理发送消息" placeholder="输入提示…" required></textarea><div class="composer-toolbar">'+button('kill-agent','停止',undefined,'text-btn')+'<button class="send" aria-label="发送给子代理">'+icon('send')+'</button></div></form>':'');
   $('inspectorBody').innerHTML=html;
@@ -1042,8 +1043,12 @@ function taskContents() {
 
 function fileRow(name) { const f=files[name];return button('file',icon('file')+'<span class="panel-name">'+escapeHTML(name)+'</span><span class="diff-count"><span class="add">+'+f.plus+'</span><span class="del">−'+f.minus+'</span></span>',name,'panel-row'); }
 function agentRows() {
-  // 名册优先、msg.agents 兜底：与父回合卡片同一来源，避免名册滞后时列表缺项。
-  return agentLaunches(collectCurrentAgents());
+  // P04/§7：右栏列表只显示运行中的子代理；已完成的仍保留在主对话的启动行里可点开查看。
+  const running=collectCurrentAgents().filter(agent=>normalizeAgentStatus(agent.status)==='running');
+  return agentLaunches(running);
+}
+function runningAgentCount() {
+  return collectCurrentAgents().filter(agent=>normalizeAgentStatus(agent.status)==='running').length;
 }
 function openInspector(which) { tab=which||tab; $('app').classList.remove('hide-right'); renderInspector();updateDrawers(); }
 function menu(anchor, html) {
