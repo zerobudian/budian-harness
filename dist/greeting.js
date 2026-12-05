@@ -6,11 +6,10 @@ const greetingConfig = {tokenThreshold:1000000};
 let greetingTokens = 0;
 function greetingForTime(date=new Date(),chance=Math.random()) {
   const hour=date.getHours();
-  if(hour<6)return chance<0.1?'美国作息都没你牛逼':'熬夜 coding go go go!';
+  if(hour<6)return chance<0.1?'美国作息都没你牛逼':'熬夜 coding Go Go Go!';
   if(hour>=21)return 'Let’s go!';
   if(greetingTokens>=greetingConfig.tokenThreshold)return 'Let’s go!';
   if(hour<8)return chance<0.2?'你说的对，但是':'早上好呀';
-  if(hour<11)return chance<0.15?'就是今天……':chance<0.3?'今天要构建些什么呢？':'早上好呀';
   if(hour<12)return '今天要构建些什么呢？';
   if(hour<18)return chance<0.2?'今天要构建些什么呢？':'下午好呀';
   return chance<0.2?'今天要构建些什么呢？':'晚上好呀';
