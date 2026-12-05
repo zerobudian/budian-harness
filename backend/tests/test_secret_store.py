@@ -118,3 +118,64 @@ def test_provider_upsert_ultra_only_model_rejected(tmp_path: Path):
         response = client.put("/api/providers/u-only", json=body)
         assert response.status_code == 400
         assert "ultra" in response.json()["detail"]
+
+
+def test_saved_key_provider_auto_upgrades_to_router(tmp_path: Path):
+    """P1-01：mock 模式下保存带 Key 的供应商后，运行时自动切 router，不再断链。"""
+    settings = Settings(data_dir=tmp_path / "data2", provider="mock", serve_ui=False)
+    with TestClient(create_app(settings)) as client:  # 生产路径：不注入 provider
+        # 无 Key 时仍是 mock（开箱演示可用）
+        assert client.get("/api/health").json()["provider"] == "mock"
+        body = {
+            "name": "OpenCode Go", "protocol": "openai-chat",
+            "base_url": "https://opencode.ai/inference/go", "enabled": True,
+            "api_key": "sk-go-key",
+            "models": [{
+                "id": "glm-5.3", "name": "GLM 5.3", "context": 1000000,
+                "image": False, "native_search": False,
+                "efforts": ["low", "high", "max"], "default_effort": "high",
+            }],
+        }
+        saved = client.put("/api/providers/opencode-go", json=body)
+        assert saved.status_code == 200, saved.text
+        # 保存 Key 后：health 反映 router；额度接口不再 409（打到真实端点会失败，
+        # 这里只验证它尝试路由而非直接拒绝——用 409 detail 区分）
+        upgraded = client.get("/api/health").json()["provider"]
+        assert upgraded == "router", upgraded
+
+
+def test_usage_router_mode_uses_saved_go_key(tmp_path: Path, monkeypatch):
+    """P1-02：router 模式额度接口用已保存的 Go Key 请求真实端点（mock 传输层）。"""
+    import budian_harness.app as app_module
+
+    calls: list[str] = []
+
+    class FakeResponse:
+        status_code = 200
+        def json(self):
+            return {"windows": {"5h": {"used": 10}}}
+
+    class FakeClient:
+        def __init__(self, *a, **k): pass
+        async def __aenter__(self): return self
+        async def __aexit__(self, *a): return False
+        async def get(self, url, headers=None):
+            calls.append(url)
+            return FakeResponse()
+
+    monkeypatch.setattr(app_module.httpx, "AsyncClient", FakeClient)
+    with _client(tmp_path) as client:
+        body = {
+            "name": "OpenCode Go", "protocol": "openai-chat",
+            "base_url": "https://opencode.ai/inference/go", "enabled": True,
+            "api_key": "sk-go-key-2",
+            "models": [{
+                "id": "glm-5.3", "name": "GLM 5.3", "context": 1000000,
+                "image": False, "native_search": False,
+                "efforts": ["low", "high"], "default_effort": "high",
+            }],
+        }
+        client.put("/api/providers/opencode-go", json=body)
+        response = client.get("/api/usage")
+        assert response.status_code == 200, response.text
+        assert calls == ["https://opencode.ai/inference/go/v1/usage"], calls

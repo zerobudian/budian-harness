@@ -237,7 +237,21 @@ def create_app(
             user_agent=settings.user_agent,
             timeout=settings.request_timeout,
         )
-        router_mode = provider is None and settings.provider == "router"
+        # P1-01：设置页保存的供应商不能与运行时断链。默认 mock 仅为无 Key 的开箱演示；
+        # 一旦存在「已启用且已存 Key」的供应商，自动升级为 router，无需手动环境变量。
+        effective_provider = settings.provider
+        if (
+            provider is None
+            and effective_provider == "mock"
+            and any(
+                configured_provider.enabled
+                and configured_provider.api_key_ref
+                and settings_store.secrets.get(configured_provider.api_key_ref)
+                for configured_provider in settings_store.list_providers()
+            )
+        ):
+            effective_provider = "router"
+        router_mode = provider is None and effective_provider == "router"
         if router_mode:
             configured = [
                 model
@@ -388,10 +402,19 @@ def create_app(
             )
         else:
             key_configured = bool(active_api_key(settings))
+        effective = settings.provider
+        if effective == "mock" and provider is None:
+            try:
+                effective = "router" if any(
+                    p.enabled and p.api_key_ref and app.state.settings_store.secrets.get(p.api_key_ref)
+                    for p in app.state.settings_store.list_providers()
+                ) else "mock"
+            except Exception:
+                pass
         return {
             "ok": True,
             "version": VERSION,
-            "provider": settings.provider,
+            "provider": effective,
             "api_key_configured": bool(key_configured),
             "compact_threshold": settings.compact_threshold,
         }
@@ -806,16 +829,40 @@ def create_app(
 
     @app.get("/api/usage", dependencies=[Depends(auth)])
     async def go_usage() -> dict[str, Any]:
-        if settings.provider not in {"opencode-go", "opencode_go"}:
-            raise HTTPException(status_code=409, detail="usage endpoint is only available for OpenCode Go")
-        if not settings.opencode_api_key:
-            raise HTTPException(status_code=409, detail="OpenCode Go API key is not configured")
+        # P1-02：router 模式也要能用额度接口——从已保存的 OpenCode Go 供应商取 Key。
+        base_url: str | None = None
+        api_key: str | None = None
+        if settings.provider in {"opencode-go", "opencode_go"}:
+            base_url = settings.opencode_base_url
+            api_key = settings.opencode_api_key
+        elif settings.provider == "router" or settings.provider == "mock":
+            for configured in app.state.settings_store.list_providers():
+                if not configured.enabled:
+                    continue
+                parsed = urlsplit(configured.base_url)
+                if parsed.hostname != "opencode.ai":
+                    continue
+                if parsed.path.rstrip("/") != "/inference/go":
+                    continue
+                key = (
+                    app.state.settings_store.secrets.get(configured.api_key_ref)
+                    if configured.api_key_ref else None
+                )
+                if key:
+                    base_url = configured.base_url
+                    api_key = key
+                    break
+        if not base_url or not api_key:
+            raise HTTPException(
+                status_code=409,
+                detail="OpenCode Go 额度不可用：router/mock 模式下需先在设置页保存 OpenCode Go 的 API Key",
+            )
         headers = {
-            "Authorization": f"Bearer {settings.opencode_api_key}",
+            "Authorization": f"Bearer {api_key}",
             "User-Agent": settings.user_agent,
         }
         async with httpx.AsyncClient(timeout=30) as client:
-            response = await client.get(f"{settings.opencode_base_url}/v1/usage", headers=headers)
+            response = await client.get(f"{base_url.rstrip('/')}/v1/usage", headers=headers)
         if response.status_code >= 400:
             raise HTTPException(status_code=response.status_code, detail=response.text[:500])
         return response.json()
