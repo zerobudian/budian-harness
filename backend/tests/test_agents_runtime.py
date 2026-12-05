@@ -10,7 +10,7 @@ from fastapi.testclient import TestClient
 from budian_harness.app import create_app
 from budian_harness.config import Settings
 from budian_harness.providers.base import ChatRequest, Chunk
-from budian_harness.runtime import Runtime
+from budian_harness.runtime import READ_ONLY_TOOLS, Runtime
 from budian_harness.settings_store import MemorySecretStore
 from budian_harness.store import EventStore
 
@@ -33,7 +33,28 @@ class AgentProvider:
         self.requests.append(request)
         last = _content(request.messages[-1]) if request.messages else ""
         has_tool = any(message.role == "tool" for message in request.messages)
-        if "只读测试" in last:
+        # 「启动子代理」必须先判：父消息里可能同时含子代理提示词的关键字
+        # （如「启动子代理（只读计划）」既含 启动子代理 也含 只读计划）。
+        if "启动子代理" in last and not has_tool:
+            yield Chunk(type="tool_call", tool_call={
+                "index": 0,
+                "id": "call_spawn",
+                "type": "function",
+                "function": {
+                    "name": "spawn_agent",
+                    "arguments": json.dumps({
+                        "name": "worker",
+                        "description": "测试子代理",
+                        "prompt": (
+                            "只读计划：先列 todo" if "只读计划" in last
+                            else "只读测试：尝试写文件" if "只读" in last
+                            else "子任务：汇报结果"
+                        ),
+                        "permission": "read-only",
+                    }),
+                },
+            })
+        elif "只读测试" in last:
             if has_tool:
                 yield Chunk(type="text", text="只读子代理无法写入。")
             else:
@@ -46,23 +67,24 @@ class AgentProvider:
                         "arguments": json.dumps({"path": "child.txt", "content": "no"}),
                     },
                 })
+        elif "只读计划" in last:
+            if has_tool:
+                yield Chunk(type="text", text="只读子代理的 todo 已更新。")
+            else:
+                yield Chunk(type="tool_call", tool_call={
+                    "index": 0,
+                    "id": "call_plan",
+                    "type": "function",
+                    "function": {
+                        "name": "update_plan",
+                        "arguments": json.dumps({"items": [
+                            {"text": "读取相关文件", "status": "completed"},
+                            {"text": "汇总发现", "status": "in_progress"},
+                        ]}),
+                    },
+                })
         elif "子任务" in last:
             yield Chunk(type="text", text="子代理完成结果")
-        elif "启动子代理" in last and not has_tool:
-            yield Chunk(type="tool_call", tool_call={
-                "index": 0,
-                "id": "call_spawn",
-                "type": "function",
-                "function": {
-                    "name": "spawn_agent",
-                    "arguments": json.dumps({
-                        "name": "worker",
-                        "description": "测试子代理",
-                        "prompt": "只读测试：尝试写文件" if "只读" in last else "子任务：汇报结果",
-                        "permission": "read-only",
-                    }),
-                },
-            })
         elif "启动子代理" in last and has_tool:
             yield Chunk(type="text", text="已启动子代理。")
         elif "已完成" in last or "执行失败" in last:
@@ -230,4 +252,38 @@ def test_read_only_child_cannot_write(tmp_path):
         )
         assert denied["data"]["is_error"] is True
         assert "权限不允许" in denied["data"]["content"]
+        assert not (tmp_path / "child.txt").exists()
+
+
+def test_read_only_tools_allow_plan_but_not_writes():
+    # 用户 2026-12-05：子代理也要有完整 todo 系统。update_plan 只写会话计划状态，
+    # 不碰文件/命令，所以进只读白名单；写入与 Shell 仍然不给。
+    assert "update_plan" in READ_ONLY_TOOLS
+    for denied in ("write_file", "shell", "web_fetch", "spawn_agent"):
+        assert denied not in READ_ONLY_TOOLS
+    assert {"read_file", "list_dir", "read_image"} <= READ_ONLY_TOOLS
+
+
+def test_read_only_child_can_update_plan(tmp_path):
+    provider = AgentProvider()
+    with TestClient(_app(tmp_path, provider)) as client:
+        session = client.post("/api/sessions", json={
+            "title": "parent-plan", "workspace": str(tmp_path), "mode": "full",
+        }).json()
+        client.post(f"/api/sessions/{session['id']}/messages", json={"text": "启动子代理（只读计划）"})
+        _wait(client, session["id"], lambda items: any(
+            event["type"] == "agent.completed" for event in items
+        ))
+        child = client.app.state.store.list_children(session["id"])[0]
+        assert child["agent_permission"] == "read-only"
+        child_events = _events(client, child["id"])
+
+        plan = next(event for event in child_events if event["type"] == "plan.updated")
+        items = plan["data"]["items"]
+        assert [item["status"] for item in items] == ["completed", "in_progress"]
+        assert [item["text"] for item in items] == ["读取相关文件", "汇总发现"]
+
+        results = [event for event in child_events if event["type"] == "tool.result"]
+        assert results, "子代理应产生 tool.result"
+        assert all(result["data"]["is_error"] is False for result in results)
         assert not (tmp_path / "child.txt").exists()

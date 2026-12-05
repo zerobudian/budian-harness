@@ -1,3 +1,5 @@
+import base64
+
 from fastapi.testclient import TestClient
 from starlette.websockets import WebSocketDisconnect
 import pytest
@@ -23,7 +25,9 @@ def test_browser_session_authenticates_rest_upload_files_and_websocket(tmp_path)
         assert client.post('/api/sessions', json={}, headers={'Origin': 'http://evil.test'}).status_code == 403
         assert client.post('/api/sessions', json={}).status_code == 403
         sid = client.post('/api/sessions', json={}, headers=origin).json()['id']
-        image = b'\x89PNG\r\n\x1a\n' + b'\x00' * 16
+        image = base64.b64decode(
+            'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=='
+        )
         upload = client.post('/api/uploads', files={'file': ('test.png', image, 'image/png')}, headers=origin)
         assert upload.status_code == 200
         assert client.get('/api/files', params={'path': upload.json()['path']}).content == image

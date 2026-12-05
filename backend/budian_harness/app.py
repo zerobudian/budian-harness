@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import asyncio
+import base64
+import json
 import mimetypes
 import os
 import secrets as secure_random
@@ -26,7 +28,7 @@ from fastapi import (
     WebSocketDisconnect,
 )
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse, HTMLResponse, RedirectResponse
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
@@ -45,7 +47,7 @@ from .providers.router import ProviderRouter
 from .providers.opencode_go import OpenCodeGoProvider
 from .queue import QueueError
 from .runtime import ActiveRunError, Runtime
-from .media import MediaError, guess_mime
+from .media import DEFAULT_MAX_IMAGE_BYTES, MediaError, normalize_image
 from .search import SearchClient
 from .settings_store import (
     default_secret_store,
@@ -108,12 +110,18 @@ class SessionPatch(BaseModel):
     pinned: bool | None = None
 
 
+class AttachmentRef(BaseModel):
+    path: str = Field(max_length=4096)
+    name: str = Field(max_length=255)
+
+
 class MessageCreate(BaseModel):
     text: str = Field(min_length=1, max_length=200_000)
     model: str | None = None
     effort: str | None = None
     mode: Literal["approval", "full"] | None = None
     images: list[str] = Field(default_factory=list, max_length=8)
+    attachments: list[AttachmentRef] = Field(default_factory=list, max_length=8)
     # 界面语言跟随：'en' 时系统提示注入英文回复要求；默认 zh 不变。
     language: Literal["zh", "en"] | None = None
 
@@ -378,6 +386,17 @@ def create_app(
         allow_headers=["*"],
     )
 
+    @app.middleware("http")
+    async def limit_upload_request(request: Request, call_next):
+        # Reject oversized multipart bodies before Starlette spools them to disk.
+        if request.url.path == "/api/uploads" and request.method == "POST":
+            value = request.headers.get("content-length", "")
+            if not value.isdecimal() or request.headers.get("transfer-encoding"):
+                return JSONResponse({"detail": "upload requires a content length"}, status_code=411)
+            if int(value) > 10_065_536:
+                return JSONResponse({"detail": "upload too large"}, status_code=413)
+        return await call_next(request)
+
     def same_origin(origin: str | None, scheme: str, host: str) -> bool:
         return bool(origin and origin == f"{scheme}://{host}")
 
@@ -588,10 +607,34 @@ def create_app(
         response: Response,
     ) -> dict[str, Any]:
         runtime: Runtime = app.state.runtime
+        # Only dereference files created by our upload endpoint, never workspace paths.
+        upload_dir = (settings.data_dir / "uploads").resolve()
+        parts = []
+        total = 0
+        for ref in body.attachments:
+            path = Path(ref.path).resolve()
+            if path.parent != upload_dir or not path.is_file():
+                raise HTTPException(status_code=400, detail="invalid attachment")
+            try:
+                with path.open("rb") as handle:
+                    data = handle.read(10_000_001)
+            except OSError:
+                raise HTTPException(status_code=400, detail="attachment unavailable") from None
+            total += len(data)
+            if len(data) > 10_000_000 or total > 10_000_000:
+                raise HTTPException(status_code=413, detail="attachments exceed 10MB")
+            try:
+                content = data.decode("utf-8")
+                encoding = "utf-8"
+            except UnicodeDecodeError:
+                content = base64.b64encode(data).decode("ascii")
+                encoding = "base64"
+            parts.append("\n\n[Attachment " + json.dumps(ref.name, ensure_ascii=False) + " (" + encoding + ")]\n" + content + "\n[/Attachment]")
+        text = body.text + "".join(parts)
         try:
             result = await runtime.start_run(
                 session_id,
-                text=body.text,
+                text=text,
                 model=body.model,
                 effort=body.effort,
                 mode=body.mode,
@@ -600,20 +643,21 @@ def create_app(
             )
         except KeyError:
             raise HTTPException(status_code=404, detail="session not found") from None
-        except ValueError as exc:
+        except (ValueError, MediaError) as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from None
         except ActiveRunError as exc:
-            if body.language in {"zh", "en"}:
-                runtime.set_session_language(session_id, body.language)
             try:
                 queued = runtime.enqueue_message(
                     session_id,
-                    text=body.text,
+                    text=text,
                     model=body.model,
                     effort=body.effort,
                     mode=body.mode,
                     images=body.images,
+                    language=body.language,
                 )
+            except MediaError as image_exc:
+                raise HTTPException(status_code=400, detail=str(image_exc)) from None
             except QueueError as queue_exc:
                 raise HTTPException(status_code=409, detail=str(queue_exc)) from None
             response.status_code = 202
@@ -716,32 +760,42 @@ def create_app(
         store: EventStore = app.state.store
         if store.get_session(session_id) is None:
             raise HTTPException(status_code=404, detail="session not found")
-        try:
-            current = latest_goal(store, session_id)
-            if body.action == "edit":
-                goal = goal_edited(current, body.text)
-            elif body.action == "start":
-                goal = goal_user_started(current, body.text)
-            elif body.action == "pause":
-                goal = goal_paused(current)
-            elif body.action == "resume":
-                goal = goal_resumed(current)
-            else:
-                goal = goal_deleted(current)
-        except GoalStateError as exc:
-            status_code = 409 if exc.conflict else 400
-            raise HTTPException(status_code=status_code, detail=str(exc)) from None
-        goal["source"] = "user"
-        event = store.append_event(session_id, "goal.updated", goal)
-        app.state.runtime.bus.publish(session_id, event)
-        active = store.active_run(session_id)
-        return {
-            "ok": True,
-            "action": body.action,
-            "goal": goal,
-            "event_seq": event["seq"],
-            "active_run_id": active["id"] if active else None,
-        }
+        runtime: Runtime = app.state.runtime
+        async with runtime._lock_for(session_id):
+            try:
+                current = latest_goal(store, session_id)
+                if body.action == "edit":
+                    goal = goal_edited(current, body.text)
+                elif body.action == "start":
+                    goal = goal_user_started(current, body.text)
+                elif body.action == "pause":
+                    goal = goal_paused(current)
+                elif body.action == "resume":
+                    goal = goal_resumed(current)
+                else:
+                    goal = goal_deleted(current)
+            except GoalStateError as exc:
+                status_code = 409 if exc.conflict else 400
+                raise HTTPException(status_code=status_code, detail=str(exc)) from None
+            goal["source"] = "user"
+            event = store.append_event(session_id, "goal.updated", goal)
+            app.state.runtime.bus.publish(session_id, event)
+            if body.action in {"start", "resume"}:
+                runtime._goal_continuations[session_id] = 0
+                if store.active_run(session_id) is None:
+                    runtime._start_run_locked(
+                        session_id,
+                        text="请开始推进当前目标，拆解任务并执行验证。",
+                        synthetic=True,
+                    )
+            active = store.active_run(session_id)
+            return {
+                "ok": True,
+                "action": body.action,
+                "goal": goal,
+                "event_seq": event["seq"],
+                "active_run_id": active["id"] if active else None,
+            }
 
     @app.post("/api/sessions/{session_id}/agents/{agent_id}/message", dependencies=[Depends(auth)])
     async def send_agent_message(session_id: str, agent_id: str, body: dict[str, Any]) -> dict[str, Any]:
@@ -965,23 +1019,35 @@ def create_app(
             runtime.bus.unsubscribe(session_id, queue)
 
     @app.post("/api/uploads", dependencies=[Depends(auth)])
-    async def upload_image(file: UploadFile = File(...)) -> dict[str, Any]:
-        suffix = Path(file.filename or "").suffix.lower()
-        if suffix not in {".png", ".jpg", ".jpeg", ".gif", ".webp"}:
-            raise HTTPException(status_code=400, detail="只接受 PNG/JPEG/GIF/WebP 图片")
-        data = await file.read()
-        if len(data) > 10_000_000:
-            raise HTTPException(status_code=413, detail="图片超过 10MB 上限")
+    async def upload_image(file: UploadFile = File(...), kind: str = Form("image")) -> dict[str, Any]:
+        if kind not in {"image", "attachment"}:
+            raise HTTPException(status_code=400, detail="invalid upload kind")
+        data = await file.read(DEFAULT_MAX_IMAGE_BYTES + 1)
+        if len(data) > DEFAULT_MAX_IMAGE_BYTES:
+            raise HTTPException(status_code=413, detail="文件超过 10MB 上限")
         upload_dir = (settings.data_dir / "uploads").resolve()
         upload_dir.mkdir(parents=True, exist_ok=True)
-        target = upload_dir / f"{uuid4().hex}{suffix}"
-        target.write_bytes(data)
+        if kind == "attachment":
+            # Attachments stay opaque: no sniffing, no decoding, no rewriting.
+            target = upload_dir / f"{uuid4().hex}.bin"
+            target.write_bytes(data)
+            return {"path": str(target), "mime": "application/octet-stream", "bytes": len(data)}
         try:
-            mime = guess_mime(target)
+            # Uploads are normalized: magic bytes win over the declared name, so a
+            # PNG saved as .jpg is re-encoded to .png instead of being rejected.
+            normalized = normalize_image(
+                data,
+                directory=upload_dir,
+                declared_name=file.filename,
+                stem=uuid4().hex,
+            )
         except MediaError as exc:
-            target.unlink(missing_ok=True)
             raise HTTPException(status_code=400, detail=str(exc)) from None
-        return {"path": str(target), "mime": mime, "bytes": len(data)}
+        return {
+            "path": str(normalized.path),
+            "mime": normalized.mime,
+            "bytes": normalized.size,
+        }
 
     @app.get("/api/files", dependencies=[Depends(auth)])
     async def get_file(path: str) -> FileResponse:

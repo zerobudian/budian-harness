@@ -10,7 +10,7 @@ from typing import Any
 from .config import Settings
 from .context import compact_events
 from .ids import new_id
-from .media import build_content
+from .media import MediaError, build_content, image_part
 from .permissions import PermissionManager
 from .prompt_guidance import build_guidance
 from .providers.base import ChatRequest, Message, Provider
@@ -32,7 +32,10 @@ class ActiveRunError(RuntimeError):
 
 
 # PRD:111：只读子代理「只能读文件」。纯读取 + 会话内通信/等待；
-# 写入/Shell/goal/plan/联网工具一律不给。
+# 写入/Shell/goal/联网工具一律不给。
+# update_plan 例外：它只写本会话的计划状态（plan.updated 事件），
+# 不碰文件系统、不执行命令，因此不违反「只读」约束；子代理没有输入框，
+# 全靠这条 todo 清单在右栏底部汇报进度（用户 2026-12-05 口径）。
 READ_ONLY_TOOLS = {
     "read_file",
     "list_dir",
@@ -40,6 +43,7 @@ READ_ONLY_TOOLS = {
     "read_skill",
     "search_history",
     "read_history",
+    "update_plan",
     "wait",
     "ask_user",
     "send_agent_message",
@@ -231,7 +235,7 @@ class Runtime:
             timeout=settings.approval_timeout,
         )
         self.questions = QuestionManager(emit=self._append, timeout=settings.question_timeout)
-        self.queues = QueueRegistry(max_size=20)
+        self.queues = QueueRegistry(max_size=20, db_path=store.db_path)
         self._tasks: dict[str, asyncio.Task[None]] = {}
         self._session_locks: dict[str, asyncio.Lock] = {}
         self._goal_continuations: dict[str, int] = {}
@@ -340,7 +344,13 @@ class Runtime:
             content: str | list[dict[str, Any]] = item.get("content") or ""
             images = item.get("images")
             if item.get("role") == "user" and isinstance(images, list) and images:
-                content = build_content(str(content), [Path(path) for path in images])
+                parts: list[dict[str, Any]] = [{"type": "text", "text": str(content)}]
+                for path in images:
+                    try:
+                        parts.append(image_part(Path(path)))
+                    except (MediaError, TypeError, ValueError):
+                        parts.append({"type": "text", "text": f"[Historical image unavailable: {path}]"})
+                content = parts
             message = _message_from_history({**item, "content": content})
             if message is not None:
                 messages.append(message)
@@ -394,116 +404,132 @@ class Runtime:
         if not text.strip():
             raise ValueError("message text is empty")
         async with self._lock_for(session_id):
-            session = self.store.get_session(session_id)
-            if session is None:
-                raise KeyError(session_id)
-            active = self.store.active_run(session_id)
-            if active is not None:
-                raise ActiveRunError(active["id"])
-            if not synthetic:
-                self._goal_continuations[session_id] = 0
-                if language in {"zh", "en"}:
-                    self._session_languages[session_id] = language
-
-            command: str | None = None
-            plan_mode = False
-            raw = text.strip()
-            if raw.startswith("/plan"):
-                command = "plan"
-                plan_mode = True
-                text = raw[len("/plan"):].strip() or "请先调查工作区并写出 plan.md，等待用户批准。"
-            elif raw.startswith("/goal"):
-                command = "goal"
-                goal_text = raw[len("/goal"):].strip()
-                if not goal_text:
-                    raise ValueError("/goal 后面需要目标内容")
-                self._append(session_id, "goal.updated", {
-                    "goal_id": new_id("goal"),
-                    "text": goal_text,
-                    "status": "active",
-                    "source": "command",
-                    "started_at": utc_now(),
-                    "updated_at": utc_now(),
-                })
-                text = f"当前目标：{goal_text}\n请开始执行并在完成后结束目标。"
-            elif raw in {"/compact", "/compress"}:
-                command = "compact"
-
-            selected_model = (
-                model
-                or session.get("model")
-                or self.default_model
-                or PRESETS[0]["id"]
+            return self._start_run_locked(
+                session_id, text=text, model=model, effort=effort, mode=mode,
+                images=images, synthetic=synthetic, goal_continuation=goal_continuation,
+                injection=injection, language=language,
             )
-            selected_effort = effort if effort is not None else session.get("effort")
-            selected_mode = mode or session.get("mode") or "approval"
-            workspace_value = session.get("workspace")
-            workspace = Path(workspace_value).expanduser() if workspace_value else Path.cwd()
-            mentions: list[dict[str, Any]] = []
-            try:
-                resolved = resolve_mentions(text, workspace, self.skill_manager)
-                mentions = resolved.get("mentions") or []
-            except Exception:
-                mentions = []
-            message_id = new_id("msg")
-            user_event = self._append(session_id, "user.message", {
-                "message_id": message_id,
-                "text": text,
-                "model": selected_model,
-                "effort": selected_effort,
-                "mode": selected_mode,
-                "synthetic": synthetic,
-                "goal_continuation": goal_continuation,
-                "images": images or [],
-                "injection": injection,
-                "mentions": mentions,
+
+    def _start_run_locked(
+        self, session_id: str, *, text: str, model: str | None = None,
+        effort: str | None = None, mode: str | None = None,
+        images: list[str] | None = None, synthetic: bool = False,
+        goal_continuation: bool = False, injection: bool = False,
+        language: str | None = None,
+    ) -> dict[str, Any]:
+        # Caller holds the session lock, including any goal state checks.
+        session = self.store.get_session(session_id)
+        if session is None:
+            raise KeyError(session_id)
+        active = self.store.active_run(session_id)
+        if active is not None:
+            raise ActiveRunError(active["id"])
+        # Validate before any goal, user-message, or run events are written.
+        build_content(text, [Path(path) for path in (images or [])])
+        if not synthetic:
+            self._goal_continuations[session_id] = 0
+
+        command: str | None = None
+        plan_mode = False
+        raw = text.strip()
+        if raw.startswith("/plan"):
+            command = "plan"
+            plan_mode = True
+            text = raw[len("/plan"):].strip() or "请先调查工作区并写出 plan.md，等待用户批准。"
+        elif raw.startswith("/goal"):
+            command = "goal"
+            goal_text = raw[len("/goal"):].strip()
+            if not goal_text:
+                raise ValueError("/goal 后面需要目标内容")
+            self._append(session_id, "goal.updated", {
+                "goal_id": new_id("goal"),
+                "text": goal_text,
+                "status": "active",
+                "source": "command",
+                "started_at": utc_now(),
+                "updated_at": utc_now(),
             })
-            run = self.store.create_run(session_id, model=selected_model, effort=selected_effort)
-            self._append(session_id, "run.started", {
+            text = f"当前目标：{goal_text}\n请开始执行并在完成后结束目标。"
+        elif raw in {"/compact", "/compress"}:
+            command = "compact"
+
+        selected_model = (
+            model
+            or session.get("model")
+            or self.default_model
+            or PRESETS[0]["id"]
+        )
+        selected_effort = effort if effort is not None else session.get("effort")
+        selected_mode = mode or session.get("mode") or "approval"
+        workspace_value = session.get("workspace")
+        workspace = Path(workspace_value).expanduser() if workspace_value else Path.cwd()
+        mentions: list[dict[str, Any]] = []
+        try:
+            resolved = resolve_mentions(text, workspace, self.skill_manager)
+            mentions = resolved.get("mentions") or []
+        except Exception:
+            mentions = []
+        message_id = new_id("msg")
+        user_event = self._append(session_id, "user.message", {
+            "message_id": message_id,
+            "text": text,
+            "model": selected_model,
+            "effort": selected_effort,
+            "mode": selected_mode,
+            "synthetic": synthetic,
+            "goal_continuation": goal_continuation,
+            "images": images or [],
+            "injection": injection,
+            "mentions": mentions,
+        })
+        if not synthetic and language in {"zh", "en"}:
+            self.set_session_language(session_id, language)
+        run = self.store.create_run(session_id, model=selected_model, effort=selected_effort)
+        self._append(session_id, "run.started", {
+            "run_id": run["id"],
+            "model": selected_model,
+            "effort": selected_effort,
+            "mode": selected_mode,
+            "user_message_id": message_id,
+            "command": command,
+            "plan_mode": plan_mode,
+        })
+        if selected_model != session.get("model") or selected_effort != session.get("effort"):
+            self.store.update_session(
+                session_id, model=selected_model, effort=selected_effort,
+            )
+        if command == "compact":
+            result = self.compact_session(session_id, selected_model)
+            self._append(session_id, "run.completed", {
                 "run_id": run["id"],
-                "model": selected_model,
-                "effort": selected_effort,
-                "mode": selected_mode,
+                "message_id": None,
                 "user_message_id": message_id,
-                "command": command,
-                "plan_mode": plan_mode,
+                "command": "compact",
+                "result": result,
+                "steps": 0,
+                "usage": {},
             })
-            if selected_model != session.get("model") or selected_effort != session.get("effort"):
-                self.store.update_session(
-                    session_id, model=selected_model, effort=selected_effort,
-                )
-            if command == "compact":
-                result = self.compact_session(session_id, selected_model)
-                self._append(session_id, "run.completed", {
-                    "run_id": run["id"],
-                    "message_id": None,
-                    "user_message_id": message_id,
-                    "command": "compact",
-                    "result": result,
-                    "steps": 0,
-                    "usage": {},
-                })
-                self.store.finish_run(run["id"], status="completed", usage={})
-                return {
-                    "run": self.store.get_run(run["id"]),
-                    "user_event": user_event,
-                    "message_id": message_id,
-                }
+            self.store.finish_run(run["id"], status="completed", usage={})
+            return {
+                "run": self.store.get_run(run["id"]),
+                "user_event": user_event,
+                "message_id": message_id,
+            }
 
-            task = asyncio.create_task(
-                self._execute(
-                    session_id=session_id,
-                    run_id=run["id"],
-                    user_message_id=message_id,
-                    model=selected_model,
-                    effort=selected_effort,
-                    mode=selected_mode,
-                    plan_mode=plan_mode,
-                ),
-                name=f"run:{run['id']}",
-            )
-            self._tasks[run["id"]] = task
-            return {"run": run, "user_event": user_event, "message_id": message_id}
+        task = asyncio.create_task(
+            self._execute(
+                session_id=session_id,
+                run_id=run["id"],
+                user_message_id=message_id,
+                model=selected_model,
+                effort=selected_effort,
+                mode=selected_mode,
+                plan_mode=plan_mode,
+            ),
+            name=f"run:{run['id']}",
+        )
+        self._tasks[run["id"]] = task
+        return {"run": run, "user_event": user_event, "message_id": message_id}
 
     async def _execute(
         self,
@@ -576,17 +602,6 @@ class Runtime:
                     "已知 URL 的文档或页面，直接调用 web_fetch 抓取正文，"
                     "不要凭记忆猜测网页内容；需要搜索而原生搜索不可用时，向用户说明局限。"
                 )
-            base_system_prompt = build_system_prompt(
-                workspace,
-                ultra=effort == "ultra",
-                agent_name=session.get("agent_name"),
-                agent_permission=agent_permission,
-                parent_session_id=parent_session_id,
-                skills=self._skill_summaries(),
-                model=model,
-                effort=effort,
-                language=self._session_languages.get(session_id, "zh"),
-            ) + native_search_note
             agent_descriptions: dict[str, str] = {}
             messages = self._history_messages(session_id, model)
             # PRD:146：档位可自定义。ultra 是 UI 顶档，传输时映射到该模型目录的最高档
@@ -659,6 +674,12 @@ class Runtime:
                     )
                 # P2-06：模型目录的 output 上限传给供应商（不再让适配器各自硬编码）。
                 max_output_tokens = self.provider_router.output_limit(model) if self.provider_router is not None else None
+                base_system_prompt = build_system_prompt(
+                    workspace, ultra=effort == "ultra",
+                    agent_name=session.get("agent_name"), agent_permission=agent_permission,
+                    parent_session_id=parent_session_id, skills=self._skill_summaries(),
+                    model=model, effort=effort, language=self._session_language(session_id),
+                ) + native_search_note
                 request = ChatRequest(
                     model=model,
                     messages=[
@@ -1113,39 +1134,53 @@ class Runtime:
         effort: str | None,
         mode: str,
     ) -> None:
-        if not self.settings.goal_auto_continue:
-            return
-        goal_event = self.store.latest_event(session_id, "goal.updated")
-        if goal_event is None or goal_event["data"].get("status") != "active":
-            self._goal_continuations.pop(session_id, None)
-            return
-        count = self._goal_continuations.get(session_id, 0)
-        if count >= self.settings.max_goal_continuations:
-            self._append(session_id, "goal.continuation.stopped", {
+        async with self._lock_for(session_id):
+            if not self.settings.goal_auto_continue:
+                return
+            goal_event = self.store.latest_event(session_id, "goal.updated")
+            if goal_event is None or goal_event["data"].get("status") != "active":
+                self._goal_continuations.pop(session_id, None)
+                return
+            if self.store.active_run(session_id) is not None:
+                return
+            count = self._goal_continuations.get(session_id, 0)
+            if count >= self.settings.max_goal_continuations:
+                self._append(session_id, "goal.continuation.stopped", {
+                    "goal_id": goal_event["data"].get("goal_id"),
+                    "reason": "max_continuations",
+                    "count": count,
+                })
+                # 达到续跑上限后必须把目标转成 paused：否则 goal 仍是 active，
+                # 界面继续显示「目标进行中」和计时器，但永远不会再推进（看起来活着其实已死）。
+                # paused 是唯一可被 resume_goal 救回的状态，且 start/resume 会重置续跑计数，
+                # 用户点「继续」即可再推进一轮上限。
+                from .tools.state import goal_paused as _goal_paused, latest_goal as _latest_goal
+                current = _latest_goal(self.store, session_id)
+                if current is not None and current.get("status") == "active":
+                    paused = _goal_paused(current)
+                    paused["source"] = "system"
+                    paused["reason"] = "max_continuations"
+                    self._append(session_id, "goal.updated", paused)
+                return
+            self._goal_continuations[session_id] = count + 1
+            self._append(session_id, "goal.continued", {
                 "goal_id": goal_event["data"].get("goal_id"),
-                "reason": "max_continuations",
-                "count": count,
+                "count": count + 1,
             })
-            return
-        self._goal_continuations[session_id] = count + 1
-        self._append(session_id, "goal.continued", {
-            "goal_id": goal_event["data"].get("goal_id"),
-            "count": count + 1,
-        })
-        await self.start_run(
-            session_id,
-            text=(
-                "继续推进当前目标。本轮工作方式：先用 update_plan 把待办拆成 todo 清单，"
-                "再逐项执行并验证。逐条核对目标交付项：确实全部完成才调用 complete_goal；"
-                "存在无法绕开的具体阻塞才调用 block_goal 并写明缺什么。两者首次调用都只是"
-                "确认提醒，需再次调用才正式生效；不确定时不要结束，继续推进。"
-            ),
-            model=model,
-            effort=effort,
-            mode=mode,
-            synthetic=True,
-            goal_continuation=True,
-        )
+            self._start_run_locked(
+                session_id,
+                text=(
+                    "继续推进当前目标。本轮工作方式：先用 update_plan 把待办拆成 todo 清单，"
+                    "再逐项执行并验证。逐条核对目标交付项：确实全部完成才调用 complete_goal；"
+                    "存在无法绕开的具体阻塞才调用 block_goal 并写明缺什么。两者首次调用都只是"
+                    "确认提醒，需再次调用才正式生效；不确定时不要结束，继续推进。"
+                ),
+                model=model,
+                effort=effort,
+                mode=mode,
+                synthetic=True,
+                goal_continuation=True,
+            )
 
     def enqueue_message(
         self,
@@ -1156,17 +1191,27 @@ class Runtime:
         effort: str | None = None,
         mode: str | None = None,
         images: list[str] | None = None,
+        language: str | None = None,
     ):
         if self.store.get_session(session_id) is None:
             raise KeyError(session_id)
+        build_content(text, [Path(path) for path in (images or [])])
         return self.queues.get(session_id).enqueue(
-            text, model=model, effort=effort, mode=mode, images=images,
+            text, model=model, effort=effort, mode=mode, images=images, language=language,
         )
 
     def set_session_language(self, session_id: str, language: str) -> None:
-        """Record the UI language for a session (queued-message path)."""
+        """Persist a delivered language so subsequent runs survive restart."""
         if language in {"zh", "en"}:
+            self._append(session_id, "session.language", {"language": language})
             self._session_languages[session_id] = language
+
+    def _session_language(self, session_id: str) -> str:
+        if session_id not in self._session_languages:
+            event = self.store.latest_event(session_id, "session.language") or {}
+            language = (event.get("data") or {}).get("language")
+            self._session_languages[session_id] = language if language in {"zh", "en"} else "zh"
+        return self._session_languages[session_id]
 
     def queue_snapshot(self, session_id: str, status: str | None = None):
         return self.queues.get(session_id).list(status)
@@ -1229,9 +1274,20 @@ class Runtime:
         The message becomes a normal user turn in the same run, matching the PRD
         "下一步时发出" behavior, instead of waiting for the whole run to finish.
         """
-        queued = self.queues.get(session_id).pop_next()
-        if queued is None:
-            return
+        while True:
+            queued = self.queues.get(session_id).pop_next()
+            if queued is None:
+                return
+            try:
+                content = build_content(queued.text, [Path(path) for path in queued.images])
+                break
+            except MediaError as exc:
+                self.queues.get(session_id).mark_failed(queued.id, str(exc)[:2000])
+                self.bus.publish(session_id, {
+                    "type": "queue.updated", "session_id": session_id,
+                    "transient": True, "created_at": utc_now(),
+                    "data": {"queue_id": queued.id, "status": "failed", "error": str(exc)[:2000]},
+                })
         message_id = new_id("msg")
         self._append(session_id, "user.message", {
             "message_id": message_id,
@@ -1243,7 +1299,9 @@ class Runtime:
             "queued": True,
             "images": queued.images or [],
         })
-        messages.append(Message(role="user", content=queued.text))
+        if queued.language in {"zh", "en"}:
+            self.set_session_language(session_id, queued.language)
+        messages.append(Message(role="user", content=content))
         self.bus.publish(session_id, {
             "type": "queue.updated",
             "session_id": session_id,
@@ -1260,22 +1318,29 @@ class Runtime:
         effort: str | None,
         mode: str,
     ) -> bool:
-        message = self.queues.get(session_id).pop_next()
-        if message is None:
-            return False
-        try:
-            await self.start_run(
-                session_id,
-                text=message.text,
-                model=message.model or model,
-                effort=message.effort if message.effort is not None else effort,
-                mode=message.mode or mode,
-                images=message.images,
-            )
-        except Exception as exc:  # noqa: BLE001 - queue item failure is isolated
-            self.queues.get(session_id).mark_failed(message.id, str(exc)[:2000])
-            return False
-        return True
+        while True:
+            message = self.queues.get(session_id).pop_next()
+            if message is None:
+                return False
+            try:
+                await self.start_run(
+                    session_id,
+                    text=message.text,
+                    model=message.model or model,
+                    effort=message.effort if message.effort is not None else effort,
+                    mode=message.mode or mode,
+                    images=message.images,
+                    language=message.language,
+                )
+            except Exception as exc:  # noqa: BLE001 - queue item failure is isolated
+                self.queues.get(session_id).mark_failed(message.id, str(exc)[:2000])
+                self.bus.publish(session_id, {
+                    "type": "queue.updated", "session_id": session_id,
+                    "transient": True, "created_at": utc_now(),
+                    "data": {"queue_id": message.id, "status": "failed", "error": str(exc)[:2000]},
+                })
+                continue
+            return True
 
     def _tool_specs(self, allowed_tools: set[str] | None) -> list[dict[str, Any]]:
         specs = self.tools.specs()
@@ -1379,9 +1444,7 @@ class Runtime:
             agent_status="running",
         )
         # 子代理继承主会话的界面语言，最终回复语言与主对话一致。
-        parent_language = self._session_languages.get(parent_session_id)
-        if parent_language:
-            self._session_languages[child["id"]] = parent_language
+        self.set_session_language(child["id"], self._session_language(parent_session_id))
         self._append(parent_session_id, "agent.spawned", {
             "agent_id": child["id"],
             "name": name,
