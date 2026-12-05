@@ -1,0 +1,410 @@
+from __future__ import annotations
+
+import asyncio
+import os
+import signal
+import time
+from dataclasses import dataclass, field
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any, Callable
+
+from .base import ToolContext, ToolResult, ToolSpec
+
+
+def _now() -> str:
+    return datetime.now(timezone.utc).isoformat(timespec="milliseconds")
+
+
+def _clip(text: str, limit: int = 2_000_000) -> tuple[str, bool]:
+    if len(text) <= limit:
+        return text, False
+    return text[:limit] + f"\n\n[truncated: {len(text) - limit} chars omitted]", True
+
+
+@dataclass
+class BackgroundJob:
+    id: str
+    command: str
+    cwd: str
+    process: asyncio.subprocess.Process
+    label: str = ""
+    session_id: str = ""
+    output: bytearray = field(default_factory=bytearray)
+    status: str = "running"
+    exit_code: int | None = None
+    started_at: str = field(default_factory=_now)
+    ended_at: str | None = None
+    dropped_bytes: int = 0
+    task: asyncio.Task[None] | None = None
+
+
+class ShellManager:
+    MAX_BUFFER = 2_000_000  # P2-11: align with 2M tool-result storage cap; overflow still counts dropped_bytes
+
+    def __init__(self, emit: Callable[[str, dict[str, Any]], dict[str, Any]] | None = None):
+        self.emit = emit
+        self.jobs: dict[str, BackgroundJob] = {}
+        self._counter = 0
+
+    def _new_id(self) -> str:
+        self._counter += 1
+        return f"sh_{int(time.time() * 1000):x}{self._counter:03d}"
+
+    def _emit(self, event_type: str, data: dict[str, Any]) -> None:
+        if self.emit is not None:
+            try:
+                self.emit(event_type, data)
+            except Exception:
+                pass
+
+    async def run_foreground(
+        self,
+        command: str,
+        *,
+        cwd: Path,
+        timeout: float = 120,
+        max_output: int = 2_000_000,
+    ) -> dict[str, Any]:
+        started = time.monotonic()
+        started_at = _now()
+        try:
+            process = await asyncio.create_subprocess_shell(
+                command,
+                cwd=str(cwd),
+                stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.STDOUT,
+                start_new_session=True,
+            )
+        except OSError as exc:
+            return {
+                "command": command,
+                "status": "failed",
+                "exit_code": None,
+                "output": f"无法启动 Shell：{exc}",
+                "duration_ms": 0,
+                "started_at": started_at,
+                "ended_at": _now(),
+            }
+
+        timed_out = False
+        try:
+            raw, _ = await asyncio.wait_for(process.communicate(), timeout=timeout)
+        except asyncio.TimeoutError:
+            timed_out = True
+            await self._kill(process)
+            raw = b""
+            try:
+                raw, _ = await asyncio.wait_for(process.communicate(), timeout=2)
+            except (asyncio.TimeoutError, ProcessLookupError):
+                pass
+        output = raw.decode("utf-8", errors="replace")
+        output, truncated = _clip(output, max_output)
+        duration_ms = int((time.monotonic() - started) * 1000)
+        status = "timeout" if timed_out else ("completed" if process.returncode == 0 else "failed")
+        return {
+            "command": command,
+            "status": status,
+            "exit_code": process.returncode,
+            "output": output,
+            "truncated": truncated,
+            "duration_ms": duration_ms,
+            "started_at": started_at,
+            "ended_at": _now(),
+        }
+
+    async def _kill(self, process: asyncio.subprocess.Process) -> None:
+        if process.returncode is not None:
+            return
+        try:
+            os.killpg(process.pid, signal.SIGTERM)
+        except (ProcessLookupError, PermissionError):
+            return
+        try:
+            await asyncio.wait_for(process.wait(), timeout=2)
+            return
+        except asyncio.TimeoutError:
+            pass
+        try:
+            os.killpg(process.pid, signal.SIGKILL)
+        except (ProcessLookupError, PermissionError):
+            pass
+
+    async def start_background(
+        self,
+        command: str,
+        *,
+        cwd: Path,
+        label: str = "",
+        session_id: str = "",
+    ) -> BackgroundJob:
+        process = await asyncio.create_subprocess_shell(
+            command,
+            cwd=str(cwd),
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.STDOUT,
+            start_new_session=True,
+        )
+        job = BackgroundJob(
+            id=self._new_id(),
+            command=command,
+            cwd=str(cwd),
+            process=process,
+            label=label,
+            session_id=session_id,
+        )
+        self.jobs[job.id] = job
+        job.task = asyncio.create_task(self._drain(job), name=f"shell:{job.id}")
+        self._emit("shell.background.started", {
+            "shell_id": job.id,
+            "session_id": session_id,
+            "command": command,
+            "label": label,
+            "cwd": str(cwd),
+            "started_at": job.started_at,
+        })
+        self._prune()
+        return job
+
+    async def _drain(self, job: BackgroundJob) -> None:
+        assert job.process.stdout is not None
+        try:
+            while True:
+                chunk = await job.process.stdout.read(4096)
+                if not chunk:
+                    break
+                job.output.extend(chunk)
+                if len(job.output) > self.MAX_BUFFER:
+                    excess = len(job.output) - self.MAX_BUFFER
+                    del job.output[:excess]
+                    job.dropped_bytes += excess
+            exit_code = await job.process.wait()
+            if job.status == "running":
+                job.status = "completed" if exit_code == 0 else "failed"
+            job.exit_code = exit_code
+            job.ended_at = _now()
+        finally:
+            if job.ended_at is None:
+                job.ended_at = _now()
+            self._emit("shell.background.completed", {
+                "shell_id": job.id,
+                "session_id": job.session_id,
+                "command": job.command,
+                "label": job.label,
+                "status": job.status,
+                "exit_code": job.exit_code,
+                "started_at": job.started_at,
+                "ended_at": job.ended_at,
+            })
+
+    def read(self, shell_id: str, *, offset: int = 0, limit: int = 20_000) -> dict[str, Any] | None:
+        job = self.jobs.get(shell_id)
+        if job is None:
+            return None
+        text = job.output.decode("utf-8", errors="replace")
+        offset = max(0, offset)
+        limit = min(2_000_000, max(1, limit))
+        sliced = text[offset:offset + limit]
+        return {
+            "shell_id": job.id,
+            "command": job.command,
+            "label": job.label,
+            "status": job.status,
+            "exit_code": job.exit_code,
+            "started_at": job.started_at,
+            "ended_at": job.ended_at,
+            "output": sliced,
+            "offset": offset,
+            "next_offset": offset + len(sliced),
+            "total_chars": len(text),
+            "dropped_bytes": job.dropped_bytes,
+        }
+
+    async def stop(self, shell_id: str) -> dict[str, Any] | None:
+        job = self.jobs.get(shell_id)
+        if job is None:
+            return None
+        if job.status == "running":
+            job.status = "stopped"
+            await self._kill(job.process)
+            try:
+                await asyncio.wait_for(job.process.wait(), timeout=3)
+            except asyncio.TimeoutError:
+                pass
+            job.exit_code = job.process.returncode
+            job.ended_at = _now()
+        return self.read(shell_id, limit=0)
+
+    async def shutdown(self) -> None:
+        for job in list(self.jobs.values()):
+            if job.status == "running":
+                job.status = "stopped"
+                await self._kill(job.process)
+            if job.task is not None:
+                job.task.cancel()
+        tasks = [job.task for job in self.jobs.values() if job.task is not None]
+        if tasks:
+            await asyncio.gather(*tasks, return_exceptions=True)
+
+    def _prune(self) -> None:
+        if len(self.jobs) <= 20:
+            return
+        finished = [job for job in self.jobs.values() if job.status != "running"]
+        for job in sorted(finished, key=lambda item: item.started_at)[:len(self.jobs) - 20]:
+            self.jobs.pop(job.id, None)
+
+
+class ShellTool:
+    spec = ToolSpec(
+        name="shell",
+        description="执行 Shell 命令并等待完成。直接继承系统 CLI；最长 15 分钟，一般命令应在一分钟内完成。",
+        parameters={
+            "type": "object",
+            "properties": {
+                "command": {"type": "string", "description": "要执行的命令"},
+                "timeout_seconds": {"type": "integer", "minimum": 1, "maximum": 900, "description": "超时秒数，默认 120"},
+            },
+            "required": ["command"],
+        },
+        sensitive=True,
+    )
+
+    def __init__(self, manager: ShellManager):
+        self.manager = manager
+
+    async def run(self, args: dict[str, Any], ctx: ToolContext) -> ToolResult:
+        timeout = min(900, max(1, int(args.get("timeout_seconds", 120) or 120)))
+        result = await self.manager.run_foreground(
+            str(args["command"]), cwd=ctx.workspace, timeout=timeout,
+        )
+        result["run_id"] = ctx.run_id
+        result["tool_call_id"] = ctx.tool_call_id
+        output = result["output"] or "(no output)"
+        summary = (
+            f"$ {result['command']}\n"
+            f"status: {result['status']} · exit {result['exit_code']} · {result['duration_ms']}ms\n"
+            f"{output}"
+        )
+        return ToolResult(
+            summary,
+            is_error=result["status"] not in {"completed"},
+            data={"shell": result, "shell_event": {"type": "shell.completed", "data": result}},
+        )
+
+
+class ShellStartTool:
+    spec = ToolSpec(
+        name="shell_start",
+        description="在后台启动 Shell 命令（例如 dev server、长任务）。用 shell_read 读取输出，shell_stop 停止。",
+        parameters={
+            "type": "object",
+            "properties": {
+                "command": {"type": "string", "description": "要后台执行的命令"},
+                "label": {"type": "string", "description": "可选的任务标签"},
+            },
+            "required": ["command"],
+        },
+        sensitive=True,
+    )
+
+    def __init__(self, manager: ShellManager):
+        self.manager = manager
+
+    async def run(self, args: dict[str, Any], ctx: ToolContext) -> ToolResult:
+        job = await self.manager.start_background(
+            str(args["command"]),
+            cwd=ctx.workspace,
+            label=str(args.get("label", "")),
+            session_id=ctx.session_id,
+        )
+        info = {
+            "shell_id": job.id,
+            "command": job.command,
+            "label": job.label,
+            "status": job.status,
+            "started_at": job.started_at,
+            "cwd": job.cwd,
+        }
+        return ToolResult(
+            f"后台任务已启动：{job.id}\n$ {job.command}",
+            data={"shell": info, "shell_event": {"type": "shell.background.started", "data": info}},
+        )
+
+
+class ShellReadTool:
+    spec = ToolSpec(
+        name="shell_read",
+        description="读取后台 Shell 任务的当前输出；任务未结束时也可读取。",
+        parameters={
+            "type": "object",
+            "properties": {
+                "shell_id": {"type": "string", "description": "shell_start 返回的任务 ID"},
+                "offset": {"type": "integer", "minimum": 0, "description": "字符偏移，默认 0"},
+                "limit": {"type": "integer", "minimum": 1, "maximum": 2000000, "description": "最多读取字符数，默认 20000"},
+            },
+            "required": ["shell_id"],
+        },
+        read_only=True,
+    )
+
+    def __init__(self, manager: ShellManager):
+        self.manager = manager
+
+    async def run(self, args: dict[str, Any], ctx: ToolContext) -> ToolResult:
+        info = self.manager.read(
+            str(args["shell_id"]),
+            offset=int(args.get("offset", 0) or 0),
+            limit=int(args.get("limit", 20_000) or 20_000),
+        )
+        if info is None:
+            return ToolResult(f"后台任务不存在：{args['shell_id']}", is_error=True)
+        return ToolResult(
+            f"$ {info['command']}\nstatus: {info['status']} · exit {info['exit_code']} · "
+            f"chars {info['offset']}-{info['next_offset']}/{info['total_chars']}\n{info['output']}",
+            data={"shell": info},
+        )
+
+
+class ShellStopTool:
+    spec = ToolSpec(
+        name="shell_stop",
+        description="停止一个后台 Shell 任务。",
+        parameters={
+            "type": "object",
+            "properties": {"shell_id": {"type": "string", "description": "后台任务 ID"}},
+            "required": ["shell_id"],
+        },
+    )
+
+    def __init__(self, manager: ShellManager):
+        self.manager = manager
+
+    async def run(self, args: dict[str, Any], ctx: ToolContext) -> ToolResult:
+        info = await self.manager.stop(str(args["shell_id"]))
+        if info is None:
+            return ToolResult(f"后台任务不存在：{args['shell_id']}", is_error=True)
+        return ToolResult(
+            f"已停止 {info['shell_id']}（status: {info['status']}）",
+            data={"shell": info},
+        )
+
+
+class WaitTool:
+    spec = ToolSpec(
+        name="wait",
+        description="等待指定秒数。最长 15 分钟；一般不要超过 1 分钟。",
+        parameters={
+            "type": "object",
+            "properties": {
+                "seconds": {"type": "number", "minimum": 0, "maximum": 900, "description": "等待秒数"},
+                "reason": {"type": "string", "description": "等待原因"},
+            },
+            "required": ["seconds"],
+        },
+    )
+
+    async def run(self, args: dict[str, Any], ctx: ToolContext) -> ToolResult:
+        seconds = min(900.0, max(0.0, float(args.get("seconds", 0) or 0)))
+        await asyncio.sleep(seconds)
+        reason = str(args.get("reason", "")).strip()
+        return ToolResult(f"已等待 {seconds:g} 秒" + (f"（{reason}）" if reason else ""))

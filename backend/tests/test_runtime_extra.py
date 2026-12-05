@@ -1,0 +1,169 @@
+from __future__ import annotations
+
+import asyncio
+import base64
+import json
+import time
+from pathlib import Path
+
+import pytest
+from fastapi.testclient import TestClient
+
+from budian_harness.app import create_app
+from budian_harness.config import Settings
+from budian_harness.providers.base import ChatRequest, Chunk
+from budian_harness.providers.mock import MockProvider
+from budian_harness.runtime import Runtime
+from budian_harness.settings_store import MemorySecretStore
+from budian_harness.store import EventStore
+
+
+PNG = base64.b64decode(
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=="
+)
+
+
+class ScriptedProvider:
+    name = "scripted"
+
+    def __init__(self, scripts):
+        self.scripts = scripts
+        self.requests: list[ChatRequest] = []
+
+    async def stream(self, request: ChatRequest):
+        self.requests.append(request)
+        index = min(len(self.requests) - 1, len(self.scripts) - 1)
+        for kind, value in self.scripts[index]:
+            if kind == "text":
+                yield Chunk(type="text", text=value)
+            elif kind == "tool":
+                yield Chunk(type="tool_call", tool_call=value)
+        yield Chunk(type="done")
+
+
+def _events(client: TestClient, session_id: str) -> list[dict]:
+    return client.get(f"/api/sessions/{session_id}/events").json()["events"]
+
+
+def _wait(client: TestClient, session_id: str, event_type: str, timeout: float = 5) -> list[dict]:
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        events = _events(client, session_id)
+        if any(event["type"] == event_type for event in events):
+            return events
+        time.sleep(0.02)
+    raise AssertionError(f"timed out waiting for {event_type}")
+
+
+def test_read_image_adds_multimodal_tool_message(tmp_path):
+    image = tmp_path / "pixel.png"
+    image.write_bytes(PNG)
+    provider = ScriptedProvider([
+        [("tool", {
+            "index": 0, "id": "call_img", "type": "function",
+            "function": {"name": "read_image", "arguments": json.dumps({"path": "pixel.png"})},
+        })],
+        [("text", "已看到图片。")],
+    ])
+    settings = Settings(data_dir=tmp_path / "data", provider="mock", serve_ui=False)
+    with TestClient(create_app(settings, provider=provider, secrets=MemorySecretStore())) as client:
+        session = client.post("/api/sessions", json={
+            "title": "image", "workspace": str(tmp_path), "mode": "full",
+        }).json()
+        client.post(f"/api/sessions/{session['id']}/messages", json={"text": "看一下图片"})
+        events = _wait(client, session["id"], "run.completed")
+        result = next(event for event in events if event["type"] == "tool.result")
+        assert result["data"]["images"] == [str(image)]
+        second = provider.requests[1]
+        tool_message = next(message for message in second.messages if message.role == "tool")
+        assert isinstance(tool_message.content, list)
+        assert any(part.get("type") == "image_url" for part in tool_message.content)
+        assert tool_message.content[-1]["image_url"]["url"].startswith("data:image/png;base64,")
+
+
+@pytest.mark.asyncio
+async def test_background_shell_completion_wakes_idle_session(tmp_path):
+    store = EventStore(tmp_path / "harness.sqlite3")
+    session = store.create_session(title="shell", workspace=str(tmp_path), mode="full")
+    settings = Settings(data_dir=tmp_path, provider="mock", serve_ui=False, goal_auto_continue=False)
+    runtime = Runtime(
+        store, MockProvider(), settings,
+        default_model="mock-model", model_contexts={"mock-model": 1_000_000},
+    )
+    try:
+        await runtime.shells.start_background(
+            "printf shell-done", cwd=tmp_path, session_id=session["id"],
+        )
+        deadline = time.monotonic() + 6
+        events = []
+        while time.monotonic() < deadline:
+            events = store.all_events(session["id"])
+            if any(
+                event["type"] == "user.message"
+                and "后台 Shell 完成" in event["data"].get("text", "")
+                for event in events
+            ) and any(event["type"] == "run.completed" for event in events):
+                break
+            await asyncio.sleep(0.05)
+        else:
+            raise AssertionError("shell completion did not wake session")
+        assert any(event["type"] == "shell.background.completed" for event in events)
+        assert any(
+            "shell-done" in event["data"].get("text", "")
+            for event in events if event["type"] == "user.message"
+        )
+    finally:
+        await runtime.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_agent_message_is_delivered_after_current_run(tmp_path):
+    store = EventStore(tmp_path / "harness.sqlite3")
+    session = store.create_session(title="parent", workspace=str(tmp_path), mode="full")
+    settings = Settings(data_dir=tmp_path, provider="mock", serve_ui=False, goal_auto_continue=False)
+    runtime = Runtime(
+        store, MockProvider(delay=0.25), settings,
+        default_model="mock-model", model_contexts={"mock-model": 1_000_000},
+    )
+    try:
+        child = await runtime.spawn_agent(
+            session["id"], name="worker", description="test",
+            prompt="long task", permission="read-only",
+        )
+        sent = await runtime.send_agent_message(
+            session["id"], target="worker", message="ping from parent",
+        )
+        assert sent["status"] == "queued"
+        deadline = time.monotonic() + 8
+        while time.monotonic() < deadline:
+            events = store.all_events(child["agent_id"])
+            if any(
+                event["type"] == "user.message"
+                and event["data"].get("text") == "ping from parent"
+                for event in events
+            ):
+                break
+            await asyncio.sleep(0.05)
+        else:
+            raise AssertionError("agent message was not delivered")
+        assert any(
+            event["type"] == "user.message"
+            and event["data"].get("text") == "ping from parent"
+            for event in events
+        )
+    finally:
+        await runtime.shutdown()
+
+
+def test_context_updated_has_cache_and_speed(tmp_path):
+    settings = Settings(data_dir=tmp_path / "data", provider="mock", serve_ui=False)
+    with TestClient(create_app(settings, provider=MockProvider(), secrets=MemorySecretStore())) as client:
+        session = client.post("/api/sessions", json={"title": "ctx"}).json()
+        client.post(f"/api/sessions/{session['id']}/messages", json={"text": "hello"})
+        events = _wait(client, session["id"], "context.updated")
+        context = next(event for event in events if event["type"] == "context.updated")
+        data = context["data"]
+        assert "cache_hit_rate" in data
+        assert "tokens_per_second" in data
+        assert data["duration_ms"] >= 0
+        assert data["completion_tokens"] > 0

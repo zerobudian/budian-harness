@@ -1,0 +1,91 @@
+from __future__ import annotations
+
+from typing import Any
+
+from .base import Tool, openai_tool_spec
+from .agents import (
+    BroadcastAgentMessageTool,
+    KillAgentTool,
+    ListAgentsTool,
+    SendAgentMessageTool,
+    SpawnAgentTool,
+)
+from .ask import AskUserTool
+from .files import EditFileTool, ListDirTool, ReadFileTool, WriteFileTool
+from .history import ReadHistoryTool, SearchHistoryTool
+from .image import ReadImageTool
+from .skill import InstallSkillTool, ReadSkillTool
+from .web import WebFetchTool, WebSearchTool
+from .shell import (
+    ShellManager,
+    ShellReadTool,
+    ShellStartTool,
+    ShellStopTool,
+    ShellTool,
+    WaitTool,
+)
+from .state import (
+    BlockGoalTool,
+    CompleteGoalTool,
+    DeleteGoalTool,
+    EditGoalTool,
+    PauseGoalTool,
+    ResumeGoalTool,
+    SetGoalTool,
+    StartGoalTool,
+    UpdatePlanTool,
+)
+
+
+class ToolRegistry:
+    def __init__(self, tools: list[Tool]):
+        self._tools = {tool.spec.name: tool for tool in tools}
+
+    def get(self, name: str) -> Tool | None:
+        return self._tools.get(name)
+
+    def names(self) -> list[str]:
+        return sorted(self._tools)
+
+    def specs(self) -> list[dict[str, Any]]:
+        return [openai_tool_spec(tool.spec) for tool in self._tools.values()]
+
+    def spec(self, name: str):
+        tool = self._tools.get(name)
+        return tool.spec if tool else None
+
+
+def default_registry(shells: ShellManager) -> ToolRegistry:
+    return ToolRegistry([
+        ReadFileTool(),
+        WriteFileTool(),
+        EditFileTool(),
+        ListDirTool(),
+        ShellTool(shells),
+        ShellStartTool(shells),
+        ShellReadTool(shells),
+        ShellStopTool(shells),
+        WaitTool(),
+        UpdatePlanTool(),
+        SetGoalTool(),
+        EditGoalTool(),
+        StartGoalTool(),
+        CompleteGoalTool(),
+        BlockGoalTool(),
+        PauseGoalTool(),
+        ResumeGoalTool(),
+        DeleteGoalTool(),
+        AskUserTool(),
+        SpawnAgentTool(),
+        SendAgentMessageTool(),
+        BroadcastAgentMessageTool(),
+        ListAgentsTool(),
+        KillAgentTool(),
+        SearchHistoryTool(),
+        ReadHistoryTool(),
+        ReadSkillTool(),
+        InstallSkillTool(),
+        ReadImageTool(),
+        WebSearchTool(),
+        WebFetchTool(),
+    ])

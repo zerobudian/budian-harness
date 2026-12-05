@@ -1,0 +1,243 @@
+from __future__ import annotations
+
+import copy
+import json
+
+from budian_harness.context import compact_events
+
+
+def _event(event_id: str, event_type: str, data: dict, seq: int) -> dict:
+    return {
+        "id": event_id,
+        "session_id": "ses_test",
+        "seq": seq,
+        "type": event_type,
+        "data": data,
+        "created_at": "2026-11-28T00:00:00.000+00:00",
+    }
+
+
+def _large_events(extra_old: list[tuple[str, dict, str]] | None = None) -> list[dict]:
+    events: list[dict] = []
+
+    def add(event_type: str, data: dict, event_id: str | None = None) -> None:
+        seq = len(events) + 1
+        events.append(_event(event_id or f"evt_{seq:03d}", event_type, data, seq))
+
+    add("user.message", {"text": "第一问：读取大日志"})
+    add("assistant.message", {
+        "text": "我来读取大日志。",
+        "tool_calls": [{
+            "id": "call_big",
+            "type": "function",
+            "function": {
+                "name": "shell",
+                "arguments": json.dumps({"command": "cat big.log"}, ensure_ascii=False),
+            },
+        }],
+    })
+    add("tool.call", {
+        "tool_call_id": "call_big",
+        "name": "shell",
+        "arguments": {"command": "cat big.log"},
+    })
+    add("tool.result", {
+        "tool_call_id": "call_big",
+        "content": "日志行\n" + "X" * 12_000,
+    })
+    add("file.changed", {
+        "path": "src/app.py",
+        "operation": "edit",
+        "plus": 10,
+        "minus": 2,
+        "patch": "P" * 6_000,
+    })
+    add("run.completed", {
+        "run_id": "run_1",
+        "status": "completed",
+        "usage": {"prompt_tokens": 9_000},
+    })
+
+    for event_type, data, event_id in extra_old or []:
+        add(event_type, data, event_id)
+
+    for turn in range(2, 6):
+        add("user.message", {"text": f"第{turn}问"})
+        add("assistant.message", {"text": f"第{turn}答"})
+
+    return events
+
+
+def test_small_context_is_not_compacted() -> None:
+    events = [
+        _event("evt_u1", "user.message", {"text": "你好"}, 1),
+        _event("evt_a1", "assistant.message", {"text": "收到"}, 2),
+        _event("evt_run", "run.started", {"run_id": "run_1"}, 3),
+        _event("evt_u2", "user.message", {"text": "继续"}, 4),
+        _event("evt_a2", "assistant.message", {"text": "好"}, 5),
+    ]
+    original = copy.deepcopy(events)
+
+    result = compact_events(events, context_limit=100_000, threshold=0.80)
+
+    assert result.triggered is False
+    assert result.summary == ""
+    assert result.messages == [
+        {"role": "user", "content": "你好"},
+        {"role": "assistant", "content": "收到"},
+        {"role": "user", "content": "继续"},
+        {"role": "assistant", "content": "好"},
+    ]
+    assert len(result.messages) == 4
+    assert result.kept_event_ids == [event["id"] for event in events]
+    assert result.compacted_event_ids == []
+    assert result.threshold == 0.80
+    assert events == original
+
+
+def test_large_tool_result_triggers_compaction_and_preserves_messages() -> None:
+    events = _large_events()
+    original = copy.deepcopy(events)
+
+    result = compact_events(events, context_limit=1_000, threshold=0.80)
+
+    assert result.triggered is True
+    assert result.after_tokens < result.before_tokens
+    assert result.before_tokens >= 0.80 * 1_000
+
+    user_texts = [
+        message["content"] for message in result.messages
+        if message["role"] == "user"
+    ]
+    assistant_texts = [
+        message["content"] for message in result.messages
+        if message["role"] == "assistant" and message.get("content")
+    ]
+    assert user_texts == ["第一问：读取大日志", "第2问", "第3问", "第4问", "第5问"]
+    assert assistant_texts == ["我来读取大日志。", "第2答", "第3答", "第4答", "第5答"]
+
+    tool_messages = [
+        message for message in result.messages if message["role"] == "tool"
+    ]
+    assert len(tool_messages) == 1
+    assert tool_messages[0]["content"].startswith("日志行\n" + "X" * 700)
+    assert "[trace:evt_004]" in tool_messages[0]["content"]
+    assert len(tool_messages[0]["content"]) < 12_000
+
+    assert "## File changes" in result.summary
+    assert "src/app.py" in result.summary
+    assert "+10 -2" in result.summary
+    assert "[trace:evt_005]" in result.summary
+    assert "run.completed" in result.summary
+    assert "P" * 100 not in result.summary
+
+    assert "evt_004" in result.compacted_event_ids
+    assert "evt_005" in result.compacted_event_ids
+    assert "evt_001" in result.kept_event_ids
+    assert "evt_002" in result.kept_event_ids
+    assert events == original
+
+
+def test_latest_goal_and_plan_are_pinned_into_summary() -> None:
+    events = _large_events(extra_old=[
+        ("goal.updated", {"text": "旧目标：不要出现", "status": "active"}, "evt_goal_old"),
+        ("plan.updated", {"text": "旧计划：不要出现"}, "evt_plan_old"),
+        ("goal.updated", {"text": "交付 context.py 与测试", "status": "active"}, "evt_goal_new"),
+        ("plan.updated", {
+            "status": "approved",
+            "steps": ["实现 compact_events", "补充确定性测试", "运行 pytest"],
+        }, "evt_plan_new"),
+    ])
+
+    result = compact_events(events, context_limit=1_000, threshold=0.80)
+    again = compact_events(events, context_limit=1_000, threshold=0.80)
+
+    assert result.triggered is True
+    assert "## Current goal" in result.summary
+    assert "交付 context.py 与测试" in result.summary
+    assert "[trace:evt_goal_new]" in result.summary
+    assert "## Current plan" in result.summary
+    assert "补充确定性测试" in result.summary
+    assert "运行 pytest" in result.summary
+    assert "旧目标：不要出现" not in result.summary
+    assert "旧计划：不要出现" not in result.summary
+
+    # Same input must produce byte-identical output (no model, no clock).
+    assert again.summary == result.summary
+    assert again.messages == result.messages
+
+
+def test_tool_calls_stay_paired_with_tool_results() -> None:
+    events: list[dict] = []
+
+    def add(event_type: str, data: dict, event_id: str | None = None) -> None:
+        seq = len(events) + 1
+        events.append(_event(event_id or f"evt_{seq:03d}", event_type, data, seq))
+
+    add("user.message", {"text": "第一问"})
+    add("assistant.message", {
+        "text": "并行检查两个文件。",
+        "tool_calls": [
+            {
+                "id": "call_a",
+                "type": "function",
+                "function": {"name": "shell", "arguments": '{"command": "cat a.log"}'},
+            },
+            {
+                "id": "call_b",
+                "type": "function",
+                "function": {"name": "read_file", "arguments": '{"path": "b.py"}'},
+            },
+        ],
+    })
+    add("tool.call", {"tool_call_id": "call_a", "name": "shell", "arguments": {"command": "cat a.log"}})
+    add("tool.call", {"tool_call_id": "call_b", "name": "read_file", "arguments": {"path": "b.py"}})
+    add("tool.result", {"tool_call_id": "call_a", "content": "A" * 9_000})
+    add("tool.result", {"tool_call_id": "call_b", "content": "small file"})
+    for turn in range(2, 6):
+        add("user.message", {"text": f"第{turn}问"})
+        add("assistant.message", {"text": f"第{turn}答"})
+
+    result = compact_events(events, context_limit=1_000, threshold=0.80)
+    assert result.triggered is True
+
+    declared: set[str] = set()
+    paired: list[str] = []
+    for message in result.messages:
+        if message["role"] == "assistant":
+            for call in message.get("tool_calls", []):
+                assert call["id"] not in declared
+                declared.add(call["id"])
+        elif message["role"] == "tool":
+            assert message["tool_call_id"] in declared
+            paired.append(message["tool_call_id"])
+
+    assert declared == {"call_a", "call_b"}
+    assert paired == ["call_a", "call_b"]
+
+
+def test_tool_call_event_can_synthesize_missing_assistant_call() -> None:
+    events = [
+        _event("evt_u", "user.message", {"text": "读一下"}, 1),
+        _event("evt_a", "assistant.message", {"text": "我先读文件。"}, 2),
+        _event("evt_c", "tool.call", {
+            "tool_call_id": "call_read",
+            "name": "read_file",
+            "arguments": {"path": "a.py"},
+        }, 3),
+        _event("evt_r", "tool.result", {
+            "tool_call_id": "call_read",
+            "content": "print('hi')",
+        }, 4),
+    ]
+
+    result = compact_events(events, context_limit=10_000)
+
+    assert result.triggered is False
+    assert [message["role"] for message in result.messages] == [
+        "user", "assistant", "assistant", "tool",
+    ]
+    synthesized = result.messages[2]
+    assert synthesized["tool_calls"][0]["id"] == "call_read"
+    assert synthesized["tool_calls"][0]["function"]["name"] == "read_file"
+    assert result.messages[3]["tool_call_id"] == "call_read"

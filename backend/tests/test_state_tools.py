@@ -1,0 +1,190 @@
+from __future__ import annotations
+
+from budian_harness.store import EventStore
+from budian_harness.tools.base import ToolContext
+from budian_harness.tools.state import (
+    BlockGoalTool,
+    CompleteGoalTool,
+    EditGoalTool,
+    SetGoalTool,
+    StartGoalTool,
+    UpdatePlanTool,
+)
+
+
+def _context(store: EventStore, session_id: str, workspace, *, run_id: str = "run_state_test") -> ToolContext:
+    return ToolContext(
+        session_id=session_id,
+        run_id=run_id,
+        workspace=workspace,
+        store=store,
+        emit=lambda event_type, data: store.append_event(session_id, event_type, data),
+    )
+
+
+def _events(store: EventStore, session_id: str, event_type: str) -> list[dict]:
+    return [event for event in store.list_events(session_id) if event["type"] == event_type]
+
+
+async def test_update_plan_emits_normalized_items(tmp_path):
+    store = EventStore(tmp_path / "harness.sqlite3")
+    session = store.create_session(title="plan", workspace=str(tmp_path))
+    ctx = _context(store, session["id"], tmp_path)
+
+    result = await UpdatePlanTool().run({
+        "items": [
+            {"text": "读取现有工具", "status": "completed"},
+            {"text": "实现状态工具", "status": "in_progress"},
+            {"text": "补充测试"},
+            {"text": "运行测试", "status": "completed"},
+        ],
+    }, ctx)
+
+    assert result.is_error is False
+    assert result.content == "计划已更新：2/4 完成"
+
+    events = _events(store, session["id"], "plan.updated")
+    assert len(events) == 1
+    payload = events[0]["data"]
+    assert payload["updated_at"]
+    assert payload["items"] == [
+        {"id": "p1", "text": "读取现有工具", "status": "completed"},
+        {"id": "p2", "text": "实现状态工具", "status": "in_progress"},
+        {"id": "p3", "text": "补充测试", "status": "pending"},
+        {"id": "p4", "text": "运行测试", "status": "completed"},
+    ]
+
+
+async def test_update_plan_rejects_invalid_status(tmp_path):
+    store = EventStore(tmp_path / "harness.sqlite3")
+    session = store.create_session(title="plan")
+    ctx = _context(store, session["id"], tmp_path)
+
+    result = await UpdatePlanTool().run({
+        "items": [{"text": "坏状态", "status": "done"}],
+    }, ctx)
+
+    assert result.is_error is True
+    assert _events(store, session["id"], "plan.updated") == []
+
+
+async def test_goal_lifecycle_create_edit_start_block(tmp_path):
+    store = EventStore(tmp_path / "harness.sqlite3")
+    session = store.create_session(title="goal")
+    ctx = _context(store, session["id"], tmp_path)
+
+    created = await SetGoalTool().run({"text": "完成状态工具"}, ctx)
+    assert created.is_error is False
+    goal_id = created.data["goal_id"]
+    first = _events(store, session["id"], "goal.updated")[-1]["data"]
+    assert first["goal_id"] == goal_id
+    assert first["text"] == "完成状态工具"
+    assert first["status"] == "draft"
+    assert first["updated_at"]
+
+    edited = await EditGoalTool().run({"text": "完成状态工具与测试"}, ctx)
+    assert edited.is_error is False
+    edited_event = _events(store, session["id"], "goal.updated")[-1]["data"]
+    assert edited_event["goal_id"] == goal_id
+    assert edited_event["text"] == "完成状态工具与测试"
+    assert edited_event["status"] == "draft"
+
+    started = await StartGoalTool().run({}, ctx)
+    assert started.is_error is False
+    active_event = _events(store, session["id"], "goal.updated")[-1]["data"]
+    assert active_event["goal_id"] == goal_id
+    assert active_event["status"] == "active"
+    assert active_event["started_at"]
+    assert active_event["updated_at"]
+
+    edited_active = await EditGoalTool().run({"text": "完成状态工具（进行中修订）"}, ctx)
+    assert edited_active.is_error is False
+    assert edited_active.data["status"] == "active"
+    assert edited_active.data["started_at"] == active_event["started_at"]
+
+    # 用户 2026-12-05 口径：block_goal 与 complete_goal 同样需要二次确认。
+    block_tool = BlockGoalTool()  # 生产路径为注册表单例；同一实例内二次确认才有效
+    blocked_first = await block_tool.run({"reason": "等待外部依赖"}, ctx)
+    assert blocked_first.is_error is False
+    assert blocked_first.data.get("needs_confirmation") is True
+    assert _events(store, session["id"], "goal.updated")[-1]["data"]["status"] == "active"
+
+    blocked = await block_tool.run({"reason": "等待外部依赖"}, ctx)
+    assert blocked.is_error is False
+    blocked_event = _events(store, session["id"], "goal.updated")[-1]["data"]
+    assert blocked_event["goal_id"] == goal_id
+    assert blocked_event["status"] == "blocked"
+    assert blocked_event["reason"] == "等待外部依赖"
+    assert blocked_event["ended_at"]
+    assert blocked_event["updated_at"]
+
+    assert len(_events(store, session["id"], "goal.updated")) == 5
+
+
+async def test_set_goal_rejects_while_goal_is_active(tmp_path):
+    store = EventStore(tmp_path / "harness.sqlite3")
+    session = store.create_session(title="goal")
+    ctx = _context(store, session["id"], tmp_path)
+
+    await SetGoalTool().run({"text": "第一个目标"}, ctx)
+    await StartGoalTool().run({}, ctx)
+    result = await SetGoalTool().run({"text": "第二个目标"}, ctx)
+
+    assert result.is_error is True
+    assert "已有进行中的目标" in result.content
+    assert len(_events(store, session["id"], "goal.updated")) == 2
+
+
+async def test_complete_goal_requires_second_call(tmp_path):
+    store = EventStore(tmp_path / "harness.sqlite3")
+    session = store.create_session(title="goal")
+    ctx = _context(store, session["id"], tmp_path, run_id="run_complete_once")
+    complete = CompleteGoalTool()
+
+    created = await SetGoalTool().run({"text": "确认后完成"}, ctx)
+    goal_id = created.data["goal_id"]
+    await StartGoalTool().run({}, ctx)
+
+    first = await complete.run({}, ctx)
+    assert first.is_error is False
+    assert "需要确认" in first.content
+    assert first.data["needs_confirmation"] is True
+    assert [
+        event for event in _events(store, session["id"], "goal.updated")
+        if event["data"]["status"] == "completed"
+    ] == []
+
+    second = await complete.run({}, ctx)
+    assert second.is_error is False
+    assert "目标已完成" in second.content
+    completed = [
+        event["data"] for event in _events(store, session["id"], "goal.updated")
+        if event["data"]["status"] == "completed"
+    ]
+    assert len(completed) == 1
+    assert completed[0]["goal_id"] == goal_id
+    assert completed[0]["text"] == "确认后完成"
+    assert completed[0]["ended_at"]
+    assert completed[0]["updated_at"]
+
+    third = await complete.run({}, ctx)
+    assert third.is_error is True
+
+
+async def test_goal_tools_error_when_no_goal_exists(tmp_path):
+    store = EventStore(tmp_path / "harness.sqlite3")
+    session = store.create_session(title="goal")
+    ctx = _context(store, session["id"], tmp_path)
+
+    cases = [
+        (EditGoalTool(), {"text": "新文本"}),
+        (StartGoalTool(), {}),
+        (CompleteGoalTool(), {}),
+        (BlockGoalTool(), {"reason": "原因"}),
+    ]
+    for tool, args in cases:
+        result = await tool.run(args, ctx)
+        assert result.is_error is True
+        assert "没有目标" in result.content
+
+    assert _events(store, session["id"], "goal.updated") == []

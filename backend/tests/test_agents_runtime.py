@@ -1,0 +1,233 @@
+from __future__ import annotations
+
+import asyncio
+import json
+import time
+
+import pytest
+from fastapi.testclient import TestClient
+
+from budian_harness.app import create_app
+from budian_harness.config import Settings
+from budian_harness.providers.base import ChatRequest, Chunk
+from budian_harness.runtime import Runtime
+from budian_harness.settings_store import MemorySecretStore
+from budian_harness.store import EventStore
+
+
+def _content(message) -> str:
+    if isinstance(message.content, str):
+        return message.content
+    return " ".join(
+        part.get("text", "") for part in message.content if isinstance(part, dict)
+    )
+
+
+class AgentProvider:
+    name = "agent-script"
+
+    def __init__(self):
+        self.requests: list[ChatRequest] = []
+
+    async def stream(self, request: ChatRequest):
+        self.requests.append(request)
+        last = _content(request.messages[-1]) if request.messages else ""
+        has_tool = any(message.role == "tool" for message in request.messages)
+        if "只读测试" in last:
+            if has_tool:
+                yield Chunk(type="text", text="只读子代理无法写入。")
+            else:
+                yield Chunk(type="tool_call", tool_call={
+                    "index": 0,
+                    "id": "call_write",
+                    "type": "function",
+                    "function": {
+                        "name": "write_file",
+                        "arguments": json.dumps({"path": "child.txt", "content": "no"}),
+                    },
+                })
+        elif "子任务" in last:
+            yield Chunk(type="text", text="子代理完成结果")
+        elif "启动子代理" in last and not has_tool:
+            yield Chunk(type="tool_call", tool_call={
+                "index": 0,
+                "id": "call_spawn",
+                "type": "function",
+                "function": {
+                    "name": "spawn_agent",
+                    "arguments": json.dumps({
+                        "name": "worker",
+                        "description": "测试子代理",
+                        "prompt": "只读测试：尝试写文件" if "只读" in last else "子任务：汇报结果",
+                        "permission": "read-only",
+                    }),
+                },
+            })
+        elif "启动子代理" in last and has_tool:
+            yield Chunk(type="text", text="已启动子代理。")
+        elif "已完成" in last or "执行失败" in last:
+            yield Chunk(type="text", text="父代理收到结果。")
+        else:
+            yield Chunk(type="text", text="ok")
+        yield Chunk(type="done")
+
+
+def _events(client: TestClient, session_id: str) -> list[dict]:
+    return client.get(f"/api/sessions/{session_id}/events").json()["events"]
+
+
+def _wait(client: TestClient, session_id: str, predicate, timeout: float = 8.0) -> list[dict]:
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        events = _events(client, session_id)
+        if predicate(events):
+            return events
+        time.sleep(0.02)
+    raise AssertionError("timed out")
+
+
+def _app(tmp_path, provider):
+    settings = Settings(
+        data_dir=tmp_path / "data",
+        provider="mock",
+        serve_ui=False,
+        goal_auto_continue=False,
+    )
+    return create_app(settings, provider=provider, secrets=MemorySecretStore())
+
+
+def test_spawn_agent_runs_child_and_notifies_parent(tmp_path):
+    provider = AgentProvider()
+    with TestClient(_app(tmp_path, provider)) as client:
+        session = client.post("/api/sessions", json={
+            "title": "parent", "workspace": str(tmp_path), "mode": "full",
+        }).json()
+        client.post(f"/api/sessions/{session['id']}/messages", json={"text": "启动子代理"})
+
+        events = _wait(client, session["id"], lambda items: any(
+            event["type"] == "agent.completed" for event in items
+        ))
+        assert any(event["type"] == "agent.spawned" for event in events)
+        children = client.app.state.store.list_children(session["id"])
+        assert len(children) == 1
+        assert children[0]["agent_permission"] == "read-only"
+        assert children[0]["agent_status"] == "completed"
+
+        child_events = _events(client, children[0]["id"])
+        assert any(
+            event["type"] == "assistant.message"
+            and "子代理完成结果" in event["data"].get("text", "")
+            for event in child_events
+        )
+        assert not (tmp_path / "child.txt").exists()
+
+        events = _wait(client, session["id"], lambda items: any(
+            event["type"] == "assistant.message"
+            and "父代理收到结果" in event["data"].get("text", "")
+            for event in items
+        ))
+        assert any(event["type"] == "agent.completed" for event in events)
+
+
+@pytest.mark.asyncio
+async def test_live_roster_refreshes_in_parent_and_child_tool_rounds(tmp_path):
+    store = EventStore(tmp_path / "harness.sqlite3")
+    parent_id = store.create_session(workspace=str(tmp_path), mode="full")["id"]
+    idle = store.create_session(
+        parent_session_id=parent_id, title="等候员", agent_name="等候员",
+        agent_permission="full", agent_status="idle",
+    )
+    store.append_event(parent_id, "agent.spawned", {
+        "agent_id": idle["id"], "description": "随时接手测试",
+    })
+    prompts: dict[str, list[str]] = {}
+    child_seen = asyncio.Event()
+    idle_killed = asyncio.Event()
+
+    def tool_call(tool, **args):
+        return Chunk(type="tool_call", tool_call={
+            "index": 0,
+            "id": f"call_{tool}",
+            "type": "function",
+            "function": {"name": tool, "arguments": json.dumps(args)},
+        })
+
+    class RosterProvider:
+        name = "roster-script"
+
+        async def stream(self, request: ChatRequest):
+            history = prompts.setdefault(request.session_id, [])
+            history.append(_content(request.messages[0]))
+            step = len(history)
+            if request.session_id == parent_id:
+                if step == 1:
+                    yield tool_call(
+                        "spawn_agent", name="worker", description="检查测试覆盖",
+                        prompt="只读审计", permission="read-only",
+                    )
+                elif step == 2:
+                    await child_seen.wait()
+                    yield tool_call("kill_agent", target=idle["id"])
+                elif step == 3:
+                    idle_killed.set()
+                    while (await parent_events.get())["type"] != "agent.completed":
+                        pass
+                    yield tool_call("list_agents")
+                else:
+                    yield Chunk(type="text", text="收到审计结果")
+            elif step == 1:
+                child_seen.set()
+                await idle_killed.wait()
+                yield tool_call("list_agents")
+            else:
+                yield Chunk(type="text", text="审计完成")
+            yield Chunk(type="done")
+
+    settings = Settings(data_dir=tmp_path, provider="mock", goal_auto_continue=False)
+    runtime = Runtime(store, RosterProvider(), settings, default_model="mock-model")
+    parent_events = runtime.bus.subscribe(parent_id)
+    try:
+        run = await runtime.start_run(parent_id, text="启动子代理")
+        await asyncio.wait_for(runtime._tasks[run["run"]["id"]], timeout=5)
+        result = store.get_run(run["run"]["id"])
+        assert result["status"] == "completed", result["error"]
+        worker = next(child for child in store.list_children(parent_id) if child["agent_name"] == "worker")
+        assert worker["agent_status"] == "completed"
+        assert store.get_session(idle["id"])["agent_status"] == "killed"
+        p1, p2, p3, p4 = prompts[parent_id]
+        c1, c2 = prompts[worker["id"]]
+        idle_entry = f"等候员（空闲，完全权限）：随时接手测试 [agent_id={idle['id']}]"
+        worker_entry = f"worker（运行中，只读）：检查测试覆盖 [agent_id={worker['id']}]"
+        assert all("主代理（你）" in prompt for prompt in (p1, p2, p3, p4))
+        assert all("主代理 [target=parent]" in prompt for prompt in (c1, c2))
+        assert idle_entry in p1 and worker["id"] not in p1
+        assert all(idle_entry in prompt and worker_entry in prompt for prompt in (p2, c1))
+        assert all(idle["id"] not in prompt and worker_entry in prompt for prompt in (p3, c2))
+        assert idle["id"] not in p4 and worker["id"] not in p4
+        assert runtime.list_agents(parent_id) == []
+        for agent_id in (worker["id"], idle["id"]):
+            with pytest.raises(RuntimeError, match="已结束，不能唤醒"):
+                await runtime.send_agent_message(parent_id, target=agent_id, message="请继续")
+    finally:
+        runtime.bus.unsubscribe(parent_id, parent_events)
+        await runtime.shutdown()
+
+
+def test_read_only_child_cannot_write(tmp_path):
+    provider = AgentProvider()
+    with TestClient(_app(tmp_path, provider)) as client:
+        session = client.post("/api/sessions", json={
+            "title": "parent-ro", "workspace": str(tmp_path), "mode": "full",
+        }).json()
+        client.post(f"/api/sessions/{session['id']}/messages", json={"text": "启动子代理（只读）"})
+        _wait(client, session["id"], lambda items: any(
+            event["type"] == "agent.completed" for event in items
+        ))
+        child = client.app.state.store.list_children(session["id"])[0]
+        child_events = _events(client, child["id"])
+        denied = next(
+            event for event in child_events if event["type"] == "tool.result"
+        )
+        assert denied["data"]["is_error"] is True
+        assert "权限不允许" in denied["data"]["content"]
+        assert not (tmp_path / "child.txt").exists()

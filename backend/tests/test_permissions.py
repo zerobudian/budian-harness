@@ -1,0 +1,78 @@
+from __future__ import annotations
+
+import asyncio
+from typing import Any
+
+import pytest
+
+from budian_harness.permissions import PermissionManager
+from budian_harness.store import EventStore
+
+
+def _manager(tmp_path, timeout: float = 5) -> tuple[PermissionManager, list[dict[str, Any]]]:
+    store = EventStore(tmp_path / "events.db")
+    events: list[dict[str, Any]] = []
+
+    def emit(session_id: str, event_type: str, data: dict[str, Any]) -> None:
+        events.append({"session_id": session_id, "type": event_type, "data": data})
+
+    return PermissionManager(store=store, emit=emit, timeout=timeout), events
+
+
+async def test_ask_user_is_not_gated_by_approval(tmp_path):
+    """ask_user / 计划类工具在“持续审批”下直接执行，不弹审批卡。"""
+    manager, events = _manager(tmp_path)
+
+    allowed, detail = await asyncio.wait_for(
+        manager.authorize(
+            session_id="ses_ask",
+            run_id="run_ask",
+            tool="ask_user",
+            arguments={"questions": [{"question": "继续吗？"}]},
+            mode="approval",
+        ),
+        timeout=0.5,
+    )
+
+    assert allowed is True
+    assert detail == "non-sensitive"
+    assert [event["type"] for event in events] == []
+
+
+async def test_write_file_still_requires_approval(tmp_path):
+    manager, events = _manager(tmp_path, timeout=30)
+
+    task = asyncio.create_task(manager.authorize(
+        session_id="ses_write",
+        run_id="run_write",
+        tool="write_file",
+        arguments={"path": "a.txt", "content": "x"},
+        mode="approval",
+    ))
+
+    for _ in range(100):
+        if events:
+            break
+        await asyncio.sleep(0)
+    assert events and events[0]["type"] == "approval.requested"
+    approval_id = events[0]["data"]["approval_id"]
+
+    assert manager.resolve(approval_id, "allow") is True
+    allowed, detail = await asyncio.wait_for(task, timeout=1)
+    assert allowed is True
+    assert detail == "allow"
+    assert [event["type"] for event in events] == ["approval.requested", "approval.resolved"]
+
+
+@pytest.mark.parametrize("tool", ["update_plan", "read_history", "list_agents", "wait"])
+async def test_state_tools_skip_approval(tmp_path, tool):
+    manager, events = _manager(tmp_path)
+    allowed, _ = await asyncio.wait_for(manager.authorize(
+        session_id="ses_state",
+        run_id="run_state",
+        tool=tool,
+        arguments={},
+        mode="approval",
+    ), timeout=0.5)
+    assert allowed is True
+    assert events == []

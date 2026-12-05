@@ -1,0 +1,621 @@
+"""Deterministic, trajectory-based context compaction.
+
+The compaction here never calls a model and never mutates the input event
+log.  It only builds the model-visible context for the next request:
+
+* user messages and assistant messages are always kept verbatim;
+* the newest ``keep_recent_turns`` user turns are kept in full;
+* older tool results are truncated and carry a ``[trace:<event_id>]`` marker
+  so ``read_history`` (or the event store) can retrieve the original record;
+* older tool calls are represented by a deterministic parameter summary;
+* file changes keep path / line deltas plus a trace marker, never the patch;
+* runtime events are omitted from ``messages`` but described in ``summary``;
+* the latest goal and plan are always pinned into ``summary``.
+
+Original events stay append-only outside this module; the returned
+``kept_event_ids`` / ``compacted_event_ids`` only describe the projection.
+"""
+
+from __future__ import annotations
+
+import copy
+import json
+from dataclasses import dataclass
+from typing import Any
+
+_TOKEN_OVERHEAD = 4
+_ARGS_PREVIEW_CHARS = 400
+_RUNTIME_PREVIEW_CHARS = 500
+
+_MESSAGE_EVENT_TYPES = {"user.message", "assistant.message"}
+_HANDLED_EVENT_TYPES = {
+    "user.message",
+    "assistant.message",
+    "tool.call",
+    "tool.result",
+    "file.changed",
+    "goal.updated",
+    "plan.updated",
+}
+_TEXT_KEYS = ("text", "content", "title", "description", "summary", "message")
+
+
+@dataclass
+class CompactionResult:
+    triggered: bool
+    messages: list[dict]
+    summary: str
+    kept_event_ids: list[str]
+    compacted_event_ids: list[str]
+    before_tokens: int
+    after_tokens: int
+    threshold: float
+
+
+def estimate_tokens(text: str) -> int:
+    """Deterministic character-based token estimate (chars / 4 + fixed cost)."""
+
+    return _TOKEN_OVERHEAD + len(text) // 4
+
+
+# -- small helpers --------------------------------------------------------
+
+
+def _json_text(value: Any) -> str:
+    return json.dumps(value, ensure_ascii=False, sort_keys=True, default=str)
+
+
+def _data(event: dict[str, Any]) -> dict[str, Any]:
+    data = event.get("data")
+    return data if isinstance(data, dict) else {}
+
+
+def _event_id(event: dict[str, Any], index: int) -> str:
+    raw = event.get("id")
+    if isinstance(raw, str) and raw:
+        return raw
+    if raw is not None:
+        return str(raw)
+    return f"event-{index + 1}"
+
+
+def _trace(event_id: str) -> str:
+    return f"[trace:{event_id}]"
+
+
+def _as_text(value: Any) -> str:
+    if isinstance(value, str):
+        return value
+    if value is None:
+        return ""
+    if isinstance(value, (dict, list)):
+        return _json_text(value)
+    return str(value)
+
+
+def _arguments_text(value: Any) -> str:
+    if isinstance(value, str):
+        return value
+    if value is None:
+        return "{}"
+    return _json_text(value)
+
+
+def _summarize_args(value: Any, limit: int = _ARGS_PREVIEW_CHARS) -> str:
+    text = _arguments_text(value)
+    try:
+        parsed = json.loads(text)
+    except (TypeError, ValueError):
+        parsed = None
+    if isinstance(parsed, (dict, list)):
+        text = _json_text(parsed)
+    text = text.strip() or "{}"
+    if len(text) > limit:
+        text = text[:limit].rstrip() + "..."
+    return text
+
+
+def _compact_json(value: Any, limit: int = _RUNTIME_PREVIEW_CHARS) -> str:
+    text = _json_text(value)
+    if len(text) > limit:
+        text = text[:limit].rstrip() + "..."
+    return text
+
+
+def _number(value: Any) -> Any:
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return value if value is not None else 0
+
+
+def _extract_call_id(data: dict[str, Any]) -> str:
+    for key in ("tool_call_id", "call_id"):
+        value = data.get(key)
+        if isinstance(value, str) and value:
+            return value
+        if value is not None:
+            return str(value)
+    for key in ("tool_call", "function"):
+        nested = data.get(key)
+        if isinstance(nested, dict):
+            value = nested.get("id")
+            if isinstance(value, str) and value:
+                return value
+            if value is not None:
+                return str(value)
+    return ""
+
+
+def _extract_tool_name(data: dict[str, Any]) -> str:
+    for key in ("name", "tool", "tool_name"):
+        value = data.get(key)
+        if isinstance(value, str) and value:
+            return value
+    for key in ("function", "tool_call"):
+        nested = data.get(key)
+        if not isinstance(nested, dict):
+            continue
+        for name_key in ("name", "tool", "tool_name"):
+            value = nested.get(name_key)
+            if isinstance(value, str) and value:
+                return value
+        inner = nested.get("function")
+        if isinstance(inner, dict):
+            value = inner.get("name")
+            if isinstance(value, str) and value:
+                return value
+    return ""
+
+
+def _extract_args(data: dict[str, Any]) -> Any:
+    for key in ("arguments", "args", "input"):
+        if key in data:
+            return data.get(key)
+    for key in ("function", "tool_call"):
+        nested = data.get(key)
+        if not isinstance(nested, dict):
+            continue
+        for args_key in ("arguments", "args", "input"):
+            if args_key in nested:
+                return nested.get(args_key)
+        inner = nested.get("function")
+        if isinstance(inner, dict):
+            for args_key in ("arguments", "args", "input"):
+                if args_key in inner:
+                    return inner.get(args_key)
+    return None
+
+
+def _normalize_tool_calls(raw_calls: Any, event_id: str) -> list[dict[str, Any]]:
+    """Return OpenAI-style tool calls without mutating the event payload."""
+
+    if not isinstance(raw_calls, list):
+        return []
+    calls: list[dict[str, Any]] = []
+    for position, raw in enumerate(raw_calls):
+        if not isinstance(raw, dict):
+            continue
+        call = copy.deepcopy(raw)
+        call_id = call.get("id")
+        if not isinstance(call_id, str) or not call_id:
+            call_id = f"call_{event_id}_{position + 1}"
+        call["id"] = call_id
+        call.setdefault("type", "function")
+        function = call.get("function")
+        if isinstance(function, dict):
+            name = function.get("name") or _extract_tool_name(call) or "unknown"
+            function["name"] = str(name)
+            function["arguments"] = _arguments_text(function.get("arguments"))
+        else:
+            call["function"] = {
+                "name": _extract_tool_name(call) or "unknown",
+                "arguments": _arguments_text(_extract_args(call)),
+            }
+        calls.append(call)
+    return calls
+
+
+def _tool_result_content(data: dict[str, Any]) -> str:
+    value = data.get("content")
+    if isinstance(value, str):
+        return value
+    if "content" in data:
+        return _as_text(value)
+    if "output" in data:
+        return _as_text(data.get("output"))
+    return ""
+
+
+# -- message projection ---------------------------------------------------
+
+
+def _build_messages(
+    events: list[dict[str, Any]],
+    *,
+    triggered: bool,
+    cutoff: int,
+    max_tool_chars: int,
+) -> list[dict[str, Any]]:
+    """Build OpenAI-style messages while keeping tool_call/tool pairs intact.
+
+    A tool.result that has no preceding assistant tool_calls (for example a
+    runtime that persists calls as separate ``tool.call`` events) gets a
+    deterministic synthesized assistant call first.  That keeps every tool
+    message paired without changing any original text.
+    """
+
+    # Index tool.call metadata so a result can recover the call name/args even
+    # when the assistant message did not carry tool_calls.
+    call_meta: dict[str, dict[str, Any]] = {}
+    for index, event in enumerate(events):
+        if event.get("type") != "tool.call":
+            continue
+        data = _data(event)
+        call_id = _extract_call_id(data)
+        if call_id and call_id not in call_meta:
+            call_meta[call_id] = {
+                "name": _extract_tool_name(data) or "unknown",
+                "args": _extract_args(data),
+                "event_id": _event_id(event, index),
+            }
+
+    messages: list[dict[str, Any]] = []
+    declared: set[str] = set()
+
+    for index, event in enumerate(events):
+        event_type = event.get("type")
+        data = _data(event)
+        event_id = _event_id(event, index)
+        old = triggered and index < cutoff
+
+        if event_type == "user.message":
+            text = data.get("text")
+            if isinstance(text, str) and text:
+                messages.append({"role": "user", "content": text})
+            continue
+
+        if event_type == "assistant.message":
+            text = data.get("text")
+            content = text if isinstance(text, str) else ""
+            calls = _normalize_tool_calls(data.get("tool_calls"), event_id)
+            if not content and not calls:
+                continue
+            message: dict[str, Any] = {"role": "assistant", "content": content}
+            if calls:
+                message["tool_calls"] = calls
+                declared.update(call["id"] for call in calls)
+            messages.append(message)
+            continue
+
+        if event_type == "tool.call":
+            # Already represented by an assistant message when possible;
+            # otherwise it is summarized, or synthesized at its tool.result.
+            continue
+
+        if event_type == "tool.result":
+            call_id = _extract_call_id(data)
+            if not call_id:
+                continue
+            if call_id not in declared:
+                meta = call_meta.get(call_id) or {}
+                name = meta.get("name") or _extract_tool_name(data) or "unknown"
+                args = meta.get("args")
+                trace_id = meta.get("event_id") or event_id
+                if old:
+                    arguments = _json_text({
+                        "summary": _summarize_args(args),
+                        "trace": trace_id,
+                    })
+                else:
+                    arguments = _arguments_text(args)
+                messages.append({
+                    "role": "assistant",
+                    "content": "",
+                    "tool_calls": [{
+                        "id": call_id,
+                        "type": "function",
+                        "function": {"name": name, "arguments": arguments},
+                    }],
+                })
+                declared.add(call_id)
+
+            content = _tool_result_content(data)
+            if old and len(content) > max_tool_chars:
+                content = content[:max_tool_chars] + "\n\n" + _trace(event_id)
+            messages.append({
+                "role": "tool",
+                "tool_call_id": call_id,
+                "content": content,
+            })
+            continue
+
+        # file.changed / run.* / context.updated / goal.updated / shell.*
+        # are not OpenAI messages.  They are represented in the summary.
+
+    return messages
+
+
+# -- deterministic summary ------------------------------------------------
+
+
+def _latest_event(
+    events: list[dict[str, Any]], event_type: str
+) -> tuple[int, dict[str, Any]] | None:
+    for index in range(len(events) - 1, -1, -1):
+        if events[index].get("type") == event_type:
+            return index, events[index]
+    return None
+
+
+def _pick_text(data: dict[str, Any]) -> str:
+    for key in _TEXT_KEYS:
+        value = data.get(key)
+        if isinstance(value, str) and value.strip():
+            return value
+    return ""
+
+
+def _describe_goal(latest: tuple[int, dict[str, Any]] | None) -> list[str]:
+    if latest is None:
+        return ["- (none)"]
+    index, event = latest
+    data = _data(event)
+    event_id = _event_id(event, index)
+    nested = data.get("goal")
+    text = _pick_text(data)
+    status = data.get("status") or data.get("state")
+    if isinstance(nested, str) and nested.strip():
+        text = text or nested
+    elif isinstance(nested, dict):
+        text = text or _pick_text(nested)
+        status = status or nested.get("status") or nested.get("state")
+    line = f"- {_trace(event_id)}"
+    if status is not None:
+        line += f" status={_as_text(status)}"
+    if text:
+        line += f" text={text}"
+    else:
+        line += f" data={_compact_json(data, 800)}"
+    return [line]
+
+
+def _describe_plan(latest: tuple[int, dict[str, Any]] | None) -> list[str]:
+    if latest is None:
+        return ["- (none)"]
+    index, event = latest
+    data = _data(event)
+    event_id = _event_id(event, index)
+    nested = data.get("plan")
+    text = _pick_text(data)
+    status = data.get("status") or data.get("state")
+    steps = data.get("steps")
+    if isinstance(nested, str) and nested.strip():
+        text = text or nested
+    elif isinstance(nested, dict):
+        text = text or _pick_text(nested)
+        status = status or nested.get("status") or nested.get("state")
+        if not isinstance(steps, list):
+            steps = nested.get("steps")
+
+    header = f"- {_trace(event_id)}"
+    if status is not None:
+        header += f" status={_as_text(status)}"
+    if isinstance(steps, list) and steps:
+        lines = [header]
+        for number, step in enumerate(steps, start=1):
+            if isinstance(step, dict):
+                step_text = _pick_text(step) or _compact_json(step, 200)
+            else:
+                step_text = _as_text(step)
+            lines.append(f"  {number}. {step_text}")
+        if text:
+            lines.append(f"  summary: {text}")
+        return lines
+    if text:
+        return [f"{header} text={text}"]
+    return [f"{header} data={_compact_json(data, 800)}"]
+
+
+def _describe_file_change(event: dict[str, Any], index: int) -> str:
+    data = _data(event)
+    nested = data.get("file_change")
+    fields = dict(data)
+    if isinstance(nested, dict):
+        fields.update(nested)
+    path = ""
+    for key in ("path", "file", "file_path"):
+        value = fields.get(key)
+        if isinstance(value, str) and value:
+            path = value
+            break
+    plus = _number(fields.get("plus", fields.get("additions", 0)))
+    minus = _number(fields.get("minus", fields.get("deletions", 0)))
+    operation = fields.get("operation")
+    line = f"- {_trace(_event_id(event, index))} path={path or '(unknown)'}"
+    if isinstance(operation, str) and operation:
+        line += f" operation={operation}"
+    line += f" +{plus} -{minus}"
+    return line
+
+
+def _describe_tool_call(event: dict[str, Any], index: int) -> str:
+    data = _data(event)
+    name = _extract_tool_name(data) or "unknown"
+    args = _summarize_args(_extract_args(data))
+    return f"- {_trace(_event_id(event, index))} {name} args={args}"
+
+
+def _describe_truncated_results(
+    events: list[dict[str, Any]],
+    *,
+    triggered: bool,
+    cutoff: int,
+    max_tool_chars: int,
+) -> list[str]:
+    if not triggered:
+        return []
+    lines: list[str] = []
+    for index, event in enumerate(events):
+        if index >= cutoff or event.get("type") != "tool.result":
+            continue
+        data = _data(event)
+        content = _tool_result_content(data)
+        if len(content) <= max_tool_chars:
+            continue
+        call_id = _extract_call_id(data) or "(unknown)"
+        lines.append(
+            f"- {_trace(_event_id(event, index))} tool_call_id={call_id} "
+            f"original_chars={len(content)} shown_chars={max_tool_chars}"
+        )
+    return lines
+
+
+def _build_summary(
+    events: list[dict[str, Any]],
+    *,
+    triggered: bool,
+    cutoff: int,
+    before_tokens: int,
+    max_tool_chars: int,
+) -> str:
+    if not triggered:
+        return ""
+
+    file_changes = [
+        _describe_file_change(event, index)
+        for index, event in enumerate(events)
+        if event.get("type") == "file.changed"
+    ]
+    tool_calls = [
+        _describe_tool_call(event, index)
+        for index, event in enumerate(events)
+        if event.get("type") == "tool.call"
+    ]
+    runtime_events = [
+        f"- {_trace(_event_id(event, index))} {event.get('type')} "
+        f"{_compact_json(_data(event))}"
+        for index, event in enumerate(events)
+        if event.get("type") not in _HANDLED_EVENT_TYPES
+    ]
+    truncated = _describe_truncated_results(
+        events,
+        triggered=triggered,
+        cutoff=cutoff,
+        max_tool_chars=max_tool_chars,
+    )
+
+    def section(title: str, rows: list[str]) -> list[str]:
+        return [f"## {title}", *(rows or ["- (none)"]), ""]
+
+    lines = [
+        "# Deterministic context compaction",
+        f"events={len(events)} compacted_region={max(0, min(cutoff, len(events)))} "
+        f"before_tokens={before_tokens} threshold_applied={triggered}",
+        "",
+        *section("Current goal", _describe_goal(_latest_event(events, "goal.updated"))),
+        *section("Current plan", _describe_plan(_latest_event(events, "plan.updated"))),
+        *section("File changes", file_changes),
+        *section("Tool calls", tool_calls),
+        *section("Runtime events", runtime_events),
+        *section("Truncated tool results", truncated),
+    ]
+    return "\n".join(lines).rstrip() + "\n"
+
+
+# -- public API -----------------------------------------------------------
+
+
+def _recent_cutoff(events: list[dict[str, Any]], keep_recent_turns: int) -> int:
+    if keep_recent_turns <= 0:
+        return len(events)
+    user_indexes = [
+        index for index, event in enumerate(events)
+        if event.get("type") == "user.message"
+    ]
+    if not user_indexes:
+        return len(events)
+    start = max(0, len(user_indexes) - keep_recent_turns)
+    return user_indexes[start]
+
+
+def _generated_text(messages: list[dict[str, Any]], summary: str) -> str:
+    parts = [_json_text(message) for message in messages]
+    if summary:
+        parts.append(summary)
+    return "\n".join(parts)
+
+
+def compact_events(
+    events: list[dict],
+    *,
+    context_limit: int,
+    threshold: float = 0.85,
+    keep_recent_turns: int = 4,
+    max_tool_chars: int = 800,
+) -> CompactionResult:
+    """Project an append-only event list into the next model context.
+
+    ``events`` is read-only: the list and every nested payload are left
+    untouched.  Calling this function twice with the same arguments produces
+    byte-identical messages and summary.
+    """
+
+    max_tool_chars = max(0, int(max_tool_chars))
+    keep_recent_turns = max(0, int(keep_recent_turns))
+
+    before_tokens = estimate_tokens(
+        "\n".join(_json_text(_data(event)) for event in events)
+    )
+    cutoff = _recent_cutoff(events, keep_recent_turns)
+    triggered = before_tokens >= threshold * context_limit
+
+    if triggered:
+        messages = _build_messages(
+            events,
+            triggered=True,
+            cutoff=cutoff,
+            max_tool_chars=max_tool_chars,
+        )
+        summary = _build_summary(
+            events,
+            triggered=True,
+            cutoff=cutoff,
+            before_tokens=before_tokens,
+            max_tool_chars=max_tool_chars,
+        )
+        kept_event_ids: list[str] = []
+        compacted_event_ids: list[str] = []
+        for index, event in enumerate(events):
+            event_id = _event_id(event, index)
+            if index >= cutoff or event.get("type") in _MESSAGE_EVENT_TYPES:
+                kept_event_ids.append(event_id)
+            else:
+                compacted_event_ids.append(event_id)
+    else:
+        messages = _build_messages(
+            events,
+            triggered=False,
+            cutoff=len(events),
+            max_tool_chars=max_tool_chars,
+        )
+        summary = ""
+        kept_event_ids = [
+            _event_id(event, index) for index, event in enumerate(events)
+        ]
+        compacted_event_ids = []
+
+    after_tokens = estimate_tokens(_generated_text(messages, summary))
+    return CompactionResult(
+        triggered=triggered,
+        messages=messages,
+        summary=summary,
+        kept_event_ids=kept_event_ids,
+        compacted_event_ids=compacted_event_ids,
+        before_tokens=before_tokens,
+        after_tokens=after_tokens,
+        threshold=threshold,
+    )
+
+
+__all__ = ["CompactionResult", "compact_events", "estimate_tokens"]

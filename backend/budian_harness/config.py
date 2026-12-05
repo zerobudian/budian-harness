@@ -1,0 +1,74 @@
+from __future__ import annotations
+
+import os
+from dataclasses import dataclass, field
+from pathlib import Path
+
+
+def _env_bool(name: str, default: bool) -> bool:
+    value = os.getenv(name)
+    if value is None:
+        return default
+    return value.strip().lower() in {"1", "true", "yes", "on"}
+
+
+def _env_int(name: str, default: int) -> int:
+    value = os.getenv(name)
+    if value is None or not value.strip():
+        return default
+    return int(value)
+
+
+@dataclass(slots=True)
+class Settings:
+    data_dir: Path = field(default_factory=lambda: Path(
+        os.getenv("BUDIAN_DATA_DIR", "~/.budian-harness")
+    ).expanduser())
+    host: str = field(default_factory=lambda: os.getenv("BUDIAN_HOST", "127.0.0.1"))
+    port: int = field(default_factory=lambda: _env_int("BUDIAN_PORT", 8787))
+    api_token: str | None = field(default_factory=lambda: os.getenv("BUDIAN_API_TOKEN") or None)
+
+    provider: str = field(default_factory=lambda: os.getenv("BUDIAN_PROVIDER", "mock"))
+    opencode_api_key: str | None = field(default_factory=lambda: os.getenv("BUDIAN_OPENCODE_API_KEY") or None)
+    opencode_base_url: str = field(default_factory=lambda: os.getenv(
+        "BUDIAN_OPENCODE_BASE_URL", "https://opencode.ai/inference/go"
+    ).rstrip("/"))
+    deepseek_api_key: str | None = field(default_factory=lambda: os.getenv("BUDIAN_DEEPSEEK_API_KEY") or None)
+    deepseek_base_url: str = field(default_factory=lambda: os.getenv(
+        "BUDIAN_DEEPSEEK_BASE_URL", "https://api.deepseek.com"
+    ).rstrip("/"))
+    default_model: str | None = field(default_factory=lambda: os.getenv("BUDIAN_DEFAULT_MODEL") or None)
+    user_agent: str = field(default_factory=lambda: os.getenv("BUDIAN_USER_AGENT", "budian-harness/1.0"))
+    request_timeout: float = field(default_factory=lambda: float(os.getenv("BUDIAN_REQUEST_TIMEOUT", "600")))
+    retry_attempts: int = field(default_factory=lambda: _env_int("BUDIAN_RETRY_ATTEMPTS", 5))
+    retry_delay: float = field(default_factory=lambda: float(os.getenv("BUDIAN_RETRY_DELAY", "5")))
+    max_tool_steps: int = field(default_factory=lambda: _env_int("BUDIAN_MAX_TOOL_STEPS", 50))
+    # PRD §7：一次最多 8 个子代理（可配置，供压测/降配）。
+    max_subagents: int = field(default_factory=lambda: _env_int("BUDIAN_MAX_SUBAGENTS", 8))
+
+    approval_timeout: float = field(default_factory=lambda: float(os.getenv("BUDIAN_APPROVAL_TIMEOUT", "600")))
+    question_timeout: float = field(default_factory=lambda: float(os.getenv("BUDIAN_QUESTION_TIMEOUT", "600")))
+    native_search: bool = field(default_factory=lambda: _env_bool("BUDIAN_NATIVE_SEARCH", True))
+    goal_auto_continue: bool = field(default_factory=lambda: _env_bool("BUDIAN_GOAL_AUTO_CONTINUE", True))
+    # PRD:67 要求「一直唤起直至完成目标」。这里保留一个防失控安全阀：
+    # 默认 100 轮（比旧默认 20 更接近 PRD 语义），可用环境变量调整；
+    # 触顶时发 goal.continuation.stopped 事件说明原因，不静默。
+    max_goal_continuations: int = field(default_factory=lambda: _env_int("BUDIAN_MAX_GOAL_CONTINUATIONS", 100))
+    tool_output_limit: int = field(default_factory=lambda: _env_int("BUDIAN_TOOL_OUTPUT_LIMIT", 50_000))
+    # 工具结果落库上限：PRD 要求原始轨迹可完整回读，默认放宽到 2M 字符。
+    max_stored_tool_chars: int = field(default_factory=lambda: _env_int("BUDIAN_STORED_TOOL_LIMIT", 2_000_000))
+
+    # Handwritten PRD P2: 80% of the context window triggers deterministic compaction.
+    compact_threshold: float = field(default_factory=lambda: float(os.getenv("BUDIAN_COMPACT_THRESHOLD", "0.85")))
+    serve_ui: bool = field(default_factory=lambda: _env_bool("BUDIAN_SERVE_UI", True))
+    ui_dir: Path | None = field(default_factory=lambda: Path(
+        os.getenv("BUDIAN_UI_DIR", str(Path(__file__).resolve().parents[2] / "dist"))
+    ))
+
+    @property
+    def db_path(self) -> Path:
+        return self.data_dir / "harness.sqlite3"
+
+    def ensure_dirs(self) -> None:
+        self.data_dir = self.data_dir.expanduser().resolve()
+        self.data_dir.mkdir(parents=True, exist_ok=True)

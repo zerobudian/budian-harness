@@ -1,0 +1,260 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Budian Harness · Playground</title>
+<style>
+  :root{color-scheme:light dark;--bg:#f7f8fa;--panel:#fff;--text:#1d2433;--muted:#687285;--line:#dfe3ea;--accent:#4d6bfe;--ok:#178a52;--err:#c0392b}
+  @media(prefers-color-scheme:dark){:root{--bg:#101318;--panel:#171b22;--text:#e7ebf3;--muted:#97a1b3;--line:#2a303b}}
+  *{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--text);font:14px/1.55 ui-sans-serif,system-ui,-apple-system,"PingFang SC",sans-serif}
+  .wrap{max-width:980px;margin:0 auto;padding:18px}
+  header{display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-bottom:14px}
+  h1{font-size:16px;margin:0 10px 0 0}
+  select,input,textarea,button{font:inherit;color:inherit;background:var(--panel);border:1px solid var(--line);border-radius:8px;padding:7px 9px}
+  button{cursor:pointer}button.primary{background:var(--accent);color:#fff;border-color:var(--accent)}
+  button:disabled{opacity:.5;cursor:default}
+  .log{display:flex;flex-direction:column;gap:10px;min-height:320px;max-height:58vh;overflow:auto;padding:12px;background:var(--panel);border:1px solid var(--line);border-radius:12px}
+  .msg{padding:9px 12px;border-radius:10px;white-space:pre-wrap;word-break:break-word}
+  .user{align-self:flex-end;background:color-mix(in srgb,var(--accent) 14%,var(--panel));max-width:82%}
+  .assistant{align-self:flex-start;background:var(--bg);border:1px solid var(--line);max-width:88%}
+  .meta{font-size:12px;color:var(--muted)}
+  .tool{font-size:12px;border-left:3px solid var(--line);padding:4px 9px;color:var(--muted)}
+  .tool pre{white-space:pre-wrap;margin:4px 0;max-height:160px;overflow:auto;font-size:11px}
+  .ok{color:var(--ok)}.err{color:var(--err)}
+  .card{border:1px solid var(--line);border-radius:10px;padding:10px 12px;background:var(--panel)}
+  .row{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
+  .composer{display:flex;gap:8px;margin-top:12px}
+  .composer textarea{flex:1;min-height:58px;resize:vertical;background:var(--panel)}
+  .composer button{width:82px}
+  .hint{font-size:12px;color:var(--muted);margin-top:8px}
+  .q-option{display:block;margin:4px 0}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <h1>Budian Harness · Playground</h1>
+    <button id="new">新会话</button>
+    <select id="model" title="模型"></select>
+    <select id="effort" title="思考档位">
+      <option value="low">low</option><option value="high" selected>high</option><option value="max">max</option><option value="ultra">Ultra</option>
+    </select>
+    <select id="mode" title="权限">
+      <option value="full" selected>完全权限</option><option value="approval">替我审批</option>
+    </select>
+    <input id="workspace" style="min-width:260px" value="/Users/lilysong/ZCodeProject/budian-harness/workspace" title="工作区">
+    <span id="status" class="meta">未连接</span>
+  </header>
+
+  <div id="log" class="log"><div class="meta">创建会话后开始对话。</div></div>
+
+  <div class="composer">
+    <textarea id="text" placeholder="输入消息，Enter 发送，Shift+Enter 换行"></textarea>
+    <button id="send" class="primary">发送</button>
+  </div>
+  <div class="hint">这是后端联调页，不属于冻结的 dist/ UI。工具调用、审批、提问都会显示在这里。</div>
+</div>
+
+<script>
+const $ = (id) => document.getElementById(id);
+let sessionId = null, ws = null, lastSeq = 0, activeAssistant = null;
+const seen = new Set();
+
+function setStatus(text, cls) {
+  $('status').textContent = text;
+  $('status').className = 'meta ' + (cls || '');
+}
+function add(html, cls) {
+  const div = document.createElement('div');
+  div.className = 'msg ' + (cls || '');
+  div.innerHTML = html;
+  $('log').appendChild(div);
+  $('log').scrollTop = $('log').scrollHeight;
+  return div;
+}
+function esc(text) {
+  return String(text ?? '').replace(/[&<>"']/g, (c) => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+}
+function addTool(text) {
+  const div = document.createElement('div');
+  div.className = 'tool';
+  div.textContent = text;
+  $('log').appendChild(div);
+  $('log').scrollTop = $('log').scrollHeight;
+}
+function assistantBubble() {
+  if (!activeAssistant) activeAssistant = add('', 'assistant');
+  return activeAssistant;
+}
+
+async function api(path, options) {
+  const res = await fetch(path, {headers: {'Content-Type': 'application/json'}, ...(options || {})});
+  const body = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(body.detail ? JSON.stringify(body.detail) : res.statusText);
+  return body;
+}
+
+async function loadModels() {
+  try {
+    const data = await api('/api/models');
+    const select = $('model');
+    select.innerHTML = '';
+    for (const model of data.models || []) {
+      const option = document.createElement('option');
+      option.value = model.id;
+      option.textContent = `${model.name || model.id} · ${model.provider || ''}`;
+      select.appendChild(option);
+    }
+    setStatus(`模型 ${data.source}`, 'ok');
+  } catch (err) {
+    setStatus('模型加载失败: ' + err.message, 'err');
+  }
+}
+
+async function newSession() {
+  if (ws) { ws.close(); ws = null; }
+  $('log').innerHTML = '';
+  lastSeq = 0; seen.clear(); activeAssistant = null;
+  try {
+    const data = await api('/api/sessions', {method: 'POST', body: JSON.stringify({
+      title: 'Playground', workspace: $('workspace').value, mode: $('mode').value,
+      model: $('model').value, effort: $('effort').value,
+    })});
+    sessionId = data.id;
+    setStatus('会话已创建', 'ok');
+    connect();
+  } catch (err) {
+    setStatus('创建失败: ' + err.message, 'err');
+  }
+}
+
+function connect() {
+  if (!sessionId) return;
+  const proto = location.protocol === 'https:' ? 'wss' : 'ws';
+  ws = new WebSocket(`${proto}://${location.host}/ws/sessions/${sessionId}?after=${lastSeq}`);
+  ws.onopen = () => setStatus('已连接', 'ok');
+  ws.onclose = () => setStatus('连接已断开', 'err');
+  ws.onerror = () => setStatus('WebSocket 错误', 'err');
+  ws.onmessage = (event) => {
+    try { handleEvent(JSON.parse(event.data)); } catch (err) { console.error(err); }
+  };
+}
+
+function handleEvent(event) {
+  if (event.seq) {
+    if (seen.has(event.seq)) return;
+    seen.add(event.seq);
+    lastSeq = Math.max(lastSeq, event.seq);
+  }
+  const data = event.data || {};
+  switch (event.type) {
+    case 'user.message':
+      if (data.injection) add(`<span class="meta">用户回答注入</span>\n${esc(data.text)}`, 'user');
+      else if (!data.synthetic) add(esc(data.text), 'user');
+      break;
+    case 'assistant.delta':
+      assistantBubble().textContent += data.text || '';
+      break;
+    case 'assistant.message': {
+      if (data.tool_calls && data.tool_calls.length) {
+        activeAssistant = null;
+        for (const call of data.tool_calls) {
+          addTool(`调用工具 ${call.function?.name || ''} ${call.function?.arguments || ''}`);
+        }
+      } else if (data.text) {
+        const bubble = assistantBubble();
+        if (bubble.textContent !== data.text) bubble.textContent = data.text;
+        activeAssistant = null;
+      }
+      break;
+    }
+    case 'tool.call':
+      addTool(`▶ ${data.name} ${String(data.arguments || '').slice(0, 240)}`);
+      break;
+    case 'tool.result':
+      addTool(`${data.is_error ? '✕' : '✓'} ${data.name} · ${data.duration_ms || 0}ms\n${String(data.content || '').slice(0, 800)}`);
+      break;
+    case 'file.changed':
+      addTool(`文件 ${data.path}  +${data.plus} −${data.minus}`);
+      break;
+    case 'shell.completed':
+      addTool(`Shell exit ${data.exit_code}\n${String(data.output || '').slice(0, 600)}`);
+      break;
+    case 'approval.requested':
+      approvalCard(data);
+      break;
+    case 'question.asked':
+      questionCard(data);
+      break;
+    case 'run.completed':
+      if (data.command === 'compact') addTool('上下文已压缩');
+      break;
+    case 'run.failed':
+      add(`运行失败：${esc(data.error)}`, 'err');
+      break;
+  }
+}
+
+function approvalCard(data) {
+  const card = add(`<strong>需要审批</strong><div class="meta">${esc(data.tool)}</div><pre style="white-space:pre-wrap;max-height:140px;overflow:auto">${esc(JSON.stringify(data.arguments, null, 2))}</pre><div class="row"><button data-d="allow">允许</button><button data-d="allow_always">允许并不再询问</button><button data-d="deny">不允许</button></div>`, 'card');
+  card.querySelectorAll('button').forEach((button) => button.onclick = async () => {
+    try {
+      await api(`/api/approvals/${data.approval_id}`, {method: 'POST', body: JSON.stringify({decision: button.dataset.d})});
+      card.remove();
+    } catch (err) { add(`审批失败：${esc(err.message)}`, 'err'); }
+  });
+}
+
+function questionCard(data) {
+  const questions = data.questions || [];
+  const answers = {};
+  let html = `<strong>模型提问</strong><div class="meta">${esc(data.question_id)}</div>`;
+  for (const question of questions) {
+    html += `<div style="margin-top:8px"><strong>${esc(question.question)}</strong>`;
+    for (const option of question.options || []) {
+      html += `<label class="q-option"><input type="radio" name="${esc(question.id)}" value="${esc(option.label)}"> ${esc(option.label)} <span class="meta">${esc(option.description || '')}</span></label>`;
+    }
+    if (question.allow_custom) html += `<input data-custom="${esc(question.id)}" placeholder="自定义回答" style="width:100%;margin-top:4px">`;
+    html += '</div>';
+  }
+  html += '<div class="row" style="margin-top:8px"><button id="q-send">提交回答</button></div>';
+  const card = add(html, 'card');
+  card.querySelector('#q-send').onclick = async () => {
+    const payload = [];
+    for (const question of questions) {
+      const selected = card.querySelector(`input[name="${CSS.escape(question.id)}"]:checked`);
+      const custom = card.querySelector(`input[data-custom="${CSS.escape(question.id)}"]`);
+      payload.push({question_id: question.id, choice: selected ? selected.value : '', custom_text: custom ? custom.value : ''});
+    }
+    try {
+      await api(`/api/questions/${data.question_id}/answer`, {method: 'POST', body: JSON.stringify({answers: payload})});
+      card.remove();
+    } catch (err) { add(`回答失败：${esc(err.message)}`, 'err'); }
+  };
+}
+
+async function send() {
+  const text = $('text').value.trim();
+  if (!text || !sessionId) return;
+  $('text').value = '';
+  activeAssistant = null;
+  try {
+    const data = await api(`/api/sessions/${sessionId}/messages`, {method: 'POST', body: JSON.stringify({
+      text, model: $('model').value, effort: $('effort').value, mode: $('mode').value,
+    })});
+    if (data.queued) addTool('消息已排队，将在本轮结束后发出');
+  } catch (err) {
+    add(`发送失败：${esc(err.message)}`, 'err');
+  }
+}
+
+$('new').onclick = newSession;
+$('send').onclick = send;
+$('text').addEventListener('keydown', (event) => {
+  if (event.key === 'Enter' && !event.shiftKey) { event.preventDefault(); send(); }
+});
+loadModels().then(newSession);
+</script>
+</body>
+</html>

@@ -1,0 +1,328 @@
+from __future__ import annotations
+
+import json
+import os
+import stat
+from subprocess import CompletedProcess
+
+import pytest
+
+from budian_harness.settings_store import (
+    KEYCHAIN_SERVICE,
+    KeychainSecretStore,
+    MemorySecretStore,
+    ModelConfig,
+    ProviderConfig,
+    SettingsError,
+    SettingsStore,
+    default_settings,
+)
+
+SECRET = "sk-test-secret-value-123"
+
+
+def make_model(model_id: str = "model-1", **overrides) -> ModelConfig:
+    values = {
+        "id": model_id,
+        "name": f"{model_id} name",
+        "context": 128_000,
+        "output": 8_192,
+        "image": False,
+        "native_search": False,
+        "efforts": ["low", "high"],
+        "default_effort": "high",
+    }
+    values.update(overrides)
+    return ModelConfig(**values)
+
+
+def make_provider(
+    provider_id: str = "custom",
+    models: list[ModelConfig] | None = None,
+    **overrides,
+) -> ProviderConfig:
+    values = {
+        "id": provider_id,
+        "name": f"{provider_id} provider",
+        "protocol": "openai-chat",
+        "base_url": "https://api.example.com",
+        "enabled": True,
+        "models": [make_model()] if models is None else models,
+        "api_key_ref": None,
+    }
+    values.update(overrides)
+    return ProviderConfig(**values)
+
+
+@pytest.fixture()
+def secrets() -> MemorySecretStore:
+    return MemorySecretStore()
+
+
+@pytest.fixture()
+def settings_path(tmp_path):
+    return tmp_path / "settings.json"
+
+
+@pytest.fixture()
+def store(settings_path, secrets) -> SettingsStore:
+    return SettingsStore(settings_path, secrets)
+
+
+def test_default_settings_match_prd_presets():
+    providers = default_settings()
+
+    assert [provider.id for provider in providers] == ["deepseek", "opencode-go"]
+    deepseek, opencode_go = providers
+
+    assert deepseek.name == "DeepSeek"
+    assert deepseek.protocol == "openai-chat"
+    assert deepseek.base_url == "https://api.deepseek.com"
+    assert len(deepseek.models) == 1
+    deepseek_model = deepseek.models[0]
+    assert deepseek_model.id == "deepseek-flash"
+    assert deepseek_model.context == 1_048_576
+    assert deepseek_model.image is True
+    assert deepseek_model.efforts == ["low", "high", "max"]
+    assert deepseek_model.default_effort == "high"
+
+    assert opencode_go.name == "OpenCode Go"
+    assert opencode_go.protocol == "openai-chat"
+    assert opencode_go.base_url == "https://opencode.ai/inference/go"
+    assert [model.id for model in opencode_go.models] == [
+        "deepseek-v4.1-flash",
+        "glm-5.3",
+        "kimi-k3.1-pro",
+        "claude-haiku-5-5",
+        "gpt-6-luna",
+    ]
+    by_id = {model.id: model for model in opencode_go.models}
+    assert by_id["deepseek-v4.1-flash"].context == 1_000_000
+    assert by_id["deepseek-v4.1-flash"].output == 384_000
+    assert by_id["glm-5.3"].output == 131_072
+    assert by_id["kimi-k3.1-pro"].context == 1_048_576
+    assert by_id["claude-haiku-5-5"].efforts == [
+        "low",
+        "medium",
+        "high",
+        "xhigh",
+        "max",
+    ]
+    assert by_id["gpt-6-luna"].efforts[0] == "none"
+    for model in opencode_go.models:
+        assert model.default_effort in model.efforts
+        assert len(model.efforts) == len(set(model.efforts))
+
+
+def test_default_settings_are_not_written_automatically(
+    tmp_path, settings_path, secrets
+):
+    defaults = default_settings()
+    assert len(defaults) == 2
+    assert not settings_path.exists()
+
+    store = SettingsStore(settings_path, secrets)
+    assert store.list_providers() == []
+    assert not settings_path.exists()
+
+
+def test_crud_roundtrip_and_reload(store, settings_path, secrets):
+    saved = store.upsert_provider(make_provider("alpha"), api_key=SECRET)
+
+    assert saved.api_key_ref == "alpha"
+    assert store.get_provider("alpha").name == "alpha provider"
+    assert [provider.id for provider in store.list_providers()] == ["alpha"]
+
+    store.upsert_provider(make_provider("beta"))
+    disabled = store.set_enabled("alpha", False)
+    assert disabled.enabled is False
+    assert store.get_provider("alpha").enabled is False
+    assert store.get_provider("missing") is None
+
+    reloaded = SettingsStore(settings_path, secrets)
+    providers = reloaded.load()
+    assert [provider.id for provider in providers] == ["alpha", "beta"]
+    assert reloaded.get_provider("alpha").enabled is False
+    assert reloaded.get_provider("alpha").api_key_ref == "alpha"
+    assert secrets.get("alpha") == SECRET
+
+    # Updating without a key keeps the existing ref and secret.
+    reloaded.upsert_provider(make_provider("alpha", name="Alpha renamed"))
+    assert reloaded.get_provider("alpha").name == "Alpha renamed"
+    assert reloaded.get_provider("alpha").api_key_ref == "alpha"
+    assert secrets.get("alpha") == SECRET
+
+    # Supplying a new key rotates the secret at the same ref.
+    reloaded.upsert_provider(make_provider("alpha"), api_key="sk-rotated")
+    assert reloaded.get_provider("alpha").api_key_ref == "alpha"
+    assert secrets.get("alpha") == "sk-rotated"
+
+
+def test_rejects_more_than_five_models(store):
+    five = [make_model(f"model-{index}") for index in range(5)]
+    store.upsert_provider(make_provider("five", models=five))
+    assert len(store.get_provider("five").models) == 5
+
+    six = [make_model(f"model-{index}") for index in range(6)]
+    with pytest.raises(SettingsError, match="at most 5 models"):
+        store.upsert_provider(make_provider("six", models=six))
+    assert store.get_provider("six") is None
+    assert len(store.get_provider("five").models) == 5
+
+
+def test_custom_max_models_is_enforced(settings_path, secrets):
+    store = SettingsStore(settings_path, secrets, max_models=2)
+    store.upsert_provider(
+        make_provider("two", models=[make_model("a"), make_model("b")])
+    )
+    with pytest.raises(SettingsError, match="at most 2 models"):
+        store.upsert_provider(
+            make_provider(
+                "three",
+                models=[make_model("a"), make_model("b"), make_model("c")],
+            )
+        )
+
+
+def test_rejects_duplicate_model_ids(store):
+    duplicate = make_provider(
+        "duplicate",
+        models=[make_model("same"), make_model("same", name="Other name")],
+    )
+    with pytest.raises(SettingsError, match="model ids must be unique"):
+        store.upsert_provider(duplicate)
+    assert store.get_provider("duplicate") is None
+
+
+@pytest.mark.parametrize(
+    "overrides",
+    [
+        {"efforts": [], "default_effort": "high"},
+        {"efforts": ["low", "low"], "default_effort": "low"},
+        {"efforts": ["low", "high"], "default_effort": "max"},
+        {"efforts": ["low", " "], "default_effort": "low"},
+    ],
+)
+def test_rejects_invalid_efforts(store, overrides):
+    with pytest.raises(SettingsError):
+        store.upsert_provider(
+            make_provider("bad-efforts", models=[make_model(**overrides)])
+        )
+
+
+def test_rejects_invalid_provider_fields(store):
+    with pytest.raises(SettingsError, match="protocol"):
+        store.upsert_provider(make_provider("bad-protocol", protocol="grpc"))
+
+    with pytest.raises(SettingsError, match="http"):
+        store.upsert_provider(make_provider("bad-url", base_url="ftp://example.com"))
+
+    with pytest.raises(SettingsError, match="context"):
+        store.upsert_provider(
+            make_provider("bad-context", models=[make_model(context=0)])
+        )
+
+    with pytest.raises(SettingsError, match="at least one model"):
+        store.upsert_provider(make_provider("no-models", models=[]))
+
+    with pytest.raises(SettingsError, match="must not be empty"):
+        store.upsert_provider(make_provider("", name="No id"))
+
+    with pytest.raises(SettingsError, match="boolean"):
+        store.upsert_provider(
+            make_provider("bad-flag", models=[make_model(image=1)])
+        )
+
+
+def test_api_key_lives_only_in_secret_store(store, settings_path, secrets):
+    store.upsert_provider(make_provider("secret-provider"), api_key=SECRET)
+
+    raw = settings_path.read_text(encoding="utf-8")
+    assert SECRET not in raw
+
+    data = json.loads(raw)
+    entry = data["providers"][0]
+    assert "api_key" not in entry
+    assert entry["api_key_ref"] == "secret-provider"
+    assert secrets.get("secret-provider") == SECRET
+    assert len(secrets) == 1
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX file mode bits only")
+def test_settings_file_is_private_and_written_atomically(
+    store, settings_path, tmp_path
+):
+    settings_path.write_text('{"providers": []}', encoding="utf-8")
+    os.chmod(settings_path, 0o644)
+
+    store.upsert_provider(make_provider("private"), api_key=SECRET)
+
+    assert stat.S_IMODE(settings_path.stat().st_mode) == 0o600
+    assert list(tmp_path.glob(".settings.json.*.tmp")) == []
+
+
+def test_delete_provider_removes_secret_and_persists(store, settings_path, secrets):
+    store.upsert_provider(make_provider("doomed"), api_key=SECRET)
+    assert secrets.get("doomed") == SECRET
+
+    assert store.delete_provider("doomed") is True
+    assert store.get_provider("doomed") is None
+    assert secrets.get("doomed") is None
+    assert store.delete_provider("doomed") is False
+
+    data = json.loads(settings_path.read_text(encoding="utf-8"))
+    assert data["providers"] == []
+
+
+def test_set_enabled_unknown_provider_raises(store):
+    with pytest.raises(SettingsError, match="Unknown provider"):
+        store.set_enabled("missing", True)
+
+
+def test_keychain_store_uses_security_commands_without_real_keychain():
+    calls: list[list[str]] = []
+
+    def fake_runner(argv: list[str]) -> CompletedProcess:
+        calls.append(argv)
+        if argv[1] == "find-generic-password":
+            if "missing" in argv:
+                return CompletedProcess(argv, 44, "", "")
+            return CompletedProcess(argv, 0, "keychain-secret\n", "")
+        return CompletedProcess(argv, 0, "", "")
+
+    keychain = KeychainSecretStore(runner=fake_runner)
+
+    assert keychain.get("provider-a") == "keychain-secret"
+    keychain.set("provider-a", "new-secret")
+    keychain.delete("provider-a")
+    assert keychain.get("missing") is None
+
+    assert calls[0] == [
+        "security",
+        "find-generic-password",
+        "-s",
+        KEYCHAIN_SERVICE,
+        "-a",
+        "provider-a",
+        "-w",
+    ]
+    assert calls[1] == [
+        "security",
+        "add-generic-password",
+        "-U",
+        "-s",
+        KEYCHAIN_SERVICE,
+        "-a",
+        "provider-a",
+        "-w",
+        "new-secret",
+    ]
+    assert calls[2] == [
+        "security",
+        "delete-generic-password",
+        "-s",
+        KEYCHAIN_SERVICE,
+        "-a",
+        "provider-a",
+    ]
+    assert all(argv[0] == "security" for argv in calls)

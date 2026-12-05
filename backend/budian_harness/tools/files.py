@@ -1,0 +1,220 @@
+from __future__ import annotations
+
+import difflib
+from pathlib import Path
+from typing import Any
+
+from .base import ToolContext, ToolResult, ToolSpec
+
+
+def _resolve(ctx: ToolContext, raw: str) -> Path:
+    path = Path(raw).expanduser()
+    if not path.is_absolute():
+        path = ctx.workspace / path
+    return path.resolve()
+
+
+def _read_text(path: Path) -> str:
+    return path.read_text(encoding="utf-8", errors="replace")
+
+
+def _safe_rel(ctx: ToolContext, path: Path) -> str:
+    try:
+        return str(path.relative_to(ctx.workspace.resolve()))
+    except ValueError:
+        return str(path)
+
+
+def build_diff(old: str, new: str, path: str) -> tuple[int, int, str]:
+    old_lines = old.splitlines()
+    new_lines = new.splitlines()
+    matcher = difflib.SequenceMatcher(None, old_lines, new_lines, autojunk=False)
+    plus = minus = 0
+    for tag, i1, i2, j1, j2 in matcher.get_opcodes():
+        if tag in {"replace", "delete"}:
+            minus += i2 - i1
+        if tag in {"replace", "insert"}:
+            plus += j2 - j1
+    diff_lines = list(difflib.unified_diff(
+        old_lines,
+        new_lines,
+        fromfile=f"a/{path}",
+        tofile=f"b/{path}",
+        lineterm="",
+        n=3,
+    ))
+    return plus, minus, "\n".join(diff_lines)[:120_000]
+
+
+class ReadFileTool:
+    spec = ToolSpec(
+        name="read_file",
+        description="读取文本文件。返回带行号的内容；可用 offset/limit 分页。也可以读取工作区外的文件。",
+        parameters={
+            "type": "object",
+            "properties": {
+                "path": {"type": "string", "description": "文件路径，相对工作区或绝对路径"},
+                "offset": {"type": "integer", "minimum": 1, "description": "起始行号，默认 1"},
+                "limit": {"type": "integer", "minimum": 1, "maximum": 2000, "description": "最多读取行数，默认 400"},
+            },
+            "required": ["path"],
+        },
+        read_only=True,
+    )
+
+    async def run(self, args: dict[str, Any], ctx: ToolContext) -> ToolResult:
+        path = _resolve(ctx, str(args["path"]))
+        if not path.exists():
+            return ToolResult(f"文件不存在：{path}", is_error=True)
+        if path.is_dir():
+            return ToolResult(f"这是一个目录，请使用 list_dir：{path}", is_error=True)
+        raw = path.read_bytes()
+        if b"\x00" in raw[:4096]:
+            return ToolResult(f"二进制文件不能按文本读取：{path}（{len(raw)} bytes）", is_error=True)
+        text = _read_text(path)
+        lines = text.splitlines()
+        offset = max(1, int(args.get("offset", 1) or 1))
+        limit = min(2000, max(1, int(args.get("limit", 400) or 400)))
+        selected = lines[offset - 1:offset - 1 + limit]
+        numbered = "\n".join(f"{number}: {line}" for number, line in enumerate(selected, start=offset))
+        if not selected:
+            return ToolResult(f"{_safe_rel(ctx, path)} 没有可显示的内容（共 {len(lines)} 行）")
+        footer = ""
+        if offset - 1 + limit < len(lines):
+            footer = f"\n\n[还有 {len(lines) - (offset - 1 + limit)} 行未显示，继续用 offset={offset + limit}]"
+        return ToolResult(f"{_safe_rel(ctx, path)}（{len(lines)} 行）\n{numbered}{footer}")
+
+
+class WriteFileTool:
+    spec = ToolSpec(
+        name="write_file",
+        description="写入文件；文件已存在时整体覆盖。返回 +增加/-删除 行数，并推送实时差异。",
+        parameters={
+            "type": "object",
+            "properties": {
+                "path": {"type": "string", "description": "文件路径，相对工作区或绝对路径"},
+                "content": {"type": "string", "description": "完整文件内容"},
+            },
+            "required": ["path", "content"],
+        },
+        sensitive=True,
+    )
+
+    async def run(self, args: dict[str, Any], ctx: ToolContext) -> ToolResult:
+        path = _resolve(ctx, str(args["path"]))
+        content = str(args["content"])
+        path.parent.mkdir(parents=True, exist_ok=True)
+        old = _read_text(path) if path.exists() and path.is_file() else ""
+        path.write_text(content, encoding="utf-8")
+        rel = _safe_rel(ctx, path)
+        plus, minus, patch = build_diff(old, content, rel)
+        return ToolResult(
+            f"已写入 {rel}（+{plus} −{minus}）",
+            data={
+                "file_change": {
+                    "path": rel,
+                    "absolute_path": str(path),
+                    "operation": "write",
+                    "plus": plus,
+                    "minus": minus,
+                    "patch": patch,
+                }
+            },
+        )
+
+
+class EditFileTool:
+    spec = ToolSpec(
+        name="edit_file",
+        description="按精确字符串替换修改文件。old_string 必须在文件中唯一；返回 +增加/-删除 行数。",
+        parameters={
+            "type": "object",
+            "properties": {
+                "path": {"type": "string", "description": "文件路径"},
+                "old_string": {"type": "string", "description": "要替换的原始文本"},
+                "new_string": {"type": "string", "description": "替换后的文本"},
+                "replace_all": {"type": "boolean", "description": "替换所有匹配，默认 false"},
+            },
+            "required": ["path", "old_string", "new_string"],
+        },
+        sensitive=True,
+    )
+
+    async def run(self, args: dict[str, Any], ctx: ToolContext) -> ToolResult:
+        path = _resolve(ctx, str(args["path"]))
+        if not path.exists() or not path.is_file():
+            return ToolResult(f"文件不存在：{path}", is_error=True)
+        old = _read_text(path)
+        needle = str(args["old_string"])
+        replacement = str(args["new_string"])
+        count = old.count(needle)
+        if count == 0:
+            return ToolResult("没有找到 old_string，文件未修改。", is_error=True)
+        replace_all = bool(args.get("replace_all"))
+        if count > 1 and not replace_all:
+            return ToolResult(
+                f"old_string 出现了 {count} 次；请提供更精确的上下文，或设置 replace_all=true。",
+                is_error=True,
+            )
+        new = old.replace(needle, replacement, -1 if replace_all else 1)
+        path.write_text(new, encoding="utf-8")
+        rel = _safe_rel(ctx, path)
+        plus, minus, patch = build_diff(old, new, rel)
+        return ToolResult(
+            f"已修改 {rel}（+{plus} −{minus}）",
+            data={
+                "file_change": {
+                    "path": rel,
+                    "absolute_path": str(path),
+                    "operation": "edit",
+                    "plus": plus,
+                    "minus": minus,
+                    "patch": patch,
+                }
+            },
+        )
+
+
+class ListDirTool:
+    spec = ToolSpec(
+        name="list_dir",
+        description="列出目录内容，默认递归一层；跳过 .git、node_modules、.venv 等大目录。",
+        parameters={
+            "type": "object",
+            "properties": {
+                "path": {"type": "string", "description": "目录路径，默认工作区"},
+                "depth": {"type": "integer", "minimum": 1, "maximum": 3, "description": "递归深度，默认 1"},
+            },
+        },
+        read_only=True,
+    )
+
+    _SKIP = {".git", "node_modules", ".venv", "venv", "__pycache__", ".pytest_cache", "dist/assets"}
+
+    async def run(self, args: dict[str, Any], ctx: ToolContext) -> ToolResult:
+        root = _resolve(ctx, str(args.get("path", ".")))
+        if not root.exists() or not root.is_dir():
+            return ToolResult(f"目录不存在：{root}", is_error=True)
+        depth = min(3, max(1, int(args.get("depth", 1) or 1)))
+        rows: list[str] = []
+
+        def walk(path: Path, level: int, prefix: str) -> None:
+            try:
+                entries = sorted(path.iterdir(), key=lambda item: (item.is_file(), item.name.lower()))
+            except OSError as exc:
+                rows.append(f"{prefix}[无法读取：{exc}]")
+                return
+            for entry in entries:
+                if entry.name in self._SKIP:
+                    continue
+                if entry.is_dir():
+                    rows.append(f"{prefix}{entry.name}/")
+                    if level < depth:
+                        walk(entry, level + 1, prefix + "  ")
+                else:
+                    rows.append(f"{prefix}{entry.name} ({entry.stat().st_size} B)")
+
+        walk(root, 1, "")
+        if not rows:
+            return ToolResult(f"{_safe_rel(ctx, root)} 是空目录")
+        return ToolResult(f"{_safe_rel(ctx, root)}/\n" + "\n".join(rows[:1000]))

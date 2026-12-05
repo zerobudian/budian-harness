@@ -12,4 +12,4 @@ python -m http.server 8000 --directory dist
 
 Then open `http://localhost:8000`.
 
-See [`docs/backend-handoff.md`](docs/backend-handoff.md) for the OpenCode Go API handoff and [`docs/harness-todo.md`](docs/harness-todo.md) for implementation notes.
+See [`docs/opencode-go-contract.md`](docs/opencode-go-contract.md) for the OpenCode Go API contract and [`docs/harness-todo.md`](docs/harness-todo.md) for implementation notes.
