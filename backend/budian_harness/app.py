@@ -1086,11 +1086,21 @@ def create_app(
         file_path = Path(path).expanduser().resolve()
         # 安全：数据目录里有 secrets.json / settings.json（真实 API Key），
         # 预览接口绝不能把本机凭据回显给前端或任何调用方。
+        # 但 data_dir/uploads 是用户自己上传的附件，必须仍可预览。
+        data_dir = settings.data_dir.resolve()
         try:
-            file_path.relative_to(settings.data_dir.resolve())
-            raise HTTPException(status_code=403, detail="file is inside the app data directory")
+            file_path.relative_to(data_dir)
+            inside_data_dir = True
         except ValueError:
-            pass
+            inside_data_dir = False
+        if inside_data_dir:
+            try:
+                file_path.relative_to((data_dir / "uploads").resolve())
+                inside_uploads = True
+            except ValueError:
+                inside_uploads = False
+            if not inside_uploads:
+                raise HTTPException(status_code=403, detail="file is inside the app data directory")
         if not file_path.is_file():
             raise HTTPException(status_code=404, detail="file not found")
         try:
