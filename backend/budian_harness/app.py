@@ -394,6 +394,17 @@ def create_app(
             reconciled += 1
         if reconciled:
             app.state.reconciled_runs = reconciled
+        # 队列 sent 行对账：pop→建 run 之间进程被杀时，这行会停在 sent，
+        # 消息静默消失（既没进对话也没失败提示）。启动时收尾并广播，让用户看见。
+        try:
+            for lost in store.reconcile_sent_queue():
+                event = store.append_event(lost["session_id"], "queue.updated", {
+                    "queue_id": lost["id"], "status": "failed", "error": lost["error"],
+                })
+                runtime.bus.publish(lost["session_id"], {**event, "transient": True})
+            app.state.lost_queue_items = getattr(app.state, "lost_queue_items", 0)
+        except Exception:
+            pass
         # 上传附件回收：uploads 目录以前只增不减，长期使用会吃满磁盘。
         # 只清理超过保留期且未被排队消息引用的文件（见 retention.py）。
         try:
@@ -1044,8 +1055,30 @@ def create_app(
         queue = runtime.bus.subscribe(session_id)
 
         async def sender() -> None:
-            for event in store.list_events(session_id, after_seq=after, limit=2000):
-                await websocket.send_json(event)
+            # 重连回放必须完整：以前固定 limit=2000 就停，长会话重连后尾部事件
+            # 直接丢失（审计实测 2501 → 2000，501 条无声消失），前端也没有缺口检测。
+            # 现在分页拉完整个历史再转入实时；分页大小保持 2000 以限制单次查询。
+            cursor = after
+            total = 0
+            while True:
+                batch = store.list_events(session_id, after_seq=cursor, limit=2000)
+                if not batch:
+                    break
+                for event in batch:
+                    await websocket.send_json(event)
+                    seq = event.get("seq")
+                    if isinstance(seq, int):
+                        cursor = max(cursor, seq)
+                total += len(batch)
+                if len(batch) < 2000:
+                    break
+            if total > 2000:
+                # 让客户端知道这是一次长回放（便于诊断，不改变行为）
+                await websocket.send_json({
+                    "type": "replay.completed",
+                    "transient": True,
+                    "data": {"events": total, "after": after},
+                })
             while True:
                 event = await queue.get()
                 await websocket.send_json(event)

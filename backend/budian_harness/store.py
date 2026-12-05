@@ -475,6 +475,46 @@ class EventStore:
                 })
         return repair_tool_call_pairs(messages)
 
+    def reconcile_sent_queue(self, *, grace_seconds: float = 120.0) -> list[dict[str, Any]]:
+        """把"标记为 sent 但从未变成 user.message"的队列行收尾为 failed。
+
+        队列的 pop→建 run 交接本来就不原子（queue.py 文档已写明）：进程在两步之间被杀，
+        这一行会永远停在 sent，用户既看不到也没收到任何提示 —— 消息静默消失。
+        启动时对账：超过宽限期且找不到对应 user.message 的 sent 行标记 failed 并返回。
+        """
+        conn = connect(self.db_path)
+        try:
+            rows = conn.execute(
+                "SELECT id, session_id, text, created_at FROM queue_messages WHERE status='sent'"
+            ).fetchall()
+            lost: list[dict[str, Any]] = []
+            for row in rows:
+                session_id = row["session_id"]
+                text = row["text"]
+                # 该会话里是否有匹配文本的 user.message（队列投递会原样写入 text）
+                match = conn.execute(
+                    "SELECT 1 FROM events WHERE session_id=? AND type='user.message' "
+                    "AND data LIKE ? LIMIT 1",
+                    (session_id, f'%{text[:200]}%'),
+                ).fetchone()
+                if match is not None:
+                    continue
+                with conn:
+                    conn.execute(
+                        "UPDATE queue_messages SET status='failed', error=? "
+                        "WHERE id=? AND status='sent'",
+                        ("delivery interrupted by restart", row["id"]),
+                    )
+                lost.append({
+                    "id": row["id"],
+                    "session_id": session_id,
+                    "text": text[:200],
+                    "error": "delivery interrupted by restart",
+                })
+            return lost
+        finally:
+            conn.close()
+
     def remember_tool(self, session_id: str, tool: str) -> None:
         conn = connect(self.db_path)
         try:
