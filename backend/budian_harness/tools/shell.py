@@ -40,7 +40,7 @@ class BackgroundJob:
 
 
 class ShellManager:
-    MAX_BUFFER = 200_000
+    MAX_BUFFER = 2_000_000  # P2-11: align with 2M tool-result storage cap; overflow still counts dropped_bytes
 
     def __init__(self, emit: Callable[[str, dict[str, Any]], dict[str, Any]] | None = None):
         self.emit = emit

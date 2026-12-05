@@ -1717,7 +1717,8 @@
     const style = document.createElement("style");
     style.id = "bridge-sheet-style";
     style.textContent = `
-.bridge-sheet{display:flex;flex-direction:column;gap:6px;max-height:min(390px,65dvh);overflow:hidden;padding:10px 12px;border:1px solid var(--line);border-radius:18px;background:var(--panel);color:var(--ink);box-shadow:0 8px 24px #10102412;font:14px/1.5 var(--font);outline:none}
+/* PRD:240 提问卡「原输入框大小」：高度收敛到输入框同量级，内容内滚。 */
+.bridge-sheet{display:flex;flex-direction:column;gap:6px;max-height:min(184px,32dvh);overflow:hidden;padding:8px 12px;border:1px solid var(--line);border-radius:14px;background:var(--panel);color:var(--ink);box-shadow:0 8px 24px #10102412;font:13px/1.45 var(--font);outline:none}
 .bridge-sheet ~ #composer,.bridge-sheet ~ .composer-foot{display:none}
 .bridge-head{display:flex;flex:none;align-items:center;gap:8px}
 .bridge-head h2{margin:0;font-size:14px;font-weight:600}

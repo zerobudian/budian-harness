@@ -547,7 +547,21 @@ class Runtime:
             ) + native_search_note
             agent_descriptions: dict[str, str] = {}
             messages = self._history_messages(session_id, model)
-            transport_effort = "max" if effort == "ultra" else effort
+            # PRD:146：档位可自定义。ultra 是 UI 顶档，传输时映射到该模型目录的最高档
+            #（efforts 末项），不再硬编码 max。
+            transport_effort = effort
+            if effort == "ultra":
+                # 从已配置供应商的模型目录拿该模型最高档（efforts 末项）；未配置时回退 max。
+                top = None
+                for provider_config in (self.provider_router.store.list_providers()
+                                        if self.provider_router is not None else []):
+                    for model_cfg in provider_config.models:
+                        if model_cfg.id == model and model_cfg.efforts:
+                            top = model_cfg.efforts[-1]
+                            break
+                    if top:
+                        break
+                transport_effort = top or "max"
             provider = self.provider
             if self.provider_router is not None:
                 try:
@@ -601,6 +615,8 @@ class Runtime:
                         "\n\n[更早会话的确定性压缩摘要（背景事实；需要细节时用 read_history 按 trace ID 回读）]\n"
                         + session_summary
                     )
+                # P2-06：模型目录的 output 上限传给供应商（不再让适配器各自硬编码）。
+                max_output_tokens = self.provider_router.output_limit(model) if self.provider_router is not None else None
                 request = ChatRequest(
                     model=model,
                     messages=[
@@ -609,6 +625,7 @@ class Runtime:
                     ],
                     session_id=session_id,
                     effort=transport_effort,
+                    max_tokens=max_output_tokens,
                     tools=self._tool_specs(allowed_tools),
                     server_tools=self._server_tools(model),
                 )
@@ -653,6 +670,7 @@ class Runtime:
                 tool_calls = self._finalize_tool_calls(tool_states)
 
                 if not tool_calls:
+                    reasoning_summary = "".join(reasoning_parts).strip()
                     self._append(session_id, "assistant.message", {
                         "message_id": current_assistant_id,
                         "run_id": run_id,
@@ -661,12 +679,15 @@ class Runtime:
                         "effort": effort,
                         "step": step,
                         "usage": step_usage,
+                        # P2-13/21：公开思考随消息落库（限 4000 字符），刷新/重连后可回放。
+                        "reasoning": reasoning_summary[:4000] or None,
                     })
                     current_persisted = True
                     last_assistant_id = current_assistant_id
                     final_text = current_text
                     break
 
+                reasoning_summary = "".join(reasoning_parts).strip()
                 self._append(session_id, "assistant.message", {
                     "message_id": current_assistant_id,
                     "run_id": run_id,
@@ -676,6 +697,7 @@ class Runtime:
                     "effort": effort,
                     "step": step,
                     "usage": step_usage,
+                    "reasoning": reasoning_summary[:4000] or None,
                 })
                 current_persisted = True
                 messages.append(Message(
@@ -1284,8 +1306,8 @@ class Runtime:
             for child in children
         ):
             raise ValueError(f"已有运行中的子代理叫 {name}")
-        if self.store.count_active_children(parent_session_id) >= 8:
-            raise RuntimeError("最多同时运行 8 个子代理")
+        if self.store.count_active_children(parent_session_id) >= self.settings.max_subagents:
+            raise RuntimeError(f"最多同时运行 {self.settings.max_subagents} 个子代理")
         child = self.store.create_session(
             title=name,
             workspace=parent.get("workspace"),

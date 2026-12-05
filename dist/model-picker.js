@@ -130,11 +130,12 @@ renderStrip=function(){
   if(level)level.textContent=providerData.request||['loading','unavailable'].includes(providerData.mode)?'':(effortLabels[effort]||(effort?effort.charAt(0).toUpperCase()+effort.slice(1):''));
 };
 
-function providerMark(provider) {
+function providerMark(provider,hideInitial) {
   if(provider.id==='deepseek'||provider.preset==='deepseek')return '<img class="provider-mark official-dsh" src="assets/dsh.svg" alt="">';
-  return isGoProvider(provider)
-    ? '<img class="provider-mark official-opencode" src="assets/opencode.svg" alt="">'
-    : '<span class="provider-initial" aria-hidden="true">'+escapeHTML(provider.name.slice(0,1).toUpperCase())+'</span>';
+  if(isGoProvider(provider))return '<img class="provider-mark official-opencode" src="assets/opencode.svg" alt="">';
+  // F-P2-7：列表行已显示完整名称，首字母徽标只在名称缺省/弹层单行时使用。
+  if(hideInitial)return '';
+  return '<span class="provider-initial" aria-hidden="true">'+escapeHTML(provider.name.slice(0,1).toUpperCase())+'</span>';
 }
 
 function pickerNotice() {

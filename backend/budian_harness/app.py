@@ -57,6 +57,7 @@ from .settings_store import (
     SettingsStore,
     default_settings,
 )
+from .questions import QuestionError
 from .skills import SkillError, SkillManager
 from .store import EventStore
 from .tools.state import (
@@ -150,7 +151,15 @@ class GoalActionBody(BaseModel):
     text: str | None = None
 
 
-def _provider_payload(provider: ProviderConfig) -> dict[str, Any]:
+def _provider_payload(
+    provider: ProviderConfig, secrets: SecretStore | None = None,
+) -> dict[str, Any]:
+    key_configured = bool(provider.api_key_ref)
+    if key_configured and secrets is not None:
+        try:
+            key_configured = bool(secrets.get(provider.api_key_ref))
+        except Exception:
+            key_configured = False
     return {
         "id": provider.id,
         "name": provider.name,
@@ -158,7 +167,7 @@ def _provider_payload(provider: ProviderConfig) -> dict[str, Any]:
         "base_url": provider.base_url,
         "enabled": provider.enabled,
         "api_key_ref": provider.api_key_ref,
-        "api_key_configured": bool(provider.api_key_ref),
+        "api_key_configured": key_configured,
         "models": [
             {
                 "id": model.id,
@@ -253,12 +262,16 @@ def create_app(
             effective_provider = "router"
         router_mode = provider is None and effective_provider == "router"
         if router_mode:
-            configured = [
-                model
-                for configured_provider in settings_store.list_providers()
-                if configured_provider.enabled
-                for model in configured_provider.models
-            ]
+            configured = []
+            seen_model_ids: set[str] = set()
+            for configured_provider in settings_store.list_providers():
+                if not configured_provider.enabled:
+                    continue
+                for model in configured_provider.models:
+                    if model.id in seen_model_ids:
+                        continue
+                    seen_model_ids.add(model.id)
+                    configured.append(model)
             presets = [
                 {
                     "id": model.id,
@@ -635,7 +648,12 @@ def create_app(
             (item for item in runtime.questions.pending() if item["question_id"] == question_id),
             None,
         )
-        answered = runtime.questions.answer(question_id, body.answers)
+        if not isinstance(body.answers, list) or not body.answers:
+            raise HTTPException(status_code=400, detail="answers must be a non-empty list")
+        try:
+            answered = runtime.questions.answer(question_id, body.answers)
+        except QuestionError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from None
         if not answered:
             raise HTTPException(status_code=404, detail="pending question not found")
         delivery = await runtime.on_question_answered(
@@ -772,7 +790,7 @@ def create_app(
         store: SettingsStore = app.state.settings_store
         return {
             "providers": [
-                _provider_payload(provider) for provider in store.list_providers()
+                _provider_payload(provider, store.secrets) for provider in store.list_providers()
             ]
         }
 
@@ -792,7 +810,7 @@ def create_app(
             stored = store.upsert_provider(config, api_key=body.api_key)
         except SettingsError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from None
-        return _provider_payload(stored)
+        return _provider_payload(stored, store.secrets)
 
     @app.delete("/api/providers/{provider_id}", dependencies=[Depends(auth)])
     async def delete_provider(provider_id: str) -> dict[str, Any]:
@@ -811,7 +829,7 @@ def create_app(
             provider = store.set_enabled(provider_id, enabled)
         except SettingsError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from None
-        return _provider_payload(provider)
+        return _provider_payload(provider, store.secrets)
 
     @app.get("/api/providers/{provider_id}/key", dependencies=[Depends(auth)])
     async def reveal_provider_key(provider_id: str) -> dict[str, Any]:

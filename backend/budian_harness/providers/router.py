@@ -69,6 +69,16 @@ class ProviderRouter:
             adapter=adapter,
         )
 
+    def output_limit(self, model_id: str) -> int | None:
+        """Configured output token ceiling for a model, if any (P2-06)."""
+        for provider in self.store.list_providers():
+            if not provider.enabled:
+                continue
+            for model in provider.models:
+                if model.id == model_id:
+                    return model.output
+        return None
+
     def _find_route(self, model_id: str):
         for provider in self.store.list_providers():
             if not provider.enabled:

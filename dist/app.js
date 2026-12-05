@@ -699,7 +699,8 @@ function renderStrip() {
       }
     }
   }
-  $('context').hidden=isHome;
+  // PRD:176：加号/权限/上下文/模型/发送五项常驻——首页也显示上下文 gauge。
+  $('context').hidden=false;
   $('context').innerHTML='<span class="ring" style="--used:'+Math.max(0,Math.min(100,Math.round(usedPercent*10)/10))+'%"></span>';
   const stats=changedFileStats(true);
   let goalChip='';

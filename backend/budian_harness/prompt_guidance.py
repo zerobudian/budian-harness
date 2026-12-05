@@ -151,7 +151,9 @@ def build_guidance(
     note = model_effort_guidance(model, effort)
     if note:
         parts.append(note)
-    if ultra and not is_child:
+    # U-01/U-28：Ultra 模式下 14.1.1 全文对所有代理生效（含子代理）；
+    # 子代理的「不要再组队」由 CHILD_BEHAVIOR + 工具层剥夺 spawn_agent 双重兜底。
+    if ultra:
         parts.append(ULTRA_MODE_TUNING)
     elif not is_child:
         tier = effort_tuning_guidance(effort)

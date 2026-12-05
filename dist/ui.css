@@ -1141,3 +1141,8 @@ body:has(.app.home-mode) {
 #onboardingContent button[data-do="start"] { min-width:132px;min-height:38px;padding:8px 20px;font-size:13.5px;font-weight:600;border-radius:10px;background:var(--accent);color:#fff;box-shadow:0 4px 12px rgba(52,121,227,.22); }
 #onboardingContent button[data-do="start"]:disabled { opacity:.45;box-shadow:none; }
 #onboardingContent button[data-do="start"]:hover:not(:disabled) { filter:brightness(1.04); }
+
+
+/* F-P2-5/6：完成状态与 Goal 计时的文字间距 */
+.active-line.run-finished span { margin-left:6px; }
+.context-chip.goal-chip small { margin-left:6px; }

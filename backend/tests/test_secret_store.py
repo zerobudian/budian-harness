@@ -179,3 +179,19 @@ def test_usage_router_mode_uses_saved_go_key(tmp_path: Path, monkeypatch):
         response = client.get("/api/usage")
         assert response.status_code == 200, response.text
         assert calls == ["https://opencode.ai/inference/go/v1/usage"], calls
+
+
+def test_provider_key_configured_truthful(tmp_path: Path):
+    """B-P2-08：api_key_configured 必须反映 secrets 里的真实 Key。"""
+    with _client(tmp_path) as client:
+        body = {
+            "name": "nokey", "protocol": "openai-chat",
+            "base_url": "https://api.example.com/v1", "enabled": True,
+            "models": [{"id": "m", "name": "M", "context": 1000,
+                        "efforts": ["high"], "default_effort": "high"}],
+        }
+        saved = client.put("/api/providers/nokey", json=body).json()
+        assert saved["api_key_configured"] is False, "无 Key 保存后不得显示已配置"
+        body["api_key"] = "sk-real"
+        keyed = client.put("/api/providers/nokey", json=body).json()
+        assert keyed["api_key_configured"] is True

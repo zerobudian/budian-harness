@@ -9,7 +9,8 @@ function greetingForTime(date=new Date(),chance=Math.random()) {
   // 2026-12-05 定稿：0–6 美国作息/熬夜 Go Go Go!；6–8「你说的对，但是」；8–11 固定主标语（问号）；
   // 下午/晚上为「下午好呀/晚上好呀」；21–24「Let's go!」；Tokens 巨量额外触发 Let's go!（不覆盖 8–11 主标语）。
   if(hour<6)return chance<0.1?'美国作息都没你牛逼':'熬夜 coding Go Go Go!';
-  if(hour<8)return '你说的对，但是';
+  // 2026-12-05 裁定：6–8 只允许「你说的对，但是」+ 明确占位，不得编造后半句。
+  if(hour<8)return '你说的对，但是……（整句待补）';
   if(hour<12)return '今天要构建些什么呢？';
   if(greetingTokens>=greetingConfig.tokenThreshold)return 'Let\'s go!';
   if(hour<18)return '下午好呀';

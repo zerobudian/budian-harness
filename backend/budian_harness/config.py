@@ -43,6 +43,9 @@ class Settings:
     retry_attempts: int = field(default_factory=lambda: _env_int("BUDIAN_RETRY_ATTEMPTS", 5))
     retry_delay: float = field(default_factory=lambda: float(os.getenv("BUDIAN_RETRY_DELAY", "5")))
     max_tool_steps: int = field(default_factory=lambda: _env_int("BUDIAN_MAX_TOOL_STEPS", 50))
+    # PRD §7：一次最多 8 个子代理（可配置，供压测/降配）。
+    max_subagents: int = field(default_factory=lambda: _env_int("BUDIAN_MAX_SUBAGENTS", 8))
+
     approval_timeout: float = field(default_factory=lambda: float(os.getenv("BUDIAN_APPROVAL_TIMEOUT", "600")))
     question_timeout: float = field(default_factory=lambda: float(os.getenv("BUDIAN_QUESTION_TIMEOUT", "600")))
     native_search: bool = field(default_factory=lambda: _env_bool("BUDIAN_NATIVE_SEARCH", True))

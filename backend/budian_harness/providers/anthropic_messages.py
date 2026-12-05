@@ -67,8 +67,11 @@ class AnthropicMessagesProvider:
             "Accept": "text/event-stream",
             "User-Agent": self.user_agent,
             "anthropic-version": "2023-06-01",
-            "x-opencode-session": session_id,
+            
         }
+        # 该头是 OpenCode Go 的客户端要求；其它端点不发送（P2-17，与 chat 适配器一致）。
+        if "opencode.ai" in str(getattr(self, "base_url", "")):
+            headers["x-opencode-session"] = session_id
         if self.api_key:
             headers["Authorization" if self.bearer_auth else "x-api-key"] = f"Bearer {self.api_key}" if self.bearer_auth else self.api_key
         return headers

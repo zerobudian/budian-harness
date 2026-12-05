@@ -83,7 +83,7 @@ function renderModelSettings(){
   const status=isRouter?'当前后端使用此处的供应商配置。保存并不验证供应商连通性；部分运行设置可能需重启后端。':
     '当前使用'+providerModes[providerData.mode]+'模式。此处保存的供应商及 Key 仅在以 router 模式启动时参与路由，不会更改当前运行配置。';
   return intro+'<p class="quiet settings-intro">'+status+'</p><div class="provider-workspace"><aside class="provider-sidebar"><div class="provider-list-heading">供应商</div>'+
-    rows.map(p=>'<div class="provider-list-row '+(p.id===settingsSelectedProviderId?'active':'')+'">'+button('settings-provider',providerMark(p)+'<span class="provider-list-name">'+escapeHTML(p.name)+'</span>'+(p.enabled===false?'<small>已关闭</small>':''),escapeHTML(p.id),'provider-switch')+
+    rows.map(p=>'<div class="provider-list-row '+(p.id===settingsSelectedProviderId?'active':'')+'">'+button('settings-provider',providerMark(p,true)+'<span class="provider-list-name">'+escapeHTML(p.name)+'</span>'+(p.enabled===false?'<small>已关闭</small>':''),escapeHTML(p.id),'provider-switch')+
     (providerData.configured.some(saved=>saved.id===p.id)?button('provider-row-menu',icon('more'),escapeHTML(p.id),'provider-more'):'')+'</div>').join('')+
     button('add-provider',icon('plus')+'添加供应商',undefined,'provider-add')+'</aside><div class="provider-editor">'+(draft?providerFormMarkup(draft):'<p class="quiet">尚未配置供应商。</p>')+'</div></div>';
 }
