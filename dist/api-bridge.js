@@ -18,6 +18,7 @@
     "后端要求 API Token，实时事件不可用": "The backend requires an API token; live events are unavailable",
     "会话不存在或已归档": "Session missing or archived",
     "插话已立即发送": "Interjection sent immediately",
+    "立即发送暂不可用；消息仍保留在队列中。": "Send now is temporarily unavailable; the message remains queued.",
     "立即发送失败：{detail}": "Send now failed: {detail}",
     "当前运行尚未停止，消息将在下一步发送": "The current run hasn't stopped yet; it will be sent after the current tool round",
     "已发送": "Sent",
@@ -653,14 +654,6 @@
     } catch (e) { warn("refresh queue", e); }
   }
 
-  function pushQueued(text) {
-    const queue = A.queue;
-    if (Array.isArray(queue) && !queue.includes(text)) queue.push(text);
-    try { if (typeof window.renderQueue === "function") window.renderQueue(); } catch (e) { warn("renderQueue", e); }
-    try { if (typeof window.updateSendControl === "function") window.updateSendControl(); } catch (_) { /* noop */ }
-    renderConversation();
-  }
-
   function scheduleQueueRefresh(sid) {
     if (!isVisibleSession(sid)) return;
     const meta = sessionMeta(sid);
@@ -669,49 +662,6 @@
       meta.queueRefreshTimer = null;
       refreshQueue(sid);
     }, 50);
-  }
-
-  async function sendQueuedNow(text) {
-    const sid = bridge.sessionId;
-    if (!sid) return;
-    const queue = A.queue;
-    const index = Array.isArray(queue) ? queue.indexOf(text) : -1;
-    if (index >= 0) queue.splice(index, 1);
-    try { if (typeof window.renderQueue === "function") window.renderQueue(); } catch (_) { /* noop */ }
-    renderConversation();
-
-    try {
-      const list = await api("/api/sessions/" + encodeURIComponent(sid) + "/queue?status=queued");
-      const item = list.ok && list.data
-        ? (list.data.messages || []).find(message => message && String(message.text) === text)
-        : null;
-      if (item) {
-        await api("/api/sessions/" + encodeURIComponent(sid) + "/queue/" + encodeURIComponent(item.id), { method: "DELETE" });
-      }
-    } catch (e) { warn("withdraw for send now", e); }
-
-    const runId = sessionMeta(sid).activeRunId;
-    if (runId) {
-      try { await api("/api/runs/" + encodeURIComponent(runId) + "/cancel", { method: "POST" }); } catch (e) { warn("cancel for send now", e); }
-      for (let attempt = 0; attempt < 12; attempt += 1) {
-        const result = await api("/api/sessions/" + encodeURIComponent(sid) + "/messages", {
-          method: "POST", body: messageBody(text)
-        });
-        if (result.ok) { say(t("插话已立即发送")); return; }
-        if (result.status !== 409) { say(t("立即发送失败：{detail}", { detail: errText(result) })); return; }
-        await new Promise(resolve => setTimeout(resolve, 250));
-      }
-      say(t("当前运行尚未停止，消息将在下一步发送"));
-      pushQueued(text);
-      return;
-    }
-
-    const result = await api("/api/sessions/" + encodeURIComponent(sid) + "/messages", {
-      method: "POST", body: messageBody(text)
-    });
-    if (result.ok) say(t("已发送"));
-    else if (result.status === 409) { pushQueued(text); say(t("已加入队列")); }
-    else say(t("发送失败：{detail}", { detail: errText(result) }));
   }
 
   // 现有 UI 的“撤回 / 编辑排队消息”只改本地数组；这里补一次后端 DELETE。
@@ -731,7 +681,10 @@
       if (!text) return;
       event.preventDefault();
       event.stopPropagation();
-      sendQueuedNow(text).catch(e => warn("send now", e));
+      // The legacy delete/cancel/repost path can lose or duplicate queued items,
+      // especially attachments. Keep the authoritative queue untouched until
+      // the backend offers an atomic, idempotent handoff.
+      say(t("立即发送暂不可用；消息仍保留在队列中。"));
       return;
     }
     if (target.dataset.do === "edit-queue") {
@@ -764,28 +717,43 @@
 
   function installOverrides() {
     window.send = async function bridgeSend(queuedText) {
+      const origin = draftContext();
       try {
         return await sendImpl(queuedText);
       } catch (e) {
         warn("send failed", e);
         say(t("发送失败：{detail}", { detail: e && e.message ? e.message : t("连接后端出错") }));
-        setBusy(false);
-        stopClock();
+        if (sameDraftContext(origin)) { setBusy(false); stopClock(); }
         renderNow();
       }
     };
     window.newSession = async function bridgeNewSession(preserveReferences) {
+      const origin = draftContext();
       try {
         return await newSessionImpl(preserveReferences);
       } catch (e) {
         warn("newSession failed", e);
-        return bridge.originalNewSession ? bridge.originalNewSession(preserveReferences) : undefined;
+        return sameDraftContext(origin) && bridge.originalNewSession ? bridge.originalNewSession(preserveReferences) : undefined;
       }
     };
   }
 
+  function draftContext() {
+    return { revision: referenceDraftRevision, key: referenceDraftKey, active: A.active, home: A.isHome };
+  }
+
+  function sameDraftContext(context) {
+    return context.revision === referenceDraftRevision && context.key === referenceDraftKey &&
+      context.active === A.active && context.home === A.isHome;
+  }
+
   async function newSessionImpl(preserveReferences) {
+    const origin = draftContext();
     const created = await createSession({ title: "" });
+    if (!sameDraftContext(origin)) {
+      if (created) renderNow();
+      return undefined;
+    }
     if (!created) {
       return bridge.originalNewSession ? bridge.originalNewSession(preserveReferences) : undefined;
     }
@@ -793,8 +761,8 @@
     A.active = created.id;
     A.isHome = false;
     A.activeRunMessage = null;
-    // 新会话不应继承上一个会话待发送的图片
-    bridge.pendingImages.length = 0;
+    if (preserveReferences && typeof adoptReferenceDraft === "function") adoptReferenceDraft(created.id);
+    else if (typeof switchReferenceDraft === "function") switchReferenceDraft(created.id);
     if (!preserveReferences) {
       const refs = A.refs;
       if (Array.isArray(refs)) refs.length = 0;
@@ -810,15 +778,19 @@
     return created.id;
   }
 
-  function messageBody(text) {
+  function messageBody(text, selected = []) {
     const body = { text: text, mode: modeForSend() };
     const chosen = resolveModel();
     if (chosen) body.model = chosen;
     const effort = A.effort;
     if (effort) body.effort = effort;
-    if (bridge.pendingImages.length) body.images = bridge.pendingImages.slice();
-    // 界面语言跟随：EN 界面下让模型用英文回复（后端注入语言行；zh 为默认不变）。
-    try { if (typeof budianLang === "function" && budianLang() === "en") body.language = "en"; } catch (e) {}
+    const files = selected.filter(item => item && item.attachment);
+    const images = files.filter(item => item.image).map(item => item.path);
+    const attachments = files.filter(item => !item.image).map(item => ({path:item.path, name:item.name}));
+    if (images.length) body.images = images;
+    if (attachments.length) body.attachments = attachments;
+    // 显式发送当前语言，避免同一会话从英语切回中文后仍沿用旧设置。
+    try { if (typeof budianLang === "function") body.language = budianLang() === "en" ? "en" : "zh"; } catch (e) {}
     return body;
   }
 
@@ -827,13 +799,36 @@
     const originalDraft = promptEl ? promptEl.value : "";
     const draft = originalDraft.trim();
     const isBusy = Boolean(A.busy);
+    const refs = A.refs;
+    const selected = Array.isArray(refs) ? refs.slice() : [];
+    const files = selected.filter(item => item && item.attachment);
+    if (files.length) {
+      if (bridge.waitingUploads) return;
+      bridge.waitingUploads = true;
+      const origin = A.isHome ? null : bridge.sessionId;
+      await Promise.all(files.map(item => item.promise));
+      bridge.waitingUploads = false;
+      if ((A.isHome ? null : bridge.sessionId) !== origin || A.refs !== refs) return;
+      for (let i = selected.length - 1; i >= 1; i--) { if (!refs.includes(selected[i])) selected.splice(i, 1); }
+      if (selected[0] && !refs.includes(selected[0])) selected.splice(0, 1);
+      if (selected.filter(item => item && item.attachment).some(item => item.error || !item.path)) { say("Attachment upload failed; remove it and retry."); return; }
+      if (selected.filter(item => item && item.attachment && item.image).length > 8 || selected.filter(item => item && item.attachment && !item.image).length > 8) { say("Too many attachments (maximum 8 per type)."); return; }
+    }
+    const withRefs = value => value + (selected.some(item => typeof item === "string") ? "\n" + selected.filter(item => typeof item === "string").map(item => "@" + item).join(" ") : "");
+    const clearSelected = () => {
+      if (!Array.isArray(refs)) return;
+      for (const item of selected) { const index = refs.indexOf(item); if (index >= 0) refs.splice(index, 1); }
+      if (A.refs === refs && typeof window.renderReferences === "function") window.renderReferences();
+    };
 
+    const messageDraft = draft || (selected.some(item => item && item.attachment) ? "Please review the attached files." : "");
     if (isBusy) {
-      if (draft) {
+      if (messageDraft) {
         const sid = bridge.sessionId;
         if (!isVisibleSession(sid)) return;
-        if (promptEl) promptEl.value = "";
-        const accepted = await enqueueMessage(sid, draft);
+        if (promptEl && promptEl.value === originalDraft) promptEl.value = "";
+        const accepted = await enqueueMessage(sid, withRefs(messageDraft), selected);
+        if (accepted) clearSelected();
         if (!accepted && isVisibleSession(sid) && promptEl && !promptEl.value) {
           promptEl.value = originalDraft;
           if (typeof window.updateSendControl === "function") window.updateSendControl();
@@ -844,7 +839,7 @@
       return;
     }
 
-    let text = queuedText !== undefined ? String(queuedText) : draft;
+    let text = queuedText !== undefined ? String(queuedText) : messageDraft;
     text = text.trim();
     if (!text) return;
 
@@ -868,26 +863,24 @@
 
     let sid = bridge.sessionId;
     let session = localSession(sid);
+    let backgroundCreation = false;
     if (!sid || !session || A.isHome === true) {
+      const origin = draftContext();
       const created = await createSession({ title: text.replace(/^\/(plan|goal)\s+/, "").slice(0, 18) });
       if (!created) return;
       session = created;
       sid = created.id;
-      bridge.sessionId = sid;
-      A.active = sid;
-      A.isHome = false;
-      connectWS(sid);
+      backgroundCreation = !sameDraftContext(origin);
+      if (!backgroundCreation) {
+        bridge.sessionId = sid;
+        A.active = sid;
+        A.isHome = false;
+        if (typeof adoptReferenceDraft === "function") adoptReferenceDraft(sid);
+        connectWS(sid);
+      }
     }
 
-    const refs = A.refs;
-    let bodyText = text;
-    if (Array.isArray(refs) && refs.length) {
-      bodyText = text + "\n" + refs.map(item => "@" + item).join(" ");
-      refs.length = 0;
-      try { if (typeof window.renderReferences === "function") window.renderReferences(); } catch (e) { warn("renderReferences", e); }
-      const refsBox = document.getElementById("references");
-      if (refsBox) refsBox.hidden = true;
-    }
+    const bodyText = withRefs(text);
 
     if (session.name === t("新建对话")) {
       const name = text.replace(/^\/(plan|goal)\s+/, "").slice(0, 18);
@@ -900,17 +893,19 @@
     const msg = { role: "user", text: bodyText, local: true };
     session.messages.push(msg);
     bridge.pendingUsers.push({ sid, text: bodyText, msg: msg });
-    setBusy(true);
-    startClock();
-    if (promptEl && queuedText === undefined) promptEl.value = "";
-    const suggestions = document.getElementById("suggestions");
-    if (suggestions) suggestions.hidden = true;
+    if (!backgroundCreation && isVisibleSession(sid)) {
+      setBusy(true);
+      startClock();
+      if (promptEl && queuedText === undefined && promptEl.value === originalDraft) promptEl.value = "";
+      const suggestions = document.getElementById("suggestions");
+      if (suggestions) suggestions.hidden = true;
+    }
     renderNow();
     maybeScroll();
 
     let result;
     try {
-      result = await api("/api/sessions/" + encodeURIComponent(sid) + "/messages", { method: "POST", body: messageBody(bodyText) });
+      result = await api("/api/sessions/" + encodeURIComponent(sid) + "/messages", { method: "POST", body: messageBody(bodyText, selected) });
     } catch (e) {
       removePendingByMsg(msg);
       const nowMeta = sessionMeta(sid);
@@ -919,8 +914,8 @@
         say(t("网络中断，运行仍在继续"));
       } else {
         if (!msg.id) dropMessage(session, msg);
-        setBusy(false);
-        stopClock();
+        if (isVisibleSession(sid) && promptEl && !promptEl.value && queuedText === undefined) promptEl.value = originalDraft;
+        if (isVisibleSession(sid)) { setBusy(false); stopClock(); }
         say(t("发送失败：网络错误"));
         renderNow();
       }
@@ -930,7 +925,7 @@
     if (result.status === 202) {
       dropMessage(session, msg);
       removePendingByMsg(msg);
-      bridge.pendingImages.length = 0;
+      clearSelected();
       refreshQueue(sid);
       if (isVisibleSession(sid)) setBusy(true);
       say(t("运行中，已加入队列"));
@@ -941,15 +936,15 @@
     if (!result.ok) {
       dropMessage(session, msg);
       removePendingByMsg(msg);
+      if (isVisibleSession(sid) && promptEl && !promptEl.value && queuedText === undefined) promptEl.value = originalDraft;
       if (result.status === 409) {
         // 服务端已有运行：保持忙碌态，只提示队列已满
         say(t("队列已满，请等待当前任务完成"));
-        setBusy(true);
+        if (isVisibleSession(sid)) setBusy(true);
       } else {
         if (result.status === 404) say(t("会话不存在，请新建对话"));
         else say(t("发送失败：{detail}", { detail: errText(result) }));
-        setBusy(false);
-        stopClock();
+        if (isVisibleSession(sid)) { setBusy(false); stopClock(); }
       }
       renderNow();
       return;
@@ -964,15 +959,15 @@
       meta.msgIds.set(messageId, existing || msg);
     }
     removePendingByMsg(msg);
-    bridge.pendingImages.length = 0;
+    clearSelected();
     // 200 时不覆盖 busy：极快的运行可能已经通过 WS 结束，避免把状态又设回忙碌
     renderNow();
   }
 
-  async function enqueueMessage(sid, text) {
+  async function enqueueMessage(sid, text, selected = []) {
     let result;
     try {
-      result = await api("/api/sessions/" + encodeURIComponent(sid) + "/messages", { method: "POST", body: messageBody(text) });
+      result = await api("/api/sessions/" + encodeURIComponent(sid) + "/messages", { method: "POST", body: messageBody(text, selected) });
     } catch (e) {
       say(t("网络错误，发送状态未知，请先检查队列"));
       refreshQueue(sid);
@@ -2815,49 +2810,27 @@
     boot();
   }
 
-  /* 图片附件：上传到 /api/uploads，发送时带 images 路径。 */
-  document.addEventListener("change", (event) => {
-    const input = event.target;
-    if (!input || input.id !== "attachment" || !input.files) return;
-    const files = Array.from(input.files).filter(file => /^image\//i.test(file.type || ""));
-    if (!files.length) return;
-    // app.js 的 change 监听会把附件名写进 refs，发送时再拼成 "@文件名"。
-    // 图片已经通过 images 路径发送，不应重复变成文本引用。
-    const names = new Set(files.map(file => file.name));
-    setTimeout(() => {
-      try {
-        const refs = A.refs;
-        if (!Array.isArray(refs)) return;
-        let changed = false;
-        for (let index = refs.length - 1; index >= 0; index -= 1) {
-          if (names.has(refs[index])) {
-            refs.splice(index, 1);
-            changed = true;
-          }
-        }
-        if (changed && typeof window.renderReferences === "function") window.renderReferences();
-      } catch (e) { warn("drop image refs", e); }
-    }, 0);
-    files.forEach(async (file) => {
-      try {
-        if (file.size > 10_000_000) {
-          if (typeof toast === "function") toast(t("图片超过 10MB"));
-          return;
-        }
+  // Each chip owns its upload promise; removing or switching drafts cannot move
+  // an in-flight upload into a different message.
+  document.addEventListener("budian-files", (event) => {
+    const refs = A.refs;
+    if (!Array.isArray(refs)) return;
+    for (const file of event.detail || []) {
+      const item = { name: file.name, image: /\.(png|jpe?g|gif|webp)$/i.test(file.name) && (/^image\/(png|jpeg|gif|webp)$/i.test(file.type || "") || !file.type), attachment: true };
+      refs.push(item);
+      item.promise = (async () => {
+        if (file.size > 10_000_000) throw new Error("File exceeds 10MB");
         const form = new FormData();
-        form.append("file", file, file.name || "image.png");
-        const uploadHeaders = {};
-        const response = await fetch("/api/uploads", { method: "POST", body: form, headers: uploadHeaders });
+        form.append("file", file, file.name || "file");
+        if (!item.image) form.append("kind", "attachment");
+        const response = await fetch("/api/uploads", { method: "POST", body: form });
         const payload = await response.json().catch(() => ({}));
         if (!response.ok || !payload.path) throw new Error(payload.detail || response.statusText);
-        bridge.pendingImages.push(String(payload.path));
-        if (typeof toast === "function") toast(t("已附加图片"));
-      } catch (e) {
-        warn("upload image", e);
-        if (typeof toast === "function") toast(t("图片上传失败"));
-      }
-    });
-  }, true);
+        item.path = String(payload.path);
+      })().catch(error => { item.error = error; warn("upload", error); say(t("图片上传失败")); });
+    }
+    if (typeof window.renderReferences === "function") window.renderReferences();
+  });
 
   if (document.readyState === "loading") {
     document.addEventListener("DOMContentLoaded", () => { startBridge(); }, { once: true });

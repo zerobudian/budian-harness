@@ -278,6 +278,26 @@ function newSession(preserveReferences=false) {
   queue=[];
   renderQueue();
 }
+const referenceDrafts=new Map();
+const promptDrafts=new Map();
+let referenceDraftKey='home', referenceDraftRevision=0;
+function switchReferenceDraft(key) {
+  referenceDraftRevision++;
+  if(key===referenceDraftKey)return;
+  referenceDrafts.set(referenceDraftKey,refs);
+  promptDrafts.set(referenceDraftKey,$('prompt').value);
+  referenceDraftKey=key;
+  refs=referenceDrafts.get(key)||[];
+  $('prompt').value=promptDrafts.get(key)||'';
+  renderReferences();
+}
+function adoptReferenceDraft(key) {
+  referenceDraftRevision++;
+  referenceDrafts.delete(referenceDraftKey);
+  promptDrafts.delete(referenceDraftKey);
+  referenceDraftKey=key;
+  referenceDrafts.set(key,refs);
+}
 function renderQueue() {
   $('queue').hidden=true;
   $('queue').innerHTML='';
@@ -862,7 +882,7 @@ function stopMockRun(){
   activeRunMessage=null;pendingRun=null;busy=false;stopRunClock();
 }
 function updateSendControl(){
-  const queued=busy&&Boolean($('prompt').value.trim());
+  const queued=busy&&Boolean($('prompt').value.trim()||refs.some(r=>typeof r==='object'&&r.attachment));
   $('send').innerHTML=icon(busy&&!queued?'stop':'send');
   $('send').setAttribute('aria-label',t(busy?(queued?'追加消息':'停止运行'):'发送消息'));
   $('send').title=t(busy?(queued?'追加消息':'停止运行'):'发送消息');
@@ -905,7 +925,8 @@ function renderStrip() {
     }
   }
   // PRD:176：加号/权限/上下文/模型/发送五项常驻——首页也显示上下文 gauge。
-  $('context').hidden=false;
+  // 用户 2026-12-05 裁定：新对话没有上下文，上下文 gauge 直接隐藏（不再显示空环/白饼）。
+  $('context').hidden=isHome;
   $('context').innerHTML='<span class="ring" style="--used:'+Math.max(0,Math.min(100,Math.round(usedPercent*10)/10))+'%"></span>';
   const stats=changedFileStats(true);
   let goalChip='';
@@ -919,8 +940,33 @@ function renderStrip() {
       ensureGoalTicker();
     }else if(current().demo&&goalActive)goalChip=button('inspector',icon('target')+'<span>'+t(goalPaused?'已暂停的目标':'目标进行中')+'</span>'+(goalPaused?'':'<small>3h 14m 35s</small>'),'goal','context-chip goal-chip');
   }
-  $('contextStrip').innerHTML=isHome?button('workspace',icon('folder')+escapeHTML(workspaceLabel(homeWorkspace))+icon('down'),undefined,'chip'):
-    (stats.count?button('file','<span>'+t('{n} 个文件',{n:stats.count})+'</span><span class="change-add">+'+stats.added+'</span><span class="change-del">−'+stats.removed+'</span>',stats.names[0],'context-chip change-chip'):'')+goalChip;
+  // 2026-12-05 用户口径：开新对话时隐藏上下文条（没有上下文可显示）；
+  // 工作区选择改为左对齐、常驻底部工具行，真正开始任务后才按需显示上下文/进度 chip。
+  renderHomeWorkspaceControl();
+  $('contextStrip').innerHTML=isHome?''
+    : (stats.count?button('file','<span>'+t('{n} 个文件',{n:stats.count})+'</span><span class="change-add">+'+stats.added+'</span><span class="change-del">−'+stats.removed+'</span>',stats.names[0],'context-chip change-chip'):'')+goalChip;
+}
+
+// 首页工作区选择：放在输入框底部工具行最左侧（左对齐），不占用上下文条。
+function renderHomeWorkspaceControl(){
+  const host=$('toolbarLeft');
+  if(!host)return;
+  let node=$('homeWorkspaceBtn');
+  if(!isHome){
+    if(node)node.remove();
+    return;
+  }
+  if(!node){
+    node=document.createElement('button');
+    node.type='button';
+    node.id='homeWorkspaceBtn';
+    node.className='text-btn home-workspace';
+    node.setAttribute('data-do','workspace');
+    node.setAttribute('aria-label',t('选择工作区'));
+    host.insertBefore(node,host.firstChild);
+  }
+  node.innerHTML=icon('folder')+'<span>'+escapeHTML(workspaceLabel(homeWorkspace))+'</span>'+icon('down');
+  node.setAttribute('aria-label',t('选择工作区')+'：'+workspaceLabel(homeWorkspace));
 }
 
 // 真实 modify 步骤不带 diff：从 bridge 写入的 files（file.changed）里找差异，
@@ -1475,12 +1521,12 @@ document.addEventListener('click', event=>{
     case 'question-custom-save': submitCustomAnswer();break;
     case 'edit-queue': if($('prompt').value.trim()){toast(t('请先处理输入框中的草稿'));break;}$('prompt').value=queue.splice(Number(value),1)[0];renderQueue();updateSendControl();$('prompt').focus();break;
     case 'remove-queue': queue.splice(Number(value),1);renderQueue();break;
-    case 'home': isHome=true;$('app').classList.add('hide-right');if(innerWidth<=650)$('app').classList.add('hide-left');renderFeed();updateDrawers();break;
+    case 'home': switchReferenceDraft('home');isHome=true;$('app').classList.add('hide-right');if(innerWidth<=650)$('app').classList.add('hide-left');renderFeed();updateDrawers();break;
     case 'new': {
       if(busy){toast(t('请先停止当前运行，再新建会话'));break;}
-      isHome=true;refs=[];queue=[];renderReferences();renderQueue();$('interaction').innerHTML='';$('prompt').value='';$('app').classList.add('hide-right');if(innerWidth<=650)$('app').classList.add('hide-left');renderFeed();updateDrawers();$('prompt').focus();break;
+      switchReferenceDraft('home');isHome=true;refs=[];queue=[];renderReferences();renderQueue();$('interaction').innerHTML='';$('prompt').value='';$('app').classList.add('hide-right');if(innerWidth<=650)$('app').classList.add('hide-left');renderFeed();updateDrawers();$('prompt').focus();break;
     }
-    case 'session': if(busy){toast(t('请先停止当前运行，再切换会话'));break;}active=value;isHome=false;$('app').classList.add('hide-right');if(innerWidth<=650)$('app').classList.add('hide-left');renderFeed();updateDrawers();break;
+    case 'session': if(busy){toast(t('请先停止当前运行，再切换会话'));break;}switchReferenceDraft(value);active=value;isHome=false;$('app').classList.add('hide-right');if(innerWidth<=650)$('app').classList.add('hide-left');renderFeed();updateDrawers();break;
     case 'sidebar': $('app').classList.toggle('hide-left');updateDrawers();break;
         case 'close-inspector': $('app').classList.add('hide-right');updateDrawers();break;
     case 'close-drawers': $('app').classList.add('hide-right');if(innerWidth<=650)$('app').classList.add('hide-left');updateDrawers();break;
@@ -1618,7 +1664,8 @@ function chooseWorkspaceFolder() {
 }
 function renderReferences() {
   $('references').hidden=!refs.length;
-  $('references').innerHTML=refs.map((r,i)=>'<span class="chip">'+icon('file')+escapeHTML(r.slice(0,45))+button('remove-ref','×',i,'')+'</span>').join('');
+  updateSendControl();
+  $('references').innerHTML=refs.map((r,i)=>'<span class="chip">'+icon('file')+escapeHTML((typeof r==='string'?r:r.name).slice(0,45))+button('remove-ref','×',i,'')+'</span>').join('');
 }
 document.addEventListener('approval-demo',()=>{ $('interaction').innerHTML='<div class="interaction"><h3>'+t('允许执行 Shell？')+'</h3><p>python3 check_layout.py</p><div class="actions">'+button('reject-tool',t('拒绝'),undefined,'secondary')+button('approve-tool',t('允许本次'),undefined,'primary')+'</div></div>'; });
 document.addEventListener('submit',event=>{
@@ -1663,7 +1710,7 @@ document.addEventListener('submit',event=>{
         // REST 语义：draft/active 目标 → edit；无目标 / 暂停 / 完成 / 删除 → start 新建并激活。
         (async()=>{
           if(isHome){
-            try{await newSession();}
+            try{const created=await newSession();if(!created||isHome||active!==created)return;}
             catch(error){toast(t('无法创建会话以设定目标'));return;}
           }
           if(!bridgeGoalSid()){toast(t('当前会话未连接后端，目标操作不可用'));return;}
@@ -1727,7 +1774,7 @@ document.addEventListener('change',event=>{
     document.documentElement.dataset.theme=el.value;
     try{localStorage.setItem('budian-theme',el.value);}catch{}
   }
-  if(el.id==='attachment'){refs.push(...Array.from(el.files).map(f=>f.name));renderReferences();el.value='';}
+  if(el.id==='attachment'){document.dispatchEvent(new CustomEvent('budian-files',{detail:Array.from(el.files)}));el.value='';}
   if(el.id==='folder'&&el.files.length){const name=el.files[0].webkitRelativePath.split('/')[0];addWorkspaceName(name);el.value='';}
 });
 let installedSkills=null;
@@ -1836,13 +1883,8 @@ document.addEventListener('drop',event=>{
   event.preventDefault();
   delete document.documentElement.dataset.fileDrop;
   const input=$('prompt');
-  const names=files.map(file=>file.name).filter(Boolean);
-  if(!names.length)return;
-  const prefix=input.value&&!/\s$/.test(input.value)?' ':'';
-  input.value+=prefix+names.map(name=>'@'+name).join(' ')+' ';
-  input.dispatchEvent(new Event('input',{bubbles:true}));
+  document.dispatchEvent(new CustomEvent('budian-files',{detail:files}));
   input.focus();
-  toast(t('已引用 {n} 个文件',{n:names.length}));
 });
 document.addEventListener('drop',event=>{
   const target=event.target.closest('[data-effort]');if(!target||!draggedEffort)return;

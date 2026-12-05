@@ -1204,3 +1204,57 @@ body:has(.app.home-mode) {
 .vui-legend i { display:inline-block;width:9px;height:9px;border-radius:3px;margin-right:5px; }
 .vui-legend b { color:var(--ink);margin-left:4px; }
 .vui-caption { color:var(--hint);font-size:10.5px; }
+
+/* ============================================================
+   2026-12-05 视觉对齐（用户三条裁定 + 参考 z.ai / ref2）
+   1) 开新对话隐藏上下文条，工作区选择左对齐进底部工具行
+   2) 发送键：更大、完整圆形、克制的对比（非刺眼蓝）
+   3) 任务真正开始后，状态 chip 才按需出现在底边
+   ============================================================ */
+#contextStrip:empty { display:none !important; margin:0 !important; }
+.composer-inner { max-width:860px; }
+.composer { border-radius:22px; }
+
+.send {
+  width:38px; height:38px; border-radius:50%;
+  background:#2b2f3a; color:#fff; box-shadow:none;
+  transition:background .15s,opacity .15s;
+}
+.send:hover { background:#3a4050; transform:none; }
+.send svg { width:19px; height:19px; stroke-width:2; }
+:root[data-theme="dark"] .send { background:#e6e6ef; color:#15161d; }
+:root[data-theme="dark"] .send:hover { background:#f4f4fa; }
+.send.is-stop { border-radius:12px; }
+
+.home-mode .permission::before { display:none; }
+.home-mode .model-control { border-left:0; padding-left:0; }
+.composer-toolbar { padding:0 2px; }
+
+.home-workspace {
+  display:inline-flex; align-items:center; gap:5px;
+  padding:5px 7px; min-height:30px; border-radius:8px;
+  color:var(--muted); font-size:12.5px; max-width:240px;
+}
+.home-workspace span { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.home-workspace svg:last-child { width:12px; height:12px; opacity:.6; }
+.home-workspace:hover { background:var(--soft); color:var(--ink); }
+
+/* 2026-12-05 用户裁定：新对话隐藏上下文 gauge（无上下文可显示），并修正首页竖向构图偏上 */
+:root .home-mode #context, :root .home-mode #context.hidden { display:none !important; }
+.home-mode .ring::after { background:var(--panel); }
+.home-mode .composer-area { margin-bottom:0; }
+.home-mode .stage { justify-content:center; align-items:center; }
+
+/* 2026-12-05 首页工具行呼吸感 + 输入框加宽（覆盖 .home-mode 旧限制） */
+.home-mode .composer-inner { max-width:860px; }
+.composer-toolbar { gap:14px; }
+.composer-toolbar .tools { gap:10px; }
+:root .home-mode .model-control { padding-left:10px; border-left:1px solid var(--line); border-radius:0; gap:6px; }
+.home-mode .model-control .mono { opacity:.75; }
+.composer-toolbar .tools:last-child { gap:14px; }
+/* 修正：align-items:center 会让 composer-area 收缩到内容宽度，导致输入框只有 504px */
+.home-mode .stage { align-items:stretch; }
+.home-mode .composer-area { width:100%; }
+/* 首页工作区胶囊去掉易误读的空心图标，只留文字 + 下拉箭头（更接近参考的克制） */
+.home-workspace > svg:first-child { display:none; }
+.home-workspace { padding-left:9px; }
