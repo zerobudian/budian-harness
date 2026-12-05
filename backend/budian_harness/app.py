@@ -143,6 +143,12 @@ class ModelConfigBody(BaseModel):
     protocol: Literal["openai-chat", "openai-responses", "anthropic-messages"] | None = None
 
 
+class BasicSettingsBody(BaseModel):
+    """设置页「基础 → 自定义指令」写入体。"""
+
+    custom_instructions: str = Field(default="", max_length=8000)
+
+
 class ProviderBody(BaseModel):
     name: str
     protocol: Literal["openai-chat", "openai-responses", "anthropic-messages"] = "openai-chat"
@@ -958,6 +964,16 @@ def create_app(
             raise HTTPException(status_code=404, detail="provider not found")
         key = store.secrets.get(provider.api_key_ref) if provider.api_key_ref else None
         return {"provider_id": provider_id, "api_key": key}
+
+    @app.get("/api/settings/basic", dependencies=[Depends(auth)])
+    def read_basic_settings() -> dict[str, Any]:
+        from .settings_store import load_basic_settings
+        return load_basic_settings(settings.data_dir)
+
+    @app.put("/api/settings/basic", dependencies=[Depends(auth)])
+    def write_basic_settings(body: BasicSettingsBody) -> dict[str, Any]:
+        from .settings_store import save_basic_settings
+        return save_basic_settings(settings.data_dir, body.model_dump())
 
     @app.get("/api/settings/token-usage", dependencies=[Depends(auth)])
     def local_token_usage() -> dict[str, int]:

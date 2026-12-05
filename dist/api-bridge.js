@@ -50,6 +50,7 @@
     "子代理「{name}」失败": "Sub-agent “{name}” failed",
     "未知错误": "Unknown error",
     "运行失败：{detail}": "Run failed: {detail}",
+    "运行因进程重启被中断": "Run interrupted by a process restart",
     "已停止运行": "Run stopped",
     "未提交回答，问题仍待回答": "Answer not submitted; the question is still pending",
     "审批失败：{detail}": "Approval failed: {detail}",
@@ -1779,15 +1780,21 @@
           break;
         }
 
-        case "run.completed": {
+        case "run.completed":
+        case "run.interrupted": {
+          // 启动恢复会把孤儿 run 收尾为 interrupted；它和 completed 一样是终态，
+          // 必须走同一套收尾（否则页面停在 busy=true，新输入被吞、会话切不走）。
+          const interrupted = type === "run.interrupted";
           meta.activeRunId = null;
           finishAllThinking();
-          markLastTurnFinished(sid, "completed", data);
+          markLastTurnFinished(sid, interrupted ? "interrupted" : "completed", data);
           finalizeStreams(sid);
           if (isCurrent) {
+            if (interrupted) refreshInteractions(sid);
             setBusy(false);
             stopClock();
             A.activeRunMessage = null;
+            if (interrupted) say(t("运行因进程重启被中断"));
             scheduleRunFinished(sid);
           }
           break;

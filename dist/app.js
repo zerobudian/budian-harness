@@ -14,7 +14,7 @@ if (typeof i18nRegister === 'function') i18nRegister({
   '运行中':'Running','已完成':'Completed','已结束':'Stopped','已失败':'Failed','已终止':'Killed','工作中':'Working','运行失败':'Run failed',
   '子智能体':'Sub-agent','子代理':'Sub-agents','本轮子代理':'Sub-agents this round','全部子代理':'All sub-agents','向子代理发送消息':'Message the sub-agent','发送给子代理':'Send to sub-agent',
   '本轮进展':'This round','思考中':'Thinking','思考了':'Thought for','思考':'Thought','秒':'s',
-  '失败':'Failed','已停止':'Stopped','未完成':'Not finished','等待结果':'Awaiting result','完成':'Done','工具':'Tool',
+  '失败':'Failed','已停止':'Stopped','未完成':'Not finished','等待结果':'Awaiting result','完成':'Done','工具':'Tool','已中断':'Interrupted',
   '写入 {n} 个文件':'Wrote {n} file(s)','修改 {n} 个文件':'Edited {n} file(s)','Shell {n} 次':'Shell × {n}','工具 {n} 次':'Tools × {n}','，':', ',
   '命令':'Command','退出码 {n}':'Exit code {n}','输出':'Output','工具结果':'Tool result','没有输出':'No output',
   '等待工具结果':'Awaiting tool result','工具未完成':'Tool not finished','未收到工具详情':'No tool details received',
@@ -543,7 +543,7 @@ function renderRunStatus(message) {
     return '<div class="active-line" role="status"><span class="budian" aria-hidden="true"></span><strong>'+t('工作中')+'</strong><span id="runElapsed">'+formatRunDuration(Date.now()-runStartedAt)+'</span></div>';
   }
   if(!message.runStatus||message.runStatus==='running'||!Number.isFinite(message.runDurationMs))return '';
-  const status={completed:'已完成',cancelled:'已停止',failed:'运行失败'}[message.runStatus];
+  const status={completed:'已完成',cancelled:'已停止',failed:'运行失败',interrupted:'已中断'}[message.runStatus];
   return status?'<div class="active-line run-finished"><span class="budian" aria-hidden="true"></span><strong>'+t(status)+'</strong><span>'+formatRunDuration(message.runDurationMs)+'</span></div>':'';
 }
 function traceFocusKey(node) {
@@ -1160,7 +1160,7 @@ function threadActiveRun(events){
     const data=event&&typeof event.data==='object'&&event.data?event.data:{};
     const runId=typeof data.run_id==='string'?data.run_id:'';
     if(event.type==='run.started'&&runId)active={runId,startedAt:parseAgentTime(event.created_at)};
-    else if(active&&runId&&active.runId===runId&&(event.type==='run.completed'||event.type==='run.failed'||event.type==='run.cancelled'))active=null;
+    else if(active&&runId&&active.runId===runId&&(event.type==='run.completed'||event.type==='run.failed'||event.type==='run.cancelled'||event.type==='run.interrupted'))active=null;
   }
   return active;
 }

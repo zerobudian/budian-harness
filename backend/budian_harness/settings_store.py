@@ -798,3 +798,46 @@ class SettingsStore:
         provider.enabled = enabled
         self.save()
         return copy.deepcopy(provider)
+
+
+# -- 基础设置（自定义指令）：PRD §8 -------------------------------------------------
+# 之前「自定义指令」只是前端草稿，从不下发后端（页面自己也这么写），等于死功能。
+# 这里把它落成 data_dir/basic.json，并由 runtime 注入系统提示。
+
+BASIC_SETTINGS_MAX = 8_000
+
+
+def basic_settings_path(data_dir: Path) -> Path:
+    return Path(data_dir).expanduser() / "basic.json"
+
+
+def load_basic_settings(data_dir: Path) -> dict[str, Any]:
+    path = basic_settings_path(data_dir)
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {"custom_instructions": ""}
+    if not isinstance(raw, dict):
+        return {"custom_instructions": ""}
+    instructions = raw.get("custom_instructions")
+    return {
+        "custom_instructions": (
+            instructions[:BASIC_SETTINGS_MAX] if isinstance(instructions, str) else ""
+        )
+    }
+
+
+def save_basic_settings(data_dir: Path, values: dict[str, Any]) -> dict[str, Any]:
+    instructions = values.get("custom_instructions")
+    if instructions is not None and not isinstance(instructions, str):
+        raise SettingsError("custom_instructions must be a string")
+    merged = load_basic_settings(data_dir)
+    if isinstance(instructions, str):
+        merged["custom_instructions"] = instructions[:BASIC_SETTINGS_MAX]
+    path = basic_settings_path(data_dir)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(".json.tmp")
+    tmp.write_text(json.dumps(merged, ensure_ascii=False, indent=2), encoding="utf-8")
+    os.chmod(tmp, 0o600)
+    tmp.replace(path)
+    return merged

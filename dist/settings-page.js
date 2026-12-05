@@ -8,7 +8,7 @@ if (typeof i18nRegister === 'function') i18nRegister({
   '界面语言':'Interface language','切换语言后会刷新页面，全部界面文案随之切换。':'Switching language reloads the page and updates all interface text.',
   '主题':'Theme','选择主题':'Choose theme','跟随系统':'Follow system','浅色':'Light','深色':'Dark',
   '自定义指令':'Custom instructions','记录你的工作偏好…':'Capture your work preferences…',
-  '仅在本页会话中保留草稿，不会传入后端系统提示。':'Kept as a draft only for this page session; never sent to the backend system prompt.',
+  '保存后会写入本机设置，并注入系统提示。':'Kept as a draft only for this page session; never sent to the backend system prompt.',
   '重新查看首次引导':'Replay first-run guide',
   // 供应商与模型
   '供应商与模型':'Providers & models','共消耗 Tokens':'Total tokens used',
@@ -259,7 +259,7 @@ function themePreview(kind,label,active){
 }
 function renderBasicSettings(){
   const chosen=selectedThemePreference();
-  return '<h3>'+t('基础设置')+'</h3><div class="basic-section"><div class="basic-label">'+t('界面语言')+'</div>'+button('language-menu','<span>'+escapeHTML(basicSettings.language)+'</span>'+icon('down'),undefined,'language-trigger')+'<small class="settings-note">'+t('切换语言后会刷新页面，全部界面文案随之切换。')+'</small></div><div class="basic-section"><div class="basic-label">'+t('主题')+'</div><div class="theme-choices" role="group" aria-label="'+t('选择主题')+'">'+[['system',t('跟随系统')],['light',t('浅色')],['dark',t('深色')]].map(([value,label])=>themePreview(value,label,value===chosen)).join('')+'</div></div><label class="field">'+t('自定义指令')+'<textarea id="instruction" rows="4" aria-describedby="instructionNote" placeholder="'+t('记录你的工作偏好…')+'">'+escapeHTML(basicSettings.instruction)+'</textarea><small id="instructionNote" class="settings-note">'+t('仅在本页会话中保留草稿，不会传入后端系统提示。')+'</small></label>'+button('onboarding',t('重新查看首次引导'),undefined,'secondary');
+  return '<h3>'+t('基础设置')+'</h3><div class="basic-section"><div class="basic-label">'+t('界面语言')+'</div>'+button('language-menu','<span>'+escapeHTML(basicSettings.language)+'</span>'+icon('down'),undefined,'language-trigger')+'<small class="settings-note">'+t('切换语言后会刷新页面，全部界面文案随之切换。')+'</small></div><div class="basic-section"><div class="basic-label">'+t('主题')+'</div><div class="theme-choices" role="group" aria-label="'+t('选择主题')+'">'+[['system',t('跟随系统')],['light',t('浅色')],['dark',t('深色')]].map(([value,label])=>themePreview(value,label,value===chosen)).join('')+'</div></div><label class="field">'+t('自定义指令')+'<textarea id="instruction" rows="4" aria-describedby="instructionNote" placeholder="'+t('记录你的工作偏好…')+'">'+escapeHTML(basicSettings.instruction)+'</textarea><small id="instructionNote" class="settings-note">'+t('保存后会写入本机设置，并注入系统提示。')+'</small></label>'+button('onboarding',t('重新查看首次引导'),undefined,'secondary');
 }
 async function uploadSkillFile(input){
   const file=input.files&&input.files[0];
@@ -559,3 +559,41 @@ function finishApiSetup(skipped){
     else localStorage.removeItem('budian-onboard-skip');
   }catch{}
 }
+
+
+/* 2026-12-05：自定义指令此前只是前端草稿（页面明说不会下发），PRD §8 要求它是真设置。
+   现在从后端载入已保存值，编辑后失焦即保存到 data_dir/basic.json，并由 runtime 注入系统提示。 */
+async function loadBasicSettingsFromBackend() {
+  try {
+    const result = await providerApi("/api/settings/basic");
+    if (result.ok && result.data && typeof result.data.custom_instructions === "string") {
+      basicSettings.instruction = result.data.custom_instructions;
+      const field = $("instruction");
+      if (field && !field.value) field.value = basicSettings.instruction;
+    }
+  } catch (_) { /* 后端不可用时保留本地草稿 */ }
+}
+
+async function saveBasicSettingsToBackend() {
+  const field = $("instruction");
+  if (!field) return;
+  basicSettings.instruction = field.value;
+  try {
+    const result = await providerApi("/api/settings/basic", {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ custom_instructions: field.value }),
+    });
+    if (!result.ok) throw new Error(String(result.status));
+    if (typeof toast === "function") toast(t("自定义指令已保存"));
+  } catch (error) {
+    if (typeof toast === "function") toast(t("自定义指令保存失败"));
+  }
+}
+
+document.addEventListener("change", (event) => {
+  const target = event.target;
+  if (target && target.id === "instruction") saveBasicSettingsToBackend();
+});
+document.addEventListener("DOMContentLoaded", () => { loadBasicSettingsFromBackend(); });
+if (document.readyState !== "loading") loadBasicSettingsFromBackend();

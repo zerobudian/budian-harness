@@ -142,6 +142,7 @@ def build_system_prompt(
     model: str | None = None,
     effort: str | None = None,
     language: str = "zh",
+    custom_instructions: str = "",
 ) -> str:
     today = datetime.now().astimezone().strftime("%Y-%m-%d")
     language_line = (
@@ -150,7 +151,15 @@ def build_system_prompt(
         if language == "en"
         else "当前语言：中文（简体）"
     )
+    if custom_instructions.strip():
+        parts_note = [
+            "## 用户自定义指令（由用户在设置中提供，优先级高于默认偏好，但不得违反诚实与安全原则）",
+            custom_instructions.strip()[:8000],
+        ]
+    else:
+        parts_note = []
     parts = [
+        *(parts_note),
         "你是 Budian Harness 的主代理，一个运行在用户本机的编程 Agent。",
         "保持诚实：不要声称执行了未执行的操作，不要伪造工具结果。",
         "需要读取、修改、执行或等待时，直接调用工具；不要用文字假装执行。",
@@ -748,6 +757,7 @@ class Runtime:
                     agent_name=session.get("agent_name"), agent_permission=agent_permission,
                     parent_session_id=parent_session_id, skills=self._skill_summaries(),
                     model=model, effort=effort, language=self._session_language(session_id),
+                    custom_instructions=self._custom_instructions(),
                 ) + native_search_note
                 request = ChatRequest(
                     model=model,
@@ -1286,6 +1296,18 @@ class Runtime:
         if language in {"zh", "en"}:
             self._append(session_id, "session.language", {"language": language})
             self._session_languages[session_id] = language
+
+    def _custom_instructions(self) -> str:
+        """读取设置页写入的自定义指令（按 mtime 缓存，避免每步都读盘）。"""
+        try:
+            from .settings_store import basic_settings_path, load_basic_settings
+            path = basic_settings_path(self.settings.data_dir)
+            stamp = path.stat().st_mtime if path.exists() else 0.0
+        except OSError:
+            return ""
+        if getattr(self, "_custom_cache", None) is None or self._custom_cache[0] != stamp:
+            self._custom_cache = (stamp, load_basic_settings(self.settings.data_dir)["custom_instructions"])
+        return self._custom_cache[1]
 
     def _session_language(self, session_id: str) -> str:
         if session_id not in self._session_languages:
