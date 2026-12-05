@@ -508,7 +508,7 @@ function renderFeed() {
     '<p class="answer">首页结构已搭好，当前的改动在 <button class="inline-file" data-do="file" data-value="App.py">App.py</button> 和 <span class="file-reference"><button class="inline-file" data-do="file" data-value="ui.css">ui.css</button>。</span>\n我会按任务需要安排子代理，接着完成任务面板和文件差异预览。</p>'+
     '<div class="agent-links">'+agentLaunches(current().agents||[])+'</div></div>';
   html+=renderMessageTurns();
-  html+=queue.map((text,index)=>'<div class="turn user-turn pending-turn" id="queued'+index+'"><div class="turn-meta">你</div><div class="user-message">'+escapeHTML(text)+'</div><div class="interject-row"><span class="interject-label">'+icon('branch')+'插话 · 下一步生效</span><button type="button" class="interject-action" data-do="queue-send" data-value="'+index+'">立即发送</button><button type="button" class="interject-action muted" data-do="remove-queue" data-value="'+index+'">撤回</button></div></div>').join('');
+  html+=queue.map((text,index)=>'<div class="turn user-turn pending-turn" id="queued'+index+'"><div class="turn-meta">你</div><div class="user-message">'+escapeHTML(text)+'</div><div class="interject-row"><span class="interject-label">'+icon('branch')+'下一步时发出</span><button type="button" class="interject-action" data-do="queue-send" data-value="'+index+'">立即发送</button><button type="button" class="interject-action muted" data-do="remove-queue" data-value="'+index+'">撤回</button></div></div>').join('');
   conversation.innerHTML=html;
   restoreTraceView(conversation);
   syncAgentClock();
@@ -1561,7 +1561,36 @@ statusHost?.addEventListener('focusin',event=>{
 });
 let draggedEffort;
 document.addEventListener('dragstart',event=>{draggedEffort=event.target.dataset.effort;});
-document.addEventListener('dragover',event=>{if(event.target.closest('[data-effort]'))event.preventDefault();});
+document.addEventListener('dragover',event=>{
+  const effortTarget=event.target.closest('[data-effort]');
+  if(effortTarget){event.preventDefault();return;}
+  const dropZone=event.target.closest('#feed,#conversation,#prompt,#composerArea');
+  if(dropZone&&event.dataTransfer&&Array.from(event.dataTransfer.types||[]).includes('Files')){
+    event.preventDefault();
+    event.dataTransfer.dropEffect='copy';
+    document.documentElement.dataset.fileDrop='true';
+  }
+});
+document.addEventListener('dragleave',event=>{
+  if(event.target.closest('#feed,#conversation,#prompt,#composerArea')&&event.relatedTarget===null)delete document.documentElement.dataset.fileDrop;
+});
+document.addEventListener('drop',event=>{
+  const effortDrop=event.target.closest('[data-effort]');
+  if(effortDrop)return; // 交给下面的档位拖拽逻辑
+  const dropZone=event.target.closest('#feed,#conversation,#prompt,#composerArea');
+  const files=event.dataTransfer&&event.dataTransfer.files?Array.from(event.dataTransfer.files):[];
+  if(!dropZone||!files.length)return;
+  event.preventDefault();
+  delete document.documentElement.dataset.fileDrop;
+  const input=$('prompt');
+  const names=files.map(file=>file.name).filter(Boolean);
+  if(!names.length)return;
+  const prefix=input.value&&!/\s$/.test(input.value)?' ':'';
+  input.value+=prefix+names.map(name=>'@'+name).join(' ')+' ';
+  input.dispatchEvent(new Event('input',{bubbles:true}));
+  input.focus();
+  toast('已引用 '+names.length+' 个文件');
+});
 document.addEventListener('drop',event=>{
   const target=event.target.closest('[data-effort]');if(!target||!draggedEffort)return;
   event.preventDefault();const to=efforts.indexOf(target.dataset.effort);efforts.splice(efforts.indexOf(draggedEffort),1);efforts.splice(to,0,draggedEffort);

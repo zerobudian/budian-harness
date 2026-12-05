@@ -12,6 +12,7 @@ from .context import compact_events
 from .ids import new_id
 from .media import build_content
 from .permissions import PermissionManager
+from .prompt_guidance import build_guidance
 from .providers.base import ChatRequest, Message, Provider
 from .providers.catalog import PRESETS
 from .providers.retry import RetryingProvider
@@ -143,6 +144,8 @@ def build_system_prompt(
     parent_session_id: str | None = None,
     skills: list[dict[str, Any]] | None = None,
     agents: list[dict[str, Any]] | None = None,
+    model: str | None = None,
+    effort: str | None = None,
 ) -> str:
     today = datetime.now().astimezone().strftime("%Y-%m-%d")
     parts = [
@@ -159,11 +162,14 @@ def build_system_prompt(
             f"你是 Budian Harness 的子代理「{agent_name}」，由父代理启动，权限：{permission_label}。"
             "专注完成父代理交给你的任务；完成后用简洁的最终回复汇报结果。"
         )
-    if ultra:
-        parts.append(
-            "你现在处于 Ultra code mode 下：尽可能使用子代理进行调查、分析、写代码、测试与审计；"
-            "模型请求的思考档位仍按 max 传输。"
+    parts.append(
+        build_guidance(
+            ultra=ultra,
+            is_child=bool(parent_session_id),
+            model=model,
+            effort=effort,
         )
+    )
     agents_md = _read_agents_md(workspace)
     if agents_md:
         parts.append("以下是工作区约定（AGENTS.md），必须遵守：\n" + agents_md)
@@ -517,6 +523,8 @@ class Runtime:
                 agent_permission=agent_permission,
                 parent_session_id=parent_session_id,
                 skills=self._skill_summaries(),
+                model=model,
+                effort=effort,
             )
             agent_descriptions: dict[str, str] = {}
             messages = self._history_messages(session_id, model)

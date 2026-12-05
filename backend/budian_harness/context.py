@@ -550,7 +550,7 @@ def compact_events(
     events: list[dict],
     *,
     context_limit: int,
-    threshold: float = 0.80,
+    threshold: float = 0.85,
     keep_recent_turns: int = 4,
     max_tool_chars: int = 800,
 ) -> CompactionResult:

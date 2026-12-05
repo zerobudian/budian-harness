@@ -215,7 +215,12 @@ def test_ultra_mode_maps_to_max_and_injects_prompt(tmp_path):
         request = provider.requests[0]
         assert request.effort == "max"
         system = next(message for message in request.messages if message.role == "system")
-        assert "Ultra code mode" in system.content
+        # 2026-12-05：Ultra 由单句注入升级为用户提供的 Ultra Mode 调优全文，
+        # 断言随之收紧到全文关键段落（不是放宽）。
+        assert "# Ultra Mode" in system.content
+        assert "主动多智能体协作" in system.content
+        assert "不得盲目信任子智能体的完成报告" in system.content
+        assert "实际传输值：max" in system.content
         user = next(
             event for event in _events(client, session["id"])
             if event["type"] == "user.message"

@@ -1,0 +1,146 @@
+from __future__ import annotations
+
+from pathlib import Path
+
+from budian_harness.prompt_guidance import ULTRA_MODE_TUNING, build_guidance
+from budian_harness.runtime import build_system_prompt
+from budian_harness.tools import agents as agent_tools
+
+
+def test_default_prompt_teaches_proactive_delegation(tmp_path: Path):
+    prompt = build_system_prompt(tmp_path, model="deepseek-v4.1-flash", effort="high")
+    # 行为层（beta）：主动派发与主代理核对责任必须常驻
+    assert "Ultra-Agents-Team" in prompt
+    assert "主动派子代理" in prompt
+    assert "一次最多同时运行 8 个子代理" in prompt
+    assert "写范围必须不重叠" in prompt
+    assert "继续推进其他工作，不要空等" in prompt
+    assert "子代理的结论不等于事实" in prompt
+    # 交付纪律
+    assert "未验证" in prompt
+    # 非 ultra 不注入 Ultra 调优全文
+    assert "# Ultra Mode" not in prompt
+
+
+def test_ultra_prompt_injects_full_tuning_and_model_note(tmp_path: Path):
+    prompt = build_system_prompt(
+        tmp_path, ultra=True, model="deepseek-v4.1-flash", effort="ultra"
+    )
+    assert "主动多智能体协作" in prompt
+    assert "深度推理与执行" in prompt
+    assert "主智能体职责" in prompt
+    assert "质量控制" in prompt
+    assert "任务终止条件" in prompt
+    # 逐字调优文本的关键句
+    assert "无须等待用户明确要求，主动创建和调度子智能体" in prompt
+    assert "不得盲目信任子智能体的完成报告" in prompt
+    assert "实际传输值：max" in prompt
+    assert "Ultra 档表示最高投入" in prompt
+    # 完整调优文本应原样包含
+    assert ULTRA_MODE_TUNING in prompt
+
+
+def test_child_prompt_is_task_scoped_and_cannot_spawn(tmp_path: Path):
+    prompt = build_system_prompt(
+        tmp_path,
+        agent_name="审计员",
+        agent_permission="read-only",
+        parent_session_id="ses_parent",
+        agents=[],
+    )
+    assert "子代理职责" in prompt
+    assert "不要启动新的子代理" in prompt
+    assert "主动派子代理" not in prompt
+    assert "# Ultra Mode" not in prompt
+
+
+def test_model_effort_guidance_maps_ultra_to_max(tmp_path: Path):
+    guidance = build_guidance(model="kimi-k3.1-pro", effort="ultra")
+    assert "当前模型：kimi-k3.1-pro" in guidance
+    assert "实际传输值：max" in guidance
+    assert "不是新的 API 参数字段" in guidance
+    # 普通档位不出现 Ultra 说明
+    guidance_high = build_guidance(model="kimi-k3.1-pro", effort="high")
+    assert "Ultra 档表示最高投入" not in guidance_high
+    assert "实际传输值：high" in guidance_high
+
+
+def test_spawn_tool_description_states_when_to_delegate():
+    spec = agent_tools.SpawnAgentTool.spec
+    assert "主动使用时机" in spec.description
+    assert "代码库探索" in spec.description
+    assert "写范围不要重叠" in spec.description
+
+
+# ---------------------------------------------------------------------------
+# 运行时链路：系统提示必须真的进入模型请求（不只是函数单测）
+# ---------------------------------------------------------------------------
+
+import time
+
+from fastapi.testclient import TestClient
+
+from budian_harness.app import create_app
+from budian_harness.config import Settings
+from budian_harness.providers.base import ChatRequest, Chunk
+
+
+class _CapturingProvider:
+    name = "capturing"
+
+    def __init__(self):
+        self.requests: list[ChatRequest] = []
+
+    async def stream(self, request: ChatRequest):
+        self.requests.append(request)
+        yield Chunk(type="text", text="ok")
+        yield Chunk(type="done")
+
+
+def _client(tmp_path: Path, provider) -> TestClient:
+    settings = Settings(data_dir=tmp_path / "data", provider="mock", serve_ui=False)
+    return TestClient(create_app(settings, provider=provider))
+
+
+def _wait_completed(client: TestClient, session_id: str, timeout: float = 5.0) -> None:
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        events = client.get(f"/api/sessions/{session_id}/events").json()["events"]
+        if any(event["type"] == "run.completed" for event in events):
+            return
+        time.sleep(0.05)
+    raise AssertionError("run did not complete")
+
+
+def test_system_prompt_reaches_model_request_with_delegation_policy(tmp_path: Path):
+    provider = _CapturingProvider()
+    with _client(tmp_path, provider) as client:
+        session = client.post("/api/sessions", json={"title": "prompt"}).json()
+        client.post(
+            f"/api/sessions/{session['id']}/messages",
+            json={"text": "帮我看看项目结构", "effort": "high"},
+        )
+        _wait_completed(client, session["id"])
+    assert provider.requests, "model should have been called"
+    system = provider.requests[0].messages[0]
+    assert system.role == "system"
+    assert "主动派子代理" in system.content
+    assert "Ultra-Agents-Team" in system.content
+    assert "# Ultra Mode" not in system.content
+
+
+def test_ultra_effort_request_carries_full_ultra_tuning_and_max_transport(tmp_path: Path):
+    provider = _CapturingProvider()
+    with _client(tmp_path, provider) as client:
+        session = client.post("/api/sessions", json={"title": "ultra"}).json()
+        client.post(
+            f"/api/sessions/{session['id']}/messages",
+            json={"text": "实现一个模块", "effort": "ultra"},
+        )
+        _wait_completed(client, session["id"])
+    request = provider.requests[0]
+    assert request.effort == "max", "ultra must be transported as the native top effort"
+    system = request.messages[0]
+    assert "主动多智能体协作" in system.content
+    assert "不得盲目信任子智能体的完成报告" in system.content
+    assert "实际传输值：max" in system.content

@@ -51,7 +51,7 @@ class Settings:
     tool_output_limit: int = field(default_factory=lambda: _env_int("BUDIAN_TOOL_OUTPUT_LIMIT", 50_000))
 
     # Handwritten PRD P2: 80% of the context window triggers deterministic compaction.
-    compact_threshold: float = field(default_factory=lambda: float(os.getenv("BUDIAN_COMPACT_THRESHOLD", "0.80")))
+    compact_threshold: float = field(default_factory=lambda: float(os.getenv("BUDIAN_COMPACT_THRESHOLD", "0.85")))
     serve_ui: bool = field(default_factory=lambda: _env_bool("BUDIAN_SERVE_UI", True))
     ui_dir: Path | None = field(default_factory=lambda: Path(
         os.getenv("BUDIAN_UI_DIR", str(Path(__file__).resolve().parents[2] / "dist"))

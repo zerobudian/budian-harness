@@ -1184,6 +1184,26 @@
     }, 320);
   }
 
+  function markLastTurnFinished(sid, status, data) {
+    try {
+      const session = localSession(sid);
+      const messages = session && Array.isArray(session.messages) ? session.messages : null;
+      if (!messages || !messages.length) return;
+      const duration = Number(data && data.duration_ms);
+      let target = null;
+      const messageId = data && data.message_id;
+      if (messageId) target = messages.find(item => item && (item.id === messageId || item.message_id === messageId)) || null;
+      if (!target) {
+        for (let i = messages.length - 1; i >= 0; i -= 1) {
+          if (messages[i] && messages[i].role === 'assistant') { target = messages[i]; break; }
+        }
+      }
+      if (!target) return;
+      target.runStatus = status;
+      if (Number.isFinite(duration) && duration >= 0) target.runDurationMs = duration;
+    } catch (e) { warn("markLastTurnFinished", e); }
+  }
+
   function finalizeStreams(sid) {
     const meta = sessionMeta(sid);
     meta.stream.forEach(entry => {
@@ -1631,6 +1651,7 @@
         case "run.completed": {
           meta.activeRunId = null;
           finishAllThinking();
+          markLastTurnFinished(sid, "completed", data);
           finalizeStreams(sid);
           if (isCurrent) {
             setBusy(false);
@@ -1736,9 +1757,9 @@
   }
 
   const approvalActions = [
-    ["allow", "允许本次", "仅允许当前工具调用"],
-    ["allow_always", "允许并记住此工具", "本会话内，该工具的后续调用不再询问，不限参数"],
-    ["deny", "拒绝本次", "不执行当前工具调用"]
+    ["allow", "允许本次", "仅执行当前这一次工具调用"],
+    ["allow_always", "允许并不再询问", "本会话内该工具的后续调用不再询问"],
+    ["deny", "不允许（单次）", "不执行当前这次工具调用"]
   ];
 
   function visibleInteractionSession() {

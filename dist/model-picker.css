@@ -88,7 +88,7 @@
 }
 @media(prefers-reduced-motion:reduce) {
   .thinking-fill,.thinking-thumb,.quota-bar>span,.thinking-particles { transition:none; }
-  .thinking-slider.is-maximum .thinking-fill,.thinking-slider.is-maximum .thinking-track:after,.thinking-particles i { animation:none; }
+  .thinking-slider.is-maximum .thinking-fill,.thinking-slider.is-maximum .thinking-track:after,.thinking-slider.is-ultra .thinking-fill,.thinking-slider.is-ultra .thinking-track:after,.thinking-particles i { animation:none; }
 }
 @media(max-width:360px) {
   .quota-row { grid-template-columns:68px 39px minmax(25px,1fr) 104px;gap:6px; }
@@ -1547,4 +1547,32 @@ body { font:14px/1.6 var(--font); letter-spacing:normal; }
   .trace-tool-status { width:4.9em; }
   .trace-tool-status.tool-running { min-width:4.9em; }
   .question-card { padding:12px; }
+}
+
+
+/* Ultra 档：比 Max 更快、更亮的独立动效（用户 2026-12-05 要求） */
+.thinking-slider.is-ultra .thinking-particles { opacity:1; }
+.thinking-slider.is-ultra .thinking-particles i {
+  background:#eaf6ff;
+  box-shadow:0 0 9px #cfe8ff,0 0 18px #9fd0ff;
+  animation:thinking-drift 1.15s var(--delay) ease-in-out infinite;
+}
+.thinking-slider.is-ultra .thinking-fill {
+  width:100%;
+  background:linear-gradient(100deg,#3a6df0 0%,#7d5cf0 22%,#c65fe0 48%,#ff6fa5 72%,#ffb45c 100%);
+  background-size:220% 100%;
+  animation:thinking-current 1.6s linear infinite alternate;
+}
+.thinking-slider.is-ultra .thinking-track:after {
+  content:"";position:absolute;inset:0;width:55%;
+  background:linear-gradient(110deg,transparent 12%,#ffffff99 45%,transparent 72%);
+  animation:thinking-sheen 1.5s linear infinite;
+}
+.thinking-slider.is-ultra .thinking-thumb {
+  box-shadow:0 1px 5px #17263d26,0 0 10px #ff7abf66,0 0 20px #7d5cf088;
+}
+@media (prefers-reduced-motion: reduce) {
+  .thinking-slider.is-ultra .thinking-fill,
+  .thinking-slider.is-ultra .thinking-track:after,
+  .thinking-slider.is-ultra .thinking-particles i { animation:none; }
 }

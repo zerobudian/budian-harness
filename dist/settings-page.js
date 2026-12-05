@@ -63,7 +63,7 @@ async function refreshTokenUsage() {
 }
 
 function renderModelSettings(){
-  const intro='<h3>供应商与模型</h3><section class="settings-usage"><span>累计 Token 消耗</span><strong id="settingsTokenUsage" aria-live="polite">'+tokenUsageText()+'</strong><small>仅统计本地保留、具备用量数据的模型步骤；不含模拟运行，也不是供应商额度。</small></section>';
+  const intro='<h3>供应商与模型</h3><section class="settings-usage"><span>共消耗 Tokens</span><strong id="settingsTokenUsage" aria-live="polite">'+tokenUsageText()+'</strong><small>仅统计本地保留、具备用量数据的模型步骤；不含模拟运行，也不是供应商额度。</small></section>';
   if(providerData.request||providerData.mode==='loading')return intro+'<p class="quiet" role="status">正在读取后端配置…</p>';
   if(providerData.mode==='preview')return intro+'<p class="quiet">静态预览不连接供应商，也不会接收或保存 API Key。</p>';
   if(!providerData.configured)return intro+'<p class="quiet" role="status">无法读取后端供应商配置。</p>'+button('settings-retry-providers','重新读取',undefined,'secondary');
