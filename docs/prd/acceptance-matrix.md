@@ -434,3 +434,13 @@ BASE=http://127.0.0.1:8798/ node /root/workspace/docs/_acc/e2e4.js   # 子代理
 回归：后端 **330 passed**；E2E 主 78/78+4/4、补充 8/8、交互 19/19，全部 exit 0。
 
 未修（已登记）：P1-01（默认 mock 与 router 启动方式，属部署口径）、P1-02（router 模式 /api/usage 409）、P1-09（Go 三协议 effort 字段，无 Key 无法验证）、F-P1-2（子代理卡片呈现——与交互 E2E 断言矛盾，以 E2E 为准待人工复核）。
+
+## 19. 补验 9：P1-01/02 与 F-P1-2（2026-12-05 19:25）
+
+| 项 | 处置 | 验证 |
+|---|---|---|
+| P1-01 供应商配置与运行时断链 | mock 模式下一旦保存「已启用且带 Key」的供应商，启动与 health 自动升级 router，无需手动环境变量；无 Key 仍为 mock 演示（不冒充真实） | `test_secret_store.py`（health mock→router 升级断言），8 项 |
+| P1-02 router 模式 /api/usage 409 | 从已保存的 OpenCode Go 供应商（hostname=opencode.ai、path=/inference/go）取 Key 调真实端点；无 Key 时 409 detail 给出行动指引 | `test_usage_router_mode_uses_saved_go_key`（mock 传输层断言 URL 正确） |
+| F-P1-2 子代理卡片不呈现 | **审计误报关闭**：审计截图基线是旧 dist；当前 HEAD 真实路径实测「子智能体 调研子代理 已完成」启动行正常出现 | 交互 E2E 19/19（含「主对话出现子智能体启动行」断言） |
+
+回归：后端 **332 passed**。剩余待办收敛为：P1-09（Go/DeepSeek 参数口径，等外部资料与 Key）、彩蛋 6–8 后半句（等内容）、真实 Key 联调。
