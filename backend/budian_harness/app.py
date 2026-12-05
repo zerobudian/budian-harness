@@ -369,6 +369,25 @@ def create_app(
         app.state.provider_router = router
         # /api/models 等路由据此区分“自动升级后的 router”与原始启动参数。
         app.state.router_mode = router_mode
+        # 启动恢复：进程被杀（引擎/设备重启）时 runs 行会永远停在 running，
+        # 而 _start_run_locked 会因为 active_run 一直拒绝新消息——会话就此永久锁死，
+        # 用户点“停止”也无效（没有 task 可取消）。这里把孤儿 run 收尾为 interrupted。
+        reconciled = 0
+        for stale in store.list_runs("running"):
+            session_id = stale["session_id"]
+            if store.get_session(session_id) is None:
+                continue
+            runtime._append(session_id, "run.interrupted", {
+                "run_id": stale["id"],
+                "reason": "process_restart",
+                "started_at": stale.get("started_at"),
+            })
+            store.finish_run(stale["id"], status="interrupted")
+            if store.get_session(session_id).get("parent_session_id"):
+                store.update_session(session_id, agent_status="failed")
+            reconciled += 1
+        if reconciled:
+            app.state.reconciled_runs = reconciled
         try:
             yield
         finally:

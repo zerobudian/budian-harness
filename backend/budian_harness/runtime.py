@@ -1003,8 +1003,12 @@ class Runtime:
         if isinstance(image_path, str) and image_path:
             try:
                 model_content = build_content(str(model_content), [Path(image_path)])
-            except Exception:
-                pass
+            except Exception as exc:  # noqa: BLE001 - tool boundary
+                # 不能静默丢图：历史路径遇到缺失图片会写占位，这里也必须让模型/用户知道
+                # 图片没读到，否则模型会以为看过了。（与 _history_messages 的提示保持一致）
+                model_content = (
+                    f"{model_content}\n\n[Image unavailable: {image_path} ({exc})]"
+                )
         return model_content
 
     @staticmethod

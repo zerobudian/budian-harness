@@ -205,6 +205,20 @@ class EventStore:
         return int(row["seq"])
 
     # -- runs -------------------------------------------------------------
+    def list_runs(self, status: str | None = None) -> list[dict[str, Any]]:
+        """All runs, optionally filtered by status (used for startup reconciliation)."""
+        conn = connect(self.db_path)
+        try:
+            if status is None:
+                rows = conn.execute("SELECT id FROM runs ORDER BY created_at").fetchall()
+            else:
+                rows = conn.execute(
+                    "SELECT id FROM runs WHERE status=? ORDER BY created_at", (status,)
+                ).fetchall()
+        finally:
+            conn.close()
+        return [run for row in rows if (run := self.get_run(row["id"])) is not None]
+
     def create_run(self, session_id: str, *, model: str | None, effort: str | None) -> dict[str, Any]:
         run_id = new_id("run")
         now = utc_now()
