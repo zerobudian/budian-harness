@@ -1424,9 +1424,21 @@ class Runtime:
                 continue
             if self.store.active_run(child["id"]) is not None:
                 self._pending_injections.setdefault(child["id"], []).append(message)
+                count += 1
             else:
-                continue
-            count += 1
+                # PRD §7：不在运行的子代理收到公共消息时唤醒，而不是跳过。
+                try:
+                    await self.start_run(
+                        child["id"],
+                        text=message,
+                        model=child.get("model"),
+                        effort=child.get("effort"),
+                        mode=child.get("mode"),
+                        synthetic=True,
+                    )
+                    count += 1
+                except Exception:
+                    pass
         self._append(root_id, "agent.broadcast", {
             "from_agent": from_session.get("agent_name") or "main",
             "message": message,

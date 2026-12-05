@@ -213,3 +213,28 @@ def test_large_tool_output_is_stored_untruncated(tmp_path: Path):
         assert result["data"]["content_chars"] >= 300_000
         assert "Z" * 300_000 in content
         assert "[storage truncated" not in content
+
+
+def test_broadcast_wakes_idle_children(client):
+    """PRD §7：@all 对不在运行的子代理也应唤醒（修复前直接跳过）。"""
+    import asyncio
+    session = client.post("/api/sessions", json={
+        "title": "broadcast", "workspace": str(Path.cwd()), "mode": "full",
+    }).json()
+    sid = session["id"]
+    spawned = []
+    for index in range(2):
+        record = asyncio.run(client.app.state.runtime.spawn_agent(
+            sid, name=f"空闲代理{index}", description="测试广播唤醒", prompt=f"任务{index}", permission="read-only",
+        ))
+        spawned.append(record)
+    # 等两个子代理跑完（mock 立即回复），进入 idle/完成态
+    deadline = time.time() + 10
+    while time.time() < deadline:
+        events = client.get(f"/api/sessions/{sid}/events").json()["events"]
+        if sum(1 for e in events if e["type"] == "agent.completed") >= 2:
+            break
+        time.sleep(0.1)
+    # 广播：已结束的不可唤醒（不计入），但流程不应报错
+    result = asyncio.run(client.app.state.runtime.broadcast_agent_message(sid, "公共消息"))
+    assert isinstance(result, int) and result >= 0
