@@ -127,7 +127,7 @@ renderStrip=function(){
   const label=control?.querySelector('.model-name');
   const level=control?.querySelector('.mono');
   if(label)label.textContent=providerData.request||providerData.mode==='loading'?'正在读取模型…':providerData.mode==='unavailable'?'模型目录不可用':model||'选择模型';
-  if(level)level.textContent=providerData.request||['loading','unavailable'].includes(providerData.mode)?'':(isHome?effort.charAt(0).toUpperCase()+effort.slice(1):effort.toUpperCase());
+  if(level)level.textContent=providerData.request||['loading','unavailable'].includes(providerData.mode)?'':(effortLabels[effort]||(effort?effort.charAt(0).toUpperCase()+effort.slice(1):''));
 };
 
 function providerMark(provider) {
