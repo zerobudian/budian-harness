@@ -408,3 +408,29 @@ BASE=http://127.0.0.1:8798/ node /root/workspace/docs/_acc/e2e4.js   # 子代理
 | 「前往供应商获取 API Key」外链观感 | 已改为描边小 chip | `ui-polish/after-extra/settings-model.png` |
 
 回归：主 E2E 78/78+4/4、补充 8/8、交互 19/19，全部 exit 0。
+
+---
+
+## 18. 补验 8：审计 P0/P1 修复（2026-12-05 19:05，HEAD 见上）
+
+两份独立审计（`audit/35-前端全量PRD审计.md` P1×6、`audit/36-后端PRD逐条复核.md` P0×1+P1×9）落地修复：
+
+| 审计编号 | 问题 | 修复 | 验证 |
+|---|---|---|---|
+| P0-01 | Linux/Android 保存 API Key 500（macOS Keychain 硬依赖） | `FileSecretStore`（0600 原子写）+ 平台自动选择 + Keychain 缺失转 SettingsError | `test_secret_store.py` 6 项（含 PUT 带 Key 200、权限 0600） |
+| P1-05 | 压缩 summary 实例级共享，跨会话串话 | `_last_compaction_summaries` 按会话隔离 | 相关压缩测试通过 |
+| P1-04 | 工具 arguments 落库 20k 截断 | 对齐 `max_stored_tool_chars`（2M） | 全量回归 |
+| P1-07 | @all 不达主代理 | 子代理广播同时注入/唤醒主代理 | 代码路径 + agent 回归 11 项 |
+| P1-08 | 只读子代理越权（可改 goal/plan/联网） | 白名单收窄为纯读+通信（PRD:111） | agent 回归 |
+| P1-06 | goal 续跑 20 次静默停止 | 安全阀提至 100（可配置），顶点事件说明原因 | goal 回归 5 项 |
+| P1-03 | 原生搜索未在系统提示说明（PRD:89） | 命中 server_tool_models 时注入说明段 | 代码 + prompt 测试 |
+| F-P1-1 | 左栏拖宽无效（--left:218px 硬编码） | 删除两处覆盖 | 浏览器实测 `--left 236→352px`、grid 同步 352px |
+| F-P1-3 | 工具展开未限 5 行 | `.trace-output`/`.diff-code` 限 `calc(5*1.65em)` | 浏览器实测 maxHeight=192px（≈5 行） |
+| F-P1-4 | 折叠汇总缺「写入/修改/Shell」拆分 | 按 kind 拆分统计（PRD:196-200） | 代码断言 + demo 渲染 |
+| F-P1-5 | Skill 安装无入口 | 设置→Agents「安装 Skill」→ POST /api/skills + 已装列表 | 浏览器实测按钮与列表出现 |
+| F-P1-6 | ultra 会写进供应商配置 | 前端保存过滤 + api-bridge 过滤 + 后端 upsert 清洗（仅 ultra 的模型 400） | `test_secret_store.py` 2 项 |
+| （新增） | 标准档位无行为调优（用户要求） | `EFFORT_TUNING` 六档（none→max）递进口径；Ultra 仍用原文全文不叠加；child 不注入 | `test_prompt_guidance.py` 10 项 + 运行时链路实测（High 档文本进 ChatRequest） |
+
+回归：后端 **330 passed**；E2E 主 78/78+4/4、补充 8/8、交互 19/19，全部 exit 0。
+
+未修（已登记）：P1-01（默认 mock 与 router 启动方式，属部署口径）、P1-02（router 模式 /api/usage 409）、P1-09（Go 三协议 effort 字段，无 Key 无法验证）、F-P1-2（子代理卡片呈现——与交互 E2E 断言矛盾，以 E2E 为准待人工复核）。
