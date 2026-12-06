@@ -69,7 +69,7 @@ if (typeof i18nRegister === 'function') i18nRegister({
   '添加工作区':'Add workspace','新建文件夹':'New folder','新建工作区文件夹':'New workspace folder','目录绝对路径':'Absolute directory path',
   '目录不存在时会自动创建（含父目录）；已存在则直接使用。':'The directory is created if missing (including parents); an existing one is used as-is.','创建并使用':'Create & use',
   '会话操作':'Session actions','重命名':'Rename','置顶 / 取消置顶':'Pin / Unpin','归档':'Archive','重命名会话':'Rename session','会话名称':'Session name','会话已归档':'Session archived',
-  '开启':'Enable','关闭':'Disable','关闭文件':'Close file','已运行 {d}':'Running {d}','删除':'Delete','远程控制 · 实验性':'Remote control · experimental','此功能开发中。':'Under development.','知道了':'Got it',
+  '开启':'Enable','关闭':'Disable','关闭文件':'Close file','已运行 {d}':'Running {d}','已 {d}':'{d} elapsed','Goal 待开始':'Goal pending','Goal 已暂停':'Goal paused','Goal 已阻塞':'Goal blocked','删除':'Delete','远程控制 · 实验性':'Remote control · experimental','此功能开发中。':'Under development.','知道了':'Got it',
   '允许执行 Shell？':'Allow Shell?','python3 check_layout.py · 检查工作区布局':'python3 check_layout.py · checks workspace layout','拒绝':'Deny','允许本次':'Allow once',
   '工具已获准':'Tool approved','工具请求已拒绝':'Tool request denied','已提交选择，代理继续工作':'Choice submitted; the agent continues',
   '工作区绝对路径':'Absolute workspace path','会话将在该目录下运行；路径需已存在。':'Sessions run in this directory; the path must already exist.','使用此工作区':'Use this workspace',
@@ -959,9 +959,11 @@ function renderStrip() {
   if(!isHome){
     if(bridgeGoalSid()){
       const goal=currentGoalRecord(),status=goal?String(goal.status||'active'):'none';
-      const label={active:'目标进行中',draft:'目标待开始',paused:'已暂停的目标',blocked:'目标已阻塞'}[status];
+      // 手写稿 P09：胶囊文案「Goal, 已 3h 15m」——英文标签 + 已前缀；秒级跳动保留
+      //（计时器每秒刷新且 E2E 断言跳动，不按快照去秒）。
+      const label={active:'Goal',draft:'Goal 待开始',paused:'Goal 已暂停',blocked:'Goal 已阻塞'}[status];
       const started=goalStartMs(goal);
-      const elapsed=(status==='active'&&Number.isFinite(started))?'<small>'+formatRunDuration(Date.now()-started)+'</small>':'';
+      const elapsed=(status==='active'&&Number.isFinite(started))?'<small>'+t('已 {d}',{d:formatRunDuration(Date.now()-started)})+'</small>':'';
       if(label)goalChip=button('inspector',icon('target')+'<span>'+t(label)+'</span>'+elapsed,'goal','context-chip goal-chip');
       ensureGoalTicker();
     }else if(current().demo&&goalActive)goalChip=button('inspector',icon('target')+'<span>'+t(goalPaused?'已暂停的目标':'目标进行中')+'</span>'+(goalPaused?'':'<small>3h 14m 35s</small>'),'goal','context-chip goal-chip');

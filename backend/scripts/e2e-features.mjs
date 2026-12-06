@@ -158,7 +158,7 @@ async function main() {
   // ---------- i) REST 设定 goal → 常驻目标 chip（Agent 长循环 UI 面） ----------
   const goal = await rest('POST', `/api/sessions/${sid}/goal`, { action: 'start', text: 'e2e 常驻目标核验' });
   check('REST 启动目标', goal.status === 200 && goal.data?.goal?.status === 'active', JSON.stringify(goal.data?.goal?.status || goal.status));
-  await page.waitForFunction(() => (document.querySelector('.context-chip.goal-chip')?.textContent || '').includes('目标进行中'), { timeout: 8000 }).catch(() => {});
+  await page.waitForFunction(() => (document.querySelector('.context-chip.goal-chip')?.textContent || '').includes('Goal'), { timeout: 8000 }).catch(() => {});
   const chip1 = await page.evaluate(() => document.querySelector('.context-chip.goal-chip')?.textContent || '');
   check('输入框上方出现“目标进行中” chip', chip1.includes('目标进行中'), chip1.trim().slice(0, 30));
   await page.waitForTimeout(2300);
