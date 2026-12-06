@@ -67,6 +67,12 @@ SKIP_E2E=1 sh scripts/test.sh                 # non-browser part only
 
 Non-browser full regression: **527 passed** (measured 2026-12-06; re-run for your checkout), covering event replay, SSE contracts, approval states, queue CAS, compaction quality, security boundaries, red-team R2B regressions, sub-agent concurrency, and the browser-free frontend contracts.
 
+## Desktop client (Tauri 2)
+
+The repo ships a `src-tauri/` desktop scaffold: a single main window loading `http://127.0.0.1:8787`; the backend must be started first (no sidecar auto-launch yet).
+Builds go through the three-platform GitHub Actions matrix or `cargo tauri build` on a desktop machine — installers are not produced by this repo's development environment.
+See [`docs/desktop.md`](docs/desktop.md) for both build paths and the acceptance checklist.
+
 ## Documentation
 
 | Doc | Contents |
@@ -79,7 +85,7 @@ Non-browser full regression: **527 passed** (measured 2026-12-06; re-run for you
 
 ## Status and known limits (honest)
 
-- The desktop client (Tauri 2.x candidate) is **planned but not started**; the current deliverable is the responsive web UI.
+- The Tauri 2.x desktop scaffold is now in the repo ([docs/desktop.md](docs/desktop.md)), but the dev environment has no Rust toolchain, so it is **not compile-verified locally**; builds and acceptance run on CI / real desktops. The day-to-day deliverable remains the responsive web UI.
 - Remote device control is a `501` placeholder ("under development"); it never returns fabricated data.
 - Compaction token counts are CJK-weighted deterministic estimates, not tokenizer-exact; original events are never deleted and can always be re-read.
 - Streaming chain-of-thought is neither pushed nor persisted — only reasoning-token counts are kept; surfacing it is an open product decision.
