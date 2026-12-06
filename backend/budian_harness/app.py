@@ -1230,6 +1230,11 @@ def create_app(
                 })
             while True:
                 event = await queue.get()
+                if getattr(queue, "dropped_events", 0) > 0:
+                    # 预算队列丢弃过事件（停滞读者）：流已不完整，以 1013 关闭，
+                    # 客户端重连后从 seq 回放补齐，不做有缺口的静默推送。
+                    await websocket.close(code=1013, reason="slow consumer")
+                    break
                 # 订阅发生在回放之前：回放期间写入的事件会同时进 live 队列，
                 # 按其 seq 去重（transient 事件没有 seq，必须照常转发）。
                 seq = event.get("seq")

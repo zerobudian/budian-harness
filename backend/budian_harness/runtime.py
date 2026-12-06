@@ -60,6 +60,62 @@ READ_ONLY_TOOLS = {
 }
 
 
+_WS_QUEUE_MAX_BYTES = 8_000_000
+
+
+class BudgetedEventQueue(asyncio.Queue):
+    """事件数与字节双上限的订阅队列。
+
+    审计 F-06：原实现只限 4000 个事件，不限字节——停滞读者可钉住
+    4000 × 2MB 工具结果 ≈ 8GB。现在单订阅者字节预算 8MB，超出丢最旧并计数；
+    sender 看到 dropped_events>0 会以 1013 关闭，客户端重连后从 seq 回放补齐。
+    对外契约不变：get()/get_nowait() 仍返回事件字典（尺寸在平行 deque 里记账）。
+    """
+
+    def __init__(self, max_events: int = 4000, max_bytes: int = _WS_QUEUE_MAX_BYTES) -> None:
+        super().__init__(maxsize=max_events)
+        self._max_bytes = max_bytes
+        self._bytes = 0
+        from collections import deque
+        self._sizes: "deque[int]" = deque()
+        self.dropped_events = 0
+
+    async def get(self) -> Any:  # type: ignore[override]
+        event = await super().get()
+        if self._sizes:
+            self._bytes -= self._sizes.popleft()
+        return event
+
+    def get_nowait(self) -> Any:  # type: ignore[override]
+        event = super().get_nowait()
+        if self._sizes:
+            self._bytes -= self._sizes.popleft()
+        return event
+
+    def put_budgeted(self, event: dict[str, Any], size: int) -> None:
+        if size > self._max_bytes:
+            # 单事件超预算（现有上限下不会发生，防御性）：丢弃该事件本身。
+            self.dropped_events += 1
+            return
+        while self._bytes + size > self._max_bytes and not self.empty():
+            dropped = self.get_nowait()
+            self.dropped_events += 1
+            del dropped
+        # 事件数满（字节合规的小事件积压）：沿用旧语义丢最旧。
+        while self.full():
+            try:
+                self.get_nowait()
+                self.dropped_events += 1
+            except asyncio.QueueEmpty:
+                break
+        try:
+            self.put_nowait(event)
+            self._sizes.append(size)
+            self._bytes += size
+        except asyncio.QueueFull:
+            self.dropped_events += 1
+
+
 class EventBus:
     """In-process fan-out for WebSocket subscribers.
 
@@ -68,10 +124,10 @@ class EventBus:
     """
 
     def __init__(self) -> None:
-        self._subscribers: dict[str, set[asyncio.Queue[dict[str, Any]]]] = {}
+        self._subscribers: dict[str, set[BudgetedEventQueue]] = {}
 
-    def subscribe(self, session_id: str) -> asyncio.Queue[dict[str, Any]]:
-        queue: asyncio.Queue[dict[str, Any]] = asyncio.Queue(maxsize=4000)
+    def subscribe(self, session_id: str) -> BudgetedEventQueue:
+        queue = BudgetedEventQueue()
         self._subscribers.setdefault(session_id, set()).add(queue)
         return queue
 
@@ -84,18 +140,12 @@ class EventBus:
             self._subscribers.pop(session_id, None)
 
     def publish(self, session_id: str, event: dict[str, Any]) -> None:
+        try:
+            size = len(json.dumps(event, ensure_ascii=False, default=str))
+        except (TypeError, ValueError):
+            size = len(str(event))
         for queue in list(self._subscribers.get(session_id, ())):
-            try:
-                queue.put_nowait(event)
-            except asyncio.QueueFull:
-                try:
-                    queue.get_nowait()
-                except asyncio.QueueEmpty:
-                    pass
-                try:
-                    queue.put_nowait(event)
-                except asyncio.QueueFull:
-                    pass
+            queue.put_budgeted(event, size)
 
 
 def _read_agents_md(workspace: Path | None) -> str:
