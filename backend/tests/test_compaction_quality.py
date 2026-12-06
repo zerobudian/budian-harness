@@ -40,6 +40,19 @@ def _history() -> list[dict]:
     return events
 
 
+def test_compaction_keeps_image_paths_and_recent_images():
+    events = [
+        {"id": f"u{i}", "type": "user.message", "data": {"text": f"turn {i}", "images": [f"/tmp/image-{i}.png"]}}
+        for i in range(8)
+    ]
+    result = compact_events(events, context_limit=1, threshold=0.0, keep_recent_turns=2)
+    assert result.triggered
+    users = [m for m in result.messages if m["role"] == "user"]
+    assert '[Image reference] "/tmp/image-0.png"' in users[0]["content"]
+    assert "images" not in users[0]
+    assert users[-1]["images"] == ["/tmp/image-7.png"]
+
+
 def test_compaction_ratio_and_recovery_accuracy():
     result = compact_events(_history(), context_limit=40_000, threshold=0.85)
     assert result.triggered is True

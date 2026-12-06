@@ -26,7 +26,7 @@ class Capture:
         yield Chunk(type='done')
 
 
-def test_upload_bytes_reach_provider_and_untrusted_paths_rejected(tmp_path):
+def test_file_references_and_images_reach_provider_and_untrusted_paths_rejected(tmp_path):
     provider = Capture()
     app = create_app(Settings(data_dir=tmp_path / 'data', provider='mock', serve_ui=False), provider=provider)
     with TestClient(app) as client:
@@ -45,9 +45,12 @@ def test_upload_bytes_reach_provider_and_untrusted_paths_rejected(tmp_path):
             time.sleep(.01)
         assert provider.requests
         user = next(m for m in provider.requests[0].messages if m.role == 'user')
-        assert 'actual bytes sentinel' in user.content[0]['text']
-        assert user.content[0]['text'].count('笔记 space.txt') == 2
-        assert base64.b64encode(b'\xff\x00binary').decode() in user.content[0]['text']
+        text = user.content[0]['text']
+        assert 'actual bytes sentinel' not in text
+        assert base64.b64encode(b'\xff\x00binary').decode() not in text
+        assert ref['path'] in text and binary in text
+        assert text.count('[File reference] ') == 2
+        assert text.count('\\u7b14\\u8bb0 space.txt') == 2
         assert base64.b64decode(user.content[1]['image_url']['url'].split(',')[1]) == PNG
         outside = tmp_path / 'outside.txt'
         outside.write_text('secret')
@@ -55,6 +58,9 @@ def test_upload_bytes_reach_provider_and_untrusted_paths_rejected(tmp_path):
         assert denied.status_code == 400
         oversized = client.post('/api/uploads', data={'kind': 'attachment'}, files={'file': ('big', b'x' * 10_000_001)})
         assert oversized.status_code == 413
+        # >2MB 但 <10MB 的上传仍走 /api/uploads 10MB 通道，不被 JSON 防护误伤。
+        mid = client.post('/api/uploads', data={'kind': 'attachment'}, files={'file': ('mid', b'y' * 3_000_000)})
+        assert mid.status_code == 200
 
 
 def test_midrun_queued_image_provider_content(tmp_path):
@@ -91,7 +97,8 @@ def test_midrun_queued_image_provider_content(tmp_path):
         messages = [m for m in provider.requests[1].messages if m.role == 'user' and isinstance(m.content, list)]
         assert len(messages) == 1
         assert 'queued bytes' in messages[0].content[0]['text']
-        assert 'queued sentinel' in messages[0].content[0]['text']
+        assert 'queued sentinel' not in messages[0].content[0]['text']
+        assert attachment in messages[0].content[0]['text']
         assert base64.b64decode(messages[0].content[1]['image_url']['url'].split(',')[1]) == PNG
 
 

@@ -13,8 +13,8 @@ from budian_harness.providers import MockProvider
 from budian_harness.runtime import build_system_prompt, sanitize_custom_instructions
 
 
-def test_attachment_inline_is_capped_and_points_to_file(tmp_path):
-    """R2B-02：9.5MB 附件曾原样内联成 9.5MB 事件，顶爆 WS 预算并触发 1013 重连循环。"""
+def test_attachment_is_reference_only_and_points_to_file(tmp_path):
+    """附件不再内联正文，模型按需读取，避免大事件和未授权内容注入。"""
     with TestClient(create_app(Settings(data_dir=tmp_path / "data", provider="mock", serve_ui=False), provider=MockProvider())) as client:
         sid = client.post("/api/sessions", json={"title": "big"}).json()["id"]
         upload_dir = tmp_path / "data" / "uploads"
@@ -28,10 +28,9 @@ def test_attachment_inline_is_capped_and_points_to_file(tmp_path):
         events = client.get(f"/api/sessions/{sid}/events?limit=50").json()["events"]
         user_events = [e for e in events if e["type"] == "user.message"]
         text = user_events[0]["data"]["text"]
-        # 内联被截断：总量 200k 预算 + 标记 + read_file 指引
-        assert len(text) < 260_000, f"事件体积 {len(text)}，内联未截断"
-        assert "read_file" in text and "big.txt" in text
-        assert "截断" in text
+        assert len(text) < 2000
+        assert "[File reference] " in text and str(big) in text
+        assert "A" * 100 not in text
 
 
 def test_custom_instructions_sanitized_and_after_honesty():
@@ -86,6 +85,14 @@ def test_oversized_json_body_is_413_not_parsed(tmp_path):
         response = client.post("/api/sessions/ses_x/messages", content=big, headers={"Content-Type": "application/json"})
         assert response.status_code == 413, response.status_code
         assert response.headers.get("content-security-policy")
+        # 分块传输或未知长度不能绕过上限，即使也伪造 Content-Length。
+        for headers in (
+            {"Content-Type": "application/json", "Transfer-Encoding": "chunked"},
+            {"Content-Type": "application/json", "Transfer-Encoding": "chunked", "Content-Length": "2"},
+        ):
+            chunked = client.post("/api/sessions", content=iter([b'{"title":"', b'A' * 2_100_000, b'"}']), headers=headers)
+            assert chunked.status_code == 411
+            assert chunked.headers.get("content-security-policy")
         # 正常大小请求不受影响
         ok = client.post("/api/sessions", json={"title": "正常大小"})
         assert ok.status_code == 200

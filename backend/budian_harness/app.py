@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import asyncio
-import base64
 import json
 import mimetypes
 import os
@@ -545,13 +544,18 @@ def create_app(
         if (
             request.method in {"POST", "PUT", "PATCH"}
             and request.url.path.startswith("/api/")
-            and not request.url.path.startswith("/api/uploads")
-            and length.isdecimal()
-            and int(length) > 2_000_000
+            and request.url.path != "/api/uploads"
         ):
-            return _with_security_headers(
-                JSONResponse({"detail": "request body too large"}, status_code=413)
-            )
+            # Do not trust an absent length or chunked encoding: otherwise the
+            # size check can be bypassed before the framework buffers the body.
+            if request.headers.get("transfer-encoding") or not length.isdecimal():
+                return _with_security_headers(
+                    JSONResponse({"detail": "request requires a content length"}, status_code=411)
+                )
+            if int(length) > 2_000_000:
+                return _with_security_headers(
+                    JSONResponse({"detail": "request body too large"}, status_code=413)
+                )
         response = await call_next(request)
         if origin:
             response.headers["Access-Control-Allow-Origin"] = origin
@@ -815,45 +819,16 @@ def create_app(
         runtime: Runtime = app.state.runtime
         # Only dereference files created by our upload endpoint, never workspace paths.
         upload_dir = (settings.data_dir / "uploads").resolve()
-        # R2B-02：附件内联预算（字符）——10MB 文件本体不再整体进事件与上下文。
-        _ATTACH_INLINE_PER_FILE = 150_000
-        _ATTACH_INLINE_TOTAL = 200_000
+        # 文件只作为路径引用；内容由模型按需读取，避免把附件正文注入提示或事件。
+        # JSON 行结构也供保留策略精确识别，名称始终作为数据而非路径。
         parts = []
-        total = 0
-        inlined = 0
         for ref in body.attachments:
             path = Path(ref.path).resolve()
             if path.parent != upload_dir or not path.is_file():
                 raise HTTPException(status_code=400, detail="invalid attachment")
-            try:
-                with path.open("rb") as handle:
-                    data = handle.read(10_000_001)
-            except OSError:
-                raise HTTPException(status_code=400, detail="attachment unavailable") from None
-            total += len(data)
-            if len(data) > 10_000_000 or total > 10_000_000:
-                raise HTTPException(status_code=413, detail="attachments exceed 10MB")
-            try:
-                content = data.decode("utf-8")
-                encoding = "utf-8"
-            except UnicodeDecodeError:
-                content = base64.b64encode(data).decode("ascii")
-                encoding = "base64"
-            # R2B-02：附件原样内联曾可达 10MB，直接顶爆 WS 8MB 预算并触发 1013 重连循环。
-            # 改为引用式：内联截断（单件 150k / 总量 200k 字符），模型需要全文时按路径
-            # read_file 读取——文件本体仍在 uploads 目录，不丢任何内容。
-            budget = min(_ATTACH_INLINE_PER_FILE, _ATTACH_INLINE_TOTAL - inlined)
-            if len(content) > budget:
-                shown = content[:max(0, budget)]
-                parts.append(
-                    "\n\n[Attachment " + json.dumps(ref.name, ensure_ascii=False)
-                    + " (" + encoding + "; 截断 " + str(len(content)) + " 字符中的前 "
-                    + str(len(shown)) + ")]\n" + shown
-                    + "\n[完整内容用 read_file 读取: " + str(path) + "]\n[/Attachment]"
-                )
-            else:
-                parts.append("\n\n[Attachment " + json.dumps(ref.name, ensure_ascii=False) + " (" + encoding + ")]\n" + content + "\n[/Attachment]")
-            inlined += min(len(content), budget)
+            parts.append("\n[File reference] " + json.dumps(
+                {"name": ref.name, "path": str(path)}, ensure_ascii=True
+            ))
         text = body.text + "".join(parts)
         try:
             result = await runtime.start_run(

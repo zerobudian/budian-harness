@@ -301,7 +301,15 @@ def _build_messages(
         if event_type == "user.message":
             text = data.get("text")
             if isinstance(text, str) and text:
-                messages.append({"role": "user", "content": text})
+                images = data.get("images")
+                paths = [p for p in images if isinstance(p, str) and p] if isinstance(images, list) else []
+                if old and paths:
+                    # 压缩旧图为可再次 read_image 的路径；用户原文保持不变。
+                    text += "".join("\n[Image reference] " + json.dumps(p, ensure_ascii=True) for p in paths)
+                message = {"role": "user", "content": text}
+                if paths and not old:
+                    message["images"] = paths
+                messages.append(message)
             continue
 
         if event_type == "assistant.message":

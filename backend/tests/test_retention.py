@@ -60,6 +60,30 @@ def test_uploads_referenced_by_queued_messages_survive(tmp_path):
     assert result["deleted"] == 0 and kept.exists()
 
 
+def test_session_and_queued_file_references_survive_gc(tmp_path):
+    settings = _settings(tmp_path)
+    store = EventStore(settings.db_path)
+    sid = store.create_session(title="refs")["id"]
+    uploads = settings.data_dir / "uploads"
+    historical = uploads / "history.bin"
+    image = uploads / "history.png"
+    queued = uploads / "queued.bin"
+    for path in (historical, image, queued):
+        _old_file(path, 30)
+    marker = lambda p: '[File reference] ' + json.dumps({"path": str(p), "name": "file"})
+    store.append_event(sid, "user.message", {"text": marker(historical), "images": [str(image)]})
+    from budian_harness.db import connect
+    conn = connect(settings.db_path)
+    with conn:
+        conn.execute(
+            "INSERT INTO queue_messages (id, session_id, text, images, status, created_at) VALUES (?,?,?,?,?,?)",
+            ("msg_refs", sid, marker(queued), "[]", "queued", "2026-01-01T00:00:00Z"),
+        )
+    conn.close()
+    assert gc_uploads(store, settings)["deleted"] == 0
+    assert all(path.exists() for path in (historical, image, queued))
+
+
 def test_retention_disabled_keeps_everything(tmp_path):
     settings = _settings(tmp_path, days=0)
     store = EventStore(settings.db_path)

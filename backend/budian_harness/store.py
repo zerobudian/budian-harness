@@ -428,10 +428,24 @@ class EventStore:
                         for mention in mentions:
                             if not isinstance(mention, dict):
                                 continue
-                            blocks.append(
-                                f"[引用 {mention.get('kind', 'file')} {mention.get('name', '')}]\n"
-                                f"{mention.get('content', '')}"
-                            )
+                            if mention.get("kind", "file") == "file":
+                                # 产品口径：与附件一致，文件引用只带路径；
+                                # 旧事件里遗留的 content 也不再注入提示。
+                                blocks.append(
+                                    "[引用 file " + str(mention.get("name", "")) + "]\n"
+                                    "[File reference] " + json.dumps(
+                                        {
+                                            "name": mention.get("name", ""),
+                                            "path": mention.get("path", ""),
+                                        },
+                                        ensure_ascii=True,
+                                    )
+                                )
+                            else:
+                                blocks.append(
+                                    f"[引用 {mention.get('kind', 'file')} {mention.get('name', '')}]\n"
+                                    f"{mention.get('content', '')}"
+                                )
                         if blocks:
                             text = text + "\n\n" + "\n\n".join(blocks)
                     item: dict[str, Any] = {"role": "user", "content": text}
