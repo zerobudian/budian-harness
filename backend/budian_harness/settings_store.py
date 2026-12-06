@@ -833,7 +833,11 @@ def save_basic_settings(data_dir: Path, values: dict[str, Any]) -> dict[str, Any
         raise SettingsError("custom_instructions must be a string")
     merged = load_basic_settings(data_dir)
     if isinstance(instructions, str):
-        merged["custom_instructions"] = instructions[:BASIC_SETTINGS_MAX]
+        # 保存层先剔除控制/格式字符（渲染层 runtime 还会再剔一次，纵深防御）。
+        from .runtime import sanitize_custom_instructions
+        merged["custom_instructions"] = sanitize_custom_instructions(
+            instructions
+        )[:BASIC_SETTINGS_MAX]
     path = basic_settings_path(data_dir)
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_suffix(".json.tmp")

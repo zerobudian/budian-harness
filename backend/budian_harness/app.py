@@ -28,6 +28,7 @@ from fastapi import (
     WebSocket,
     WebSocketDisconnect,
 )
+from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
@@ -532,11 +533,54 @@ def create_app(
             return _with_security_headers(
                 JSONResponse({"detail": "cross-origin request blocked"}, status_code=403)
             )
+        # R2B-05：JSON 端点此前无 body 上限（30MB 也会先解析再 422，白耗内存）。
+        # 文本上限 200k 字符 ≈ 600KB UTF-8，2MB 封顶足够宽裕；/api/uploads 走自己的
+        # multipart 10MB 通道，豁免。
+        length = request.headers.get("content-length", "")
+        if (
+            request.method in {"POST", "PUT", "PATCH"}
+            and request.url.path.startswith("/api/")
+            and not request.url.path.startswith("/api/uploads")
+            and length.isdecimal()
+            and int(length) > 2_000_000
+        ):
+            return _with_security_headers(
+                JSONResponse({"detail": "request body too large"}, status_code=413)
+            )
         response = await call_next(request)
         if origin:
             response.headers["Access-Control-Allow-Origin"] = origin
             response.headers["Vary"] = "Origin"
         return _with_security_headers(response)
+
+    def _scrub_surrogates(value: Any) -> Any:
+        """剔除孤立代理对（U+D800–U+DFFF）：它们无法 UTF-8 编码，曾让错误回显变裸 500。"""
+        if isinstance(value, str):
+            return "".join(ch for ch in value if not 0xD800 <= ord(ch) <= 0xDFFF)
+        if isinstance(value, list):
+            return [_scrub_surrogates(item) for item in value]
+        if isinstance(value, dict):
+            return {key: _scrub_surrogates(item) for key, item in value.items()}
+        return value
+
+    @app.exception_handler(RequestValidationError)
+    async def _validation_error(request: Request, exc: RequestValidationError) -> Response:
+        return _with_security_headers(JSONResponse(
+            {"detail": _scrub_surrogates(exc.errors())}, status_code=422,
+        ))
+
+    @app.exception_handler(UnicodeEncodeError)
+    async def _unicode_encode_error(request: Request, exc: UnicodeEncodeError) -> Response:
+        return _with_security_headers(JSONResponse(
+            {"detail": "request text is not encodable as UTF-8"}, status_code=400,
+        ))
+
+    @app.exception_handler(Exception)
+    async def _unhandled_error(request: Request, exc: Exception) -> Response:
+        # R2B-04：未处理异常的 500 也必须带安全头（此前 ServerErrorMiddleware 裸奔）。
+        return _with_security_headers(JSONResponse(
+            {"detail": "internal server error"}, status_code=500,
+        ))
 
     @app.options("/{rest:path}")
     async def cors_preflight(rest: str, request: Request) -> Response:
@@ -766,8 +810,12 @@ def create_app(
         runtime: Runtime = app.state.runtime
         # Only dereference files created by our upload endpoint, never workspace paths.
         upload_dir = (settings.data_dir / "uploads").resolve()
+        # R2B-02：附件内联预算（字符）——10MB 文件本体不再整体进事件与上下文。
+        _ATTACH_INLINE_PER_FILE = 150_000
+        _ATTACH_INLINE_TOTAL = 200_000
         parts = []
         total = 0
+        inlined = 0
         for ref in body.attachments:
             path = Path(ref.path).resolve()
             if path.parent != upload_dir or not path.is_file():
@@ -786,7 +834,21 @@ def create_app(
             except UnicodeDecodeError:
                 content = base64.b64encode(data).decode("ascii")
                 encoding = "base64"
-            parts.append("\n\n[Attachment " + json.dumps(ref.name, ensure_ascii=False) + " (" + encoding + ")]\n" + content + "\n[/Attachment]")
+            # R2B-02：附件原样内联曾可达 10MB，直接顶爆 WS 8MB 预算并触发 1013 重连循环。
+            # 改为引用式：内联截断（单件 150k / 总量 200k 字符），模型需要全文时按路径
+            # read_file 读取——文件本体仍在 uploads 目录，不丢任何内容。
+            budget = min(_ATTACH_INLINE_PER_FILE, _ATTACH_INLINE_TOTAL - inlined)
+            if len(content) > budget:
+                shown = content[:max(0, budget)]
+                parts.append(
+                    "\n\n[Attachment " + json.dumps(ref.name, ensure_ascii=False)
+                    + " (" + encoding + "; 截断 " + str(len(content)) + " 字符中的前 "
+                    + str(len(shown)) + ")]\n" + shown
+                    + "\n[完整内容用 read_file 读取: " + str(path) + "]\n[/Attachment]"
+                )
+            else:
+                parts.append("\n\n[Attachment " + json.dumps(ref.name, ensure_ascii=False) + " (" + encoding + ")]\n" + content + "\n[/Attachment]")
+            inlined += min(len(content), budget)
         text = body.text + "".join(parts)
         try:
             result = await runtime.start_run(
@@ -1171,6 +1233,8 @@ def create_app(
         # F-01：WebSocket 握手不吃 http 中间件，必须在这里独立做 Host 白名单校验，
         # 否则 DNS 重绑定后照样能连上订阅事件流。
         if not host_header_allowed(host_header, in_process=in_process):
+            # 有意 accept 前拒绝：握手层直接 403，不占订阅资源；
+            # 「策略违规」的 1008 关闭码用于下方 Origin 路径（那里必须先 accept 才能发关闭帧）。
             await websocket.close(code=1008)
             return
         if settings.api_token:
@@ -1200,6 +1264,8 @@ def create_app(
             after = int(websocket.query_params.get("after", "0"))
         except ValueError:
             after = 0
+        # F-04 残差：2^63 以上的 after 曾在 sqlite 层 OverflowError——与 REST 同口径 clamp。
+        after = max(0, min(after, 2**63 - 1))
         await websocket.accept()
         queue = runtime.bus.subscribe(session_id)
 

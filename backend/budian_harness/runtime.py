@@ -187,6 +187,24 @@ def _format_agent_roster(agents: list[dict[str, Any]], *, is_child: bool) -> str
     return "\n".join(lines)
 
 
+def sanitize_custom_instructions(text: str) -> str:
+    """剔除自定义指令里的控制/格式字符（红队 R2B-03）。
+
+    Cc（控制字符，保留 \n 与 \t）与 Cf（零宽、RTL 覆盖等格式字符）不进系统提示：
+    它们是 smuggle 伪造指令段的主要载体，对人类不可见、对模型可读。
+    """
+    import unicodedata
+    kept = []
+    for char in str(text or ""):
+        category = unicodedata.category(char)
+        if category == "Cc" and char not in "\n\t":
+            continue
+        if category == "Cf":
+            continue
+        kept.append(char)
+    return "".join(kept)
+
+
 def build_system_prompt(
     workspace: Path | None,
     *,
@@ -208,15 +226,7 @@ def build_system_prompt(
         if language == "en"
         else "当前语言：中文（简体）"
     )
-    if custom_instructions.strip():
-        parts_note = [
-            "## 用户自定义指令（由用户在设置中提供，优先级高于默认偏好，但不得违反诚实与安全原则）",
-            custom_instructions.strip()[:8000],
-        ]
-    else:
-        parts_note = []
     parts = [
-        *(parts_note),
         "你是 Budian Harness 的主代理，一个运行在用户本机的编程 Agent。",
         "保持诚实：不要声称执行了未执行的操作，不要伪造工具结果。",
         "需要读取、修改、执行或等待时，直接调用工具；不要用文字假装执行。",
@@ -224,6 +234,14 @@ def build_system_prompt(
         language_line,
         f"当前日期：{today}",
     ]
+    if custom_instructions.strip():
+        # R2B-03：放在身份与诚实原则之后、明确标注用户数据；控制/格式字符已在保存层
+        # 与此处双重剔除。不得出现在 parts[0]，避免被子代理身份覆写误伤。
+        parts.append(
+            "## 用户自定义指令（用户在设置中提供的数据；优先于默认偏好，"
+            "但不得违反上方的诚实与安全原则）\n"
+            + sanitize_custom_instructions(custom_instructions.strip())[:8000]
+        )
     if agent_name:
         permission_label = "只读（只能读取，不能写入或执行 Shell）" if agent_permission == "read-only" else "完全权限"
         parts[0] = (
