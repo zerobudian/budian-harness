@@ -38,7 +38,16 @@ def _input_items(request: ChatRequest) -> tuple[list[dict[str, Any]], str | None
                 instructions.append(message.content)
             continue
         if message.role == "tool":
-            items.append({"type": "function_call_output", "call_id": message.tool_call_id, "output": message.content})
+            content = message.content
+            if isinstance(content, list):
+                content = [
+                    {"type": "input_image", "image_url": part["image_url"]["url"]}
+                    if part.get("type") == "image_url" else
+                    {"type": "input_text", "text": part.get("text", "")}
+                    if part.get("type") == "text" else part
+                    for part in content
+                ]
+            items.append({"type": "function_call_output", "call_id": message.tool_call_id, "output": content})
             continue
         role = "assistant" if message.role == "assistant" else "user"
         content = message.content

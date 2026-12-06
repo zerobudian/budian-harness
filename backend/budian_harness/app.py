@@ -504,7 +504,7 @@ def create_app(
         "default-src 'self'; script-src 'self'; "
         "style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; "
         "font-src 'self' data:; "
-        f"connect-src 'self' {ws_sources}; "
+        f"connect-src 'self' {ws_sources} https://ipwho.is; "
         "object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'"
     )
     security_headers = {
@@ -552,7 +552,10 @@ def create_app(
                 return _with_security_headers(
                     JSONResponse({"detail": "request requires a content length"}, status_code=411)
                 )
-            if int(length) > 2_000_000:
+            # Skill uploads are multipart: reserve space for framing in addition
+            # to the 6 MB file limit enforced by the handler.
+            max_body = 6_100_000 if request.url.path == "/api/skills" else 2_000_000
+            if int(length) > max_body:
                 return _with_security_headers(
                     JSONResponse({"detail": "request body too large"}, status_code=413)
                 )
@@ -1054,7 +1057,7 @@ def create_app(
         suffix = Path(file.filename or "").suffix.lower()
         if suffix not in {".md", ".zip"}:
             raise HTTPException(status_code=400, detail="只接受 SKILL.md 或 .zip")
-        data = await file.read()
+        data = await file.read(6_000_001)
         if len(data) > 6_000_000:
             raise HTTPException(status_code=413, detail="文件过大")
         descriptor, temp_name = tempfile.mkstemp(suffix=suffix)

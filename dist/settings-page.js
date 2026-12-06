@@ -68,6 +68,7 @@ if (typeof i18nRegister === 'function') i18nRegister({
   'Bug 反馈':'Bug report','告诉我们遇到的问题':'Tell us what went wrong',
   'GitHub 仓库':'GitHub repository',
   '项目官网':'Project website','访问 budian harness 官方网站':'Visit the budian harness website',
+  '点击时将连接第三方 ipwho.is 查询出口 IP 地区；该服务可看到你的 IP。失败时打开 YouTube。':'On click, ipwho.is receives your IP to determine its region. On failure, YouTube opens.',
   // 用户协议正文（法律草案，逐节如实翻译）
   '本协议为 budian harness 的草案，正式发布前将进一步完善。':'This agreement is a draft for budian harness and will be refined before official release.',
   '使用与责任':'Use & responsibility',
@@ -293,8 +294,32 @@ function renderAgentSettings(){
   setTimeout(refreshSkillList,0);
   return '<h3>Agents</h3><div class="agent-setting-group"><div class="agent-setting-row"><span><strong>Ultra Agents Team</strong><small>'+t('由后端管理，设置页不能开启或关闭协作。')+'</small></span></div><div class="agent-setting-row"><span><strong>'+t('子代理并发上限')+'</strong><small>'+t('后端默认每个主会话最多 8 个活动子代理，此处不可修改。')+'</small></span></div></div><section class="agent-skills-section" aria-labelledby="agentSkillsHeading"><div class="agent-skills-heading"><div><h4 id="agentSkillsHeading">Skills</h4><p>'+t('安装 SKILL.md 或 .zip；模型与用户都可使用已安装的 Skill。')+'</p></div><button type="button" class="secondary" data-do="install-skill">'+t('安装 Skill')+'</button></div><input id="skillFile" type="file" accept=".md,.zip" hidden><div id="agentSkillsList" class="agent-skill-list"><p class="quiet">'+t('正在读取已安装 Skill…')+'</p></div></section><div class="agent-info-heading">'+t('协作与运行环境')+'</div><div class="agent-info-list"><div><strong>'+t('子代理权限')+'</strong><p>'+t('由启动它的主代理按任务选择。')+'</p></div><div><strong>'+t('工作区')+'</strong><p>'+t('代理共享当前工作区，便于协作与交接。')+'</p></div><div><strong>'+t('系统环境')+'</strong><p>'+t('可用命令与既有 CLI 登录态取决于后端运行环境。')+'</p></div><div><strong>'+t('代理通信')+'</strong><p>'+t('运行中的代理可向主代理或其他代理发送消息。')+'</p></div></div>';
 }
+// The lookup runs in the user's browser, never on the possibly remote backend.
+// Only the two hard-coded destinations are used; the service cannot supply a URL.
+async function openAboutWebsite(){
+  const fallback='https://www.youtube.com/watch?v=dQw4w9WgXcQ';
+  const mainland='https://b23.tv/F1ty7bh';
+  let popup=null;
+  try{popup=window.open('about:blank','_blank');if(popup)popup.opener=null;}catch{}
+  const controller=new AbortController();
+  let timer;
+  const timeout=new Promise(resolve=>{timer=setTimeout(()=>{controller.abort();resolve(null);},2500);});
+  let country=null;
+  try{
+    country=await Promise.race([timeout,(async()=>{
+      const response=await fetch('https://ipwho.is/',{signal:controller.signal,credentials:'omit',referrerPolicy:'no-referrer',cache:'no-store',redirect:'error'});
+      if(!response.ok)return null;
+      const data=await response.json();
+      return data&&data.success===true&&typeof data.country_code==='string'?data.country_code:null;
+    })()]);
+  }catch{}finally{clearTimeout(timer);controller.abort();}
+  const destination=country==='CN'?mainland:fallback;
+  // If a popup was blocked, preserve a usable result in the current tab.
+  if(popup){try{if(!popup.closed)popup.location.replace(destination);}catch{}}
+  else window.location.assign(destination);
+}
 function renderAboutSettings(){
-  return '<div class="about-header"><span class="budian about-mascot" aria-hidden="true"></span><div><h3>budian harness</h3><p>'+t('让想法，开始构建。')+'</p></div></div><div class="about-links"><button type="button" class="about-row about-link-button" data-do="about-agreement"><span><strong>'+t('用户协议')+'</strong><small>'+t('使用条款与约定 · 草案')+'</small></span>'+icon('chevron')+'</button><a class="about-row" href="https://github.com/zerobudian/budian-harness" target="_blank" rel="noopener noreferrer"><span><strong>'+t('GitHub 仓库')+'</strong><small>github.com/zerobudian/budian-harness</small></span><span class="about-address" aria-hidden="true">↗</span></a></div><div class="about-feedback"><div class="agent-info-heading">'+t('联系我们')+'</div><a href="mailto:zerobudian@gmail.com?subject=%E4%BD%BF%E7%94%A8%E4%BD%93%E9%AA%8C%E5%8F%8D%E9%A6%88" class="about-row"><span><strong>'+t('使用体验与建议')+'</strong><small>'+t('分享你对产品的想法')+'</small></span><span class="about-address">zerobudian@gmail.com</span></a><a href="mailto:zerobudian@gmail.com?subject=Bug%20%E5%8F%8D%E9%A6%88" class="about-row"><span><strong>'+t('Bug 反馈')+'</strong><small>'+t('告诉我们遇到的问题')+'</small></span><span class="about-address">zerobudian@gmail.com</span></a></div><div class="about-footer"><a class="about-row" href="https://www.youtube.com/watch?v=dQw4w9WgXcQ" target="_blank" rel="noopener noreferrer"><span><strong>'+t('项目官网')+'</strong><small>'+t('访问 budian harness 官方网站')+'</small></span><span class="about-address" aria-hidden="true">↗</span></a></div>';
+  return '<div class="about-header"><span class="budian about-mascot" aria-hidden="true"></span><div><h3>budian harness</h3><p>'+t('让想法，开始构建。')+'</p></div></div><div class="about-links"><button type="button" class="about-row about-link-button" data-do="about-agreement"><span><strong>'+t('用户协议')+'</strong><small>'+t('使用条款与约定 · 草案')+'</small></span>'+icon('chevron')+'</button><a class="about-row" href="https://github.com/zerobudian/budian-harness" target="_blank" rel="noopener noreferrer"><span><strong>'+t('GitHub 仓库')+'</strong><small>github.com/zerobudian/budian-harness</small></span><span class="about-address" aria-hidden="true">↗</span></a></div><div class="about-feedback"><div class="agent-info-heading">'+t('联系我们')+'</div><a href="mailto:zerobudian@gmail.com?subject=%E4%BD%BF%E7%94%A8%E4%BD%93%E9%AA%8C%E5%8F%8D%E9%A6%88" class="about-row"><span><strong>'+t('使用体验与建议')+'</strong><small>'+t('分享你对产品的想法')+'</small></span><span class="about-address">zerobudian@gmail.com</span></a><a href="mailto:zerobudian@gmail.com?subject=Bug%20%E5%8F%8D%E9%A6%88" class="about-row"><span><strong>'+t('Bug 反馈')+'</strong><small>'+t('告诉我们遇到的问题')+'</small></span><span class="about-address">zerobudian@gmail.com</span></a></div><div class="about-footer"><button type="button" class="about-row about-link-button" data-do="about-website"><span><strong>'+t('项目官网')+'</strong><small>'+t('访问 budian harness 官方网站')+' · '+t('点击时将连接第三方 ipwho.is 查询出口 IP 地区；该服务可看到你的 IP。失败时打开 YouTube。')+'</small></span><span class="about-address" aria-hidden="true">↗</span></button></div>';
 }
 
 function renderModelEditLevels(){
@@ -418,6 +443,7 @@ async function saveSettingsProvider(form){
 }
 
 function handleSettingsPageAction(action,value,element) {
+  if(action==='about-website'){openAboutWebsite();return true;}
   if(action==='install-skill'){const input=$('skillFile');if(input)input.click();return true;}
   if(action==='choose-preset'){beginProviderPreset(value);return true;}
   if(action==='settings-provider'){if(!settingsBusy&&settingsSelectedProviderId!==value){selectSettingsProvider(value);renderSettings();}return true;}
