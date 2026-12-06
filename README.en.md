@@ -16,8 +16,6 @@
   <img src="https://img.shields.io/badge/tests-527%20passed%20(2026--12--06)-2ea44f" alt="tests 527 passed on 2026-12-06"/>
 </p>
 
-> The name means "unbroken" (不断): sessions, queues, injections, and goal state are written to SQLite before they take effect, so a crash and restart does not lose work in flight.
-
 ## Quick start
 
 ```sh

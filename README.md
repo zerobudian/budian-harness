@@ -16,8 +16,6 @@
   <img src="https://img.shields.io/badge/tests-527%20passed%20(2026--12--06)-2ea44f" alt="tests 527 passed on 2026-12-06"/>
 </p>
 
-> 名字里的「不断」（budian）就是设计目标：会话、队列、注入与目标状态先落 SQLite 再生效，进程崩溃后重启不丢正在进行的工作。
-
 ## 快速开始
 
 ```sh
