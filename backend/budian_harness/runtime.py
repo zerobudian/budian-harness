@@ -81,10 +81,9 @@ class BudgetedEventQueue(asyncio.Queue):
         self.dropped_events = 0
 
     async def get(self) -> Any:  # type: ignore[override]
-        event = await super().get()
-        if self._sizes:
-            self._bytes -= self._sizes.popleft()
-        return event
+        # asyncio.Queue.get() 内部就是调用 self.get_nowait()（上面已重写、唯一记账点），
+        # 这里绝不能再扣一次——红队 R2B 实测双扣会让账面提前归零、字节预算静默失效。
+        return await super().get()
 
     def get_nowait(self) -> Any:  # type: ignore[override]
         event = super().get_nowait()

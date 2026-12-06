@@ -83,3 +83,36 @@ async def test_bus_integration_budgets_stalled_subscriber():
     assert isinstance(first, dict)
     bus.unsubscribe("ses_stalled", stalled)
     bus.unsubscribe("ses_stalled", active)
+
+
+@pytest.mark.asyncio
+async def test_get_path_does_not_double_deduct():
+    """红队 R2B HIGH 回归：asyncio.Queue.get() 内部调用被重写的 get_nowait()，
+    若 get() 再扣一次会导致账面提前归零、字节预算静默绕过（手机 OOM 风险）。"""
+    queue = BudgetedEventQueue(max_events=100, max_bytes=1000)
+    for _ in range(10):
+        queue.put_budgeted({"x": "y"}, 100)
+    await queue.get()
+    assert queue.qsize() == 9 and len(queue._sizes) == 9, "qsize 与 sizes 失同步"
+    assert queue._bytes == 900, f"双扣残留：{queue._bytes}"
+    for _ in range(5):
+        await queue.get()
+    assert queue.qsize() == len(queue._sizes) == 4
+    assert queue._bytes == 400
+
+
+@pytest.mark.asyncio
+async def test_budget_actually_engages_after_partial_drain():
+    """规模场景回归：部分消费后再灌满，预算必须真实拦截（修复前账面归零、dropped=0）。"""
+    queue = BudgetedEventQueue(max_events=4000, max_bytes=8_000_000)
+    for _ in range(2000):
+        queue.put_budgeted({"e": 1}, 4_000)
+    for _ in range(1000):
+        await queue.get()
+    assert queue.qsize() == len(queue._sizes) == 1000
+    assert queue._bytes == 4_000_000
+    for _ in range(2000):
+        queue.put_budgeted({"e": 2}, 4_000)
+    assert queue._bytes <= queue._max_bytes, "预算被绕过"
+    assert queue.dropped_events > 0, "超预算未丢最旧"
+    assert queue.qsize() == len(queue._sizes)
