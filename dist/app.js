@@ -893,7 +893,9 @@ function stopMockRun(){
 }
 function updateSendControl(){
   const queued=busy&&Boolean($('prompt').value.trim()||refs.some(r=>typeof r==='object'&&r.attachment));
-  $('send').innerHTML=icon(busy&&!queued?'stop':'send');
+  const stopping=busy&&!queued;
+  $('send').classList.toggle('is-stop',stopping);
+  $('send').innerHTML=icon(stopping?'stop':'send');
   $('send').setAttribute('aria-label',t(busy?(queued?'追加消息':'停止运行'):'发送消息'));
   $('send').title=t(busy?(queued?'追加消息':'停止运行'):'发送消息');
 }
@@ -914,20 +916,18 @@ function ensureGoalTicker(){
   },1000);
   else if((!need)&&goalTick){clearInterval(goalTick);goalTick=null;}
 }
-// 工具行空间有限，完整 id 会被 CSS 截断成 "deepse…"（实测最丑细节之一）。
-// 这里给已知模型一个短显示名；未知模型回退到首段，完整 id 放 title 供悬停查看。
+// 保留品牌和型号，不能把不同模型都简写成 Flash。
 const MODEL_SHORT_NAMES={
-  'deepseek-v4.1-flash':'V4.1 Flash','deepseek-flash':'Flash',
-  'glm-5.3':'GLM-5.3','kimi-k3.1-pro':'Kimi K3.1',
-  'claude-haiku-5-5':'Haiku 5.5','gpt-6-luna':'Luna 6',
+  'deepseek-v4.1-flash':'DeepSeek V4.1 Flash','deepseek-flash':'DeepSeek Flash',
+  'glm-5.3':'GLM-5.3','kimi-k3.1-pro':'Kimi K3.1 Pro',
+  'claude-haiku-5-5':'Claude Haiku 5.5','gpt-6-luna':'GPT-6 Luna',
 };
 function shortModelName(id){
   const key=String(id||'');
   if(MODEL_SHORT_NAMES[key])return MODEL_SHORT_NAMES[key];
   const tail=key.split('/').pop();
   if(MODEL_SHORT_NAMES[tail])return MODEL_SHORT_NAMES[tail];
-  const first=tail.split('-')[0];
-  return first.length>10?first.slice(0,9)+'…':first;
+  return tail;
 }
 
 function renderStrip() {

@@ -26,6 +26,14 @@ fi
 
 .venv/bin/python -m pytest -q
 
+if command -v node >/dev/null 2>&1; then
+  node scripts/test-model-details.mjs
+  node scripts/test-onboarding.mjs
+  node scripts/test-send-control.mjs
+else
+  echo "SKIP: frontend contracts require node"
+fi
+
 if [ "${SKIP_E2E:-0}" = "1" ]; then
   echo "SKIP_E2E=1，已按要求跳过浏览器套件"
   exit 0

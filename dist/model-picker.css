@@ -1,3 +1,10 @@
+/* First-run provider setup is separate from the settings workspace. */
+.setup-provider-page .setup-back { min-height:44px;padding:8px 0;color:var(--muted); }
+.setup-provider-choices { display:flex;flex-wrap:wrap;gap:8px;margin:18px 0; }
+.setup-provider-choice { min-height:44px;padding:8px 12px;border:1px solid var(--line);border-radius:9px;background:var(--panel); }
+.setup-provider-choice:focus-visible,.setup-back:focus-visible { outline:2px solid var(--accent);outline-offset:2px; }
+.setup-provider-page .field-pair { display:grid;grid-template-columns:1fr 1fr;gap:10px; }
+@media(max-width:480px) { .setup-provider-page .field-pair { grid-template-columns:1fr; } }
 /* Shared picker composition, with independent light and dark surface tokens. */
 .model-popover {
   --mp-bg:#fcfdff;--mp-ink:#20252d;--mp-muted:#777f8c;--mp-line:#e6e9ed;
@@ -2058,3 +2065,57 @@ body { font:14px/1.6 var(--font); letter-spacing:normal; }
   .popover.model-popover .thinking-stops i,
   .popover.model-popover .thinking-stops em { transition: none; }
 }
+
+/* Keep one calm 44px action; later than legacy compact-size rules. */
+.composer .send { box-shadow:none !important; }
+.composer .send svg { width:22px; height:22px; stroke-width:2.25; }
+.composer .send.is-stop svg { width:14px; height:14px; fill:currentColor; stroke:none; }
+.composer .send:active { opacity:.7; }
+.composer .send:focus-visible { outline:3px solid var(--accent); outline-offset:3px; }
+
+/* Compact picker; settings shares the model heading, not a separate row. */
+.popover.model-popover .picker-models { padding:4px 12px 2px; }
+.popover.model-popover .picker-section-head { display:flex;align-items:center;justify-content:space-between;gap:8px; }
+.popover.model-popover .picker-section-label { padding:0 6px; }
+.popover.model-popover .picker-settings-link { min-height:44px;padding:8px 6px;color:var(--mp-ink);font-size:12px; }
+.popover.model-popover .picker-thinking { padding:8px 4px 8px; }
+.popover.model-popover .picker-model > span:first-child { white-space:normal;overflow-wrap:anywhere; }
+
+/* The plume shifts continuously from teal through blue to violet. */
+@property --nebula-hue { syntax:"<number>"; inherits:true; initial-value:165; }
+.popover.model-popover .thinking-slider { transition:--nebula-hue .24s ease-out; }
+.popover.model-popover .thinking-slider.is-dragging { transition:none; }
+.popover.model-popover .thinking-slider .thinking-fill,
+.popover.model-popover .thinking-slider.is-maximum .thinking-fill,
+.popover.model-popover .thinking-slider.is-ultra .thinking-fill {
+  width:var(--progress);background:linear-gradient(100deg,hsl(var(--nebula-hue,165) 82% 34%),hsl(calc(var(--nebula-hue,165) + 24) 88% 48%) 58%,hsl(calc(var(--nebula-hue,165) + 42) 85% 56%));animation:none;
+}
+.popover.model-popover .thinking-slider .thinking-track:after,
+.popover.model-popover .thinking-slider.is-ultra .thinking-track:after { display:none; }
+.popover.model-popover .thinking-slider .thinking-particles,
+.popover.model-popover .thinking-slider.is-ultra .thinking-particles {
+  opacity:1 !important;clip-path:inset(0 calc(100% - var(--progress)) 0 0);
+}
+.popover.model-popover .thinking-slider .thinking-particles i,
+.popover.model-popover .thinking-slider.is-ultra .thinking-particles i {
+  left:var(--x) !important;opacity:var(--opacity);background:#fff;box-shadow:0 0 5px #fff9,0 0 12px #c4b6ff80;
+  animation:nebula-exhaust var(--particle-duration, 6s) var(--delay) linear infinite !important;
+}
+.popover.model-popover .thinking-slider .thinking-particles i::after {
+  content:"";position:absolute;left:55%;top:50%;width:10px;height:1px;
+  transform:translateY(-50%);background:linear-gradient(90deg,#fff,transparent);opacity:.75;
+}
+@keyframes nebula-exhaust {
+  0% { transform:translate3d(15px,0,0) scale(.7);opacity:0; }
+  15% { opacity:var(--opacity); }
+  80% { opacity:var(--opacity); }
+  100% { transform:translate3d(-18px,1px,0) scale(.8);opacity:0; }
+}
+.popover.model-popover .picker-thinking.is-ultra .thinking-heading output { background:none;color:var(--mp-ink); }
+@media (prefers-reduced-motion:reduce) {
+  .popover.model-popover .thinking-slider .thinking-particles i,
+  .popover.model-popover .thinking-slider.is-ultra .thinking-particles i { animation:none !important; }
+}
+/* Brand blue, with a white glyph in light and dark appearances. */
+:root .composer .send, :root[data-theme="dark"] .composer .send { background:#2868d7 !important;color:#fff !important; }
+:root .composer .send:hover, :root[data-theme="dark"] .composer .send:hover { background:#2157b6 !important; }

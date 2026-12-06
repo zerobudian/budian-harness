@@ -92,7 +92,9 @@ if (typeof i18nRegister === 'function') i18nRegister({
   '后端尚未配置凭据，请在后端启动环境中配置。':'Backend has no credentials yet; configure them in the backend launch environment.',
   '无法确认后端运行模式，请检查后端后再配置供应商。':'Cannot confirm backend mode; check the backend before configuring providers.',
   '开始使用 · 1 / 1':'Get started · 1 / 1','配置供应商与模型':'Configure providers & models','开始使用 Budian':'Get started with Budian',
-  '打开供应商设置':'Open provider settings','先逛逛，稍后设置':'Look around first','进入工作区':'Enter the workspace'
+  '打开供应商设置':'Open provider settings','先逛逛，稍后设置':'Look around first','进入工作区':'Enter the workspace',
+  '已配置供应商：{names}。保存配置不代表已验证连接。':'Configured providers: {names}. Configuration does not verify connectivity.',
+  '选择供应商':'Choose a provider','返回':'Back','继续使用':'Continue','添加其他供应商':'Add another provider'
 });
 
 // 语言触发器显示当前界面语言（简体中文 / English 是菜单专有名词，不进词典）。
@@ -102,6 +104,7 @@ let settingsDraft=null;
 let settingsSelectedProviderId=null;
 let settingsReturnFocus=null;
 let settingsBusy=false;
+let setupProviderEditing=false;
 let modelEditLevels=[];
 let draggedSettingLevel=null;
 let tokenUsage={state:'unavailable'};
@@ -206,6 +209,7 @@ function providerFormMarkup(p){
 }
 
 function renderSettings() {
+  if(onboardingStep==='provider'&&setupProviderEditing){renderSetupProvider();return;}
   const renderers={基础:renderBasicSettings,模型:renderModelSettings,Agents:renderAgentSettings,关于:renderAboutSettings};
   if(settingsTab==='模型'&&!$('settingsTokenUsage'))refreshTokenUsage();
   mountSettingsPage('<div class="settings-layout"><nav class="settings-nav" aria-label="'+t('设置分类')+'">'+Object.keys(renderers).map(tab=>button('settings-tab',t(tab),tab,tab===settingsTab?'selected':'')).join('')+'</nav><div class="settings-content">'+renderers[settingsTab]()+'</div></div>');
@@ -403,10 +407,8 @@ async function saveSettingsProvider(form){
     }
     updateConfiguredProvider(result.data);
     if(settingsDraft===p)selectSettingsProvider(p.id);
-    if(!$('settingsPage').hidden&&settingsTab==='模型'){
-      if(onboardingStep==='provider'){finishApiSetup();closeSettingsPage();}
-      else renderSettings();
-    }
+    if(onboardingStep==='provider'&&setupProviderEditing){finishApiSetup();}
+    else if(!$('settingsPage').hidden&&settingsTab==='模型')renderSettings();
     toast(t('供应商配置已保存到后端'));
   }catch{toast(t('后端保存失败，请重试'));}
   finally{
@@ -448,17 +450,24 @@ function handleSettingsPageAction(action,value,element) {
     moveSettingsEffort(from,from+step);
     $('efforts').children[from+step]?.querySelector('button:not(:disabled)')?.focus();return true;
   }
-  if(action==='finish-api-setup'){finishApiSetup(true);return true;}
+  if(action==='finish-api-setup'){finishApiSetup(value!=='configured');return true;}
   if(action==='configure-api-setup'&&providerData.mode==='router'){
-    settingsTab='模型';renderSettings();return true;
+    setupProviderEditing=true;settingsDraft=null;renderSetupProvider();return true;
   }
+  if(action==='setup-retry'){loadProviderData(true);showApiSetup();return true;}
+  if(action==='setup-preset'){beginProviderPreset(value);return true;}
+  if(action==='setup-back'){setupProviderEditing=false;settingsDraft=null;settingsSelectedProviderId=null;showApiSetup();return true;}
   if(action==='about-agreement'){dialog(t('用户协议 · 草案'),'<div class="agreement-copy"><h3>'+t('协议要点')+'</h3><p><strong>'+t('合法使用')+'</strong> '+t('请合法使用本产品，并遵守适用的法律法规及第三方服务条款。你需要确认自己有权访问和处理所选择的文件、工作区与账号。')+'</p><p><strong>'+t('后果自负')+'</strong> '+t('后果自负：你对授权代理执行的操作与使用生成结果的方式负责；本产品按现状提供，不保证模型输出准确完整。')+'</p><details class="agreement-full"><summary>'+t('完整条款草案')+'</summary><p>'+t('本协议为 budian harness 的草案，正式发布前将进一步完善。')+'</p><h3>'+t('使用与责任')+'</h3><p>'+t('请合法使用本产品，并遵守适用的法律法规及第三方服务条款。你需要确认自己有权访问和处理所选择的文件、工作区与账号。')+'</p><h3>'+t('代理与工具')+'</h3><p>'+t('代理可能读取或修改文件、执行命令和访问网络。请根据任务选择权限，并检查重要操作及生成结果；你应对自己授权的操作负责。')+'</p><h3>'+t('模型与第三方服务')+'</h3><p>'+t('你可以连接自己的模型供应商。相关服务、使用额度和数据处理受对应供应商的条款约束；请妥善管理 API Key 与登录凭据。')+'</p><h3>'+t('适用法律与用户权利')+'</h3><p>'+t('本产品的使用应遵守你所在地适用的法律法规。若本协议与适用法律中的强制性规定冲突，以该规定为准；本协议不排除或限制法律赋予你的消费者、隐私及其他不可放弃的权利。')+'</p><h3>'+t('免责声明与责任限制')+'</h3><p>'+t('在法律允许的最大范围内，本产品按“现状”和“可用状态”提供，不保证模型输出准确完整、工具执行持续可用或适合特定用途。对于模型生成内容、你授权的文件与命令操作、第三方服务、网络或系统故障及不可抗力造成的损失，我们在法律允许免责的范围内概不负责；依法不得免除或限制的责任除外。')+'</p><h3>'+t('反馈与联系')+'</h3><p>'+t('如有使用体验建议、问题或疑问，可通过关于页面提供的邮箱联系我们。')+'</p></details></div>');return true;}
   if(action==='language-menu'){menu(element,'<div class="language-menu">'+['简体中文','English'].map(name=>button('choose-language','<span>'+escapeHTML(name)+'</span>'+(name===basicSettings.language?icon('check'):''),name,'language-option')).join('')+'</div>');return true;}
   // 切换语言走 setBudianLang 整页 reload（保存草稿并持久化），不在本地重渲染。
   if(action==='choose-language'){basicSettings.instruction=$('instruction')?.value||'';basicSettings.language=value;window.setBudianLang(value==='English'?'en':'zh');return true;}
   if(action==='choose-theme'){basicSettings.instruction=$('instruction')?.value||'';applyThemePreference(value);renderSettings();return true;}
-  if(action==='close-settings'){closeSettingsPage();return true;}
-  if($('settingsPage').hidden)return false;
+  if(action==='close-settings'){
+    if(onboardingStep==='provider'&&setupProviderEditing){setupProviderEditing=false;settingsDraft=null;showApiSetup();}
+    else closeSettingsPage();
+    return true;
+  }
+  if($('settingsPage').hidden&&!(onboardingStep==='provider'&&setupProviderEditing))return false;
   if(action==='settings-tab')stashProviderForm();
   if(action==='delete-model'){
     if(!settingsBusy&&settingsDraft){stashProviderForm();settingsDraft.models.splice(Number(value),1);renderSettings();}
@@ -537,23 +546,40 @@ function updateStartupTheme(){
 updateStartupTheme();
 startupSystemTheme.addEventListener?.('change',()=>{updateStartupTheme();if(selectedThemePreference()==='system')document.documentElement.dataset.theme=startupSystemTheme.matches?'dark':'light';});
 
+function renderSetupProvider(){
+  const previousKey=$('providerKey'),previousProvider=$('providerForm')?.dataset.providerId;
+  const choices=[['deepseek','DeepSeek'],['opencode-go','OpenCode Go'],['custom',t('自定义供应商')]];
+  $('onboardingContent').innerHTML='<div class="api-setup setup-provider-page">'+button('setup-back',t('返回'),undefined,'setup-back')+
+    '<h2>'+escapeHTML(t('选择供应商'))+'</h2><div class="setup-provider-choices">'+
+    choices.map(([id,name])=>button('setup-preset',escapeHTML(name),id,'setup-provider-choice')).join('')+'</div>'+
+    (settingsDraft?providerFormMarkup(settingsDraft):'')+'</div>';
+  if(previousKey){
+    if(previousProvider===$('providerForm')?.dataset.providerId&&$('providerKey'))$('providerKey').replaceWith(previousKey);
+    else previousKey.value='';
+  }
+}
+
 function showApiSetup(){
   $('onboarding').hidden=false;
   $('onboardingContent').classList.add('api-setup-content');
   const mode=providerData.mode,loading=Boolean(providerData.request),router=mode==='router'&&!loading;
-  const status=loading?t('正在确认后端运行模式…'):router?t('在供应商设置中添加你的 API 和模型；保存配置不会验证连接。'):
+  const configured=router?(providerData.configured||[]).filter(p=>p.enabled!==false&&p.api_key_configured===true&&p.models?.length):[];
+  const status=loading?t('正在确认后端运行模式…'):router?(!providerData.configured?t('无法读取后端供应商配置。'):configured.length?t('已配置供应商：{names}。保存配置不代表已验证连接。',{names:configured.map(p=>p.name).join('、')}):t('在供应商设置中添加你的 API 和模型；保存配置不会验证连接。')):
     mode==='preview'?t('当前为静态预览，不接收 API Key 或调用真实供应商。'):
     mode==='mock'?t('当前使用模拟后端，不需要 API Key，也不调用真实供应商。'):
     mode==='deepseek'||mode==='opencode-go'?(providerData.hasKey?t('后端已配置凭据；不需要在此输入。'):t('后端尚未配置凭据，请在后端启动环境中配置。')):
     t('无法确认后端运行模式，请检查后端后再配置供应商。');
   // 手写稿 P15：API 设置步骤文案「添加一个 API 以使用 / 跳过 / 添加供应商」。
   // 动作不变（打开供应商设置/完成引导），仅对齐标题与按钮字面。
-  $('onboardingContent').innerHTML='<div class="api-setup"><span class="budian api-logo" aria-hidden="true"></span><div class="api-step">'+t('开始使用 · 1 / 1')+'</div><h2>'+(router?t('添加一个 API 以使用'):t('开始使用 Budian'))+'</h2><p role="status">'+status+'</p>'+
-    (router?button('configure-api-setup',t('添加供应商'),undefined,'api-start'):'')+button('finish-api-setup',router?t('跳过'):t('进入工作区'),undefined,router?'setup-skip':'api-start')+'</div>';
+  $('onboardingContent').innerHTML='<div class="api-setup"><span class="budian api-logo" aria-hidden="true"></span><div class="api-step">'+t('开始使用 · 1 / 1')+'</div><h2>'+(router?t('添加一个 API 以使用'):t('开始使用 Budian'))+'</h2><p role="status">'+escapeHTML(status)+'</p>'+
+    (configured.length?button('finish-api-setup',t('继续使用'),'configured','api-start'):'')+
+    (router?(providerData.configured?button('configure-api-setup',t(configured.length?'添加其他供应商':'添加供应商'),undefined,configured.length?'setup-skip':'api-start'):button('setup-retry',t('重新读取'),undefined,'api-start')):'')+
+    (!configured.length?button('finish-api-setup',router?t('跳过'):t('进入工作区'),undefined,router?'setup-skip':'api-start'):'')+'</div>';
   if(loading)providerData.request.then(()=>{if(onboardingStep==='provider'&&!$('onboarding').hidden)showApiSetup();});
 }
 
 function finishApiSetup(skipped){
+  setupProviderEditing=false;settingsDraft=null;settingsSelectedProviderId=null;
   onboardingStep='';$('onboarding').hidden=true;$('onboardingContent').classList.remove('api-setup-content');
   try{
     localStorage.setItem('budian-onboarded','true');
