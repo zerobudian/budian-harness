@@ -480,24 +480,43 @@ class EventStore:
 
         队列的 pop→建 run 交接本来就不原子（queue.py 文档已写明）：进程在两步之间被杀，
         这一行会永远停在 sent，用户既看不到也没收到任何提示 —— 消息静默消失。
-        启动时对账：超过宽限期且找不到对应 user.message 的 sent 行标记 failed 并返回。
+
+        判定"已投递"改为精确匹配，禁止再 LIKE 猜测（相似文本/通配符会掩盖真丢失）：
+        1. 投递路径会在 user.message.data 写入 ``queue_id``，优先按 queue_id 精确匹配；
+        2. 老数据没有 queue_id，退回 ``user.message.data.text`` 与队列文本**精确相等**。
+
+        ``grace_seconds`` 为兼容保留参数（当前启动对账仍立即执行）。
         """
         conn = connect(self.db_path)
         try:
             rows = conn.execute(
                 "SELECT id, session_id, text, created_at FROM queue_messages WHERE status='sent'"
             ).fetchall()
+            payload_cache: dict[str, list[dict[str, Any]]] = {}
             lost: list[dict[str, Any]] = []
             for row in rows:
                 session_id = row["session_id"]
                 text = row["text"]
-                # 该会话里是否有匹配文本的 user.message（队列投递会原样写入 text）
-                match = conn.execute(
-                    "SELECT 1 FROM events WHERE session_id=? AND type='user.message' "
-                    "AND data LIKE ? LIMIT 1",
-                    (session_id, f'%{text[:200]}%'),
-                ).fetchone()
-                if match is not None:
+                payloads = payload_cache.get(session_id)
+                if payloads is None:
+                    payloads = []
+                    for event in conn.execute(
+                        "SELECT data FROM events WHERE session_id=? AND type='user.message'",
+                        (session_id,),
+                    ).fetchall():
+                        try:
+                            payload = _loads(event["data"])
+                        except (TypeError, ValueError):
+                            continue
+                        if isinstance(payload, dict):
+                            payloads.append(payload)
+                    payload_cache[session_id] = payloads
+                delivered = any(
+                    payload.get("queue_id") == row["id"] for payload in payloads
+                ) or any(
+                    payload.get("text") == text for payload in payloads
+                )
+                if delivered:
                     continue
                 with conn:
                     conn.execute(

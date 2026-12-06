@@ -21,6 +21,7 @@ from fastapi import (
     File,
     Form,
     HTTPException,
+    Query,
     Request,
     Response,
     UploadFile,
@@ -422,20 +423,112 @@ def create_app(
     # The browser gets an opaque, process-local session, never the API token.
     browser_session = secure_random.token_urlsafe(32)
     cookie_name = "budian_session"
+    # 安全（F-01）：Origin==Host 不能作为同源依据。Host 由浏览器按访问域名填写，
+    # 攻击者可用 DNS 重绑定把 evil.example 解析到 127.0.0.1：此时 Origin 与 Host 同时
+    # 是 evil.example，旧的 Origin==Host 判定会放行，任意网页即可读取本机 API。
+    # 修法：入口先校验 Host 的主机名 ∈ 本机允许列表；额外主机名（反代/自定义域名）
+    # 用环境变量 BUDIAN_ALLOWED_HOSTS 逗号分隔配置。
+    allowed_hosts: set[str] = {"127.0.0.1", "localhost", "::1"}
+    for item in os.getenv("BUDIAN_ALLOWED_HOSTS", "").split(","):
+        extra_host = item.strip().strip("[]").lower()
+        if extra_host:
+            allowed_hosts.add(extra_host)
+    bind_host = (settings.host or "").strip().strip("[]").lower()
+    if bind_host and bind_host not in {"0.0.0.0", "::", "*"}:
+        allowed_hosts.add(bind_host)
+    # Starlette TestClient 的进程内 Host 固定为 testserver。只对本进程内测试客户端
+    # （client.host == "testclient"）放行，网络请求的 client 是真实 IP，永远不命中。
+    IN_PROCESS_TEST_HOST = "testserver"
+
+    def _hostname_of(value: str) -> str:
+        """从 Host 头（可带端口/IPv6 括号）取出小写主机名；非法 Host 一律返回空串。
+
+        严格性：Host 里不允许出现 userinfo（``@``）、路径/查询分隔符、反斜杠或空白；
+        端口必须可解析且落在 1..65535。这样 ``evil@127.0.0.1:8787``、
+        ``localhost:8787.evil`` 之类畸形 Host 不会被误判成合法本机主机。
+        """
+        raw = (value or "").strip()
+        if not raw:
+            return ""
+        if any(char in raw for char in ("@", "/", "\\", "?", "#", " ", "\t", "\r", "\n")):
+            return ""
+        try:
+            parsed = urlsplit("//" + raw)
+        except ValueError:
+            return ""
+        if parsed.username is not None or parsed.password is not None:
+            return ""
+        try:
+            port = parsed.port
+        except ValueError:
+            # 端口不是 0..65535 的整数（例如 localhost:8787.evil.example）。
+            return ""
+        if port is not None and not (1 <= port <= 65535):
+            return ""
+        return (parsed.hostname or "").lower()
+
+    def host_header_allowed(host_header: str, *, in_process: bool = False) -> bool:
+        hostname = _hostname_of(host_header)
+        if not hostname:
+            return False
+        if hostname in allowed_hosts:
+            return True
+        return bool(in_process and hostname == IN_PROCESS_TEST_HOST)
+
+    def client_is_in_process(connection: Any) -> bool:
+        client = getattr(connection, "client", None)
+        return bool(client is not None and getattr(client, "host", None) == "testclient")
+
+    # WebSocket 是同源 ws://<location.host>，CSP 的 connect-src 需要显式列出 ws/wss。
+    def _csp_host(host: str) -> str:
+        return f"[{host}]" if ":" in host else host
+
+    ws_sources = " ".join(
+        f"ws://{_csp_host(host)}:* wss://{_csp_host(host)}:*"
+        for host in sorted(allowed_hosts | {IN_PROCESS_TEST_HOST})
+    )
+    csp_value = (
+        "default-src 'self'; script-src 'self'; "
+        "style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; "
+        "font-src 'self' data:; "
+        f"connect-src 'self' {ws_sources}; "
+        "object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'"
+    )
+    security_headers = {
+        "Content-Security-Policy": csp_value,
+        "X-Frame-Options": "DENY",
+        "X-Content-Type-Options": "nosniff",
+        "Referrer-Policy": "no-referrer",
+    }
+
+    def _with_security_headers(response: Response) -> Response:
+        for name, value in security_headers.items():
+            response.headers.setdefault(name, value)
+        return response
+
     # 安全：不再使用 allow_origins=["*"]。UI 与 API 同源，跨域没有正当用途；
     # 而 * 会让「用户访问的任意网页」跨域读取本机 API（含 /api/providers/{id}/key 的真实 Key）。
-    # 这里改为中间件：只放行同源，跨域一律 403。
+    # 这里改为中间件：Host 白名单 + 只放行同源，跨域一律 403；并统一附加安全响应头。
 
     @app.middleware("http")
     async def guard_cross_origin(request: Request, call_next):
         origin = request.headers.get("origin")
-        if origin and not same_origin(origin, request.url.scheme, request.headers.get("host", "")):
-            return JSONResponse({"detail": "cross-origin request blocked"}, status_code=403)
+        host_header = request.headers.get("host", "")
+        in_process = client_is_in_process(request)
+        # F-01：Host 不在本机白名单 → 拒绝，无论 Origin 是否与之匹配（DNS 重绑定防线）。
+        if not host_header_allowed(host_header, in_process=in_process):
+            return _with_security_headers(
+                JSONResponse({"detail": "host not allowed"}, status_code=403)
+            )
+        if origin and not same_origin(origin, request.url.scheme, host_header):
+            return _with_security_headers(
+                JSONResponse({"detail": "cross-origin request blocked"}, status_code=403)
+            )
         response = await call_next(request)
         if origin:
             response.headers["Access-Control-Allow-Origin"] = origin
             response.headers["Vary"] = "Origin"
-        return response
+        return _with_security_headers(response)
 
     @app.options("/{rest:path}")
     async def cors_preflight(rest: str, request: Request) -> Response:
@@ -638,7 +731,7 @@ def create_app(
     @app.get("/api/sessions/{session_id}/events", dependencies=[Depends(auth)])
     async def list_events(
         session_id: str,
-        after: int = 0,
+        after: int = Query(0, ge=0, le=2**63 - 1),
         limit: int = 500,
     ) -> dict[str, Any]:
         store: EventStore = app.state.store
@@ -1051,13 +1144,27 @@ def create_app(
 
     @app.websocket("/ws/sessions/{session_id}")
     async def session_socket(websocket: WebSocket, session_id: str) -> None:
+        scheme = "https" if websocket.url.scheme == "wss" else "http"
+        host_header = websocket.headers.get("host", "")
+        in_process = client_is_in_process(websocket)
+        # F-01：WebSocket 握手不吃 http 中间件，必须在这里独立做 Host 白名单校验，
+        # 否则 DNS 重绑定后照样能连上订阅事件流。
+        if not host_header_allowed(host_header, in_process=in_process):
+            await websocket.close(code=1008)
+            return
         if settings.api_token:
             authorized = valid_bearer(websocket.headers.get("authorization", ""))
             if not authorized and valid_cookie(websocket.cookies.get(cookie_name)):
-                scheme = "https" if websocket.url.scheme == "wss" else "http"
-                authorized = same_origin(websocket.headers.get("origin"), scheme, websocket.headers.get("host", ""))
+                authorized = same_origin(websocket.headers.get("origin"), scheme, host_header)
             if not authorized:
                 await websocket.close(code=4401)
+                return
+        else:
+            # F-02：无 token 模式也必须校验 Origin（浏览器 WS 必带 Origin），
+            # 异源直接拒绝，挡住跨站 WebSocket 劫持；非浏览器客户端（CLI/测试）无 Origin 仍允许。
+            origin = websocket.headers.get("origin")
+            if origin is not None and not same_origin(origin, scheme, host_header):
+                await websocket.close(code=1008)
                 return
         store: EventStore = app.state.store
         runtime: Runtime = app.state.runtime

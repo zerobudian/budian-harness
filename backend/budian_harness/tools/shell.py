@@ -117,9 +117,11 @@ class ShellManager:
             }
 
         timed_out = False
+        reader_timed_out = False
         self._foreground[process.pid] = process
         buffer = bytearray()
         dropped_bytes = 0
+        reader_task: asyncio.Task[int] | None = None
         try:
             reader_task = asyncio.create_task(
                 _drain_capped(process.stdout, max_output, buffer)
@@ -133,16 +135,30 @@ class ShellManager:
                     await asyncio.wait_for(process.wait(), timeout=2)
                 except (asyncio.TimeoutError, ProcessLookupError):
                     pass
-            # 进程结束后把剩余输出读完（有上限，不会撑爆内存）
+            # 进程结束后把剩余输出读完（有上限，不会撑爆内存）。
+            # 若有后代进程逃出进程组继续持有 stdout，reader 可能永远等不到 EOF；
+            # 超时后必须如实标注 incomplete，不能把缺尾的输出伪装成完整结果（F-03）。
             try:
                 dropped_bytes = await asyncio.wait_for(reader_task, timeout=5)
-            except (asyncio.TimeoutError, asyncio.CancelledError):
+            except asyncio.TimeoutError:
+                reader_timed_out = True
                 reader_task.cancel()
+                await asyncio.gather(reader_task, return_exceptions=True)
+            except asyncio.CancelledError:
+                reader_task.cancel()
+                await asyncio.gather(reader_task, return_exceptions=True)
+                raise
             raw = bytes(buffer)
             output = raw.decode("utf-8", errors="replace")
             output, truncated = _clip(output, max_output)
-            # 流式阶段丢弃过字节也算截断（否则 dropped_bytes>0 但 truncated=False，自相矛盾）
-            truncated = truncated or dropped_bytes > 0
+            if reader_timed_out:
+                output += (
+                    "\n\n[output incomplete: reader timed out after 5s while stdout "
+                    "remained open; trailing output may be missing]"
+                )
+            # 流式阶段丢弃过字节也算截断（否则 dropped_bytes>0 但 truncated=False，自相矛盾）；
+            # reader 超时属于“内容可能缺失”，同样必须 truncated=True。
+            truncated = truncated or dropped_bytes > 0 or reader_timed_out
             duration_ms = int((time.monotonic() - started) * 1000)
             status = "timeout" if timed_out else ("completed" if process.returncode == 0 else "failed")
             return {
@@ -152,6 +168,8 @@ class ShellManager:
                 "output": output,
                 "truncated": truncated,
                 "dropped_bytes": dropped_bytes,
+                "incomplete": reader_timed_out,
+                "reader_timed_out": reader_timed_out,
                 "duration_ms": duration_ms,
                 "started_at": started_at,
                 "ended_at": _now(),
@@ -159,10 +177,16 @@ class ShellManager:
         except asyncio.CancelledError:
             # Stop button / kill_agent / runtime.shutdown(): the caller is gone but
             # the process group still owns real OS processes. Reap before re-raising.
+            if reader_task is not None and not reader_task.done():
+                reader_task.cancel()
+                await asyncio.gather(reader_task, return_exceptions=True)
             await self._terminate_foreground(process)
             raise
         except BaseException:
             # Any other escape (including KeyboardInterrupt) must not leak the child.
+            if reader_task is not None and not reader_task.done():
+                reader_task.cancel()
+                await asyncio.gather(reader_task, return_exceptions=True)
             await self._terminate_foreground(process)
             raise
         finally:

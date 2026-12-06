@@ -314,7 +314,9 @@ class Runtime:
             pass
 
     def _history_messages(self, session_id: str, model: str) -> list[Message]:
-        self._last_compaction_summaries.pop(session_id, None)
+        # 自动压缩会用新投影替换摘要；但手动 /compact 写入的摘要必须保留：
+        # 手动压缩不改变事件日志、通常达不到自动阈值，下一次请求仍应携带它。
+        previous_summary = self._last_compaction_summaries.pop(session_id, None)
         raw_events = self.store.all_events(session_id)
         # 压缩元事件本身不是模型可见上下文：不参与估算，也不参与摘要生成。
         events = [event for event in raw_events if event.get("type") != "context.compacted"]
@@ -354,8 +356,12 @@ class Runtime:
                 history = result.messages
             else:
                 history = self.store.provider_messages(session_id)
+                if previous_summary:
+                    self._last_compaction_summaries[session_id] = previous_summary
         else:
             history = self.store.provider_messages(session_id)
+            if previous_summary:
+                self._last_compaction_summaries[session_id] = previous_summary
         # 压缩投影是直接从事件重建的，会绕过 provider_messages 的配对修复；
         # 这里统一再补一次，确保任何历史都满足 tool_calls→tool 结果的约束。
         history = repair_tool_call_pairs(history)
@@ -432,6 +438,10 @@ class Runtime:
             "summary": result.summary[:4000],
             "triggered": result.triggered,
         })
+        # 手动压缩只改变模型可见投影、不改事件日志；把摘要放进内存态，下一次
+        # _execute 会把它注入 system prompt（F-08：否则按钮只写事件不生效）。
+        if result.summary:
+            self._last_compaction_summaries[session_id] = result.summary[:4000]
         return {
             "event_id": event["id"],
             "triggered": result.triggered,
@@ -454,6 +464,7 @@ class Runtime:
         goal_continuation: bool = False,
         injection: bool = False,
         language: str | None = None,
+        queue_id: str | None = None,
     ) -> dict[str, Any]:
         if not text.strip():
             raise ValueError("message text is empty")
@@ -461,7 +472,7 @@ class Runtime:
             return self._start_run_locked(
                 session_id, text=text, model=model, effort=effort, mode=mode,
                 images=images, synthetic=synthetic, goal_continuation=goal_continuation,
-                injection=injection, language=language,
+                injection=injection, language=language, queue_id=queue_id,
             )
 
     def _start_run_locked(
@@ -469,7 +480,7 @@ class Runtime:
         effort: str | None = None, mode: str | None = None,
         images: list[str] | None = None, synthetic: bool = False,
         goal_continuation: bool = False, injection: bool = False,
-        language: str | None = None,
+        language: str | None = None, queue_id: str | None = None,
     ) -> dict[str, Any]:
         # Caller holds the session lock, including any goal state checks.
         session = self.store.get_session(session_id)
@@ -524,7 +535,7 @@ class Runtime:
         except Exception:
             mentions = []
         message_id = new_id("msg")
-        user_event = self._append(session_id, "user.message", {
+        user_payload = {
             "message_id": message_id,
             "text": text,
             "model": selected_model,
@@ -535,7 +546,12 @@ class Runtime:
             "images": images or [],
             "injection": injection,
             "mentions": mentions,
-        })
+        }
+        # 队列投递的确定性关联：启动对账据此精确判断“这行 sent 是否真的变成了
+        # user.message”，不再依赖文本/ LIKE 猜测。
+        if queue_id:
+            user_payload["queue_id"] = queue_id
+        user_event = self._append(session_id, "user.message", user_payload)
         if not synthetic and language in {"zh", "en"}:
             self.set_session_language(session_id, language)
         run = self.store.create_run(session_id, model=selected_model, effort=selected_effort)
@@ -945,6 +961,11 @@ class Runtime:
         except asyncio.CancelledError:
             self.permissions.cancel_run(run_id)
             self.questions.cancel_run(run_id)
+            # 终态不可改写：run.completed / run.failed 已经落库后，收尾阶段
+            # （flush/drain/goal）再被取消，不能再写 run.cancelled 制造第二个终态事件。
+            # 与下面 Exception 分支保持同一规则（F-07）。
+            if is_terminal_run_status((self.store.get_run(run_id) or {}).get("status")):
+                raise
             if parent_session_id:
                 self.store.update_session(session_id, agent_status="killed")
             if current_text and not current_persisted and current_assistant_id:
@@ -1381,7 +1402,7 @@ class Runtime:
                 result = self._start_run_locked(
                     session_id, text=claimed.text, model=claimed.model,
                     effort=claimed.effort, mode=claimed.mode, images=claimed.images,
-                    language=claimed.language,
+                    language=claimed.language, queue_id=message_id,
                 )
             except ActiveRunError:
                 reverter(message_id)
@@ -1471,6 +1492,7 @@ class Runtime:
             "mode": queued.mode or mode,
             "synthetic": False,
             "queued": True,
+            "queue_id": queued.id,
             "images": queued.images or [],
         })
         if queued.language in {"zh", "en"}:
@@ -1493,7 +1515,8 @@ class Runtime:
         mode: str,
     ) -> bool:
         while True:
-            message = self.queues.get(session_id).pop_next()
+            queue = self.queues.get(session_id)
+            message = queue.pop_next()
             if message is None:
                 return False
             try:
@@ -1505,7 +1528,23 @@ class Runtime:
                     mode=message.mode or mode,
                     images=message.images,
                     language=message.language,
+                    queue_id=message.id,
                 )
+            except ActiveRunError:
+                # 并发路径（用户新消息 / promote / 另一个 drain）恰好抢先起了 run：
+                # pop 已把行标成 sent，必须回滚为 queued，等当前 run 收尾后再投递。
+                # 与 promote_queued 的 revert 语义对齐；绝不能 mark_failed 丢消息。
+                reverter = getattr(queue, "revert_promotion", None)
+                if reverter is not None:
+                    reverter(message.id)
+                    self.bus.publish(session_id, {
+                        "type": "queue.updated", "session_id": session_id,
+                        "transient": True, "created_at": utc_now(),
+                        "data": {"queue_id": message.id, "status": "queued"},
+                    })
+                else:  # 纯内存队列（无持久化）无法回到队首，只能如实标失败
+                    queue.mark_failed(message.id, "session already has an active run")
+                return False
             except Exception as exc:  # noqa: BLE001 - queue item failure is isolated
                 self.queues.get(session_id).mark_failed(message.id, str(exc)[:2000])
                 self.bus.publish(session_id, {
