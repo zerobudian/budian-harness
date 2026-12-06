@@ -17,8 +17,19 @@ class AgentProvider:
     name = "agent-user-api"
 
     async def stream(self, request: ChatRequest):
-        last = request.messages[-1]
-        content = last.content if isinstance(last.content, str) else ""
+        # 末尾合成的 <context-reminder> 不是对话内容；脚本按最后一条真实消息走。
+        last = next(
+            (
+                m for m in reversed(request.messages)
+                if not (
+                    m.role == "user"
+                    and isinstance(m.content, str)
+                    and "<context-reminder>" in m.content
+                )
+            ),
+            None,
+        )
+        content = last.content if last is not None and isinstance(last.content, str) else ""
         if content == "派出子代理":
             yield Chunk(type="tool_call", tool_call={
                 "index": 0, "id": "call_spawn", "type": "function",

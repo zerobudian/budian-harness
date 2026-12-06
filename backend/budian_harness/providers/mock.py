@@ -21,7 +21,7 @@ class MockProvider:
     QUESTION_MARKER = "演示提问"
 
     async def stream(self, request: ChatRequest) -> AsyncIterator[Chunk]:
-        last_message = request.messages[-1] if request.messages else None
+        last_message = self._last_turn(request)
         last = last_message.content if last_message is not None else ""
         if self._wants_question(last_message):
             yield Chunk(type="tool_call", tool_call={
@@ -68,6 +68,20 @@ class MockProvider:
             "billing_source": "mock",
         })
         yield Chunk(type="done")
+
+    def _last_turn(self, request: ChatRequest):
+        """runtime 会在每次请求末尾追加合成的 <context-reminder> user 消息；
+        它不是对话内容，选择「最后一条真实消息」时跳过它。"""
+        for message in reversed(request.messages):
+            content = getattr(message, "content", "")
+            if (
+                getattr(message, "role", None) == "user"
+                and isinstance(content, str)
+                and "<context-reminder>" in content
+            ):
+                continue
+            return message
+        return None
 
     def _wants_delegation(self, message: object) -> bool:
         """Only a fresh user turn triggers the demo; tool-result rounds do not."""

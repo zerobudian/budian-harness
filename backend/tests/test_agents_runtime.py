@@ -23,6 +23,17 @@ def _content(message) -> str:
     )
 
 
+def _conversation_tail(request) -> str:
+    """runtime 在每次请求末尾追加合成的 <context-reminder> user 消息；
+    取它之前的最后一条真实对话消息，保持脚本 provider 的旧匹配语义。"""
+    for message in reversed(request.messages):
+        text = _content(message)
+        if isinstance(text, str) and "<context-reminder>" in text:
+            continue
+        return text
+    return ""
+
+
 class AgentProvider:
     name = "agent-script"
 
@@ -31,7 +42,7 @@ class AgentProvider:
 
     async def stream(self, request: ChatRequest):
         self.requests.append(request)
-        last = _content(request.messages[-1]) if request.messages else ""
+        last = _conversation_tail(request)
         has_tool = any(message.role == "tool" for message in request.messages)
         # 「启动子代理」必须先判：父消息里可能同时含子代理提示词的关键字
         # （如「启动子代理（只读计划）」既含 启动子代理 也含 只读计划）。
@@ -179,7 +190,8 @@ async def test_live_roster_refreshes_in_parent_and_child_tool_rounds(tmp_path):
 
         async def stream(self, request: ChatRequest):
             history = prompts.setdefault(request.session_id, [])
-            history.append(_content(request.messages[0]))
+            # roster 不再进 system（前缀缓存友好）：每步记录末尾合成的 reminder。
+            history.append(_content(request.messages[-1]))
             step = len(history)
             if request.session_id == parent_id:
                 if step == 1:
@@ -220,8 +232,14 @@ async def test_live_roster_refreshes_in_parent_and_child_tool_rounds(tmp_path):
         c1, c2 = prompts[worker["id"]]
         idle_entry = f"等候员（空闲，完全权限）：随时接手测试 [agent_id={idle['id']}]"
         worker_entry = f"worker（运行中，只读）：检查测试覆盖 [agent_id={worker['id']}]"
-        assert all("主代理（你）" in prompt for prompt in (p1, p2, p3, p4))
-        assert all("主代理 [target=parent]" in prompt for prompt in (c1, c2))
+        assert all(
+            "<context-reminder>" in prompt and "主代理（你）" in prompt
+            for prompt in (p1, p2, p3, p4)
+        )
+        assert all(
+            "<context-reminder>" in prompt and "主代理 [target=parent]" in prompt
+            for prompt in (c1, c2)
+        )
         assert idle_entry in p1 and worker["id"] not in p1
         assert all(idle_entry in prompt and worker_entry in prompt for prompt in (p2, c1))
         assert all(idle["id"] not in prompt and worker_entry in prompt for prompt in (p3, c2))

@@ -137,7 +137,12 @@ def test_uploaded_mismatched_name_reaches_provider_as_png(tmp_path):
         while not provider.requests and time.monotonic() < deadline:
             time.sleep(.01)
         assert provider.requests
-        image_url = provider.requests[0].messages[-1].content[1]['image_url']['url']
+        # 末尾合成的 <context-reminder>（str）排在最后；带图片的是这条 user 消息。
+        user_with_image = next(
+            m for m in provider.requests[0].messages
+            if m.role == 'user' and isinstance(m.content, list)
+        )
+        image_url = user_with_image.content[1]['image_url']['url']
         assert image_url.startswith('data:image/png;base64,')
         data = base64.b64decode(image_url.split(',', 1)[1])
         assert data.startswith(b'\x89PNG\r\n\x1a\n')

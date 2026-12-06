@@ -213,13 +213,19 @@ def build_system_prompt(
     agent_permission: str | None = None,
     parent_session_id: str | None = None,
     skills: list[dict[str, Any]] | None = None,
-    agents: list[dict[str, Any]] | None = None,
     model: str | None = None,
     effort: str | None = None,
     language: str = "zh",
     custom_instructions: str = "",
 ) -> str:
-    today = datetime.now().astimezone().strftime("%Y-%m-%d")
+    """冻结为纯静态段的 system 头部（前缀缓存友好）。
+
+    参照 Claude Code / Codex CLI / OpenCode 的公开做法：供应商缓存按严格前缀
+    字节匹配，这里只放会话期间不变的内容——身份/诚实原则/系统信息/语言行/
+    自定义指令/guidance/AGENTS.md/Skills 列表。AGENTS.md 与 Skills 变更属低频，
+    接受其带来的前缀失效（不做 mtime 缓存）。当前日期、roster、goal、压缩摘要、
+    plan 标记等每请求可能变化的内容一律走 build_context_reminder 的末尾合成消息。
+    """
     language_line = (
         "Current language: English (the user's interface language is English; "
         "reply in English by default unless the user writes Chinese)."
@@ -232,7 +238,6 @@ def build_system_prompt(
         "需要读取、修改、执行或等待时，直接调用工具；不要用文字假装执行。",
         f"当前系统：{platform.system()} {platform.release()}",
         language_line,
-        f"当前日期：{today}",
     ]
     if custom_instructions.strip():
         # R2B-03：放在身份与诚实原则之后、明确标注用户数据；控制/格式字符已在保存层
@@ -267,9 +272,61 @@ def build_system_prompt(
         parts.append(
             "已安装的 Skill（需要全文时调用 read_skill）：\n" + "\n".join(lines)
         )
-    if agents is not None:
-        parts.append(_format_agent_roster(agents, is_child=bool(parent_session_id)))
     return "\n\n".join(parts)
+
+
+CONTEXT_REMINDER_MARKER = "<context-reminder>"
+
+
+def build_context_reminder(
+    *,
+    today: str,
+    agents: list[dict[str, Any]] | None = None,
+    is_child: bool = False,
+    goal_text: str | None = None,
+    plan_mode: bool = False,
+    compaction_summary: str | None = None,
+) -> str:
+    """每次 provider 请求前合成的末尾 user 消息（前缀缓存友好）。
+
+    system 头部冻结为纯静态段后，每请求可能变化的内容（当前日期、压缩摘要、
+    goal、roster、plan 标记）全部进入这里，作为末尾合成 user 消息随请求追加：
+    不落事件库、不回写历史（事件日志保持 append-only），排在所有 tool 结果之后，
+    满足 tool_calls→tool 配对约束；主会话与子代理会话同样适用。
+    """
+    parts = [f"当前日期：{today}"]
+    if compaction_summary:
+        parts.append(
+            "[更早会话的确定性压缩摘要（背景事实；需要细节时用 read_history 按 trace ID 回读）]\n"
+            + compaction_summary
+        )
+    if goal_text:
+        # 目标模式（用户 2026-12-05 口径）：active 目标常驻上下文；
+        # 工作节奏 = 先 todo 拆分 → 迭代 → 系统自动唤醒下一轮；
+        # block/complete 均需二次确认，不确定时倾向继续。
+        parts.append(
+            "## 当前目标（常驻）\n"
+            f"- {goal_text}\n"
+            "- 工作方式：每轮迭代先用 update_plan 把要做的事拆成 todo 清单，再逐项执行；"
+            "本轮结束时系统会自动唤醒下一轮迭代。\n"
+            "- 标记完成（complete_goal）或受阻（block_goal）都需要二次确认："
+            "第一次调用只是确认提醒，需再次调用才生效；"
+            "不确定目标是否真的完成/受阻时，倾向于继续推进而不是结束。"
+        )
+    if agents is not None:
+        parts.append(_format_agent_roster(agents, is_child=is_child))
+    if plan_mode:
+        parts.append(
+            "当前处于计划模式：先调查与规划，写 plan.md，并向用户说明计划等待批准；"
+            "在用户批准前不要执行修改。"
+        )
+    return (
+        CONTEXT_REMINDER_MARKER + "\n"
+        "（本消息由系统在每次请求前合成，反映最新会话状态；不是用户输入，"
+        "不会写入历史。）\n\n"
+        + "\n\n".join(parts)
+        + "\n</context-reminder>"
+    )
 
 
 def _message_from_history(item: dict[str, Any]) -> Message | None:
@@ -797,28 +854,6 @@ class Runtime:
                 allowed_tools = set(READ_ONLY_TOOLS)
             elif parent_session_id:
                 allowed_tools = set(self.tools.names()) - {"spawn_agent"}
-            plan_suffix = (
-                "\n\n当前处于计划模式：先调查与规划，写 plan.md，并向用户说明计划等待批准；"
-                "在用户批准前不要执行修改。"
-                if plan_mode else ""
-            )
-            # 目标模式（用户 2026-12-05 口径）：active 目标常驻上下文；
-            # 工作节奏 = 先 todo 拆分 → 迭代 → 系统自动唤醒下一轮；
-            # block/complete 均需二次确认，不确定时倾向继续。
-            goal_suffix = ""
-            if not parent_session_id:
-                goal_event = self.store.latest_event(session_id, "goal.updated")
-                goal_data = (goal_event or {}).get("data") or {}
-                if goal_data.get("status") == "active" and goal_data.get("text"):
-                    goal_suffix = (
-                        "\n\n## 当前目标（常驻）\n"
-                        f"- {str(goal_data['text'])[:2000]}\n"
-                        "- 工作方式：每轮迭代先用 update_plan 把要做的事拆成 todo 清单，再逐项执行；"
-                        "本轮结束时系统会自动唤醒下一轮迭代。\n"
-                        "- 标记完成（complete_goal）或受阻（block_goal）都需要二次确认："
-                        "第一次调用只是确认提醒，需再次调用才生效；"
-                        "不确定目标是否真的完成/受阻时，倾向于继续推进而不是结束。"
-                    )
 
             native_search_note = ""
             web_fetch_available = allowed_tools is None or "web_fetch" in allowed_tools
@@ -863,6 +898,8 @@ class Runtime:
                     attempts=self.settings.retry_attempts,
                     delay=self.settings.retry_delay,
                 )
+            # reminder 里的日期在整个 run 内保持一致（跨天由下一个 run 修正）。
+            today = datetime.now().astimezone().strftime("%Y-%m-%d")
 
             while step < self.settings.max_tool_steps:
                 step += 1
@@ -917,18 +954,27 @@ class Runtime:
                         "message_id": current_assistant_id,
                     },
                 })
-                # 在每次模型请求前重新读取活跃成员，不把过期目录留在消息历史中。
-                roster = _format_agent_roster(
-                    self._agent_roster(session_id, agent_descriptions),
+                # 前缀缓存友好（参照 Claude Code / Codex CLI / OpenCode 的公开做法）：
+                # 供应商缓存按严格前缀字节匹配，system 头部冻结为纯静态段；
+                # roster（每次重读活跃子代理）、goal（每请求重读最新 goal）、压缩摘要、
+                # plan 标记、当前日期全部进入末尾合成的 <context-reminder> user 消息——
+                # 不落事件库、不回写历史（事件日志保持 append-only），排在所有 tool
+                # 结果之后，满足 tool_calls→tool 配对约束；主会话与子代理会话同样适用。
+                goal_text = None
+                if not parent_session_id:
+                    goal_event = self.store.latest_event(session_id, "goal.updated")
+                    goal_data = (goal_event or {}).get("data") or {}
+                    if goal_data.get("status") == "active" and goal_data.get("text"):
+                        goal_text = str(goal_data["text"])[:2000]
+                reminder = build_context_reminder(
+                    today=today,
+                    # 在每次模型请求前重新读取活跃成员，不把过期目录留在消息历史中。
+                    agents=self._agent_roster(session_id, agent_descriptions),
                     is_child=bool(parent_session_id),
+                    goal_text=goal_text,
+                    plan_mode=plan_mode,
+                    compaction_summary=self._last_compaction_summaries.get(session_id),
                 )
-                compaction_context = ""
-                session_summary = self._last_compaction_summaries.get(session_id)
-                if session_summary:
-                    compaction_context = (
-                        "\n\n[更早会话的确定性压缩摘要（背景事实；需要细节时用 read_history 按 trace ID 回读）]\n"
-                        + session_summary
-                    )
                 # P2-06：模型目录的 output 上限传给供应商（不再让适配器各自硬编码）。
                 max_output_tokens = self.provider_router.output_limit(model) if self.provider_router is not None else None
                 base_system_prompt = build_system_prompt(
@@ -941,8 +987,9 @@ class Runtime:
                 request = ChatRequest(
                     model=model,
                     messages=[
-                        Message(role="system", content=base_system_prompt + compaction_context + "\n\n" + roster + plan_suffix + goal_suffix),
+                        Message(role="system", content=base_system_prompt),
                         *messages,
+                        Message(role="user", content=reminder),
                     ],
                     session_id=session_id,
                     effort=transport_effort,

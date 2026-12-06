@@ -260,7 +260,8 @@ class RecordingProvider:
 
 
 async def test_manual_compact_summary_is_injected_into_next_request(tmp_path):
-    """F-08：手动 compact_session 后，下一次请求的 system prompt 必须携带压缩摘要。"""
+    """F-08：手动 compact_session 后，下一次请求必须携带压缩摘要
+    （前缀缓存改造后位于末尾合成的 <context-reminder>，不进 system）。"""
     provider = RecordingProvider()
     store, runtime = _runtime(tmp_path, provider, model_contexts={"tiny": 200_000})
     session_id = store.create_session(
@@ -287,9 +288,15 @@ async def test_manual_compact_summary_is_injected_into_next_request(tmp_path):
     finally:
         runtime.bus.unsubscribe(session_id, queue)
 
+    reminder = next(
+        m for m in provider.requests[0].messages
+        if m.role == "user" and "<context-reminder>" in str(m.content)
+    )
+    assert "更早会话的确定性压缩摘要" in reminder.content
+    assert "# Deterministic context compaction" in reminder.content
+    # 压缩摘要属于动态内容：system（前缀缓存静态段）不得再携带它。
     system = next(m for m in provider.requests[0].messages if m.role == "system")
-    assert "更早会话的确定性压缩摘要" in system.content
-    assert "# Deterministic context compaction" in system.content
+    assert "更早会话的确定性压缩摘要" not in system.content
     await runtime.shutdown()
 
 
