@@ -1638,3 +1638,27 @@ a:focus-visible { outline:2px solid color-mix(in srgb, var(--accent) 70%, var(--
 @media(prefers-reduced-motion:reduce) {
   .send, .icon-btn, .composer, .session, .new-chat { transition:none !important; }
 }
+
+/* ============================================================
+   2026-12-06 手写稿 P11：右栏文件标签「APP.PY ×」可关闭（配套 app.js files-tab-strip）
+   ============================================================ */
+.files-tab-strip { display:flex; flex-wrap:wrap; gap:6px; margin:0 0 12px; }
+.file-open-chip {
+  display:inline-flex; align-items:stretch; overflow:hidden;
+  border:1px solid var(--line); border-radius:var(--radius-sm); background:var(--soft);
+}
+.file-open-chip.active { border-color:color-mix(in srgb, var(--accent) 40%, var(--line)); background:var(--panel); }
+.file-open-chip .chip-select {
+  padding:6px 4px 6px 10px; min-height:32px; font-size:12px; color:var(--muted);
+  max-width:160px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;
+}
+.file-open-chip.active .chip-select { color:var(--ink); font-weight:550; }
+.file-open-chip .chip-select:hover { color:var(--ink); }
+.file-open-chip .chip-close {
+  width:28px; min-width:28px; height:28px; align-self:center; margin-right:3px;
+  display:grid; place-items:center; color:var(--hint); position:relative; border-radius:6px;
+}
+.file-open-chip .chip-close svg { width:12px; height:12px; }
+.file-open-chip .chip-close::after { content:""; position:absolute; inset:-6px; }
+.file-open-chip .chip-close:hover { background:var(--hover); color:var(--ink); }
+:root[data-theme="dark"] .file-open-chip { background:var(--soft); border-color:var(--line); }

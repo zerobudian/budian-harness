@@ -69,7 +69,7 @@ if (typeof i18nRegister === 'function') i18nRegister({
   '添加工作区':'Add workspace','新建文件夹':'New folder','新建工作区文件夹':'New workspace folder','目录绝对路径':'Absolute directory path',
   '目录不存在时会自动创建（含父目录）；已存在则直接使用。':'The directory is created if missing (including parents); an existing one is used as-is.','创建并使用':'Create & use',
   '会话操作':'Session actions','重命名':'Rename','置顶 / 取消置顶':'Pin / Unpin','归档':'Archive','重命名会话':'Rename session','会话名称':'Session name','会话已归档':'Session archived',
-  '开启':'Enable','关闭':'Disable','删除':'Delete','远程控制 · 实验性':'Remote control · experimental','此功能开发中。':'Under development.','知道了':'Got it',
+  '开启':'Enable','关闭':'Disable','关闭文件':'Close file','删除':'Delete','远程控制 · 实验性':'Remote control · experimental','此功能开发中。':'Under development.','知道了':'Got it',
   '允许执行 Shell？':'Allow Shell?','python3 check_layout.py · 检查工作区布局':'python3 check_layout.py · checks workspace layout','拒绝':'Deny','允许本次':'Allow once',
   '工具已获准':'Tool approved','工具请求已拒绝':'Tool request denied','已提交选择，代理继续工作':'Choice submitted; the agent continues',
   '工作区绝对路径':'Absolute workspace path','会话将在该目录下运行；路径需已存在。':'Sessions run in this directory; the path must already exist.','使用此工作区':'Use this workspace',
@@ -1278,8 +1278,17 @@ function renderInspector() {
     // P11：读取过、无差异的文件列在差异之后，点开走文本/图片预览。
     const previewPaths=collectPreviewFiles(listedNames);
     const previewRows=previewPaths.length?'<div class="files-preview-list"><div class="nav-label">'+t('读取过的文件')+'</div>'+previewPaths.map(filePreviewRow).join('')+'</div>':'';
-    if(textPreview&&!selectedTraceDiff) html=textPreviewHTML()+previewRows;
-    else html=(entries.length?'<div class="files-diff-list">'+entries.map(([name,diff])=>renderFileDiff(name,'sidebar',diff)).join('')+'</div>':'')+previewRows;
+    // 手写稿 P11：右栏文件标签「APP.PY ×」——打开的文件各自成标签，可点选、可关闭。
+    const pathByName=new Map(previewPaths.map(p=>[String(p).split('/').filter(Boolean).pop(),p]));
+    const openStrip='<div class="files-tab-strip">'+openFiles.map(name=>{
+      const isActive=name===selectedFile;
+      return '<div class="file-open-chip'+(isActive?' active':'')+'">'
+        +'<button type="button" class="chip-select" data-do="select-file" data-value="'+escapeHTML(name)+'" title="'+escapeHTML(pathByName.get(name)||name)+'">'+escapeHTML(name)+'</button>'
+        +'<button type="button" class="chip-close" data-do="close-file" data-value="'+escapeHTML(name)+'" aria-label="'+t('关闭文件')+' '+escapeHTML(name)+'">'+icon('x')+'</button>'
+        +'</div>';
+    }).join('')+'</div>';
+    if(textPreview&&!selectedTraceDiff) html=openStrip+textPreviewHTML()+previewRows;
+    else html=openStrip+(entries.length?'<div class="files-diff-list">'+entries.map(([name,diff])=>renderFileDiff(name,'sidebar',diff)).join('')+'</div>':'')+previewRows;
     if(!html)html='<div class="panel-empty">'+icon('file')+'<strong>'+t('还没有文件改动')+'</strong><span>'+t('文件差异会在任务执行后出现在这里。')+'</span></div>';
   }
   if(tab==='goal') html=goalContents();
@@ -1553,7 +1562,8 @@ document.addEventListener('click', event=>{
       else openSideDiff(stepId);
       break;
     }
-    case 'close-file': openFiles=openFiles.filter(f=>f!==value);if(!openFiles.length)openFiles=['App.py'];selectedFile=openFiles.at(-1);renderInspector();break;
+    case 'select-file': { selectedFile=value; const display=String(value).split('/').filter(Boolean).pop(); const match=collectPreviewFiles(new Set()).find(p=>String(p).split('/').filter(Boolean).pop()===display); if(match){selectedTraceDiff=null;openTextPreview(display,match);}else{textPreview=null;renderInspector();} break; }
+    case 'close-file': openFiles=openFiles.filter(f=>f!==value);if(!openFiles.length)openFiles=['App.py'];selectedFile=openFiles.at(-1);textPreview=null;renderInspector();break;
     case 'agent': selectedAgent=value;if(selectedAgentRecord())openInspector('agent');break;
     case 'kill-agent': {
       const agent=selectedAgentRecord();
