@@ -1876,7 +1876,7 @@
     style.id = "bridge-sheet-style";
     style.textContent = `
 /* PRD:240 提问卡「原输入框大小」：高度收敛到输入框同量级，内容内滚。 */
-.bridge-sheet{display:flex;flex-direction:column;gap:6px;max-height:min(184px,32dvh);overflow:hidden;padding:8px 12px;border:1px solid var(--line);border-radius:14px;background:var(--panel);color:var(--ink);box-shadow:0 8px 24px #10102412;font:13px/1.45 var(--font);outline:none}
+.bridge-sheet{display:flex;flex-direction:column;gap:6px;max-height:min(62dvh,460px);overflow:hidden;padding:10px 12px;border:1px solid var(--line);border-radius:13px;background:var(--panel);color:var(--ink);box-shadow:0 8px 24px #10102412;font:13px/1.45 var(--font);outline:none}
 .bridge-sheet ~ #composer,.bridge-sheet ~ .composer-foot{display:none}
 .bridge-head{display:flex;flex:none;align-items:center;gap:8px}
 .bridge-head h2{margin:0;font-size:14px;font-weight:600}
@@ -1889,7 +1889,7 @@
 .bridge-detail{margin:0 0 6px;padding:5px 8px;border-radius:8px;background:var(--soft);color:var(--ink);font-size:12px;overflow-wrap:anywhere}
 .bridge-detail summary{cursor:pointer;color:var(--muted)}
 .bridge-detail pre{margin:4px 0 0;max-height:100px;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere;font-family:var(--mono)}
-.bridge-options{display:flex;flex-direction:column;gap:2px}
+.bridge-options{display:flex;flex-direction:column;gap:2px;flex:none}
 .bridge-option,.bridge-option > label{display:flex;align-items:center;gap:7px;min-width:0}
 .bridge-option{min-height:32px;padding:5px 8px;border-radius:9px;cursor:pointer}
 .bridge-option:hover,.bridge-option:has(input[type=radio]:checked){background:var(--soft)}

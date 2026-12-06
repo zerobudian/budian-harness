@@ -73,7 +73,7 @@ if (typeof i18nRegister === 'function') i18nRegister({
   '允许执行 Shell？':'Allow Shell?','python3 check_layout.py · 检查工作区布局':'python3 check_layout.py · checks workspace layout','拒绝':'Deny','允许本次':'Allow once',
   '工具已获准':'Tool approved','工具请求已拒绝':'Tool request denied','已提交选择，代理继续工作':'Choice submitted; the agent continues',
   '工作区绝对路径':'Absolute workspace path','会话将在该目录下运行；路径需已存在。':'Sessions run in this directory; the path must already exist.','使用此工作区':'Use this workspace',
-  '工作区已添加':'Workspace added','工作区已切换':'Workspace switched','已保存':'Saved','模型配置已保存':'Model config saved','请输入绝对路径':'Enter an absolute path',
+  '工作区已添加':'Workspace added','工作区已切换':'Workspace switched','工作区暂无可引用文件':'No files in this workspace yet','已保存':'Saved','模型配置已保存':'Model config saved','请输入绝对路径':'Enter an absolute path',
   '创建失败：{detail}':'Create failed: {detail}','未知错误':'Unknown error','已创建：{path}':'Created: {path}','已选择：{path}':'Selected: {path}','创建失败：无法连接后端':'Create failed: cannot reach the backend',
   '无法创建会话以设定目标':'Could not create a session to set the goal','请按这个新目标继续：\n{goal}':'Continue with this new goal:\n{goal}',
   '消息已排队，子代理下一轮收到':'Message queued; the sub-agent gets it next turn','子代理已被唤醒':'Sub-agent woken up','发送失败：{message}':'Send failed: {message}',
@@ -299,8 +299,19 @@ function adoptReferenceDraft(key) {
   referenceDrafts.set(key,refs);
 }
 function renderQueue() {
-  $('queue').hidden=true;
-  $('queue').innerHTML='';
+  const box=$('queue');
+  if(!queue.length){ box.hidden=true; box.innerHTML=''; return; }
+  box.hidden=false;
+  // 排队消息属于"输入侧"，不属于对话流：渲染在输入框正上方、右对齐，
+  // 与"你"的消息同侧，但绝不混进模型回答里（用户 2026-12-06 裁定）。
+  box.innerHTML=queue.map((text,index)=>
+    '<div class="queue-item">'+
+      icon('branch')+
+      '<span class="queue-text">'+escapeHTML(text)+'</span>'+
+      '<button type="button" class="queue-action accent" data-do="queue-send" data-value="'+index+'" aria-label="'+t('立即发送')+'" title="'+t('立即发送')+'">'+icon('send')+'</button>'+
+      '<button type="button" class="queue-action" data-do="remove-queue" data-value="'+index+'" aria-label="'+t('撤回')+'" title="'+t('撤回')+'">'+icon('x')+'</button>'+
+    '</div>'
+  ).join('');
 }
 function compressContext() {
   current().contextTokens=0;
@@ -740,7 +751,6 @@ function renderFeed() {
     '<p class="answer">首页结构已搭好，当前的改动在 <button class="inline-file" data-do="file" data-value="App.py">App.py</button> 和 <span class="file-reference"><button class="inline-file" data-do="file" data-value="ui.css">ui.css</button>。</span>\n我会按任务需要安排子代理，接着完成任务面板和文件差异预览。</p>'+
     '<div class="agent-links">'+agentLaunches(current().agents||[])+'</div></div>';
   html+=renderMessageTurns();
-  html+=queue.map((text,index)=>'<div class="turn user-turn pending-turn" id="queued'+index+'"><div class="turn-meta">'+t('你')+'</div><div class="user-message">'+escapeHTML(text)+'</div><div class="interject-row"><span class="interject-label">'+icon('branch')+t('下一步时发出')+'</span><button type="button" class="interject-action" data-do="queue-send" data-value="'+index+'">'+t('立即发送')+'</button><button type="button" class="interject-action muted" data-do="remove-queue" data-value="'+index+'">'+t('撤回')+'</button></div></div>').join('');
   conversation.innerHTML=html;
   restoreTraceView(conversation);
   syncAgentClock();
@@ -904,11 +914,27 @@ function ensureGoalTicker(){
   },1000);
   else if((!need)&&goalTick){clearInterval(goalTick);goalTick=null;}
 }
+// 工具行空间有限，完整 id 会被 CSS 截断成 "deepse…"（实测最丑细节之一）。
+// 这里给已知模型一个短显示名；未知模型回退到首段，完整 id 放 title 供悬停查看。
+const MODEL_SHORT_NAMES={
+  'deepseek-v4.1-flash':'V4.1 Flash','deepseek-flash':'Flash',
+  'glm-5.3':'GLM-5.3','kimi-k3.1-pro':'Kimi K3.1',
+  'claude-haiku-5-5':'Haiku 5.5','gpt-6-luna':'Luna 6',
+};
+function shortModelName(id){
+  const key=String(id||'');
+  if(MODEL_SHORT_NAMES[key])return MODEL_SHORT_NAMES[key];
+  const tail=key.split('/').pop();
+  if(MODEL_SHORT_NAMES[tail])return MODEL_SHORT_NAMES[tail];
+  const first=tail.split('-')[0];
+  return first.length>10?first.slice(0,9)+'…':first;
+}
+
 function renderStrip() {
   $('permission').innerHTML=icon(permission==='full'?'shieldAlert':'shield')+t(permission==='full'?'完全权限':'替我审批')+icon('down');
   $('permission').classList.toggle('danger',permission==='full');
   const effortLabelForStrip=effort==='ultra'?'Ultra':(effort?effort.charAt(0).toUpperCase()+effort.slice(1):'');
-  $('modelControl').innerHTML='<span class="model-name">'+escapeHTML(model)+'</span> <span class="mono">'+escapeHTML(effortLabelForStrip)+'</span>'+icon('down');
+  $('modelControl').innerHTML='<span class="model-name" title="'+escapeHTML(model)+'">'+escapeHTML(shortModelName(model))+'</span><span class="mono">'+escapeHTML(effortLabelForStrip)+'</span>'+icon('down');
   contextTokens=isHome?0:(current().contextTokens??(current().demo?256000:0));
   // 上下文 gauge：首页隐藏；真实会话 0 也可见，百分比优先读 bridge 写入的 contextDetails。
   let usedPercent=0;
@@ -1227,6 +1253,7 @@ function renderInspector() {
   const triggerLabel=statusTab==='task'?t('任务 {n}/{total}',{n:count,total:planItems.length}):statusTab==='goal'?goalStatusLabel():statusTab==='agents'?t('子代理 {n} 运行中',{n:runningAgents}):statusByTab[statusTab]?.label||t('当前工作');
   statusButton.querySelector('.top-task-label').textContent=triggerLabel;
   statusButton.classList.toggle('is-running',busy||runningAgents>0||(Boolean(current()?.demo)&&goalActive&&!goalPaused));
+  statusButton.classList.toggle('is-empty',statusTab==='task'&&!count&&!planItems.length);
   statusButton.setAttribute('aria-label',t('查看当前工作状态：{label}',{label:triggerLabel}));
   statusButton.setAttribute('aria-expanded',String(statusPreviewOpen));
   statusButton.title=t('查看当前工作状态');
@@ -1784,7 +1811,8 @@ function renderReferenceSuggestions(query='',includeAgents=false) {
     (!query?button('attach-local',icon('plus')+'<span>'+t('添加本地文件')+'</span>',undefined,'reference-option reference-local'):'')+
     group('Skill',skillNames,name=>button('reference',icon('spark')+'<span>'+escapeHTML(name)+'</span>',name,'reference-option'))+
     group(t('代理'),agents,name=>button('reference',icon('robot')+'<span>@'+escapeHTML(name)+'</span>',name,'reference-option'))+
-    ((!fileNames.length&&!skillNames.length&&!agents.length&&query)?'<div class="reference-empty">'+t('没有找到匹配项')+'</div>':'');
+    (!fileNames.length&&!query?'<div class="reference-empty quiet">'+t('工作区暂无可引用文件')+'</div>':'')
+    +((!fileNames.length&&!skillNames.length&&!agents.length&&query)?'<div class="reference-empty">'+t('没有找到匹配项')+'</div>':'');
 }
 $('prompt').addEventListener('input',()=>{
   const text=$('prompt').value;

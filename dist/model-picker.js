@@ -30,10 +30,27 @@ let pickerAnchor = null;
 let pickerProviderId = null;
 const providerModes={mock:t('模拟后端'),deepseek:t('DeepSeek 直连'),'opencode-go':t('OpenCode Go 直连'),router:t('自定义路由')};
 const effortLabels = {none:'None',minimal:'Minimal',low:'Low',medium:'Medium',high:'High',xhigh:'Xhigh',max:'Max',ultra:'Ultra'};
-const effortParticleSeeds = [[4,21,2,.36],[9,73,3,.52],[15,45,2,.46],[21,18,3,.58],[27,62,2,.42],[33,34,2,.5],[39,79,3,.52],[45,23,2,.47],[51,55,3,.6],[57,16,2,.38],[63,70,3,.52],[69,41,2,.5],[75,22,3,.56],[81,61,2,.43],[87,32,3,.58],[93,76,2,.45]];
+const effortParticleSeeds = [[4,24,3,.50],[8,70,4,.64],[12,42,3,.56],[16,18,4,.70],[21,60,3,.52],[25,34,3,.60],[30,78,4,.66],[34,24,3,.57],[39,54,4,.72],[43,16,3,.48],[48,68,4,.62],[52,40,3,.60],[57,22,4,.68],[61,60,3,.52],[66,34,4,.64],[70,76,3,.55],[75,20,4,.67],[80,56,3,.58],[85,30,4,.70],[90,68,3,.53],[95,44,4,.62]];
 
 function effortParticleMarkup() {
   return effortParticleSeeds.map(([x,y,size,opacity],index)=>'<i style="--x:'+x+'%;--y:'+y+'%;--size:'+size+'px;--opacity:'+opacity+';--delay:-'+(index*.37).toFixed(2)+'s"></i>').join('');
+}
+
+// 档位刻度与文字标签：两端各留半个拇指半径，保证圆点/文字与滑块中心对齐。
+const EFFORT_THUMB = 32;
+function effortStopOffset(index, count) {
+  return count < 2 ? 0 : EFFORT_THUMB / 2 - EFFORT_THUMB * index / (count - 1);
+}
+function effortStopsMarkup(levels, activeIndex) {
+  if (!Array.isArray(levels) || levels.length < 2) return '';
+  const pos = (index) => 'calc(' + (index / (levels.length - 1) * 100) + '% + ' + effortStopOffset(index, levels.length) + 'px)';
+  const dots = levels.map((level, index) =>
+    '<i class="' + (index === activeIndex ? 'is-active' : '') + '" data-index="' + index + '" style="left:' + pos(index) + '"></i>'
+  ).join('');
+  const labels = levels.map((level, index) =>
+    '<em class="' + (index === activeIndex ? 'is-active' : '') + '" data-index="' + index + '" style="left:' + pos(index) + '">' + escapeHTML(effortLabels[level] || level) + '</em>'
+  ).join('');
+  return dots + labels;
 }
 
 async function providerApi(path,options={}) {
@@ -149,7 +166,11 @@ renderStrip=function(){
   const control=$('modelControl');
   const label=control?.querySelector('.model-name');
   const level=control?.querySelector('.mono');
-  if(label)label.textContent=providerData.request||providerData.mode==='loading'?t('正在读取模型…'):providerData.mode==='unavailable'?t('模型目录不可用'):model||t('选择模型');
+  // 用短显示名，避免完整 id 在窄工具行被 CSS 截断成 "deepse…"（用户看不到当前模型）；
+  // 完整 id 保留在 title 上供悬停查看。shortModelName 由 app.js 提供。
+  const shortName=(typeof shortModelName==='function')?shortModelName(model):model;
+  if(label){label.textContent=providerData.request||providerData.mode==='loading'?t('正在读取模型…'):providerData.mode==='unavailable'?t('模型目录不可用'):shortName||t('选择模型');label.title=model||'';}
+
   if(level)level.textContent=providerData.request||['loading','unavailable'].includes(providerData.mode)?'':(effortLabels[effort]||(effort?effort.charAt(0).toUpperCase()+effort.slice(1):''));
 };
 
@@ -185,9 +206,9 @@ function pickerContents(provider) {
   return '<section class="model-picker" role="dialog" aria-label="'+t('模型选择器')+'">'+
     '<button type="button" class="picker-provider" data-do="picker-providers" aria-label="'+t('切换供应商')+'">'+providerMark(provider)+'<span>'+escapeHTML(provider.name)+'</span>'+icon('chevron')+'</button>'+note+
     '<div class="picker-models"><div class="picker-section-label">'+t('模型')+'</div><div role="group" aria-label="'+t('可用模型')+'">'+
-      (provider.models.length ? provider.models.map(({id,image})=>'<button type="button" class="picker-model" data-do="picker-model" data-value="'+escapeHTML(id)+'" aria-pressed="'+(model===id)+'"><span>'+escapeHTML(id)+'</span>'+(image?'<span class="vision-badge">'+t('视觉')+'</span>':'')+(model===id?icon('check'):'')+'</button>').join('') : '<p class="picker-empty">'+t('还没有模型')+'</p>')+
+      (provider.models.length ? provider.models.map(({id,image})=>'<button type="button" class="picker-model" data-do="picker-model" data-value="'+escapeHTML(id)+'" title="'+escapeHTML(id)+'" aria-pressed="'+(model===id)+'"><span>'+escapeHTML(typeof shortModelName==='function'?shortModelName(id):id)+'</span>'+(image?'<span class="vision-badge">'+t('视觉')+'</span>':'')+(model===id?icon('check'):'')+'</button>').join('') : '<p class="picker-empty">'+t('还没有模型')+'</p>')+
     '</div></div>'+
-    (efforts.length?'<div class="picker-thinking"><div class="thinking-heading"><label for="effortRange">'+t('思考强度')+'</label><output id="effortLabel" for="effortRange">'+escapeHTML(effortLabels[effort]||effort)+'</output></div><div class="thinking-slider '+sliderClass+'" style="--progress:'+percent+'%;--intensity:'+effectLevel.toFixed(2)+'"><div class="thinking-track"><div class="thinking-fill"></div><div class="thinking-particles" aria-hidden="true">'+effortParticleMarkup()+'</div></div><div class="thinking-stops" aria-hidden="true">'+efforts.map((level,index)=>'<i style="left:calc('+(efforts.length<2?50:index/(efforts.length-1)*100)+'% + '+(efforts.length<2?0:15-30*index/(efforts.length-1))+'px)"></i>').join('')+'</div><span class="thinking-thumb" aria-hidden="true"></span><input id="effortRange" type="range" min="0" max="'+(efforts.length-1)+'" step="any" value="'+rangeIndex+'" aria-label="'+t('思考强度')+'" aria-valuetext="'+escapeHTML(effortLabels[effort]||effort)+'" '+(efforts.length===1?'disabled':'')+'></div></div>':'<p class="picker-no-thinking">'+t('此模型未配置思考强度')+'</p>')+
+    (efforts.length?'<div class="picker-thinking'+(effort==='ultra'?' is-ultra':'')+'"><div class="thinking-heading"><label for="effortRange">'+t('思考强度')+'</label><output id="effortLabel" for="effortRange">'+escapeHTML(effortLabels[effort]||effort)+'</output></div><div class="thinking-slider '+sliderClass+'" style="--progress:'+percent+'%;--intensity:'+effectLevel.toFixed(2)+'"><div class="thinking-track"><div class="thinking-fill"></div><div class="thinking-particles" aria-hidden="true">'+effortParticleMarkup()+'</div></div><div class="thinking-stops" data-tiers="'+efforts.length+'" aria-hidden="true">'+effortStopsMarkup(efforts,rangeIndex)+'</div><span class="thinking-thumb" aria-hidden="true"></span><input id="effortRange" type="range" min="0" max="'+(efforts.length-1)+'" step="any" value="'+rangeIndex+'" aria-label="'+t('思考强度')+'" aria-valuetext="'+escapeHTML(effortLabels[effort]||effort)+'" '+(efforts.length===1?'disabled':'')+'></div></div>':'<p class="picker-no-thinking">'+t('此模型未配置思考强度')+'</p>')+
     (isGoProvider(provider)&&providerData.mode!=='preview'?'<section class="picker-quota" id="pickerQuota" aria-label="'+t('OpenCode Go 额度')+'" aria-live="polite">'+quotaMarkup()+'</section>':'')+'</section>';
 }
 
@@ -226,6 +247,12 @@ function updatePickerEffort(value,live=false) {
     const isUltra=effort==='ultra';
     slider.classList.toggle('is-ultra',isUltra);
     slider.classList.toggle('is-maximum',!isUltra&&efforts.length>1&&(effort==='max'||index===efforts.length-1));
+    slider.setAttribute('data-effort',effort);
+    const thinking=document.querySelector('.picker-thinking');
+    if(thinking)thinking.classList.toggle('is-ultra',isUltra);
+    slider.querySelectorAll('.thinking-stops i, .thinking-stops em').forEach(node=>{
+      node.classList.toggle('is-active',Number(node.getAttribute('data-index'))===index);
+    });
     $('effortLabel').textContent=effortLabels[effort]||effort;
     if(!live)$('effortRange').value=String(index);
     $('effortRange').setAttribute('aria-valuetext',effortLabels[effort]||effort);
@@ -337,7 +364,7 @@ document.addEventListener('pointerdown',event=>{
   input.setPointerCapture(event.pointerId);
   const update=e=>{
     const rect=slider.getBoundingClientRect();
-    const thumb=parseFloat(getComputedStyle(slider).getPropertyValue('--thumb'))||26;
+    const thumb=parseFloat(getComputedStyle(slider).getPropertyValue('--thumb'))||EFFORT_THUMB;
     const ratio=Math.max(0,Math.min(1,(e.clientX-rect.left-thumb/2)/(rect.width-thumb)));
     updatePickerEffort(ratio*(efforts.length-1),true);
   };
@@ -345,7 +372,7 @@ document.addEventListener('pointerdown',event=>{
   const finish=e=>{update(e);updatePickerEffort(input.value);slider.classList.remove('is-dragging');input.removeEventListener('pointermove',move);input.removeEventListener('pointerup',finish);input.removeEventListener('pointercancel',cancel);};
   const cancel=()=>{updatePickerEffort(input.value);slider.classList.remove('is-dragging');input.removeEventListener('pointermove',move);input.removeEventListener('pointerup',finish);input.removeEventListener('pointercancel',cancel);};
   // Keep the native value synchronized so releasing settles on the live position.
-  const liveMove=e=>{const rect=slider.getBoundingClientRect(),thumb=parseFloat(getComputedStyle(slider).getPropertyValue('--thumb'))||26;input.value=String(Math.max(0,Math.min(1,(e.clientX-rect.left-thumb/2)/(rect.width-thumb)))*(efforts.length-1));move(e);};
+  const liveMove=e=>{const rect=slider.getBoundingClientRect(),thumb=parseFloat(getComputedStyle(slider).getPropertyValue('--thumb'))||EFFORT_THUMB;input.value=String(Math.max(0,Math.min(1,(e.clientX-rect.left-thumb/2)/(rect.width-thumb)))*(efforts.length-1));move(e);};
   input.addEventListener('pointermove',liveMove);
   const end=e=>{input.removeEventListener('pointermove',liveMove);finish(e);input.removeEventListener('pointerup',end);};
   input.addEventListener('pointerup',end,{once:true});
