@@ -135,7 +135,7 @@ details[open] > summary > .chevron { transform:rotate(90deg); }
 .text-btn svg { width:14px; height:14px; }
 .permission.danger { color:var(--red); }
 .context-gauge { width:29px; height:32px; display:grid; place-items:center; }
-.ring { display:block; width:16px; height:16px; border-radius:100%; background:conic-gradient(var(--accent) var(--used,26%),var(--hover) 0); padding:3px; }
+.ring { display:block; width:16px; height:16px; border-radius:100%; background:conic-gradient(var(--ink) var(--used,26%),var(--hover) 0); padding:3px; }
 .ring::after { content:""; display:block; width:100%; height:100%; border-radius:inherit; background:var(--panel); }
 .send { display:grid; place-items:center; width:30px; height:30px; border-radius:9px; color:white; background:#524bd2; box-shadow:0 2px 8px #5048c43b; flex:none; }
 .send:hover { background:#3c36ac; }
@@ -512,7 +512,7 @@ dialog::backdrop { background:#00000028;backdrop-filter:none; }
 .permission.danger { color:#d85f28; }
 .provider-head { flex-wrap:nowrap; }
 .provider-head .field-control { min-width:0;flex:1; }
-#context .ring { background:conic-gradient(#c9a74e var(--used,26%),var(--hover) 0); }
+/* 2026-12-06 手写稿 P09：环形图标统一黑=已用/灰=剩余，金色变体删除 */
 .metric-box .progress-bar span { background:#c9a74e; }
 #providerForm > .actions { justify-content:flex-end;margin-top:16px; }
 .stage:has(#questionForm) #prompt { min-height:30px;height:30px!important; }
@@ -974,7 +974,8 @@ body:has(.app.home-mode) {
  .home-mode .home-intro { margin-bottom:32px; }
 }
 @media(max-width:1000px) and (min-width:651px) {
- .app.home-mode { --left:202px; }
+ /* 2026-12-06 删除 --left:202px：它在 .app.home-mode 上遮蔽了 :root 的拖拽内联值，
+    导致手写稿 P11「左栏可拖宽（有限位）」在 651-1000px 屏宽失效。侧栏宽度回到 :root 声明。 */
  .home-mode .home-brand { padding:0 15px; }
  .home-mode .home-brand .brand { font-size:16px;gap:9px; }
  .home-mode .composer-area { padding-left:28px;padding-right:28px; }
@@ -1089,13 +1090,7 @@ body:has(.app.home-mode) {
 
 /* 插话：排队消息直接以用户气泡呈现在会话末尾 */
 /* 2026-12-06 移除：队列已归位输入框上方，不能再整块隐藏 */
-.pending-turn .user-message { opacity:.82; }
-.pending-turn .interject-row { display:flex; align-items:center; justify-content:flex-end; gap:14px; margin-top:7px; color:var(--hint); font-size:12.5px; }
-.pending-turn .interject-label { display:inline-flex; align-items:center; gap:6px; }
-.pending-turn .interject-row svg { width:14px; height:14px; }
-.pending-turn .interject-action { color:var(--accent); font-weight:600; }
-.pending-turn .interject-action.muted { color:var(--hint); font-weight:500; }
-.pending-turn .interject-action:hover { text-decoration:underline; }
+/* 2026-12-06 死代码清理：排队消息已移至输入框上方 .queue-item，pending-turn 样式删除 */
 
 /* 答案段落：用段距代替 pre-wrap 空行，避免行间距过大 */
 .answer-p { display:block; margin:0 0 .6em; }
@@ -1280,12 +1275,12 @@ body:has(.app.home-mode) {
 
 /* --- 发送键：38px 大圆，两种模式、两种主题一致（用户裁定）。
        墨色反转盘：浅色 = 墨盘白箭头；深色 = 近白盘墨箭头。强调色只留给选择态。 --- */
-.send, .home-mode .send { width:38px !important; height:38px !important; border-radius:50% !important; flex:none !important; }
+.send, .home-mode .send { width:44px !important; height:44px !important; border-radius:50% !important; flex:none !important; }
 .send { background:var(--ink) !important; color:var(--bg) !important; box-shadow:0 2px 8px rgba(16,16,36,.18) !important; border:0 !important; }
 :root[data-theme="dark"] .send { background:#e6e6ef !important; color:#1b1c29 !important; }
 .send:hover { opacity:.85; background:var(--ink); transform:none; }
 :root[data-theme="dark"] .send:hover { background:#e6e6ef; }
-.send svg { width:18px; height:18px; }
+.send svg { width:22px; height:22px; }
 
 /* --- 圆角阶梯统一（ChatGPT 规范 radius/xl=20）：首页与对话一个值 --- */
 .composer, .home-mode .composer { border-radius:20px; }

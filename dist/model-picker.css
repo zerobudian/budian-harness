@@ -1499,7 +1499,8 @@ body { font:14px/1.6 var(--font); letter-spacing:normal; }
 .trace-field > span:first-child { color:var(--hint); font-size:11px; line-height:1.4; }
 .trace-field .code { margin:0; }
 .trace-no-detail { color:var(--muted); font-size:12px; line-height:1.6; }
-.trace-output { max-height:16em; }
+/* 2026-12-06 手写稿 P10：展开的思考/diff/Shell 均限 5 行可滚动；此前 16em 覆盖了 ui.css 的 5 行限高 */
+.trace-output { max-height:calc(5 * 1.65em + 18px); }
 .diff-code { max-height:min(320px,40dvh); }
 .inline-diff { margin:2px 0 8px; }
 
