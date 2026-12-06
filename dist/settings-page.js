@@ -71,6 +71,7 @@ if (typeof i18nRegister === 'function') i18nRegister({
   // 用户协议正文（法律草案，逐节如实翻译）
   '本协议为 budian harness 的草案，正式发布前将进一步完善。':'This agreement is a draft for budian harness and will be refined before official release.',
   '使用与责任':'Use & responsibility',
+  '协议要点':'Key points','合法使用':'Lawful use:','后果自负':'At your own risk:','后果自负：你对授权代理执行的操作与使用生成结果的方式负责；本产品按现状提供，不保证模型输出准确完整。':'You are responsible for the operations you authorize the agent to perform and for how you use generated output; the product is provided as-is with no guarantee that model output is accurate or complete.','完整条款草案':'Full draft terms',
   '请合法使用本产品，并遵守适用的法律法规及第三方服务条款。你需要确认自己有权访问和处理所选择的文件、工作区与账号。':'Use this product lawfully and comply with applicable laws, regulations, and third-party service terms. You must confirm that you are entitled to access and process the files, workspaces, and accounts you select.',
   '代理与工具':'Agents & tools',
   '代理可能读取或修改文件、执行命令和访问网络。请根据任务选择权限，并检查重要操作及生成结果；你应对自己授权的操作负责。':'Agents may read or modify files, run commands, and access the network. Choose permissions per task and review important actions and generated results; you are responsible for the operations you authorize.',
@@ -451,7 +452,7 @@ function handleSettingsPageAction(action,value,element) {
   if(action==='configure-api-setup'&&providerData.mode==='router'){
     settingsTab='模型';renderSettings();return true;
   }
-  if(action==='about-agreement'){dialog(t('用户协议 · 草案'),'<div class="agreement-copy"><p>'+t('本协议为 budian harness 的草案，正式发布前将进一步完善。')+'</p><h3>'+t('使用与责任')+'</h3><p>'+t('请合法使用本产品，并遵守适用的法律法规及第三方服务条款。你需要确认自己有权访问和处理所选择的文件、工作区与账号。')+'</p><h3>'+t('代理与工具')+'</h3><p>'+t('代理可能读取或修改文件、执行命令和访问网络。请根据任务选择权限，并检查重要操作及生成结果；你应对自己授权的操作负责。')+'</p><h3>'+t('模型与第三方服务')+'</h3><p>'+t('你可以连接自己的模型供应商。相关服务、使用额度和数据处理受对应供应商的条款约束；请妥善管理 API Key 与登录凭据。')+'</p><h3>'+t('适用法律与用户权利')+'</h3><p>'+t('本产品的使用应遵守你所在地适用的法律法规。若本协议与适用法律中的强制性规定冲突，以该规定为准；本协议不排除或限制法律赋予你的消费者、隐私及其他不可放弃的权利。')+'</p><h3>'+t('免责声明与责任限制')+'</h3><p>'+t('在法律允许的最大范围内，本产品按“现状”和“可用状态”提供，不保证模型输出准确完整、工具执行持续可用或适合特定用途。对于模型生成内容、你授权的文件与命令操作、第三方服务、网络或系统故障及不可抗力造成的损失，我们在法律允许免责的范围内概不负责；依法不得免除或限制的责任除外。')+'</p><h3>'+t('反馈与联系')+'</h3><p>'+t('如有使用体验建议、问题或疑问，可通过关于页面提供的邮箱联系我们。')+'</p></div>');return true;}
+  if(action==='about-agreement'){dialog(t('用户协议 · 草案'),'<div class="agreement-copy"><h3>'+t('协议要点')+'</h3><p><strong>'+t('合法使用')+'</strong> '+t('请合法使用本产品，并遵守适用的法律法规及第三方服务条款。你需要确认自己有权访问和处理所选择的文件、工作区与账号。')+'</p><p><strong>'+t('后果自负')+'</strong> '+t('后果自负：你对授权代理执行的操作与使用生成结果的方式负责；本产品按现状提供，不保证模型输出准确完整。')+'</p><details class="agreement-full"><summary>'+t('完整条款草案')+'</summary><p>'+t('本协议为 budian harness 的草案，正式发布前将进一步完善。')+'</p><h3>'+t('使用与责任')+'</h3><p>'+t('请合法使用本产品，并遵守适用的法律法规及第三方服务条款。你需要确认自己有权访问和处理所选择的文件、工作区与账号。')+'</p><h3>'+t('代理与工具')+'</h3><p>'+t('代理可能读取或修改文件、执行命令和访问网络。请根据任务选择权限，并检查重要操作及生成结果；你应对自己授权的操作负责。')+'</p><h3>'+t('模型与第三方服务')+'</h3><p>'+t('你可以连接自己的模型供应商。相关服务、使用额度和数据处理受对应供应商的条款约束；请妥善管理 API Key 与登录凭据。')+'</p><h3>'+t('适用法律与用户权利')+'</h3><p>'+t('本产品的使用应遵守你所在地适用的法律法规。若本协议与适用法律中的强制性规定冲突，以该规定为准；本协议不排除或限制法律赋予你的消费者、隐私及其他不可放弃的权利。')+'</p><h3>'+t('免责声明与责任限制')+'</h3><p>'+t('在法律允许的最大范围内，本产品按“现状”和“可用状态”提供，不保证模型输出准确完整、工具执行持续可用或适合特定用途。对于模型生成内容、你授权的文件与命令操作、第三方服务、网络或系统故障及不可抗力造成的损失，我们在法律允许免责的范围内概不负责；依法不得免除或限制的责任除外。')+'</p><h3>'+t('反馈与联系')+'</h3><p>'+t('如有使用体验建议、问题或疑问，可通过关于页面提供的邮箱联系我们。')+'</p></details></div>');return true;}
   if(action==='language-menu'){menu(element,'<div class="language-menu">'+['简体中文','English'].map(name=>button('choose-language','<span>'+escapeHTML(name)+'</span>'+(name===basicSettings.language?icon('check'):''),name,'language-option')).join('')+'</div>');return true;}
   // 切换语言走 setBudianLang 整页 reload（保存草稿并持久化），不在本地重渲染。
   if(action==='choose-language'){basicSettings.instruction=$('instruction')?.value||'';basicSettings.language=value;window.setBudianLang(value==='English'?'en':'zh');return true;}
@@ -545,8 +546,10 @@ function showApiSetup(){
     mode==='mock'?t('当前使用模拟后端，不需要 API Key，也不调用真实供应商。'):
     mode==='deepseek'||mode==='opencode-go'?(providerData.hasKey?t('后端已配置凭据；不需要在此输入。'):t('后端尚未配置凭据，请在后端启动环境中配置。')):
     t('无法确认后端运行模式，请检查后端后再配置供应商。');
-  $('onboardingContent').innerHTML='<div class="api-setup"><span class="budian api-logo" aria-hidden="true"></span><div class="api-step">'+t('开始使用 · 1 / 1')+'</div><h2>'+(router?t('配置供应商与模型'):t('开始使用 Budian'))+'</h2><p role="status">'+status+'</p>'+
-    (router?button('configure-api-setup',t('打开供应商设置'),undefined,'api-start'):'')+button('finish-api-setup',router?t('先逛逛，稍后设置'):t('进入工作区'),undefined,router?'setup-skip':'api-start')+'</div>';
+  // 手写稿 P15：API 设置步骤文案「添加一个 API 以使用 / 跳过 / 添加供应商」。
+  // 动作不变（打开供应商设置/完成引导），仅对齐标题与按钮字面。
+  $('onboardingContent').innerHTML='<div class="api-setup"><span class="budian api-logo" aria-hidden="true"></span><div class="api-step">'+t('开始使用 · 1 / 1')+'</div><h2>'+(router?t('添加一个 API 以使用'):t('开始使用 Budian'))+'</h2><p role="status">'+status+'</p>'+
+    (router?button('configure-api-setup',t('添加供应商'),undefined,'api-start'):'')+button('finish-api-setup',router?t('跳过'):t('进入工作区'),undefined,router?'setup-skip':'api-start')+'</div>';
   if(loading)providerData.request.then(()=>{if(onboardingStep==='provider'&&!$('onboarding').hidden)showApiSetup();});
 }
 
