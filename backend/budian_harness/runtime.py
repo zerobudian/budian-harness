@@ -919,11 +919,20 @@ class Runtime:
                         last_prompt_tokens = int(
                             step_usage.get("prompt_tokens") or last_prompt_tokens or 0
                         )
-                self._merge_usage(usage_total, step_usage)
+                        # 到账即并入：流中途抛错时已上报的 usage 不再丢失
+                        # （旧实现只在循环后合并，失败 run 的 usage 恒为空 → 统计漏计）。
+                        self._merge_usage(usage_total, step_usage)
                 tool_calls = self._finalize_tool_calls(tool_states)
 
                 if not tool_calls:
                     reasoning_summary = "".join(reasoning_parts).strip()
+                    if not current_text and not reasoning_summary:
+                        # 供应商矩阵 P2：空流曾被伪装成正常完成——UI 空白、无解释、
+                        # 不重试。现在如实失败并标记可重试（5xx 路径同款）。
+                        from .providers.base import ProviderError
+                        raise ProviderError(
+                            "供应商返回空响应（无文本、无工具调用、无推理）", retryable=True,
+                        )
                     self._append(session_id, "assistant.message", {
                         "message_id": current_assistant_id,
                         "run_id": run_id,
@@ -1077,7 +1086,9 @@ class Runtime:
                 "error": message[:2000],
                 "retryable": bool(getattr(exc, "retryable", False)),
             })
-            self.store.finish_run(run_id, status="failed", error=message[:2000])
+            # 供应商矩阵 P2：失败的 run 也落 usage——此前失败路径从不带 usage，
+            # token 统计漏计每一次失败。
+            self.store.finish_run(run_id, status="failed", error=message[:2000], usage=usage_total)
         finally:
             self._tasks.pop(run_id, None)
 
