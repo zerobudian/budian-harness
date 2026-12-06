@@ -534,6 +534,38 @@ class EventStore:
         finally:
             conn.close()
 
+    def undelivered_injections(self) -> list[dict[str, Any]]:
+        """崩溃恢复账本：已入队（injection.queued）但未投递（无 delivered 标记）的注入。"""
+        conn = connect(self.db_path)
+        try:
+            queued = conn.execute(
+                "SELECT session_id, data FROM events WHERE type='injection.queued' ORDER BY seq ASC"
+            ).fetchall()
+            delivered: set[str] = set()
+            for row in conn.execute(
+                "SELECT data FROM events WHERE type='injection.delivered'"
+            ).fetchall():
+                data = _loads(row["data"])
+                if isinstance(data.get("injection_id"), str):
+                    delivered.add(data["injection_id"])
+            out: list[dict[str, Any]] = []
+            for row in queued:
+                data = _loads(row["data"])
+                if not isinstance(data, dict):
+                    continue
+                injection_id = data.get("injection_id")
+                if not isinstance(injection_id, str) or injection_id in delivered:
+                    continue
+                out.append({
+                    "session_id": row["session_id"],
+                    "injection_id": injection_id,
+                    "source": data.get("source"),
+                    "text": data.get("text"),
+                })
+            return out
+        finally:
+            conn.close()
+
     def remember_tool(self, session_id: str, tool: str) -> None:
         conn = connect(self.db_path)
         try:

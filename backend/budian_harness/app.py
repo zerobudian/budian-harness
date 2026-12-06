@@ -398,6 +398,11 @@ def create_app(
             app.state.reconciled_runs = reconciled
         # 队列 sent 行对账：pop→建 run 之间进程被杀时，这行会停在 sent，
         # 消息静默消失（既没进对话也没失败提示）。启动时收尾并广播，让用户看见。
+        # 注入恢复：崩溃前「已入队未投递」的后台完成/子代理结果/问题答案放回内存队列。
+        try:
+            app.state.injected_restored = runtime.restore_pending_injections()
+        except Exception:
+            app.state.injected_restored = 0
         try:
             for lost in store.reconcile_sent_queue():
                 event = store.append_event(lost["session_id"], "queue.updated", {

@@ -324,6 +324,8 @@ class Runtime:
         self._session_locks: dict[str, asyncio.Lock] = {}
         self._goal_continuations: dict[str, int] = {}
         self._pending_injections: dict[str, list[str]] = {}
+        # 与 _pending_injections 同序的注入 id（用于崩溃对账的 delivered 标记）。
+        self._pending_injection_ids: dict[str, list[str]] = {}
         # 最近一次自动压缩的确定性 summary（按会话隔离）；下一次请求必须把它作为背景注入。
         self._last_compaction_summaries: dict[str, str] = {}
         # 会话级界面语言（'zh' 默认）：用户消息携带 language 时更新，
@@ -336,6 +338,71 @@ class Runtime:
             lock = asyncio.Lock()
             self._session_locks[session_id] = lock
         return lock
+
+    def _queue_injection(self, session_id: str, text: str, *, source: str) -> None:
+        """入队即落盘：此前纯内存，进程被杀即丢（后台完成/子代理结果/问题答案）。
+
+        queued 事件 + delivered 标记构成恢复账本：启动对账把「已入队未投递」的
+        注入放回内存队列，下轮工具调用照常送达。
+        """
+        injection_id = new_id("inj")
+        self._pending_injections.setdefault(session_id, []).append(text)
+        self._pending_injection_ids.setdefault(session_id, []).append(injection_id)
+        try:
+            self._append(session_id, "injection.queued", {
+                "injection_id": injection_id,
+                "source": source,
+                "text": text[:50_000],
+            })
+        except Exception:
+            pass
+
+    def _mark_injection_delivered(self, session_id: str, injection_id: str) -> None:
+        if not injection_id:
+            return
+        try:
+            self._append(session_id, "injection.delivered", {"injection_id": injection_id})
+        except Exception:
+            pass
+
+    def _pop_injections(self, session_id: str) -> list[tuple[str, str]]:
+        """取出 (id, text) 对；防御性处理两列表长度不一致的历史状态。"""
+        texts = self._pending_injections.pop(session_id, [])
+        ids = self._pending_injection_ids.pop(session_id, [])
+        pairs: list[tuple[str, str]] = []
+        for index, text in enumerate(texts):
+            pairs.append((ids[index] if index < len(ids) else "", text))
+        return pairs
+
+    def restore_pending_injections(self) -> int:
+        """启动对账：把崩溃前「已入队未投递」的注入放回内存队列。
+
+        幂等：已在内存里的 id 不重复恢复；会话已删除的跳过。
+        返回恢复条数。
+        """
+        restored = 0
+        try:
+            pending = self.store.undelivered_injections()
+        except Exception:
+            return 0
+        known_ids: set[str] = set()
+        for ids in self._pending_injection_ids.values():
+            known_ids.update(ids)
+        for item in pending:
+            session_id = item.get("session_id")
+            injection_id = item.get("injection_id")
+            text = item.get("text")
+            if not isinstance(session_id, str) or not isinstance(injection_id, str):
+                continue
+            if injection_id in known_ids:
+                continue
+            if self.store.get_session(session_id) is None:
+                continue
+            self._pending_injections.setdefault(session_id, []).append(str(text or ""))
+            self._pending_injection_ids.setdefault(session_id, []).append(injection_id)
+            known_ids.add(injection_id)
+            restored += 1
+        return restored
 
     def _append(self, session_id: str, event_type: str, data: dict[str, Any]) -> dict[str, Any]:
         event = self.store.append_event(session_id, event_type, data)
@@ -365,7 +432,7 @@ class Runtime:
         except Exception:
             text = f"[后台 Shell 完成] {payload.get('shell_id', '')}"
         if self.store.active_run(session_id) is not None:
-            self._pending_injections.setdefault(session_id, []).append(text)
+            self._queue_injection(session_id, text, source="shell")
             return
         session = self.store.get_session(session_id) or {}
         try:
@@ -822,13 +889,14 @@ class Runtime:
                 # PRD §4/§13：轨迹里要保留"模型思考时长"。此前完全没记（审计 P0-4），
                 # 只在 UI 端由瞬时事件假装计时；这里按步骤落库真实耗时。
                 step_started = asyncio.get_running_loop().time()
-                for injection in self._pending_injections.pop(session_id, []):
+                for injection_id, injection in self._pop_injections(session_id):
                     self._append(session_id, "user.message", {
                         "message_id": new_id("msg"),
                         "text": injection,
                         "synthetic": True,
                         "injection": True,
                     })
+                    self._mark_injection_delivered(session_id, injection_id)
                     messages.append(Message(role="user", content=injection))
                 current_assistant_id = new_id("msg")
                 current_text = ""
@@ -1509,7 +1577,7 @@ class Runtime:
             + json.dumps(answers, ensure_ascii=False)
         )
         if self.store.active_run(session_id) is not None:
-            self._pending_injections.setdefault(session_id, []).append(text)
+            self._queue_injection(session_id, text, source="question")
             return "queued"
         await self.start_run(session_id, text=text, synthetic=True, injection=True)
         return "woken"
@@ -1522,18 +1590,28 @@ class Runtime:
         effort: str | None,
         mode: str,
     ) -> bool:
-        injections = self._pending_injections.pop(session_id, None)
-        if not injections:
+        pairs = self._pop_injections(session_id)
+        if not pairs:
             return False
-        await self.start_run(
-            session_id,
-            text="\n\n".join(injections),
-            model=model,
-            effort=effort,
-            mode=mode,
-            synthetic=True,
-            injection=True,
-        )
+        try:
+            await self.start_run(
+                session_id,
+                text="\n\n".join(text for _, text in pairs),
+                model=model,
+                effort=effort,
+                mode=mode,
+                synthetic=True,
+                injection=True,
+            )
+        except Exception:
+            # 起运行失败时注入不能消失：放回内存（账本上仍是未投递，
+            # 崩溃恢复也会按同一账本重放）。
+            for injection_id, text in pairs:
+                self._pending_injections.setdefault(session_id, []).append(text)
+                self._pending_injection_ids.setdefault(session_id, []).append(injection_id)
+            raise
+        for injection_id, _ in pairs:
+            self._mark_injection_delivered(session_id, injection_id)
         return True
 
     def _deliver_queued_midrun(
@@ -1686,7 +1764,7 @@ class Runtime:
             f"{final_text or '（没有文本输出）'}"
         )
         if self.store.active_run(parent_id) is not None:
-            self._pending_injections.setdefault(parent_id, []).append(text)
+            self._queue_injection(parent_id, text, source="child")
         else:
             try:
                 await self.start_run(
@@ -1841,7 +1919,7 @@ class Runtime:
             "message": message,
         })
         if self.store.active_run(child["id"]) is not None:
-            self._pending_injections.setdefault(child["id"], []).append(message)
+            self._queue_injection(child["id"], message, source="agent-message")
             return {"status": "queued", "target": child["id"], "name": child.get("agent_name")}
         await self.start_run(
             child["id"],
@@ -1862,7 +1940,7 @@ class Runtime:
         if from_session_id != root_id:
             # PRD §7：@all 是公共消息，主代理同样要看到（运行中注入下一轮，否则唤醒）。
             if self.store.active_run(root_id) is not None:
-                self._pending_injections.setdefault(root_id, []).append(message)
+                self._queue_injection(root_id, message, source="agent-broadcast")
             else:
                 parent = self.store.get_session(root_id) or {}
                 try:
@@ -1880,7 +1958,7 @@ class Runtime:
             if child["id"] == from_session_id:
                 continue
             if self.store.active_run(child["id"]) is not None:
-                self._pending_injections.setdefault(child["id"], []).append(message)
+                self._queue_injection(child["id"], message, source="agent-broadcast")
                 count += 1
             else:
                 # PRD §7：不在运行的子代理收到公共消息时唤醒，而不是跳过。
