@@ -1561,7 +1561,7 @@ body { font-size:var(--fs-14); line-height:1.6; }
 :root[data-theme="dark"] .chat-mode .main,
 :root[data-theme="dark"] .home-mode .main { background:var(--panel) !important; }
 :root[data-theme="dark"] .chat-mode .sidebar,
-:root[data-theme="dark"] .home-mode .sidebar { background:transparent !important; }
+:root[data-theme="dark"] .home-mode .sidebar { background:var(--nav) !important; }
 :root[data-theme="dark"] .chat-mode .composer,
 :root[data-theme="dark"] .home-mode .composer { background:var(--panel) !important; border-color:var(--line) !important; }
 :root[data-theme="dark"] .chat-mode .new-chat,
