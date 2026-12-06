@@ -1876,8 +1876,11 @@
     style.id = "bridge-sheet-style";
     style.textContent = `
 /* PRD:240 提问卡「原输入框大小」：高度收敛到输入框同量级，内容内滚。 */
-.bridge-sheet{display:flex;flex-direction:column;gap:6px;max-height:min(62dvh,460px);overflow:hidden;padding:10px 12px;border:1px solid var(--line);border-radius:13px;background:var(--panel);color:var(--ink);box-shadow:0 8px 24px #10102412;font:13px/1.45 var(--font);outline:none}
-.bridge-sheet ~ #composer,.bridge-sheet ~ .composer-foot{display:none}
+.bridge-sheet{display:flex;flex-direction:column;gap:6px;max-height:min(62dvh,460px);min-height:132px;overflow:hidden;padding:10px 12px;position:absolute;left:0;right:0;bottom:0;z-index:5;border:1px solid var(--line);border-radius:20px;background:var(--panel);color:var(--ink);box-shadow:0 8px 24px #10102412;font:13px/1.45 var(--font);outline:none}
+/* 手写 P12「直接盖在输入框上方、原输入框大小」：composer 保留占位做尺寸锚点（visibility 隐藏），
+   卡片绝对定位盖在其上；composer-foot 仍从布局移除。 */
+.bridge-sheet ~ #composer{visibility:hidden}
+.bridge-sheet ~ .composer-foot{display:none}
 .bridge-head{display:flex;flex:none;align-items:center;gap:8px}
 .bridge-head h2{margin:0;font-size:14px;font-weight:600}
 .bridge-head > .bridge-close{margin-left:auto}

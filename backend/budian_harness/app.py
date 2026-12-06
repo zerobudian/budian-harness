@@ -483,9 +483,13 @@ def create_app(
     def _csp_host(host: str) -> str:
         return f"[{host}]" if ":" in host else host
 
+    # Z-59：带端口通配的方括号 IPv6 源（ws://[::1]:*）被浏览器判非法并整段忽略，
+    # 每次加载报 console error，且 IPv6 WS 反而脱离策略约束。IPv6 入口同源 ws
+    # 由 connect-src 'self' 覆盖，因此只显式列出 IPv4/主机名源。
     ws_sources = " ".join(
         f"ws://{_csp_host(host)}:* wss://{_csp_host(host)}:*"
         for host in sorted(allowed_hosts | {IN_PROCESS_TEST_HOST})
+        if ":" not in host
     )
     # CSP 说明：dist 里 api-bridge.js 会动态注入 <style> 元素（ensureSheetStyle 等），
     # 且大量 DOM 使用内联 style="" 属性。若 style-src 不含 'unsafe-inline'，这些样式会被
@@ -1058,10 +1062,23 @@ def create_app(
             api_key_ref=provider_id,
         )
         try:
+            previous = next((item for item in store.load() if item.id == provider_id), None)
             stored = store.upsert_provider(config, api_key=body.api_key)
         except SettingsError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from None
-        return _provider_payload(stored, store.secrets)
+        payload = _provider_payload(stored, store.secrets)
+        # Z-20（安全 F-05）：换了 base_url 却没重填 Key 时，已存 Key 会随请求发往新地址。
+        # 不阻止（改地址换网关是合法操作），但必须显式告知，不能静默外发。
+        if (
+            previous is not None
+            and str(previous.base_url).rstrip("/") != str(body.base_url).rstrip("/")
+            and not body.api_key
+            and store.secrets.get(provider_id)
+        ):
+            payload["warning"] = (
+                "Base URL 已更改，已保存的 API Key 将发送到新地址；如非有意，请重新填写 Key。"
+            )
+        return payload
 
     @app.delete("/api/providers/{provider_id}", dependencies=[Depends(auth)])
     async def delete_provider(provider_id: str) -> dict[str, Any]:

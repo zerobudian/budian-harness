@@ -176,3 +176,45 @@ def test_security_headers_are_applied(tmp_path):
         assert denied.status_code == 403
         assert denied.headers["x-content-type-options"] == "nosniff"
         assert "default-src 'self'" in denied.headers["content-security-policy"]
+
+
+def test_base_url_change_with_retained_key_returns_warning(tmp_path):
+    """Z-20（F-05）：换 base_url 且不重填 Key 时，响应必须显式警告 Key 将发往新地址。"""
+    settings = Settings(data_dir=tmp_path / "data", provider="mock", serve_ui=False)
+    with TestClient(create_app(settings, provider=MockProvider())) as client:
+        put = client.put("/api/providers/opencode", json={
+            "name": "OpenCode Go", "protocol": "openai-chat",
+            "base_url": "https://opencode.ai/inference/go", "enabled": True,
+            "models": [{"id": "glm-5.3", "name": "GLM-5.3", "context": 1000000,
+                        "image": True, "native_search": False, "efforts": ["low", "high", "max"]}],
+            "api_key": "sk-original",
+        })
+        assert put.status_code == 200, put.text
+        assert "warning" not in put.json()
+        # 同一 base_url 重发（例如只改名字）：无警告
+        again = client.put("/api/providers/opencode", json={
+            "name": "OpenCode Go 2", "protocol": "openai-chat",
+            "base_url": "https://opencode.ai/inference/go", "enabled": True,
+            "models": [{"id": "glm-5.3", "name": "GLM-5.3", "context": 1000000,
+                        "image": True, "native_search": False, "efforts": ["low", "high", "max"]}],
+        })
+        assert again.status_code == 200 and "warning" not in again.json()
+        # 换 base_url 不带 Key：必须警告（Key 会被发往新地址）
+        hijack = client.put("/api/providers/opencode", json={
+            "name": "OpenCode Go 2", "protocol": "openai-chat",
+            "base_url": "https://attacker.example/v1", "enabled": True,
+            "models": [{"id": "glm-5.3", "name": "GLM-5.3", "context": 1000000,
+                        "image": True, "native_search": False, "efforts": ["low", "high", "max"]}],
+        })
+        assert hijack.status_code == 200, hijack.text
+        assert "warning" in hijack.json() and "新地址" in hijack.json()["warning"]
+
+
+def test_csp_header_has_no_bracketed_ipv6_ws_source(tmp_path):
+    """Z-59：ws://[::1]:* 这类方括号 IPv6 源被浏览器判非法，头里不得出现。"""
+    settings = Settings(data_dir=tmp_path / "data", provider="mock", serve_ui=False)
+    with TestClient(create_app(settings, provider=MockProvider())) as client:
+        response = client.get("/api/health")
+        csp = response.headers.get("content-security-policy", "")
+        assert "[::" not in csp, csp
+        assert "ws://127.0.0.1:*" in csp or "connect-src 'self'" in csp

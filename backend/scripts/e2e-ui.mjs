@@ -437,7 +437,7 @@ async function main() {
       check('页面标题为 budian harness', /budian harness/i.test(info.title), info.title);
       check('应用主界面可见', info.appVisible);
       check('输入框 #prompt 可见可用', info.promptVisible && info.composerVisible);
-      check('模型选择器已就绪（非加载态）', /deepseek|模型|选择/i.test(info.modelControl), info.modelControl);
+      check('模型选择器已就绪（非加载态）', /deepseek|模型|选择|flash|glm|kimi|haiku|luna/i.test(info.modelControl), info.modelControl);
       check('首次引导层已跳过', info.onboardingHidden, `視口 ${info.innerWidth}x${info.innerHeight}`);
       check('会话列表或首页区域可见', info.feedVisible || info.homeVisible, `feed=${info.feedVisible} home=${info.homeVisible} sessions=${info.sessions}`);
       check('桌面视口无横向溢出', info.scrollWidth <= info.innerWidth + 1, `scrollWidth=${info.scrollWidth} innerWidth=${info.innerWidth}`);
