@@ -101,14 +101,16 @@ def test_websocket_rejects_foreign_origin_without_token(tmp_path):
             while socket.receive_json().get("type") != "pong":
                 pass
 
-        # 异源 Origin -> 拒绝（跨站 WebSocket 劫持）。
-        with pytest.raises(WebSocketDisconnect):
-            with client.websocket_connect(
-                f"/ws/sessions/{sid}", headers={"Origin": "http://evil.example"}
-            ):
-                pass
+        # 异源 Origin -> 先 accept 再 close(1008)：客户端可观察标准策略违规关闭码，
+        # 且 accept 后立即关闭、不订阅事件不回放历史。
+        with client.websocket_connect(
+            f"/ws/sessions/{sid}", headers={"Origin": "http://evil.example"}
+        ) as socket:
+            with pytest.raises(WebSocketDisconnect) as excinfo:
+                socket.receive_json()
+            assert excinfo.value.code == 1008
 
-        # DNS 重绑定形态：Host 与 Origin 同为攻击者域名 -> 拒绝。
+        # DNS 重绑定形态：Host 与 Origin 同为攻击者域名 -> 握手前拒绝（HTTP 403）。
         with pytest.raises(WebSocketDisconnect):
             with client.websocket_connect(
                 f"/ws/sessions/{sid}",

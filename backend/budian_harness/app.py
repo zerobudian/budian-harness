@@ -487,6 +487,10 @@ def create_app(
         f"ws://{_csp_host(host)}:* wss://{_csp_host(host)}:*"
         for host in sorted(allowed_hosts | {IN_PROCESS_TEST_HOST})
     )
+    # CSP 说明：dist 里 api-bridge.js 会动态注入 <style> 元素（ensureSheetStyle 等），
+    # 且大量 DOM 使用内联 style="" 属性。若 style-src 不含 'unsafe-inline'，这些样式会被
+    # 浏览器整段丢弃（交互卡/审批弹层/子代理面板会裸奔）。脚本侧不放水：script-src 仍为 'self'，
+    # 页面无内联 <script> 与内联事件处理器，不引入 'unsafe-inline'/'unsafe-eval'。
     csp_value = (
         "default-src 'self'; script-src 'self'; "
         "style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; "
@@ -1164,6 +1168,9 @@ def create_app(
             # 异源直接拒绝，挡住跨站 WebSocket 劫持；非浏览器客户端（CLI/测试）无 Origin 仍允许。
             origin = websocket.headers.get("origin")
             if origin is not None and not same_origin(origin, scheme, host_header):
+                # 先 accept 再 close(1008)：客户端能观察到标准「策略违规」关闭码；
+                # accept 后立即关闭，不订阅事件、不回放历史、不发送任何数据。
+                await websocket.accept()
                 await websocket.close(code=1008)
                 return
         store: EventStore = app.state.store
@@ -1206,6 +1213,11 @@ def create_app(
                 })
             while True:
                 event = await queue.get()
+                # 订阅发生在回放之前：回放期间写入的事件会同时进 live 队列，
+                # 按其 seq 去重（transient 事件没有 seq，必须照常转发）。
+                seq = event.get("seq")
+                if isinstance(seq, int) and seq <= cursor:
+                    continue
                 await websocket.send_json(event)
 
         async def receiver() -> None:

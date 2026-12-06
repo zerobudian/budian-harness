@@ -11,11 +11,15 @@ from __future__ import annotations
 
 import asyncio
 import json
+import threading
 import time
 
+from fastapi.testclient import TestClient
+
+from budian_harness.app import create_app
 from budian_harness.config import Settings
 from budian_harness.providers.base import ChatRequest, Chunk
-from budian_harness.providers.mock import MockProvider
+from budian_harness.providers import MockProvider
 from budian_harness.queue import SQLiteSessionQueue
 from budian_harness.runtime import Runtime
 from budian_harness.store import EventStore
@@ -287,3 +291,84 @@ async def test_manual_compact_summary_is_injected_into_next_request(tmp_path):
     assert "更早会话的确定性压缩摘要" in system.content
     assert "# Deterministic context compaction" in system.content
     await runtime.shutdown()
+
+
+def test_ws_replay_dedupes_live_events_written_during_replay(tmp_path):
+    """F-02：先订阅再回放时，回放期间写入的事件不得在 live 阶段重复发送。"""
+    settings = Settings(data_dir=tmp_path / "data", provider="mock", serve_ui=False)
+    with TestClient(create_app(settings, provider=MockProvider())) as client:
+        session_id = client.post("/api/sessions", json={"title": "ws-dedupe"}).json()["id"]
+        store = client.app.state.store
+        runtime = client.app.state.runtime
+        for index in range(20):
+            store.append_event(session_id, "plan.updated", {"items": [{"id": f"p{index}"}]})
+
+        raced_box: dict[str, dict] = {}
+        racer_started = threading.Lock()
+        started_once = {"value": False}
+
+        def start_racer():
+            time.sleep(0.1)  # 订阅后、回放首次查询（0.3s 延迟）之前落库
+            raced_box["event"] = runtime._append(
+                session_id, "plan.updated", {"items": [{"id": "raced"}]},
+            )
+
+        original_subscribe = runtime.bus.subscribe
+
+        def subscribe_and_start_racer(session_id, *args, **kwargs):
+            queue = original_subscribe(session_id, *args, **kwargs)
+            with racer_started:
+                if not started_once["value"]:
+                    started_once["value"] = True
+                    threading.Thread(target=start_racer, daemon=True).start()
+            return queue
+
+        runtime.bus.subscribe = subscribe_and_start_racer
+
+        original_list_events = store.list_events
+
+        def delayed_first_page(session_id, *, after_seq=0, limit=500):
+            if after_seq == 0:
+                # 把「订阅之后、首次回放查询之前」的窗口放大到确定包含 racer 写入；
+                # 只有一页数据，不会拖慢测试。
+                time.sleep(0.3)
+            return original_list_events(session_id, after_seq=after_seq, limit=limit)
+
+        store.list_events = delayed_first_page
+
+        collected = {"ws1": [], "ws2": []}
+
+        def reader(name, socket):
+            try:
+                while True:
+                    collected[name].append(socket.receive_json())
+            except Exception:
+                pass
+
+        with client.websocket_connect(f"/ws/sessions/{session_id}?after=0") as ws1:
+            t1 = threading.Thread(target=reader, args=("ws1", ws1), daemon=True)
+            t1.start()
+            with client.websocket_connect(f"/ws/sessions/{session_id}?after=0") as ws2:
+                t2 = threading.Thread(target=reader, args=("ws2", ws2), daemon=True)
+                t2.start()
+                time.sleep(1.0)  # 回放 + live 队列都处理完
+                try:
+                    ws2.close()
+                except Exception:
+                    pass
+            try:
+                ws1.close()
+            except Exception:
+                pass
+            t1.join(timeout=2)
+            t2.join(timeout=2)
+
+        raced = raced_box["event"]
+        for name, messages in collected.items():
+            seqs = [m["seq"] for m in messages if isinstance(m.get("seq"), int)]
+            assert seqs == sorted(seqs), f"{name} seq 乱序"
+            assert len(seqs) == len(set(seqs)), (
+                f"{name} 出现重复 seq: {sorted({s for s in seqs if seqs.count(s) > 1})}"
+            )
+            assert seqs.count(raced["seq"]) == 1, f"{name} raced 事件应恰好收到 1 次"
+            assert set(seqs) == set(range(1, raced["seq"] + 1)), f"{name} 回放不完整"

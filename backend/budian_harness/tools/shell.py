@@ -63,6 +63,20 @@ async def _drain_capped(
             dropped += extra
 
 
+async def _wait_process_exit(process: asyncio.subprocess.Process, *, poll: float = 0.02) -> int | None:
+    """Wait for the OS process itself to exit, without requiring stdout EOF.
+
+    ``asyncio.Process.wait()`` only resolves after every inherited pipe is closed:
+    a background descendant that escaped the process group keeps stdout open, so
+    the old code blocked for the whole descendant lifetime and the reader timeout
+    never represented "output may be missing". Polling ``returncode`` (which the
+    transport sets on process exit) decouples process lifetime from pipe lifetime.
+    """
+    while process.returncode is None:
+        await asyncio.sleep(poll)
+    return process.returncode
+
+
 class ShellManager:
     MAX_BUFFER = 2_000_000  # P2-11: align with 2M tool-result storage cap; overflow still counts dropped_bytes
 
@@ -94,6 +108,7 @@ class ShellManager:
         cwd: Path,
         timeout: float = 120,
         max_output: int = 2_000_000,
+        reader_timeout: float = 5.0,
     ) -> dict[str, Any]:
         started = time.monotonic()
         started_at = _now()
@@ -127,19 +142,19 @@ class ShellManager:
                 _drain_capped(process.stdout, max_output, buffer)
             )
             try:
-                await asyncio.wait_for(process.wait(), timeout=timeout)
+                await asyncio.wait_for(_wait_process_exit(process), timeout=timeout)
             except asyncio.TimeoutError:
                 timed_out = True
                 await self._kill(process)
                 try:
-                    await asyncio.wait_for(process.wait(), timeout=2)
+                    await asyncio.wait_for(_wait_process_exit(process), timeout=2)
                 except (asyncio.TimeoutError, ProcessLookupError):
                     pass
             # 进程结束后把剩余输出读完（有上限，不会撑爆内存）。
             # 若有后代进程逃出进程组继续持有 stdout，reader 可能永远等不到 EOF；
             # 超时后必须如实标注 incomplete，不能把缺尾的输出伪装成完整结果（F-03）。
             try:
-                dropped_bytes = await asyncio.wait_for(reader_task, timeout=5)
+                dropped_bytes = await asyncio.wait_for(reader_task, timeout=reader_timeout)
             except asyncio.TimeoutError:
                 reader_timed_out = True
                 reader_task.cancel()
@@ -153,8 +168,8 @@ class ShellManager:
             output, truncated = _clip(output, max_output)
             if reader_timed_out:
                 output += (
-                    "\n\n[output incomplete: reader timed out after 5s while stdout "
-                    "remained open; trailing output may be missing]"
+                    f"\n\n[output incomplete: reader timed out after {reader_timeout:g}s "
+                    "while stdout remained open; trailing output may be missing]"
                 )
             # 流式阶段丢弃过字节也算截断（否则 dropped_bytes>0 但 truncated=False，自相矛盾）；
             # reader 超时属于“内容可能缺失”，同样必须 truncated=True。
