@@ -993,6 +993,9 @@ class Runtime:
                     f"max tool steps exceeded ({self.settings.max_tool_steps}); stopping run"
                 )
 
+            # 注意：这里【不要】清 questions——非阻塞契约（C9/PRD:247）要求问题在
+            # run 结束后仍可回答，答案在下一轮工具调用时注入（三个既有测试锁定此行为）。
+            # 取消/失败路径的 cancel_run 保留：那两种终态下答案已无处可注入。
             duration_ms = int((asyncio.get_running_loop().time() - started) * 1000)
             self._append(session_id, "run.completed", {
                 "run_id": run_id,
