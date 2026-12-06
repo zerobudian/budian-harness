@@ -135,7 +135,7 @@ details[open] > summary > .chevron { transform:rotate(90deg); }
 .text-btn svg { width:14px; height:14px; }
 .permission.danger { color:var(--red); }
 .context-gauge { width:29px; height:32px; display:grid; place-items:center; }
-.ring { display:block; width:16px; height:16px; border-radius:100%; background:conic-gradient(var(--accent) var(--used,26%),var(--hover) 0); padding:3px; }
+.ring { display:block; width:16px; height:16px; border-radius:100%; background:conic-gradient(var(--ink) var(--used,26%),var(--hover) 0); padding:3px; }
 .ring::after { content:""; display:block; width:100%; height:100%; border-radius:inherit; background:var(--panel); }
 .send { display:grid; place-items:center; width:30px; height:30px; border-radius:9px; color:white; background:#524bd2; box-shadow:0 2px 8px #5048c43b; flex:none; }
 .send:hover { background:#3c36ac; }
@@ -512,7 +512,7 @@ dialog::backdrop { background:#00000028;backdrop-filter:none; }
 .permission.danger { color:#d85f28; }
 .provider-head { flex-wrap:nowrap; }
 .provider-head .field-control { min-width:0;flex:1; }
-#context .ring { background:conic-gradient(#c9a74e var(--used,26%),var(--hover) 0); }
+/* 2026-12-06 手写稿 P09：环形图标统一黑=已用/灰=剩余，金色变体删除 */
 .metric-box .progress-bar span { background:#c9a74e; }
 #providerForm > .actions { justify-content:flex-end;margin-top:16px; }
 .stage:has(#questionForm) #prompt { min-height:30px;height:30px!important; }
@@ -974,7 +974,8 @@ body:has(.app.home-mode) {
  .home-mode .home-intro { margin-bottom:32px; }
 }
 @media(max-width:1000px) and (min-width:651px) {
- .app.home-mode { --left:202px; }
+ /* 2026-12-06 删除 --left:202px：它在 .app.home-mode 上遮蔽了 :root 的拖拽内联值，
+    导致手写稿 P11「左栏可拖宽（有限位）」在 651-1000px 屏宽失效。侧栏宽度回到 :root 声明。 */
  .home-mode .home-brand { padding:0 15px; }
  .home-mode .home-brand .brand { font-size:16px;gap:9px; }
  .home-mode .composer-area { padding-left:28px;padding-right:28px; }
@@ -1088,14 +1089,8 @@ body:has(.app.home-mode) {
 }
 
 /* 插话：排队消息直接以用户气泡呈现在会话末尾 */
-#queue { display:none !important; }
-.pending-turn .user-message { opacity:.82; }
-.pending-turn .interject-row { display:flex; align-items:center; justify-content:flex-end; gap:14px; margin-top:7px; color:var(--hint); font-size:12.5px; }
-.pending-turn .interject-label { display:inline-flex; align-items:center; gap:6px; }
-.pending-turn .interject-row svg { width:14px; height:14px; }
-.pending-turn .interject-action { color:var(--accent); font-weight:600; }
-.pending-turn .interject-action.muted { color:var(--hint); font-weight:500; }
-.pending-turn .interject-action:hover { text-decoration:underline; }
+/* 2026-12-06 移除：队列已归位输入框上方，不能再整块隐藏 */
+/* 2026-12-06 死代码清理：排队消息已移至输入框上方 .queue-item，pending-turn 样式删除 */
 
 /* 答案段落：用段距代替 pre-wrap 空行，避免行间距过大 */
 .answer-p { display:block; margin:0 0 .6em; }
@@ -1204,3 +1199,472 @@ body:has(.app.home-mode) {
 .vui-legend i { display:inline-block;width:9px;height:9px;border-radius:3px;margin-right:5px; }
 .vui-legend b { color:var(--ink);margin-left:4px; }
 .vui-caption { color:var(--hint);font-size:10.5px; }
+
+/* ============================================================
+   2026-12-05 视觉对齐（用户三条裁定 + 参考 z.ai / ref2）
+   1) 开新对话隐藏上下文条，工作区选择左对齐进底部工具行
+   2) 发送键：更大、完整圆形、克制的对比（非刺眼蓝）
+   3) 任务真正开始后，状态 chip 才按需出现在底边
+   ============================================================ */
+#contextStrip:empty { display:none !important; margin:0 !important; }
+.composer-inner { max-width:860px; }
+.composer { border-radius:22px; }
+
+.send {
+  width:38px; height:38px; border-radius:50%;
+  background:#2b2f3a; color:#fff; box-shadow:none;
+  transition:background .15s,opacity .15s;
+}
+.send:hover { background:#3a4050; transform:none; }
+.send svg { width:19px; height:19px; stroke-width:2; }
+:root[data-theme="dark"] .send { background:#e6e6ef; color:#15161d; }
+:root[data-theme="dark"] .send:hover { background:#f4f4fa; }
+.send.is-stop { border-radius:12px; }
+
+.home-mode .permission::before { display:none; }
+.home-mode .model-control { border-left:0; padding-left:0; }
+.composer-toolbar { padding:0 2px; }
+
+.home-workspace {
+  display:inline-flex; align-items:center; gap:5px;
+  padding:5px 7px; min-height:30px; border-radius:8px;
+  color:var(--muted); font-size:12.5px; max-width:240px;
+}
+.home-workspace span { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.home-workspace svg:last-child { width:12px; height:12px; opacity:.6; }
+.home-workspace:hover { background:var(--soft); color:var(--ink); }
+
+/* 2026-12-05 用户裁定：新对话隐藏上下文 gauge（无上下文可显示），并修正首页竖向构图偏上 */
+:root .home-mode #context, :root .home-mode #context.hidden { display:none !important; }
+.home-mode .ring::after { background:var(--panel); }
+.home-mode .composer-area { margin-bottom:0; }
+.home-mode .stage { justify-content:center; align-items:center; }
+
+/* 2026-12-05 首页工具行呼吸感 + 输入框加宽（覆盖 .home-mode 旧限制） */
+.home-mode .composer-inner { max-width:860px; }
+.composer-toolbar { gap:14px; }
+.composer-toolbar .tools { gap:10px; }
+:root .home-mode .model-control { padding-left:10px; border-left:1px solid var(--line); border-radius:0; gap:6px; }
+.home-mode .model-control .mono { opacity:.75; }
+.composer-toolbar .tools:last-child { gap:14px; }
+/* 修正：align-items:center 会让 composer-area 收缩到内容宽度，导致输入框只有 504px */
+.home-mode .stage { align-items:stretch; }
+.home-mode .composer-area { width:100%; }
+/* 首页工作区胶囊去掉易误读的空心图标，只留文字 + 下拉箭头（更接近参考的克制） */
+.home-workspace > svg:first-child { display:none; }
+.home-workspace { padding-left:9px; }
+
+/* ============================================================
+   2026-12-06 设计收口层（skill 走查：Apple HIG 可及性优先 → ChatGPT token 统一）
+   修复审计实测：UI-M01/M02/M04/M05/M06/M12/M14
+   触达目标 <44px、输入框 14px（iOS 聚焦自动放大）、发送键被 .home-mode 压成
+   35px（裁定为 38px 大圆）、首页/对话圆角 21/16 混用、工具行 11/12px 混用。
+   本层只统一，不改身份：墨色反转盘 = 全局唯一强调圆钮（ChatGPT 签名手法）。
+   ============================================================ */
+
+/* --- 可及性：44px 触达目标（拇指优先，PRD 手机端） --- */
+.composer-toolbar .model-control, .composer-toolbar .text-btn, #permission { min-height:44px; }
+.home-workspace { min-height:44px; }
+.reference-option, .command-option { min-height:44px; align-items:center; }
+.jump-mark { position:relative; }
+.jump-mark::after { content:""; position:absolute; inset:-12px; }
+
+/* --- 输入框 16px：iOS 聚焦不再整页放大，占位与正文层级分明 --- */
+#prompt, .home-mode #prompt { font-size:16px !important; }
+#prompt { caret-color:var(--accent); }
+
+/* --- 发送键：38px 大圆，两种模式、两种主题一致（用户裁定）。
+       墨色反转盘：浅色 = 墨盘白箭头；深色 = 近白盘墨箭头。强调色只留给选择态。 --- */
+.send, .home-mode .send { width:44px !important; height:44px !important; border-radius:50% !important; flex:none !important; }
+.send { background:var(--ink) !important; color:var(--bg) !important; box-shadow:0 2px 8px rgba(16,16,36,.18) !important; border:0 !important; }
+:root[data-theme="dark"] .send { background:#e6e6ef !important; color:#1b1c29 !important; }
+.send:hover { opacity:.85; background:var(--ink); transform:none; }
+:root[data-theme="dark"] .send:hover { background:#e6e6ef; }
+.send svg { width:22px; height:22px; }
+
+/* --- 圆角阶梯统一（ChatGPT 规范 radius/xl=20）：首页与对话一个值 --- */
+.composer, .home-mode .composer { border-radius:20px; }
+
+/* --- 工具行字号统一 12px（11px 只保留给分组标签） --- */
+#permission, .home-workspace, .composer-toolbar .text-btn { font-size:12px; }
+.model-control .mono { font-size:12px; }
+
+/* --- 浏览器表面（craft-floor：最便宜的"被设计过"信号） --- */
+::selection { background:color-mix(in srgb, var(--accent) 24%, transparent); }
+a { text-underline-offset:3px; }
+:root { scrollbar-color:var(--line) transparent; }
+
+/* --- 任务 0/0 胶囊不常驻（审计 UI-M13） --- */
+.top-task.is-empty { display:none; }
+
+/* ============================================================
+   2026-12-06 排队消息归位（用户裁定）：排队属于输入侧，必须在输入框上方、
+   右对齐（与"你"同侧），不得混进模型回答下方的对话流。
+   旧 .queue 是"左对齐 + 整块 panel 外框"，这里改为每条各自成胶囊、无外框。
+   ============================================================ */
+:root .queue {
+  display:flex; flex-direction:column; align-items:flex-end; gap:6px;
+  background:transparent; border:0; border-radius:0; padding:0;
+  margin:0 0 8px; max-height:34vh; overflow-y:auto;
+}
+.queue-item {
+  display:flex; align-items:center; gap:1px; min-width:0;
+  max-width:min(100%,560px); padding:3px 4px 3px 11px;
+  background:var(--soft); border:1px solid var(--line); border-radius:999px;
+}
+.queue-item > svg { width:13px; height:13px; flex:none; color:var(--hint); margin-right:5px; }
+.queue-text {
+  flex:1; min-width:0; font-size:12px; line-height:1.4; color:var(--muted);
+  overflow:hidden; text-overflow:ellipsis; white-space:nowrap;
+}
+.queue-action {
+  flex:none; font-size:11px; line-height:1; padding:6px 8px; border-radius:999px;
+  color:var(--muted); position:relative; white-space:nowrap;
+}
+.queue-action::after { content:""; position:absolute; inset:-5px -3px; }
+.queue-action:hover { background:var(--hover); color:var(--ink); }
+.queue-action.accent { color:var(--accent); }
+.queue-action.accent:hover { background:var(--accent-bg); color:var(--accent); }
+:root[data-theme="dark"] .queue-item { background:#23232f; border-color:#33334a; }
+
+
+/* ==========================================================================
+   2026-12-06 设计收口层 v2（UI 实现工程师 · 仅 dist/ui.css）
+   依据：手写稿 P10（工具折叠 5 行/自动折叠）、P11（三栏与输入框非置底）、
+   P12（提问卡盖输入框）；Apple HIG（44px 触达、对比度、深色语义）；
+   chatgpt-ui（4pt 间距、圆角阶梯、胶囊、单色优先、正文 1.7 行高）。
+   原则：只做「层级 / 节奏 / 语义」，不换身份；三栏浮卡壳层由 ui-e2e 负责，
+   本层不写任何压平壳层的 margin/border-radius !important。
+   ========================================================================== */
+
+/* ---------- 1. Token：字阶 / 间距 / 圆角 / 阴影 / 焦点 ---------- */
+:root {
+  --fs-11:11px; --fs-12:12px; --fs-13:13px; --fs-14:14px; --fs-15:15px; --fs-16:16px;
+  --lh-tight:1.25; --lh-body:1.72;
+  --sp-1:4px; --sp-2:8px; --sp-3:12px; --sp-4:16px; --sp-5:20px; --sp-6:24px; --sp-8:32px;
+  --radius-full:999px; --radius-xl:20px;
+  --shadow-lift:0 1px 2px rgba(16,16,36,.04), 0 8px 24px rgba(16,16,36,.06);
+  --shadow-hair:0 1px 2px rgba(16,16,36,.05);
+  --focus-ring:0 0 0 3px color-mix(in srgb, var(--accent) 12%, transparent);
+  --dur-fast:140ms; --dur-ui:180ms;
+  --hint:#6b7385; /* 小字对比度从 ~3.6:1 提到 ~4.7:1（HIG 4.5:1） */
+}
+:root[data-theme="dark"] {
+  --bg:#101013; --panel:#17181c; --nav:#101013; --ink:#eceef2;
+  --muted:#a4a8b2; --hint:#8d919b; --line:#2a2c33; --soft:#1d1f24; --hover:#25272e;
+  --accent:#7ea6ff; --accent-bg:#1d2b45;
+  --shadow-lift:0 1px 2px rgba(0,0,0,.32), 0 8px 24px rgba(0,0,0,.26);
+  --shadow-hair:0 1px 2px rgba(0,0,0,.28);
+  --focus-ring:0 0 0 3px color-mix(in srgb, var(--accent) 16%, transparent);
+}
+body { font-size:var(--fs-14); line-height:1.6; }
+.answer, .user-message, .md-code, .composer textarea { font-kerning:normal; }
+
+/* ---------- 2. 壳层与左右栏节奏（三栏结构不动） ---------- */
+.sidebar { background:var(--nav); border-right:1px solid var(--line); }
+.side-main { padding:12px; }
+.home-mode .side-main, .chat-mode .side-main { padding:6px 12px 14px; }
+.home-brand, .chat-mode .home-brand { min-height:56px; padding:0 16px; }
+.home-brand .brand, .chat-mode .home-brand .brand {
+  font-size:var(--fs-14); font-weight:600; letter-spacing:-.01em; gap:8px;
+}
+.home-brand .budian, .chat-mode .home-brand .budian { width:24px; height:24px; filter:none; }
+.brand { font-size:var(--fs-14); font-weight:600; letter-spacing:-.01em; }
+
+.nav-group, .home-mode .nav-group, .chat-mode .nav-group { margin-top:var(--sp-5); }
+.workspace-group, .home-mode .workspace-group, .chat-mode .workspace-group { margin-top:var(--sp-5); }
+.nav-label, .home-mode .nav-label, .chat-mode .nav-label {
+  font-size:var(--fs-11); font-weight:500; letter-spacing:.02em;
+  color:var(--muted); padding:0 8px 6px; gap:6px;
+}
+.nav-label svg, .workspace-group > summary svg:first-child { width:14px; height:14px; }
+
+.new-chat, .home-mode .new-chat, .chat-mode .new-chat {
+  min-height:38px; height:auto; padding:8px 12px; gap:8px;
+  border:1px solid var(--line); border-radius:var(--radius-sm);
+  background:var(--panel); color:var(--ink);
+  font-size:var(--fs-13); font-weight:600;
+  box-shadow:var(--shadow-hair);
+}
+.new-chat:hover { border-color:color-mix(in srgb, var(--muted) 35%, var(--line)); background:var(--panel); box-shadow:var(--shadow-hair); }
+.new-chat svg { width:16px; height:16px; }
+
+.session, .home-mode .session, .chat-mode .session {
+  margin:2px 0; min-height:36px; border-radius:var(--radius-sm); border:1px solid transparent;
+}
+.session > button:first-child, .home-mode .session > button:first-child, .chat-mode .session > button:first-child {
+  padding:7px 8px; font-size:var(--fs-13); color:var(--ink); line-height:1.45; font-weight:450;
+}
+.session:hover { background:var(--hover); }
+.session.active, .home-mode .session.active, .chat-mode .session.active {
+  background:var(--panel); color:var(--ink); border-color:var(--line); box-shadow:var(--shadow-hair);
+}
+.session.active > button:first-child { color:var(--ink); font-weight:550; }
+.side-footer { padding:10px 14px 14px; gap:8px; }
+.side-footer button:first-child { font-size:var(--fs-13); color:var(--muted); gap:8px; }
+.side-footer button:first-child:hover { color:var(--ink); }
+
+/* 顶栏：去底色、只留一条 hairline，让内容成为主体；标题 13/600 */
+.topbar { min-height:52px; padding:0 16px; background:transparent; border-bottom:1px solid transparent; }
+.chat-mode .topbar { border-bottom-color:var(--line); }
+.crumb { font-size:var(--fs-12); gap:8px; }
+.crumb strong { font-size:var(--fs-13); font-weight:600; letter-spacing:-.005em; color:var(--ink); }
+.top-task {
+  min-height:30px; font-size:var(--fs-12); font-weight:550;
+  border:1px solid var(--line); background:var(--panel); color:var(--muted);
+  border-radius:var(--radius-full); position:relative;
+}
+.top-task::after { content:""; position:absolute; inset:-7px -9px; }
+.top-task:hover, .top-task[aria-expanded="true"] { color:var(--ink); border-color:color-mix(in srgb, var(--muted) 30%, var(--line)); }
+
+/* ---------- 3. 首页：柔和标题 + 紧凑成组（P11「并非置底」） ---------- */
+.home-mode .stage { padding-top:6vh; padding-bottom:0; justify-content:center; align-items:stretch; }
+.home-mode .home-intro, .home-intro { margin-bottom:26px; }
+.home-intro .budian, .home-mode .home-intro .budian {
+  display:block; width:36px; height:36px; margin:0 auto 12px; filter:none;
+}
+.home-intro h1, .home-mode .home-intro h1 {
+  font-size:clamp(24px, 6.4vw, 30px); font-weight:560; line-height:var(--lh-tight);
+  letter-spacing:-.02em; color:#5f6b80;
+}
+:root[data-theme="dark"] .home-intro h1,
+:root[data-theme="dark"] .home-mode .home-intro h1 { color:#c8cdd8; }
+
+/* ---------- 4. 输入框：一个胶囊，工具行两级分组（左动作 / 右模型+发送） ---------- */
+.composer-area, .home-mode .composer-area, .chat-mode .composer-area { padding:0 16px 12px; }
+.composer, .home-mode .composer, .chat-mode .composer {
+  border:1px solid var(--line); border-radius:var(--radius-xl);
+  background:var(--panel); box-shadow:var(--shadow-lift); padding:12px 12px 10px;
+}
+.composer:focus-within, .home-mode .composer:focus-within, .chat-mode .composer:focus-within {
+  border-color:color-mix(in srgb, var(--accent) 42%, var(--line));
+  box-shadow:var(--focus-ring);
+}
+#prompt, .home-mode #prompt, .chat-mode #prompt {
+  font-size:var(--fs-16) !important; line-height:1.55; color:var(--ink); padding:2px 4px 8px;
+}
+#prompt::placeholder, .home-mode #prompt::placeholder, .chat-mode #prompt::placeholder {
+  color:var(--muted); opacity:.85; font-weight:400;
+}
+.composer-toolbar { gap:8px; padding:0; }
+#toolbarLeft { gap:var(--sp-1); flex:0 1 auto; min-width:0; }
+.composer-toolbar .tools:last-child { gap:6px; flex:none; }
+.composer-toolbar .tools > .icon-btn {
+  width:36px; height:36px; min-width:36px; min-height:36px;
+  border-radius:var(--radius-sm); color:var(--muted); position:relative;
+}
+.composer-toolbar .tools > .icon-btn:hover { background:var(--hover); color:var(--ink); }
+.composer-toolbar .tools > .icon-btn::after { content:""; position:absolute; inset:-4px; }
+
+.home-workspace {
+  min-height:36px; max-width:120px; padding:6px 8px; gap:5px; position:relative;
+  font-size:var(--fs-12); font-weight:500; color:var(--muted); border-radius:var(--radius-sm);
+}
+.home-workspace::after { content:""; position:absolute; inset:-4px -2px; }
+.home-workspace:hover { background:var(--hover); color:var(--ink); }
+.home-workspace svg:last-child { width:12px; height:12px; opacity:.7; }
+
+#permission {
+  font-size:var(--fs-12); font-weight:500; color:var(--muted);
+  padding:4px 6px; gap:5px; min-height:44px; border-radius:var(--radius-sm);
+}
+#permission svg { width:13px; height:13px; }
+#permission.danger { color:color-mix(in srgb, #d85f28 72%, var(--muted)); }
+:root[data-theme="dark"] #permission.danger { color:color-mix(in srgb, #f08a55 66%, var(--muted)); }
+#permission:hover { color:var(--ink); background:var(--hover); }
+#permission.danger:hover { color:color-mix(in srgb, #d85f28 88%, var(--ink)); }
+
+:root .composer-toolbar .model-control {
+  max-width:none !important; overflow:visible !important;
+  padding:0 4px 0 10px; gap:5px; border-left:1px solid var(--line); border-radius:var(--radius-sm);
+  font-size:12.5px; font-weight:550; color:var(--ink);
+}
+:root .composer-toolbar .model-control:hover { background:var(--hover); }
+:root .composer-toolbar .model-control .model-name {
+  max-width:none; overflow:visible; text-overflow:clip; white-space:nowrap;
+  font-size:12.5px; font-weight:550;
+}
+:root .composer-toolbar .model-control .mono {
+  font-family:var(--font); font-size:11.5px; font-weight:450; color:var(--muted); opacity:1;
+}
+:root .composer-toolbar .model-control > svg { width:12px; height:12px; color:var(--hint); }
+
+.context-gauge { width:32px; height:44px; min-width:32px; position:relative; }
+.context-gauge::after { content:""; position:absolute; inset:-4px -6px; }
+.context-gauge .ring { width:15px; height:15px; }
+
+/* 发送键：44px 大圆 + 22px 图标（用户原话：白色图标太小、圆角不够大） */
+.send, .home-mode .send, .chat-mode .send {
+  width:44px !important; height:44px !important; min-width:44px; min-height:44px;
+  border-radius:50% !important; flex:none !important; display:grid; place-items:center;
+}
+.send {
+  background:var(--ink) !important; color:var(--bg) !important; border:0 !important;
+  box-shadow:0 2px 8px rgba(16,16,36,.14) !important;
+  transition:opacity var(--dur-fast) ease, transform var(--dur-fast) ease;
+}
+.send:hover { background:var(--ink) !important; opacity:.86; transform:none; }
+:root[data-theme="dark"] .send, :root[data-theme="dark"] .send:hover { background:#e9e9f1 !important; color:#121318 !important; }
+.send svg { width:22px; height:22px; stroke-width:2; }
+.send.is-stop { border-radius:50% !important; }
+.send.is-stop svg { width:15px; height:15px; stroke-width:2.4; stroke-linejoin:round; }
+.composer-foot { margin:8px 4px 0; font-size:var(--fs-11); color:var(--muted); }
+.composer-foot kbd { font-size:10px; }
+
+/* ---------- 5. 排队：输入框右上方胶囊（用户裁定位置，语言不改） ---------- */
+:root .queue { margin:0 0 10px; gap:6px; }
+.queue-item {
+  min-height:32px; padding:3px 4px 3px 10px;
+  background:var(--panel); border:1px solid var(--line); border-radius:var(--radius-full);
+  box-shadow:var(--shadow-hair);
+}
+.queue-item > svg { width:14px; height:14px; color:var(--hint); margin-right:6px; }
+.queue-text { font-size:12.5px; line-height:1.4; color:var(--ink); opacity:.86; }
+.queue-action {
+  min-height:32px; min-width:32px; padding:0 4px; display:inline-grid; place-items:center;
+  font-size:0; border-radius:var(--radius-full); color:var(--muted); position:relative;
+}
+.queue-action svg { width:15px; height:15px; }
+.queue-action::after { inset:-6px -4px; }
+.queue-action.accent { color:var(--accent); }
+.queue-action.accent:hover { background:var(--accent-bg); color:var(--accent); }
+
+/* ---------- 6. 对话：正文 15/1.72（桌面 16/1.9）、气泡、折叠行呼吸 ---------- */
+.conversation { padding:26px 32px 28px; max-width:820px; }
+.conversation .turn { margin-bottom:26px; }
+.conversation .turn-meta { font-size:var(--fs-12); color:var(--hint); margin-bottom:6px; }
+.conversation .user-message {
+  font-size:var(--fs-15); line-height:1.7; padding:10px 14px; max-width:80%;
+  background:var(--soft); border:0; border-radius:18px 18px 6px 18px;
+}
+.conversation .agent-meta { font-size:var(--fs-13); font-weight:600; gap:8px; margin-bottom:10px; }
+.conversation .answer { font-size:var(--fs-15); line-height:var(--lh-body); letter-spacing:.002em; }
+.conversation .trace { margin:14px 0 18px; border:0; background:transparent; }
+.conversation .trace > summary { min-height:44px; padding:6px 2px; font-size:var(--fs-13); color:var(--muted); gap:8px; }
+.conversation .run-trace-heading { min-height:40px; font-size:var(--fs-13); }
+.conversation .run-tool summary { min-height:38px; padding:6px 4px; font-size:12.5px; }
+.conversation .thinking-toggle { min-height:32px; font-size:12.5px; }
+.conversation .code { border:1px solid var(--line); border-radius:var(--radius-sm); }
+@media(min-width:911px) { .conversation .answer { font-size:var(--fs-16); line-height:1.9; } }
+
+/* 右栏：标题 / 标签 / 面板行统一到一套字阶与触达 */
+.inspector { background:var(--panel); border-left:1px solid var(--line); }
+.inspector .inspector-header { min-height:48px; padding:0 12px 0 16px; }
+.inspector .inspector-header strong { font-size:var(--fs-13); font-weight:600; letter-spacing:-.01em; }
+.inspector .inspector-tabs { padding:0 12px; gap:2px; }
+.inspector .inspector-tab { min-height:40px; font-size:var(--fs-12); border-radius:var(--radius-sm); }
+.inspector .inspector-body { padding:14px 14px 18px; }
+.inspector .panel-title { font-size:var(--fs-13); font-weight:600; }
+.inspector .panel-row { min-height:40px; font-size:var(--fs-13); }
+
+/* ---------- 7. 深色主题：去掉蓝灰混色，回到中性近黑 + 单一强调色 ---------- */
+:root[data-theme="dark"] .chat-mode .main,
+:root[data-theme="dark"] .home-mode .main { background:var(--panel) !important; }
+:root[data-theme="dark"] .chat-mode .sidebar,
+:root[data-theme="dark"] .home-mode .sidebar { background:transparent !important; }
+:root[data-theme="dark"] .chat-mode .composer,
+:root[data-theme="dark"] .home-mode .composer { background:var(--panel) !important; border-color:var(--line) !important; }
+:root[data-theme="dark"] .chat-mode .new-chat,
+:root[data-theme="dark"] .home-mode .new-chat { background:var(--soft) !important; border-color:var(--line) !important; color:var(--ink) !important; }
+:root[data-theme="dark"] .chat-mode .workspace-group > summary,
+:root[data-theme="dark"] .home-mode .workspace-group > summary { background:var(--soft) !important; border-color:var(--line) !important; color:var(--ink) !important; }
+:root[data-theme="dark"] .home-mode .session > button:first-child,
+:root[data-theme="dark"] .chat-mode .session > button:first-child { color:var(--muted) !important; }
+:root[data-theme="dark"] .home-mode #contextStrip .chip { background:var(--soft) !important; border-color:var(--line) !important; color:var(--muted) !important; }
+:root[data-theme="dark"] .top-task { background:var(--soft) !important; border-color:var(--line) !important; color:var(--muted) !important; }
+:root[data-theme="dark"] .inspector-body { background:var(--panel) !important; }
+:root[data-theme="dark"] .queue-item { background:var(--soft) !important; border-color:var(--line) !important; }
+:root[data-theme="dark"] ::selection { background:color-mix(in srgb, var(--accent) 30%, transparent); }
+
+/* ---------- 8. 手机端（390×844）：单行工具行不溢出、触达 ≥44 ---------- */
+@media(max-width:650px) {
+  .topbar { min-height:48px; padding:0 12px; }
+  .home-mode .topbar .crumb::after {
+    content:"budian harness"; font-size:12px; font-weight:600;
+    letter-spacing:-.01em; color:var(--muted); margin-left:2px;
+  }
+  .brand-row { top:9px; right:11px; }
+  .brand-row .icon-btn { width:40px !important; height:40px !important; min-width:40px; min-height:40px; }
+  .sidebar, .home-mode .sidebar, .chat-mode .sidebar { width:min(252px,82vw) !important; }
+  .home-brand, .chat-mode .home-brand { min-height:52px; padding:0 14px; }
+  .side-main, .home-mode .side-main, .chat-mode .side-main { padding:2px 12px 12px; }
+  .new-chat { min-height:44px; }
+  .session, .home-mode .session, .chat-mode .session { min-height:44px; }
+  .session > button:first-child, .home-mode .session > button:first-child, .chat-mode .session > button:first-child {
+    padding:10px 8px; font-size:var(--fs-14);
+  }
+  .nav-label, .home-mode .nav-label, .chat-mode .nav-label { padding:0 8px 8px; }
+  .side-footer button:first-child { min-height:44px; }
+
+  .home-mode .stage { padding-top:4vh; }
+  .home-mode .home-intro, .home-intro { margin-bottom:20px; }
+  .home-intro .budian, .home-mode .home-intro .budian { width:34px; height:34px; margin-bottom:10px; }
+  .home-intro h1, .home-mode .home-intro h1 { font-size:24px; }
+
+  .composer-area, .home-mode .composer-area, .chat-mode .composer-area { padding:0 14px 10px; }
+  .composer, .home-mode .composer, .chat-mode .composer { padding:10px 10px 8px; border-radius:var(--radius-xl); }
+  .composer-toolbar { gap:6px; }
+  #toolbarLeft { gap:var(--sp-1); }
+  .composer-toolbar .tools:last-child { gap:6px; }
+  .composer-toolbar .tools > .icon-btn { width:36px; height:36px; }
+  .home-workspace { max-width:104px; padding:6px 6px; }
+  .home-workspace svg:last-child { display:none; }
+  #permission { padding:4px 4px; gap:3px; }
+  #permission > svg { display:none !important; }
+  :root .composer-toolbar .model-control { border-left:0; padding:0 2px 0 0; gap:4px; }
+  :root .composer-toolbar .model-control > svg { display:none; }
+  .context-gauge { width:28px; min-width:28px; }
+  .context-gauge::after { inset:-6px -8px; }
+
+  .conversation { padding:18px 16px 24px; }
+  .conversation .user-message { max-width:84%; }
+  .conversation .turn { margin-bottom:24px; }
+  .conversation .trace > summary { min-height:42px; }
+  .inspector .inspector-header { min-height:46px; }
+  .inspector .inspector-tab { min-height:44px; }
+}
+@media(max-width:375px) {
+  .home-workspace { max-width:88px; }
+  .composer-toolbar { gap:4px; }
+  .composer-toolbar .tools:last-child { gap:4px; }
+  .home-intro h1, .home-mode .home-intro h1 { font-size:23px; }
+}
+
+/* ---------- 9. 浏览器表面与焦点：让原生控件也属于这套设计 ---------- */
+::selection { background:color-mix(in srgb, var(--accent) 22%, transparent); }
+:root { scrollbar-color:var(--line) transparent; scrollbar-width:thin; }
+button:focus-visible, input:focus-visible, textarea:focus-visible, select:focus-visible, summary:focus-visible,
+a:focus-visible { outline:2px solid color-mix(in srgb, var(--accent) 70%, var(--line)); outline-offset:2px; }
+@media(prefers-reduced-motion:reduce) {
+  .send, .icon-btn, .composer, .session, .new-chat { transition:none !important; }
+}
+
+/* ============================================================
+   2026-12-06 手写稿 P11：右栏文件标签「APP.PY ×」可关闭（配套 app.js files-tab-strip）
+   ============================================================ */
+.files-tab-strip { display:flex; flex-wrap:wrap; gap:6px; margin:0 0 12px; }
+.file-open-chip {
+  display:inline-flex; align-items:stretch; overflow:hidden;
+  border:1px solid var(--line); border-radius:var(--radius-sm); background:var(--soft);
+}
+.file-open-chip.active { border-color:color-mix(in srgb, var(--accent) 40%, var(--line)); background:var(--panel); }
+.file-open-chip .chip-select {
+  padding:6px 4px 6px 10px; min-height:32px; font-size:12px; color:var(--muted);
+  max-width:160px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;
+}
+.file-open-chip.active .chip-select { color:var(--ink); font-weight:550; }
+.file-open-chip .chip-select:hover { color:var(--ink); }
+.file-open-chip .chip-close {
+  width:28px; min-width:28px; height:28px; align-self:center; margin-right:3px;
+  display:grid; place-items:center; color:var(--hint); position:relative; border-radius:6px;
+}
+.file-open-chip .chip-close svg { width:12px; height:12px; }
+.file-open-chip .chip-close::after { content:""; position:absolute; inset:-6px; }
+.file-open-chip .chip-close:hover { background:var(--hover); color:var(--ink); }
+:root[data-theme="dark"] .file-open-chip { background:var(--soft); border-color:var(--line); }
+
+/* 2026-12-06 C14：协议正文两点前置、六节草案收进折叠（.agreement-full） */
+.agreement-full { margin-top:10px; border-top:1px solid var(--line); padding-top:8px; }
+.agreement-full summary { cursor:pointer; color:var(--muted); font-size:12.5px; min-height:44px; display:flex; align-items:center; }
+.agreement-full summary:hover { color:var(--ink); }
+.agreement-full[open] summary { margin-bottom:6px; }

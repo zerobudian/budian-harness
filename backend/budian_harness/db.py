@@ -3,7 +3,7 @@ from __future__ import annotations
 import sqlite3
 from pathlib import Path
 
-SCHEMA_VERSION = 3
+SCHEMA_VERSION = 4
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS sessions (
@@ -53,6 +53,25 @@ CREATE TABLE IF NOT EXISTS runs (
 
 CREATE INDEX IF NOT EXISTS idx_runs_session_status
     ON runs(session_id, status);
+
+CREATE TABLE IF NOT EXISTS queue_messages (
+    ordinal INTEGER PRIMARY KEY AUTOINCREMENT,
+    id TEXT NOT NULL UNIQUE,
+    session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+    text TEXT NOT NULL,
+    model TEXT,
+    effort TEXT,
+    mode TEXT,
+    images TEXT NOT NULL,
+    language TEXT,
+    status TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    error TEXT,
+    dedup_key TEXT,
+    UNIQUE(session_id, dedup_key)
+);
+CREATE INDEX IF NOT EXISTS idx_queue_session_order
+    ON queue_messages(session_id, ordinal);
 
 CREATE TABLE IF NOT EXISTS meta (
     key TEXT PRIMARY KEY,

@@ -6,14 +6,14 @@
   <meta name="description" content="budian harness · AI 编程工作台原型" data-i18n-content="budian harness · AI coding workbench prototype">
   <title>budian harness</title>
   <link rel="icon" href="assets/xiaolan.svg?v=1.2" type="image/svg+xml">
-  <link rel="stylesheet" href="ui.css?v=20261130b">
-  <link rel="stylesheet" href="model-picker.css?v=20261128k">
+  <link rel="stylesheet" href="ui.css?v=20261206g">
+  <link rel="stylesheet" href="model-picker.css?v=20261206f">
   <script defer src="i18n.js?v=20261205a"></script>
-  <script defer src="app.js?v=20261205a"></script>
-  <script defer src="api-bridge.js?v=20261205b"></script>
-  <script defer src="model-picker.js?v=20261205a"></script>
+  <script defer src="app.js?v=20261206m"></script>
+  <script defer src="api-bridge.js?v=20261206d"></script>
+  <script defer src="model-picker.js?v=20261206e"></script>
   <script defer src="greeting.js?v=20261127c"></script>
-  <script defer src="settings-page.js?v=20261205a"></script>
+  <script defer src="settings-page.js?v=20261206c"></script>
   <script defer src="assets/xiaolan-ui.js?v=1.2"></script>
 </head>
 <body>
@@ -57,7 +57,7 @@
             <div id="references" class="references" hidden></div>
             <textarea id="prompt" aria-label="输入消息，输入斜杠选择命令，输入 @ 引用文件或 Skill" rows="1" placeholder="输入提示… / 命令 · @ 引用" data-i18n-aria="Type a message; type / for commands, @ to reference files or skills" data-i18n-placeholder="Type a prompt… / commands · @ refs"></textarea>
             <div class="composer-toolbar">
-              <div class="tools">
+              <div class="tools" id="toolbarLeft">
                 <button type="button" class="icon-btn" data-do="attach" data-icon="plus" aria-label="添加文件或 Skill" aria-expanded="false" aria-controls="suggestions" data-i18n-aria="Add files or skills"></button>
                 <button type="button" class="text-btn permission" id="permission" data-do="menu" data-value="permission"></button>
               </div>

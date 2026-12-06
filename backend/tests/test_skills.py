@@ -445,7 +445,19 @@ class _InstallSkillProvider:
         self.tool_names: set[str] = set()
 
     async def stream(self, request: ChatRequest):
-        if request.messages[-1].role == "tool":
+        # 末尾合成的 <context-reminder> 不是对话内容；按它之前的真实尾部判断轮次。
+        tail = next(
+            (
+                m for m in reversed(request.messages)
+                if not (
+                    m.role == "user"
+                    and isinstance(m.content, str)
+                    and "<context-reminder>" in m.content
+                )
+            ),
+            None,
+        )
+        if tail is not None and tail.role == "tool":
             yield Chunk(type="text", text="Done.")
         else:
             self.tool_names = {spec["function"]["name"] for spec in request.tools or []}

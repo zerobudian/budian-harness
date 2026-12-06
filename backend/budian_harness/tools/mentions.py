@@ -1,9 +1,13 @@
 """Pure helpers for resolving ``@token`` references in user text.
 
 The runtime can call :func:`resolve_mentions` before building a prompt so that
-``@README.md`` or ``@my-skill`` inlines a file or a Skill's ``SKILL.md``.  This
-module has no runtime dependency: it only reads local files and the optional
-``SkillManager`` passed in by the caller, and it never mutates its inputs.
+``@README.md`` or ``@my-skill`` becomes a reference the model can act on.
+File mentions are path-only (product ruling: identical to drag-drop/manual
+attachments -- the model reads the body itself via ``read_file``), while a
+Skill's ``SKILL.md`` stays inline so an @-activated skill is immediately
+usable.  This module has no runtime dependency: it only reads local files and
+the optional ``SkillManager`` passed in by the caller, and it never mutates
+its inputs.
 """
 
 from __future__ import annotations
@@ -34,16 +38,11 @@ def _read_file(token: str, root: Path) -> dict[str, Any] | None:
         candidate.relative_to(root)
         if not candidate.is_file():
             return None
-        with candidate.open("rb") as handle:
-            raw = handle.read(MAX_CONTENT_BYTES)
     except (OSError, RuntimeError, ValueError):
         return None
-    return {
-        "kind": "file",
-        "name": token,
-        "path": str(candidate),
-        "content": raw.decode("utf-8", "replace"),
-    }
+    # 产品口径：@引用文件与拖拽/手动附件一致，只传路径不读正文；
+    # 模型需要内容时自己 read_file。
+    return {"kind": "file", "name": token, "path": str(candidate)}
 
 
 def _read_skill(token: str, skill_manager: Any) -> dict[str, Any] | None:
@@ -76,8 +75,9 @@ def resolve_mentions(
     """Resolve every ``@token`` in ``text`` into a file or Skill reference.
 
     Returns ``{"text": <original text>, "mentions": [...],
-    "unresolved": [...]}``.  Resolved entries are ``{"kind", "name", "path",
-    "content"}``; entries are de-duplicated in first-seen order and the input
+    "unresolved": [...]}``.  File entries are ``{"kind", "name", "path"}``
+    (path-only, no body); Skill entries additionally carry the ``SKILL.md``
+    ``content``.  Entries are de-duplicated in first-seen order and the input
     text is returned unchanged.
     """
 

@@ -9,6 +9,7 @@ from budian_harness.tools.state import (
     SetGoalTool,
     StartGoalTool,
     UpdatePlanTool,
+    latest_goal,
 )
 
 
@@ -24,6 +25,22 @@ def _context(store: EventStore, session_id: str, workspace, *, run_id: str = "ru
 
 def _events(store: EventStore, session_id: str, event_type: str) -> list[dict]:
     return [event for event in store.list_events(session_id) if event["type"] == event_type]
+
+
+def test_latest_goal_reads_past_2000_events(tmp_path):
+    """审计 H-1 回归：latest_goal 曾只扫最早 2000 条事件，长会话越过后
+    goal 工具读到陈旧状态、REST 目标操作 409。"""
+    store = EventStore(tmp_path / "harness.sqlite3")
+    session = store.create_session(title="long-session")
+    sid = session["id"]
+    for index in range(2001):
+        store.append_event(sid, "user.message", {"text": f"noise {index}"})
+    store.append_event(sid, "goal.updated", {
+        "goal_id": "goal_long", "text": "越过 2000 事件后的目标",
+        "status": "active",
+    })
+    goal = latest_goal(store, sid)
+    assert goal is not None and goal["text"] == "越过 2000 事件后的目标"
 
 
 async def test_update_plan_emits_normalized_items(tmp_path):

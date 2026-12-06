@@ -56,7 +56,7 @@ def test_goal_start_creates_active_goal(client):
     body = response.json()
     assert body["ok"] is True
     assert body["action"] == "start"
-    assert body["active_run_id"] is None
+    assert body["active_run_id"].startswith("run_")
     goal = body["goal"]
     assert goal["goal_id"].startswith("goal_")
     assert goal["text"] == "交付 REST 契约"
@@ -232,11 +232,9 @@ def test_goal_pause_keeps_inflight_run_and_stops_auto_continuation(tmp_path):
         )
         assert started.status_code == 200
 
-        message = client.post(
-            f"/api/sessions/{session_id}/messages", json={"text": "开始干活"}
-        )
-        assert message.status_code == 200
-        run_id = message.json()["run"]["id"]
+        # 启动目标本身已创建运行，不应额外发送消息或排队。
+        run_id = started.json()["active_run_id"]
+        assert run_id
 
         paused = client.post(f"/api/sessions/{session_id}/goal", json={"action": "pause"})
         assert paused.status_code == 200

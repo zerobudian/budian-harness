@@ -1,10 +1,13 @@
 from __future__ import annotations
 
+import json
 import threading
+from pathlib import Path
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
 from typing import Literal
 
+from .db import connect
 from .ids import new_id
 
 
@@ -28,6 +31,7 @@ class QueuedMessage:
     effort: str | None = None
     mode: str | None = None
     images: list[str] = field(default_factory=list)
+    language: str | None = None
     status: QueueStatus = "queued"
     created_at: str = field(default_factory=utc_now)
     error: str | None = None
@@ -65,6 +69,7 @@ class SessionQueue:
         effort: str | None = None,
         mode: str | None = None,
         images: list[str] | None = None,
+        language: str | None = None,
     ) -> QueuedMessage:
         """Append a message. Empty text and a full queue raise ``QueueError``."""
         if not isinstance(text, str):
@@ -83,6 +88,7 @@ class SessionQueue:
                 effort=effort,
                 mode=mode,
                 images=list(images or []),
+                language=language,
             )
             self._messages.append(message)
             return replace(message)
@@ -149,23 +155,166 @@ class SessionQueue:
             return cleared
 
 
+class SQLiteSessionQueue:
+    """Durable queue. Pop and creation of a run are deliberately not atomic.
+
+    A popped item is never replayed automatically after a crash: it may have
+    caused side effects already. Conversely, a crash in the handoff can lose a
+    delivery. Startup does not drain queued items.
+    """
+
+    def __init__(self, db_path: Path, session_id: str, max_size: int):
+        self.db_path, self.session_id, self.max_size = db_path, session_id, max_size
+
+    @staticmethod
+    def _message(row) -> QueuedMessage:
+        return QueuedMessage(id=row['id'], text=row['text'], model=row['model'],
+                             effort=row['effort'], mode=row['mode'],
+                             images=json.loads(row['images']), language=row['language'],
+                             status=row['status'], created_at=row['created_at'], error=row['error'])
+
+    def enqueue(self, text: str, model: str | None = None, effort: str | None = None,
+                mode: str | None = None, images: list[str] | None = None,
+                language: str | None = None, *, dedup_key: str | None = None) -> QueuedMessage:
+        if not isinstance(text, str):
+            raise QueueError('message text must be a string')
+        if not text.strip():
+            raise QueueError('message text must not be empty')
+        if images is not None and not isinstance(images, list):
+            raise QueueError('images must be a list of paths')
+        if dedup_key is not None and (not isinstance(dedup_key, str) or not dedup_key):
+            raise QueueError('dedup_key must be a non-empty string')
+        conn = connect(self.db_path)
+        try:
+            conn.execute('BEGIN IMMEDIATE')
+            if dedup_key is not None:
+                row = conn.execute('SELECT * FROM queue_messages WHERE session_id=? AND dedup_key=?',
+                                   (self.session_id, dedup_key)).fetchone()
+                if row is not None:
+                    conn.commit()
+                    return self._message(row)
+            count = conn.execute("SELECT count(*) FROM queue_messages WHERE session_id=? AND status='queued'",
+                                 (self.session_id,)).fetchone()[0]
+            if count >= self.max_size:
+                raise QueueError(f'message queue is full (max_size={self.max_size})')
+            message = QueuedMessage(id=new_id('msg'), text=text, model=model, effort=effort,
+                                    mode=mode, images=list(images or []), language=language)
+            conn.execute('INSERT INTO queue_messages (id, session_id, text, model, effort, mode, images, '
+                         'language, status, created_at, error, dedup_key) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)',
+                         (message.id, self.session_id, message.text, message.model, message.effort,
+                          message.mode, json.dumps(message.images, ensure_ascii=False), message.language,
+                          message.status, message.created_at, message.error, dedup_key))
+            conn.commit()
+            return message
+        finally:
+            conn.close()
+
+    def claim_for_promotion(self, message_id: str) -> QueuedMessage | None:
+        """CAS 把 queued 行抢占为 sent，用于「立即发送」。
+
+        抢占成功才返回行；并发点击/已被别处取走时返回 None，调用方据 404/409 如实回应。
+        抢占后若建 run 失败，调用方必须 revert_promotion 把行放回队列 —— 绝不丢消息。
+        """
+        conn = connect(self.db_path)
+        try:
+            conn.execute('BEGIN IMMEDIATE')
+            row = conn.execute(
+                "SELECT * FROM queue_messages WHERE session_id=? AND id=? AND status='queued'",
+                (self.session_id, message_id),
+            ).fetchone()
+            if row is None:
+                conn.commit()
+                return None
+            conn.execute("UPDATE queue_messages SET status='sent' WHERE id=? AND status='queued'", (message_id,))
+            conn.commit()
+            message = self._message(row)
+            message.status = 'sent'
+            return message
+        finally:
+            conn.close()
+
+    def revert_promotion(self, message_id: str) -> bool:
+        """把抢占失败的行放回 queued（只允许 sent→queued）。"""
+        return bool(self._update(
+            "UPDATE queue_messages SET status='queued', error=NULL WHERE session_id=? AND id=? AND status='sent'",
+            (self.session_id, message_id),
+        ))
+
+    def cancel(self, message_id: str) -> bool:
+        return bool(self._update("UPDATE queue_messages SET status='cancelled' WHERE session_id=? AND id=? AND status='queued'", (self.session_id, message_id)))
+
+    def peek(self) -> QueuedMessage | None:
+        conn = connect(self.db_path)
+        try:
+            row = conn.execute("SELECT * FROM queue_messages WHERE session_id=? AND status='queued' ORDER BY ordinal LIMIT 1", (self.session_id,)).fetchone()
+            return self._message(row) if row else None
+        finally:
+            conn.close()
+
+    def pop_next(self) -> QueuedMessage | None:
+        conn = connect(self.db_path)
+        try:
+            conn.execute('BEGIN IMMEDIATE')
+            row = conn.execute("SELECT * FROM queue_messages WHERE session_id=? AND status='queued' ORDER BY ordinal LIMIT 1", (self.session_id,)).fetchone()
+            if row is None:
+                conn.commit()
+                return None
+            conn.execute("UPDATE queue_messages SET status='sent' WHERE id=?", (row['id'],))
+            conn.commit()
+            message = self._message(row)
+            message.status = 'sent'
+            return message
+        finally:
+            conn.close()
+
+    def _update(self, sql: str, params: tuple) -> int:
+        conn = connect(self.db_path)
+        try:
+            with conn:
+                return conn.execute(sql, params).rowcount
+        finally:
+            conn.close()
+
+    def mark_failed(self, message_id: str, error: str) -> bool:
+        return bool(self._update("UPDATE queue_messages SET status='failed', error=? WHERE session_id=? AND id=? AND status IN ('queued','sent')", (error, self.session_id, message_id)))
+
+    def list(self, status: QueueStatus | None = None) -> list[QueuedMessage]:
+        if status is not None and status not in QUEUE_STATUSES:
+            raise QueueError(f'unknown message status: {status}')
+        conn = connect(self.db_path)
+        try:
+            sql = 'SELECT * FROM queue_messages WHERE session_id=?'
+            params = (self.session_id,)
+            if status is not None:
+                sql += ' AND status=?'
+                params += (status,)
+            return [self._message(row) for row in conn.execute(sql + ' ORDER BY ordinal', params)]
+        finally:
+            conn.close()
+
+    def clear(self) -> int:
+        return self._update("UPDATE queue_messages SET status='cancelled' WHERE session_id=? AND status='queued'", (self.session_id,))
+
+
 class QueueRegistry:
     """Per-session ``SessionQueue`` instances created on first use."""
 
-    def __init__(self, max_size: int = 20):
+    def __init__(self, max_size: int = 20, *, db_path: Path | None = None):
         if isinstance(max_size, bool) or not isinstance(max_size, int) or max_size < 1:
             raise QueueError("max_size must be a positive integer")
         self.max_size = max_size
-        self._queues: dict[str, SessionQueue] = {}
+        self.db_path = db_path
+        self._queues: dict[str, SessionQueue | SQLiteSessionQueue] = {}
         self._lock = threading.Lock()
 
-    def get(self, session_id: str) -> SessionQueue:
+    def get(self, session_id: str) -> SessionQueue | SQLiteSessionQueue:
         if not isinstance(session_id, str) or not session_id:
             raise QueueError("session_id must be a non-empty string")
         with self._lock:
             queue = self._queues.get(session_id)
             if queue is None:
-                queue = SessionQueue(self.max_size)
+                queue = (SQLiteSessionQueue(self.db_path, session_id, self.max_size)
+                         if self.db_path is not None else SessionQueue(self.max_size))
                 self._queues[session_id] = queue
             return queue
 

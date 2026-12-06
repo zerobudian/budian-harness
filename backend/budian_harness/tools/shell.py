@@ -39,12 +39,55 @@ class BackgroundJob:
     task: asyncio.Task[None] | None = None
 
 
+async def _drain_capped(
+    stream: asyncio.StreamReader | None,
+    cap: int,
+    sink: bytearray,
+) -> int:
+    """边读边截断，只保留最后 cap 字节；返回丢弃的字节数。
+
+    `process.communicate()` 会先把整段输出缓冲在内存里（审计实测 120MB 输出 → +225MB RSS），
+    一条 `yes` / `cat 大文件` 就能把引擎 OOM 掉。这里流式读取，内存恒定在 cap + 一个 chunk。
+    """
+    dropped = 0
+    if stream is None:
+        return 0
+    while True:
+        chunk = await stream.read(65536)
+        if not chunk:
+            return dropped
+        sink.extend(chunk)
+        if len(sink) > cap:
+            extra = len(sink) - cap
+            del sink[:extra]
+            dropped += extra
+
+
+async def _wait_process_exit(process: asyncio.subprocess.Process, *, poll: float = 0.02) -> int | None:
+    """Wait for the OS process itself to exit, without requiring stdout EOF.
+
+    ``asyncio.Process.wait()`` only resolves after every inherited pipe is closed:
+    a background descendant that escaped the process group keeps stdout open, so
+    the old code blocked for the whole descendant lifetime and the reader timeout
+    never represented "output may be missing". Polling ``returncode`` (which the
+    transport sets on process exit) decouples process lifetime from pipe lifetime.
+    """
+    while process.returncode is None:
+        await asyncio.sleep(poll)
+    return process.returncode
+
+
 class ShellManager:
     MAX_BUFFER = 2_000_000  # P2-11: align with 2M tool-result storage cap; overflow still counts dropped_bytes
 
     def __init__(self, emit: Callable[[str, dict[str, Any]], dict[str, Any]] | None = None):
         self.emit = emit
         self.jobs: dict[str, BackgroundJob] = {}
+        # Foreground processes run in their own session (start_new_session=True).
+        # Cancelling the awaiting task cancels communicate() but does NOT signal
+        # that session, so the OS process (and its children) would leak forever.
+        # Track them here so cancellation and shutdown can kill the process group.
+        self._foreground: dict[int, asyncio.subprocess.Process] = {}
         self._counter = 0
 
     def _new_id(self) -> str:
@@ -65,6 +108,7 @@ class ShellManager:
         cwd: Path,
         timeout: float = 120,
         max_output: int = 2_000_000,
+        reader_timeout: float = 5.0,
     ) -> dict[str, Any]:
         started = time.monotonic()
         started_at = _now()
@@ -88,30 +132,103 @@ class ShellManager:
             }
 
         timed_out = False
+        reader_timed_out = False
+        self._foreground[process.pid] = process
+        buffer = bytearray()
+        dropped_bytes = 0
+        reader_task: asyncio.Task[int] | None = None
         try:
-            raw, _ = await asyncio.wait_for(process.communicate(), timeout=timeout)
-        except asyncio.TimeoutError:
-            timed_out = True
-            await self._kill(process)
-            raw = b""
+            reader_task = asyncio.create_task(
+                _drain_capped(process.stdout, max_output, buffer)
+            )
             try:
-                raw, _ = await asyncio.wait_for(process.communicate(), timeout=2)
-            except (asyncio.TimeoutError, ProcessLookupError):
-                pass
-        output = raw.decode("utf-8", errors="replace")
-        output, truncated = _clip(output, max_output)
-        duration_ms = int((time.monotonic() - started) * 1000)
-        status = "timeout" if timed_out else ("completed" if process.returncode == 0 else "failed")
-        return {
-            "command": command,
-            "status": status,
-            "exit_code": process.returncode,
-            "output": output,
-            "truncated": truncated,
-            "duration_ms": duration_ms,
-            "started_at": started_at,
-            "ended_at": _now(),
-        }
+                await asyncio.wait_for(_wait_process_exit(process), timeout=timeout)
+            except asyncio.TimeoutError:
+                timed_out = True
+                await self._kill(process)
+                try:
+                    await asyncio.wait_for(_wait_process_exit(process), timeout=2)
+                except (asyncio.TimeoutError, ProcessLookupError):
+                    pass
+            # 进程结束后把剩余输出读完（有上限，不会撑爆内存）。
+            # 若有后代进程逃出进程组继续持有 stdout，reader 可能永远等不到 EOF；
+            # 超时后必须如实标注 incomplete，不能把缺尾的输出伪装成完整结果（F-03）。
+            try:
+                dropped_bytes = await asyncio.wait_for(reader_task, timeout=reader_timeout)
+            except asyncio.TimeoutError:
+                reader_timed_out = True
+                reader_task.cancel()
+                await asyncio.gather(reader_task, return_exceptions=True)
+            except asyncio.CancelledError:
+                reader_task.cancel()
+                await asyncio.gather(reader_task, return_exceptions=True)
+                raise
+            raw = bytes(buffer)
+            output = raw.decode("utf-8", errors="replace")
+            output, truncated = _clip(output, max_output)
+            if reader_timed_out:
+                output += (
+                    f"\n\n[output incomplete: reader timed out after {reader_timeout:g}s "
+                    "while stdout remained open; trailing output may be missing]"
+                )
+            # 流式阶段丢弃过字节也算截断（否则 dropped_bytes>0 但 truncated=False，自相矛盾）；
+            # reader 超时属于“内容可能缺失”，同样必须 truncated=True。
+            truncated = truncated or dropped_bytes > 0 or reader_timed_out
+            duration_ms = int((time.monotonic() - started) * 1000)
+            status = "timeout" if timed_out else ("completed" if process.returncode == 0 else "failed")
+            return {
+                "command": command,
+                "status": status,
+                "exit_code": process.returncode,
+                "output": output,
+                "truncated": truncated,
+                "dropped_bytes": dropped_bytes,
+                "incomplete": reader_timed_out,
+                "reader_timed_out": reader_timed_out,
+                "duration_ms": duration_ms,
+                "started_at": started_at,
+                "ended_at": _now(),
+            }
+        except asyncio.CancelledError:
+            # Stop button / kill_agent / runtime.shutdown(): the caller is gone but
+            # the process group still owns real OS processes. Reap before re-raising.
+            if reader_task is not None and not reader_task.done():
+                reader_task.cancel()
+                await asyncio.gather(reader_task, return_exceptions=True)
+            await self._terminate_foreground(process)
+            raise
+        except BaseException:
+            # Any other escape (including KeyboardInterrupt) must not leak the child.
+            if reader_task is not None and not reader_task.done():
+                reader_task.cancel()
+                await asyncio.gather(reader_task, return_exceptions=True)
+            await self._terminate_foreground(process)
+            raise
+        finally:
+            self._foreground.pop(process.pid, None)
+
+    def _kill_group(self, process: asyncio.subprocess.Process) -> None:
+        """SIGKILL the whole process group, falling back to the direct child."""
+        if process.returncode is not None:
+            return
+        try:
+            os.killpg(os.getpgid(process.pid), signal.SIGKILL)
+            return
+        except OSError:
+            pass
+        try:
+            process.kill()
+        except (ProcessLookupError, OSError):
+            pass
+
+    async def _terminate_foreground(self, process: asyncio.subprocess.Process) -> None:
+        """Kill a foreground process group and await the reap (bounded)."""
+        self._kill_group(process)
+        try:
+            await asyncio.wait_for(asyncio.shield(process.wait()), timeout=2)
+        except (asyncio.TimeoutError, ProcessLookupError, asyncio.CancelledError):
+            pass
+
 
     async def _kill(self, process: asyncio.subprocess.Process) -> None:
         if process.returncode is not None:
@@ -236,6 +353,10 @@ class ShellManager:
         return self.read(shell_id, limit=0)
 
     async def shutdown(self) -> None:
+        # Foreground runs are owned by run tasks the caller is cancelling; kill
+        # their process groups here so a shutdown never leaves OS processes.
+        for process in list(self._foreground.values()):
+            await self._terminate_foreground(process)
         for job in list(self.jobs.values()):
             if job.status == "running":
                 job.status = "stopped"

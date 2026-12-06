@@ -15,6 +15,17 @@ def utc_now() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="milliseconds")
 
 
+# A run may only leave 'running' once. After run.completed is emitted the runtime
+# still flushes injections / drains the queue / continues goals; if one of those
+# raised, the run boundary used to rewrite the finished run as failed (two
+# terminal events for one run). finish_run now refuses to leave a terminal state.
+TERMINAL_RUN_STATUSES = frozenset({"completed", "failed", "cancelled", "interrupted"})
+
+
+def is_terminal_run_status(status: Any) -> bool:
+    return isinstance(status, str) and status in TERMINAL_RUN_STATUSES
+
+
 def _loads(value: str | bytes | None) -> dict[str, Any]:
     if not value:
         return {}
@@ -23,6 +34,44 @@ def _loads(value: str | bytes | None) -> dict[str, Any]:
     except json.JSONDecodeError:
         return {}
     return parsed if isinstance(parsed, dict) else {}
+
+
+def repair_tool_call_pairs(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """给每个 assistant.tool_calls 补齐配对的 tool 消息。
+
+    OAI/DeepSeek 都要求 tool_calls 之后必须有对应 tool 结果，否则整条请求 400。
+    取消（Stop / kill_agent / 进程被杀）可能发生在 assistant.message(tool_calls)
+    落库之后、tool.result 落库之前，而事件日志是 append-only，这个缺口会永久留在
+    历史里——之后每次发送都会 400，会话彻底不能用。所以必须在投影层修复。
+    """
+    out: list[dict[str, Any]] = []
+    index = 0
+    while index < len(messages):
+        message = messages[index]
+        calls = message.get("tool_calls") if message.get("role") == "assistant" else None
+        if not calls:
+            out.append(message)
+            index += 1
+            continue
+        out.append(message)
+        cursor = index + 1
+        answered: set[str] = set()
+        while cursor < len(messages) and messages[cursor].get("role") == "tool":
+            out.append(messages[cursor])
+            tool_call_id = messages[cursor].get("tool_call_id")
+            if isinstance(tool_call_id, str):
+                answered.add(tool_call_id)
+            cursor += 1
+        for call in calls:
+            call_id = call.get("id") if isinstance(call, dict) else None
+            if isinstance(call_id, str) and call_id and call_id not in answered:
+                out.append({
+                    "role": "tool",
+                    "tool_call_id": call_id,
+                    "content": "[interrupted: no tool result was recorded]",
+                })
+        index = cursor
+    return out
 
 
 class EventStore:
@@ -205,6 +254,20 @@ class EventStore:
         return int(row["seq"])
 
     # -- runs -------------------------------------------------------------
+    def list_runs(self, status: str | None = None) -> list[dict[str, Any]]:
+        """All runs, optionally filtered by status (used for startup reconciliation)."""
+        conn = connect(self.db_path)
+        try:
+            if status is None:
+                rows = conn.execute("SELECT id FROM runs ORDER BY created_at").fetchall()
+            else:
+                rows = conn.execute(
+                    "SELECT id FROM runs WHERE status=? ORDER BY created_at", (status,)
+                ).fetchall()
+        finally:
+            conn.close()
+        return [run for row in rows if (run := self.get_run(row["id"])) is not None]
+
     def create_run(self, session_id: str, *, model: str | None, effort: str | None) -> dict[str, Any]:
         run_id = new_id("run")
         now = utc_now()
@@ -251,11 +314,18 @@ class EventStore:
         usage: dict[str, Any] | None = None,
         error: str | None = None,
     ) -> dict[str, Any] | None:
+        """Transition a run to a terminal status at most once.
+
+        Terminal runs are immutable: a late failure handler (or startup
+        reconciliation racing a just-finished run) gets the existing row back
+        unchanged instead of overwriting the real outcome.
+        """
         conn = connect(self.db_path)
         try:
             with conn:
                 conn.execute(
-                    "UPDATE runs SET status=?, usage=?, error=?, ended_at=? WHERE id=?",
+                    "UPDATE runs SET status=?, usage=?, error=?, ended_at=? "
+                    "WHERE id=? AND status NOT IN ('completed','failed','cancelled','interrupted')",
                     (status, json.dumps(usage or {}, ensure_ascii=False), error, utc_now(), run_id),
                 )
         finally:
@@ -358,10 +428,24 @@ class EventStore:
                         for mention in mentions:
                             if not isinstance(mention, dict):
                                 continue
-                            blocks.append(
-                                f"[引用 {mention.get('kind', 'file')} {mention.get('name', '')}]\n"
-                                f"{mention.get('content', '')}"
-                            )
+                            if mention.get("kind", "file") == "file":
+                                # 产品口径：与附件一致，文件引用只带路径；
+                                # 旧事件里遗留的 content 也不再注入提示。
+                                blocks.append(
+                                    "[引用 file " + str(mention.get("name", "")) + "]\n"
+                                    "[File reference] " + json.dumps(
+                                        {
+                                            "name": mention.get("name", ""),
+                                            "path": mention.get("path", ""),
+                                        },
+                                        ensure_ascii=True,
+                                    )
+                                )
+                            else:
+                                blocks.append(
+                                    f"[引用 {mention.get('kind', 'file')} {mention.get('name', '')}]\n"
+                                    f"{mention.get('content', '')}"
+                                )
                         if blocks:
                             text = text + "\n\n" + "\n\n".join(blocks)
                     item: dict[str, Any] = {"role": "user", "content": text}
@@ -403,7 +487,98 @@ class EventStore:
                     "tool_call_id": tool_call_id,
                     "content": content if isinstance(content, (str, list)) else "",
                 })
-        return messages
+        return repair_tool_call_pairs(messages)
+
+    def reconcile_sent_queue(self, *, grace_seconds: float = 120.0) -> list[dict[str, Any]]:
+        """把"标记为 sent 但从未变成 user.message"的队列行收尾为 failed。
+
+        队列的 pop→建 run 交接本来就不原子（queue.py 文档已写明）：进程在两步之间被杀，
+        这一行会永远停在 sent，用户既看不到也没收到任何提示 —— 消息静默消失。
+
+        判定"已投递"改为精确匹配，禁止再 LIKE 猜测（相似文本/通配符会掩盖真丢失）：
+        1. 投递路径会在 user.message.data 写入 ``queue_id``，优先按 queue_id 精确匹配；
+        2. 老数据没有 queue_id，退回 ``user.message.data.text`` 与队列文本**精确相等**。
+
+        ``grace_seconds`` 为兼容保留参数（当前启动对账仍立即执行）。
+        """
+        conn = connect(self.db_path)
+        try:
+            rows = conn.execute(
+                "SELECT id, session_id, text, created_at FROM queue_messages WHERE status='sent'"
+            ).fetchall()
+            payload_cache: dict[str, list[dict[str, Any]]] = {}
+            lost: list[dict[str, Any]] = []
+            for row in rows:
+                session_id = row["session_id"]
+                text = row["text"]
+                payloads = payload_cache.get(session_id)
+                if payloads is None:
+                    payloads = []
+                    for event in conn.execute(
+                        "SELECT data FROM events WHERE session_id=? AND type='user.message'",
+                        (session_id,),
+                    ).fetchall():
+                        try:
+                            payload = _loads(event["data"])
+                        except (TypeError, ValueError):
+                            continue
+                        if isinstance(payload, dict):
+                            payloads.append(payload)
+                    payload_cache[session_id] = payloads
+                delivered = any(
+                    payload.get("queue_id") == row["id"] for payload in payloads
+                ) or any(
+                    payload.get("text") == text for payload in payloads
+                )
+                if delivered:
+                    continue
+                with conn:
+                    conn.execute(
+                        "UPDATE queue_messages SET status='failed', error=? "
+                        "WHERE id=? AND status='sent'",
+                        ("delivery interrupted by restart", row["id"]),
+                    )
+                lost.append({
+                    "id": row["id"],
+                    "session_id": session_id,
+                    "text": text[:200],
+                    "error": "delivery interrupted by restart",
+                })
+            return lost
+        finally:
+            conn.close()
+
+    def undelivered_injections(self) -> list[dict[str, Any]]:
+        """崩溃恢复账本：已入队（injection.queued）但未投递（无 delivered 标记）的注入。"""
+        conn = connect(self.db_path)
+        try:
+            queued = conn.execute(
+                "SELECT session_id, data FROM events WHERE type='injection.queued' ORDER BY seq ASC"
+            ).fetchall()
+            delivered: set[str] = set()
+            for row in conn.execute(
+                "SELECT data FROM events WHERE type='injection.delivered'"
+            ).fetchall():
+                data = _loads(row["data"])
+                if isinstance(data.get("injection_id"), str):
+                    delivered.add(data["injection_id"])
+            out: list[dict[str, Any]] = []
+            for row in queued:
+                data = _loads(row["data"])
+                if not isinstance(data, dict):
+                    continue
+                injection_id = data.get("injection_id")
+                if not isinstance(injection_id, str) or injection_id in delivered:
+                    continue
+                out.append({
+                    "session_id": row["session_id"],
+                    "injection_id": injection_id,
+                    "source": data.get("source"),
+                    "text": data.get("text"),
+                })
+            return out
+        finally:
+            conn.close()
 
     def remember_tool(self, session_id: str, tool: str) -> None:
         conn = connect(self.db_path)

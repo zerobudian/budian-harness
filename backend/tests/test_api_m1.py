@@ -291,11 +291,19 @@ def test_slash_commands_plan_goal_compact(tmp_path):
         plan = client.post(f"/api/sessions/{session['id']}/messages", json={"text": "/plan 设计缓存层"})
         assert plan.status_code == 200
         _wait_for(client, session["id"], "run.completed")
-        system = next(
-            message for message in provider.requests[0].messages if message.role == "system"
+        # 计划模式标记进入末尾合成的 <context-reminder>（前缀缓存友好）。
+        reminder = next(
+            message for message in provider.requests[0].messages
+            if message.role == "user" and "<context-reminder>" in str(message.content)
         )
-        assert "计划模式" in system.content
-        assert "设计缓存层" in provider.requests[0].messages[-1].content
+        assert "计划模式" in reminder.content
+        user_message = next(
+            message for message in provider.requests[0].messages
+            if message.role == "user"
+            and "设计缓存层" in str(message.content)
+            and "<context-reminder>" not in str(message.content)
+        )
+        assert user_message is not reminder
 
         goal = client.post(f"/api/sessions/{session['id']}/messages", json={"text": "/goal 完成交付"})
         assert goal.status_code == 200

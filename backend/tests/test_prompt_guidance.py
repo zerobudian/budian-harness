@@ -46,10 +46,11 @@ def test_child_prompt_is_task_scoped_and_cannot_spawn(tmp_path: Path):
         agent_name="审计员",
         agent_permission="read-only",
         parent_session_id="ses_parent",
-        agents=[],
     )
     assert "子代理职责" in prompt
     assert "不要启动新的子代理" in prompt
+    # 用户 2026-12-05：子代理没有输入框，todo 清单是它的进度面板，必须明确教它用。
+    assert "update_plan" in prompt and "todo" in prompt
     assert "主动派子代理" not in prompt
     assert "# Ultra Mode" not in prompt
 

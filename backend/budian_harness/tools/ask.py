@@ -100,44 +100,6 @@ class AskUserTool:
         return ToolResult(content, is_error=False, data={"status": "pending", **result})
 
 
-def _render(result: dict[str, Any], questions: list[Any]) -> str:
-    status = result.get("status")
-    if status == "timeout":
-        lines = ["等待用户回答超时，用户未作答。"]
-        texts = [
-            str(item.get("question", "")).strip()
-            for item in questions
-            if isinstance(item, dict)
-        ]
-        if texts:
-            lines.append("未回答的问题：")
-            lines.extend(f"{index}. {text}" for index, text in enumerate(texts, start=1))
-        lines.append("")
-        lines.append(json.dumps(result, ensure_ascii=False))
-        return "\n".join(lines)
-
-    answers = result.get("answers") or []
-    lines = [f"用户已回答 {len(answers)} 道问题："]
-    for answer in answers:
-        if not isinstance(answer, dict):
-            continue
-        question_id = str(answer.get("question_id") or "")
-        text = _question_text(questions, question_id)
-        choice = str(answer.get("choice") or "").strip()
-        custom = str(answer.get("custom_text") or "").strip()
-        if choice and custom:
-            reply = f"{choice}（补充：{custom}）"
-        elif custom:
-            reply = f"自定义：{custom}"
-        else:
-            reply = choice or "（未选择）"
-        prefix = f"{question_id}: " if question_id else ""
-        lines.append(f"- {prefix}{text or '（问题）'} → {reply}")
-    lines.append("")
-    lines.append(json.dumps(result, ensure_ascii=False))
-    return "\n".join(lines)
-
-
 def _question_text(questions: list[Any], question_id: str) -> str:
     if question_id.startswith("q"):
         try:

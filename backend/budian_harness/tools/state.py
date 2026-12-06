@@ -103,15 +103,18 @@ class GoalStateError(Exception):
 
 
 def latest_goal(store: Any, session_id: str) -> dict[str, Any] | None:
-    """Return the newest ``goal.updated`` payload for a session, if any."""
-    events = store.list_events(session_id, limit=2000)
-    for event in reversed(events):
-        if event.get("type") != "goal.updated":
-            continue
-        data = event.get("data")
-        if isinstance(data, dict):
-            return data
-    return None
+    """Return the newest ``goal.updated`` payload for a session, if any.
+
+    审计 H-1：曾用 list_events(limit=2000)——它只返回会话**最早**的 2000 条
+    事件；goal 长循环正是制造 >2000 事件的主力场景，越过后所有 goal 工具
+    都读到陈旧状态（REST 409、可重复建目标）。改用与 runtime._execute 一致
+    的 latest_event（seq DESC 取最新），消除同会话两套目标视图。
+    """
+    event = store.latest_event(session_id, "goal.updated")
+    if event is None:
+        return None
+    data = event.get("data")
+    return data if isinstance(data, dict) else None
 
 
 def _require_text(value: Any) -> str:

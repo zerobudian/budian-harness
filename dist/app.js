@@ -14,7 +14,7 @@ if (typeof i18nRegister === 'function') i18nRegister({
   '运行中':'Running','已完成':'Completed','已结束':'Stopped','已失败':'Failed','已终止':'Killed','工作中':'Working','运行失败':'Run failed',
   '子智能体':'Sub-agent','子代理':'Sub-agents','本轮子代理':'Sub-agents this round','全部子代理':'All sub-agents','向子代理发送消息':'Message the sub-agent','发送给子代理':'Send to sub-agent',
   '本轮进展':'This round','思考中':'Thinking','思考了':'Thought for','思考':'Thought','秒':'s',
-  '失败':'Failed','已停止':'Stopped','未完成':'Not finished','等待结果':'Awaiting result','完成':'Done','工具':'Tool',
+  '失败':'Failed','已停止':'Stopped','未完成':'Not finished','等待结果':'Awaiting result','完成':'Done','工具':'Tool','已中断':'Interrupted',
   '写入 {n} 个文件':'Wrote {n} file(s)','修改 {n} 个文件':'Edited {n} file(s)','Shell {n} 次':'Shell × {n}','工具 {n} 次':'Tools × {n}','，':', ',
   '命令':'Command','退出码 {n}':'Exit code {n}','输出':'Output','工具结果':'Tool result','没有输出':'No output',
   '等待工具结果':'Awaiting tool result','工具未完成':'Tool not finished','未收到工具详情':'No tool details received',
@@ -69,11 +69,11 @@ if (typeof i18nRegister === 'function') i18nRegister({
   '添加工作区':'Add workspace','新建文件夹':'New folder','新建工作区文件夹':'New workspace folder','目录绝对路径':'Absolute directory path',
   '目录不存在时会自动创建（含父目录）；已存在则直接使用。':'The directory is created if missing (including parents); an existing one is used as-is.','创建并使用':'Create & use',
   '会话操作':'Session actions','重命名':'Rename','置顶 / 取消置顶':'Pin / Unpin','归档':'Archive','重命名会话':'Rename session','会话名称':'Session name','会话已归档':'Session archived',
-  '开启':'Enable','关闭':'Disable','删除':'Delete','远程控制 · 实验性':'Remote control · experimental','此功能开发中。':'Under development.','知道了':'Got it',
+  '开启':'Enable','关闭':'Disable','关闭文件':'Close file','已运行 {d}':'Running {d}','已 {d}':'{d} elapsed','Goal 待开始':'Goal pending','Goal 已暂停':'Goal paused','Goal 已阻塞':'Goal blocked','删除':'Delete','远程控制 · 实验性':'Remote control · experimental','此功能开发中。':'Under development.','知道了':'Got it',
   '允许执行 Shell？':'Allow Shell?','python3 check_layout.py · 检查工作区布局':'python3 check_layout.py · checks workspace layout','拒绝':'Deny','允许本次':'Allow once',
   '工具已获准':'Tool approved','工具请求已拒绝':'Tool request denied','已提交选择，代理继续工作':'Choice submitted; the agent continues',
   '工作区绝对路径':'Absolute workspace path','会话将在该目录下运行；路径需已存在。':'Sessions run in this directory; the path must already exist.','使用此工作区':'Use this workspace',
-  '工作区已添加':'Workspace added','工作区已切换':'Workspace switched','已保存':'Saved','模型配置已保存':'Model config saved','请输入绝对路径':'Enter an absolute path',
+  '工作区已添加':'Workspace added','工作区已切换':'Workspace switched','工作区暂无可引用文件':'No files in this workspace yet','已保存':'Saved','模型配置已保存':'Model config saved','请输入绝对路径':'Enter an absolute path',
   '创建失败：{detail}':'Create failed: {detail}','未知错误':'Unknown error','已创建：{path}':'Created: {path}','已选择：{path}':'Selected: {path}','创建失败：无法连接后端':'Create failed: cannot reach the backend',
   '无法创建会话以设定目标':'Could not create a session to set the goal','请按这个新目标继续：\n{goal}':'Continue with this new goal:\n{goal}',
   '消息已排队，子代理下一轮收到':'Message queued; the sub-agent gets it next turn','子代理已被唤醒':'Sub-agent woken up','发送失败：{message}':'Send failed: {message}',
@@ -278,9 +278,40 @@ function newSession(preserveReferences=false) {
   queue=[];
   renderQueue();
 }
+const referenceDrafts=new Map();
+const promptDrafts=new Map();
+let referenceDraftKey='home', referenceDraftRevision=0;
+function switchReferenceDraft(key) {
+  referenceDraftRevision++;
+  if(key===referenceDraftKey)return;
+  referenceDrafts.set(referenceDraftKey,refs);
+  promptDrafts.set(referenceDraftKey,$('prompt').value);
+  referenceDraftKey=key;
+  refs=referenceDrafts.get(key)||[];
+  $('prompt').value=promptDrafts.get(key)||'';
+  renderReferences();
+}
+function adoptReferenceDraft(key) {
+  referenceDraftRevision++;
+  referenceDrafts.delete(referenceDraftKey);
+  promptDrafts.delete(referenceDraftKey);
+  referenceDraftKey=key;
+  referenceDrafts.set(key,refs);
+}
 function renderQueue() {
-  $('queue').hidden=true;
-  $('queue').innerHTML='';
+  const box=$('queue');
+  if(!queue.length){ box.hidden=true; box.innerHTML=''; return; }
+  box.hidden=false;
+  // 排队消息属于"输入侧"，不属于对话流：渲染在输入框正上方、右对齐，
+  // 与"你"的消息同侧，但绝不混进模型回答里（用户 2026-12-06 裁定）。
+  box.innerHTML=queue.map((text,index)=>
+    '<div class="queue-item">'+
+      icon('branch')+
+      '<span class="queue-text">'+escapeHTML(text)+'</span>'+
+      '<button type="button" class="queue-action accent" data-do="queue-send" data-value="'+index+'" aria-label="'+t('立即发送')+'" title="'+t('立即发送')+'">'+icon('send')+'</button>'+
+      '<button type="button" class="queue-action" data-do="remove-queue" data-value="'+index+'" aria-label="'+t('撤回')+'" title="'+t('撤回')+'">'+icon('x')+'</button>'+
+    '</div>'
+  ).join('');
 }
 function compressContext() {
   current().contextTokens=0;
@@ -523,7 +554,7 @@ function renderRunStatus(message) {
     return '<div class="active-line" role="status"><span class="budian" aria-hidden="true"></span><strong>'+t('工作中')+'</strong><span id="runElapsed">'+formatRunDuration(Date.now()-runStartedAt)+'</span></div>';
   }
   if(!message.runStatus||message.runStatus==='running'||!Number.isFinite(message.runDurationMs))return '';
-  const status={completed:'已完成',cancelled:'已停止',failed:'运行失败'}[message.runStatus];
+  const status={completed:'已完成',cancelled:'已停止',failed:'运行失败',interrupted:'已中断'}[message.runStatus];
   return status?'<div class="active-line run-finished"><span class="budian" aria-hidden="true"></span><strong>'+t(status)+'</strong><span>'+formatRunDuration(message.runDurationMs)+'</span></div>':'';
 }
 function traceFocusKey(node) {
@@ -720,7 +751,6 @@ function renderFeed() {
     '<p class="answer">首页结构已搭好，当前的改动在 <button class="inline-file" data-do="file" data-value="App.py">App.py</button> 和 <span class="file-reference"><button class="inline-file" data-do="file" data-value="ui.css">ui.css</button>。</span>\n我会按任务需要安排子代理，接着完成任务面板和文件差异预览。</p>'+
     '<div class="agent-links">'+agentLaunches(current().agents||[])+'</div></div>';
   html+=renderMessageTurns();
-  html+=queue.map((text,index)=>'<div class="turn user-turn pending-turn" id="queued'+index+'"><div class="turn-meta">'+t('你')+'</div><div class="user-message">'+escapeHTML(text)+'</div><div class="interject-row"><span class="interject-label">'+icon('branch')+t('下一步时发出')+'</span><button type="button" class="interject-action" data-do="queue-send" data-value="'+index+'">'+t('立即发送')+'</button><button type="button" class="interject-action muted" data-do="remove-queue" data-value="'+index+'">'+t('撤回')+'</button></div></div>').join('');
   conversation.innerHTML=html;
   restoreTraceView(conversation);
   syncAgentClock();
@@ -862,8 +892,10 @@ function stopMockRun(){
   activeRunMessage=null;pendingRun=null;busy=false;stopRunClock();
 }
 function updateSendControl(){
-  const queued=busy&&Boolean($('prompt').value.trim());
-  $('send').innerHTML=icon(busy&&!queued?'stop':'send');
+  const queued=busy&&Boolean($('prompt').value.trim()||refs.some(r=>typeof r==='object'&&r.attachment));
+  const stopping=busy&&!queued;
+  $('send').classList.toggle('is-stop',stopping);
+  $('send').innerHTML=icon(stopping?'stop':'send');
   $('send').setAttribute('aria-label',t(busy?(queued?'追加消息':'停止运行'):'发送消息'));
   $('send').title=t(busy?(queued?'追加消息':'停止运行'):'发送消息');
 }
@@ -884,11 +916,25 @@ function ensureGoalTicker(){
   },1000);
   else if((!need)&&goalTick){clearInterval(goalTick);goalTick=null;}
 }
+// 保留品牌和型号，不能把不同模型都简写成 Flash。
+const MODEL_SHORT_NAMES={
+  'deepseek-v4.1-flash':'DeepSeek V4.1 Flash','deepseek-flash':'DeepSeek Flash',
+  'glm-5.3':'GLM-5.3','kimi-k3.1-pro':'Kimi K3.1 Pro',
+  'claude-haiku-5-5':'Claude Haiku 5.5','gpt-6-luna':'GPT-6 Luna',
+};
+function shortModelName(id){
+  const key=String(id||'');
+  if(MODEL_SHORT_NAMES[key])return MODEL_SHORT_NAMES[key];
+  const tail=key.split('/').pop();
+  if(MODEL_SHORT_NAMES[tail])return MODEL_SHORT_NAMES[tail];
+  return tail;
+}
+
 function renderStrip() {
   $('permission').innerHTML=icon(permission==='full'?'shieldAlert':'shield')+t(permission==='full'?'完全权限':'替我审批')+icon('down');
   $('permission').classList.toggle('danger',permission==='full');
   const effortLabelForStrip=effort==='ultra'?'Ultra':(effort?effort.charAt(0).toUpperCase()+effort.slice(1):'');
-  $('modelControl').innerHTML='<span class="model-name">'+escapeHTML(model)+'</span> <span class="mono">'+escapeHTML(effortLabelForStrip)+'</span>'+icon('down');
+  $('modelControl').innerHTML='<span class="model-name" title="'+escapeHTML(model)+'">'+escapeHTML(shortModelName(model))+'</span><span class="mono">'+escapeHTML(effortLabelForStrip)+'</span>'+icon('down');
   contextTokens=isHome?0:(current().contextTokens??(current().demo?256000:0));
   // 上下文 gauge：首页隐藏；真实会话 0 也可见，百分比优先读 bridge 写入的 contextDetails。
   let usedPercent=0;
@@ -905,22 +951,50 @@ function renderStrip() {
     }
   }
   // PRD:176：加号/权限/上下文/模型/发送五项常驻——首页也显示上下文 gauge。
-  $('context').hidden=false;
+  // 用户 2026-12-05 裁定：新对话没有上下文，上下文 gauge 直接隐藏（不再显示空环/白饼）。
+  $('context').hidden=isHome;
   $('context').innerHTML='<span class="ring" style="--used:'+Math.max(0,Math.min(100,Math.round(usedPercent*10)/10))+'%"></span>';
   const stats=changedFileStats(true);
   let goalChip='';
   if(!isHome){
     if(bridgeGoalSid()){
       const goal=currentGoalRecord(),status=goal?String(goal.status||'active'):'none';
-      const label={active:'目标进行中',draft:'目标待开始',paused:'已暂停的目标',blocked:'目标已阻塞'}[status];
+      // 手写稿 P09：胶囊文案「Goal, 已 3h 15m」——英文标签 + 已前缀；秒级跳动保留
+      //（计时器每秒刷新且 E2E 断言跳动，不按快照去秒）。
+      const label={active:'Goal',draft:'Goal 待开始',paused:'Goal 已暂停',blocked:'Goal 已阻塞'}[status];
       const started=goalStartMs(goal);
-      const elapsed=(status==='active'&&Number.isFinite(started))?'<small>'+formatRunDuration(Date.now()-started)+'</small>':'';
+      const elapsed=(status==='active'&&Number.isFinite(started))?'<small>'+t('已 {d}',{d:formatRunDuration(Date.now()-started)})+'</small>':'';
       if(label)goalChip=button('inspector',icon('target')+'<span>'+t(label)+'</span>'+elapsed,'goal','context-chip goal-chip');
       ensureGoalTicker();
-    }else if(current().demo&&goalActive)goalChip=button('inspector',icon('target')+'<span>'+t(goalPaused?'已暂停的目标':'目标进行中')+'</span>'+(goalPaused?'':'<small>3h 14m 35s</small>'),'goal','context-chip goal-chip');
+    }else if(current().demo&&goalActive)goalChip=button('inspector',icon('target')+'<span>'+t(goalPaused?'Goal 已暂停':'Goal')+'</span>'+(goalPaused?'':'<small>已 3h 14m 35s</small>'),'goal','context-chip goal-chip');
   }
-  $('contextStrip').innerHTML=isHome?button('workspace',icon('folder')+escapeHTML(workspaceLabel(homeWorkspace))+icon('down'),undefined,'chip'):
-    (stats.count?button('file','<span>'+t('{n} 个文件',{n:stats.count})+'</span><span class="change-add">+'+stats.added+'</span><span class="change-del">−'+stats.removed+'</span>',stats.names[0],'context-chip change-chip'):'')+goalChip;
+  // 2026-12-05 用户口径：开新对话时隐藏上下文条（没有上下文可显示）；
+  // 工作区选择改为左对齐、常驻底部工具行，真正开始任务后才按需显示上下文/进度 chip。
+  renderHomeWorkspaceControl();
+  $('contextStrip').innerHTML=isHome?''
+    : (stats.count?button('file','<span>'+t('{n} 个文件',{n:stats.count})+'</span><span class="change-add">+'+stats.added+'</span><span class="change-del">−'+stats.removed+'</span>',stats.names[0],'context-chip change-chip'):'')+goalChip;
+}
+
+// 首页工作区选择：放在输入框底部工具行最左侧（左对齐），不占用上下文条。
+function renderHomeWorkspaceControl(){
+  const host=$('toolbarLeft');
+  if(!host)return;
+  let node=$('homeWorkspaceBtn');
+  if(!isHome){
+    if(node)node.remove();
+    return;
+  }
+  if(!node){
+    node=document.createElement('button');
+    node.type='button';
+    node.id='homeWorkspaceBtn';
+    node.className='text-btn home-workspace';
+    node.setAttribute('data-do','workspace');
+    node.setAttribute('aria-label',t('选择工作区'));
+    host.insertBefore(node,host.firstChild);
+  }
+  node.innerHTML=icon('folder')+'<span>'+escapeHTML(workspaceLabel(homeWorkspace))+'</span>'+icon('down');
+  node.setAttribute('aria-label',t('选择工作区')+'：'+workspaceLabel(homeWorkspace));
 }
 
 // 真实 modify 步骤不带 diff：从 bridge 写入的 files（file.changed）里找差异，
@@ -1114,7 +1188,7 @@ function threadActiveRun(events){
     const data=event&&typeof event.data==='object'&&event.data?event.data:{};
     const runId=typeof data.run_id==='string'?data.run_id:'';
     if(event.type==='run.started'&&runId)active={runId,startedAt:parseAgentTime(event.created_at)};
-    else if(active&&runId&&active.runId===runId&&(event.type==='run.completed'||event.type==='run.failed'||event.type==='run.cancelled'))active=null;
+    else if(active&&runId&&active.runId===runId&&(event.type==='run.completed'||event.type==='run.failed'||event.type==='run.cancelled'||event.type==='run.interrupted'))active=null;
   }
   return active;
 }
@@ -1181,6 +1255,7 @@ function renderInspector() {
   const triggerLabel=statusTab==='task'?t('任务 {n}/{total}',{n:count,total:planItems.length}):statusTab==='goal'?goalStatusLabel():statusTab==='agents'?t('子代理 {n} 运行中',{n:runningAgents}):statusByTab[statusTab]?.label||t('当前工作');
   statusButton.querySelector('.top-task-label').textContent=triggerLabel;
   statusButton.classList.toggle('is-running',busy||runningAgents>0||(Boolean(current()?.demo)&&goalActive&&!goalPaused));
+  statusButton.classList.toggle('is-empty',statusTab==='task'&&!count&&!planItems.length);
   statusButton.setAttribute('aria-label',t('查看当前工作状态：{label}',{label:triggerLabel}));
   statusButton.setAttribute('aria-expanded',String(statusPreviewOpen));
   statusButton.title=t('查看当前工作状态');
@@ -1205,8 +1280,17 @@ function renderInspector() {
     // P11：读取过、无差异的文件列在差异之后，点开走文本/图片预览。
     const previewPaths=collectPreviewFiles(listedNames);
     const previewRows=previewPaths.length?'<div class="files-preview-list"><div class="nav-label">'+t('读取过的文件')+'</div>'+previewPaths.map(filePreviewRow).join('')+'</div>':'';
-    if(textPreview&&!selectedTraceDiff) html=textPreviewHTML()+previewRows;
-    else html=(entries.length?'<div class="files-diff-list">'+entries.map(([name,diff])=>renderFileDiff(name,'sidebar',diff)).join('')+'</div>':'')+previewRows;
+    // 手写稿 P11：右栏文件标签「APP.PY ×」——打开的文件各自成标签，可点选、可关闭。
+    const pathByName=new Map(previewPaths.map(p=>[String(p).split('/').filter(Boolean).pop(),p]));
+    const openStrip='<div class="files-tab-strip">'+openFiles.map(name=>{
+      const isActive=name===selectedFile;
+      return '<div class="file-open-chip'+(isActive?' active':'')+'">'
+        +'<button type="button" class="chip-select" data-do="select-file" data-value="'+escapeHTML(name)+'" title="'+escapeHTML(pathByName.get(name)||name)+'">'+escapeHTML(name)+'</button>'
+        +'<button type="button" class="chip-close" data-do="close-file" data-value="'+escapeHTML(name)+'" aria-label="'+t('关闭文件')+' '+escapeHTML(name)+'">'+icon('x')+'</button>'
+        +'</div>';
+    }).join('')+'</div>';
+    if(textPreview&&!selectedTraceDiff) html=openStrip+textPreviewHTML()+previewRows;
+    else html=openStrip+(entries.length?'<div class="files-diff-list">'+entries.map(([name,diff])=>renderFileDiff(name,'sidebar',diff)).join('')+'</div>':'')+previewRows;
     if(!html)html='<div class="panel-empty">'+icon('file')+'<strong>'+t('还没有文件改动')+'</strong><span>'+t('文件差异会在任务执行后出现在这里。')+'</span></div>';
   }
   if(tab==='goal') html=goalContents();
@@ -1236,7 +1320,7 @@ function renderStatusPreview(selected='task'){
   const rows=[
     ['task','list',t('To Do 计划'),planItems.length?t('{done} / {total} 项完成',{done:completed,total:planItems.length}):t('暂无计划'),planItems.length?(nextPending&&nextPending.text?nextPending.text:t('所有计划项已完成')):t('输入 /plan 描述步骤，即可建立本轮任务清单'),],
     ['goal','target',t('当前目标'),goalValue,goalDetail],
-    ['agents','robot',t('子代理'),running.length?t('{n} 个运行中',{n:running.length}):agents.length?t('{n} 个已完成',{n:agents.length}):t('暂无子代理'),running.map(agent=>agent.name).slice(0,2).join(' · ')||t('需要并行处理时会显示在这里')]
+    ['agents','robot',t('子代理'),running.length?t('{n} 个运行中',{n:running.length}):agents.length?t('{n} 个已完成',{n:agents.length}):t('暂无子代理'),running.map(agent=>agent.name+(agent.started_at?' · '+t('已运行 {d}',{d:formatRunDuration(Date.now()-agent.started_at)}):'')).slice(0,2).join(' · ')||t('需要并行处理时会显示在这里')]
   ];
   panel.innerHTML='<div class="status-preview-head"><span class="budian" aria-hidden="true"></span><span class="status-preview-title"><strong>'+(busy?t('工作中'):t('本轮状态'))+'</strong><small>'+(busy?t('正在处理当前请求'):t('点击状态项打开右侧工作区'))+'</small></span><span class="status-preview-time">'+elapsed+'</span></div><div class="status-preview-list">'+rows.map(([id,symbol,title,value,detail])=>'<button type="button" class="status-preview-row '+(selected===id?'selected':'')+'" data-do="status-open" data-value="'+id+'"><span class="status-preview-icon">'+icon(symbol)+'</span><span class="status-preview-copy"><strong>'+title+'<small>'+escapeHTML(value)+'</small></strong><span>'+escapeHTML(detail)+'</span></span><span class="status-preview-arrow">'+icon('chevron')+'</span></button>').join('')+'</div>'+(stats.count?'<div class="status-preview-files"><span>'+icon('file')+' '+t('{n} 个文件',{n:stats.count})+'</span><span><b>+'+stats.added+'</b> <i>−'+stats.removed+'</i> '+t('行')+'</span></div>':'')+'<button type="button" class="status-preview-open" data-do="status-open" data-value="'+(selected==='agent'?'agents':selected)+'">'+t('打开右侧栏')+icon('chevron')+'</button>';
   panel.hidden=!statusPreviewOpen;
@@ -1376,29 +1460,6 @@ function saveQuestionAnswer(){const form=$('questionForm');if(!form)return;const
 function advanceQuestion(){questionIndex++;if(questionIndex<questionItems.length)question();else{$('interaction').innerHTML='';questionIndex=0;questionAnswers=[];toast(t('已提交'));}}
 function submitCustomAnswer(){const input=$('customAnswer'),custom=String(input?.value||'').trim();if(!custom){input?.focus();return;}questionAnswers[questionIndex]={type:'custom',custom,customMode:true};advanceQuestion();}
 
-function renderSettings() {
-  const p=getSettingsProvider();
-  let body='';
-  if(settingsTab==='基础') body=renderBasicSettings();
-  if(settingsTab==='Agents') body=renderAgentSettings();
-  if(settingsTab==='关于') body=renderAboutSettings();
-  if(settingsTab==='模型') body='<h3>'+t('供应商与模型')+'</h3><p class="quiet settings-intro">'+t('在这里管理预设供应商与自定义 API。')+'</p><div class="provider-workspace"><aside class="provider-sidebar"><div class="provider-list-heading">'+t('供应商')+'</div>'+providers.map((provider,index)=>'<div class="provider-list-row '+(index===providerIndex?'active':'')+'">'+button('settings-provider','<span class="provider-avatar">'+(provider.id==='deepseek'?'<img src="assets/dsh.svg" alt="">':provider.id==='opencode'||provider.preset==='opencode-go'?'<img src="assets/opencode.svg" alt="">':escapeHTML(provider.name.slice(0,1)))+'</span><span class="provider-list-name">'+escapeHTML(provider.name)+'</span>'+(provider.disabled?'<small>'+t('已关闭')+'</small>':''),index,'provider-switch')+button('provider-row-menu',icon('more'),index,'provider-more')+'</div>').join('')+button('add-provider',icon('plus')+t('添加供应商'),undefined,'provider-add')+'</aside><div class="provider-editor">'+
-    '<form id="providerForm"><div class="field-pair"><label class="field">'+t('供应商名称')+'<input name="name" required value="'+escapeHTML(p.name)+'"></label><label class="field">'+t('协议')+'<select name="protocol"><option>'+t('按模型自动')+'</option><option>OpenAI Chat</option><option>OpenAI Responses</option><option>Anthropic Messages</option></select></label></div><label class="field">Base URL<input name="url" type="url" value="'+escapeHTML(p.url)+'" placeholder="https://api.example.com"></label><label class="field">API Key<div class="secret-row"><input type="password" name="key" autocomplete="off" value="'+escapeHTML(p.key||'')+'" placeholder="'+t('输入 API Key')+'">'+button('show-key',icon('eye'),undefined,'icon-btn')+'</div></label><div class="panel-title">'+t('模型')+' · '+p.models.length+'/5</div>'+p.models.map((m,i)=>'<div class="model-settings-row"><strong>'+escapeHTML(m)+'</strong>'+button('edit-model',t('设置'),i,'secondary')+button('delete-model',icon('x'),i,'icon-btn')+'</div>').join('')+button('add-model',icon('plus')+t('添加模型'),undefined,'text-btn')+'<div class="actions">'+button('close-settings',t('取消'),undefined,'secondary')+'<button class="primary">'+t('保存')+'</button></div></form></div></div>';
-  mountSettingsPage('<div class="settings-layout"><nav class="settings-nav" aria-label="'+t('设置分类')+'">'+['基础','模型','Agents','关于'].map(s=>button('settings-tab',t(s),s,s===settingsTab?'selected':'')).join('')+'</nav><div class="settings-content">'+body+'</div></div>');
-  if($('providerForm')) {
-    $('providerForm').elements.protocol.value=t(p.protocol);
-
-  }
-}
-function modelDialog(index) {
-  stashProviderForm();
-  const provider=getSettingsProvider();
-  if(index===-1&&provider.models.length>=5){toast(t('每个供应商最多配置 5 个模型'));return;}
-  const name=index===-1?'':provider.models[index];
-  const p=settingsModelConfig(name);
-  efforts=[...p.efforts];
-  dialog(index===-1?t('添加模型'):t('模型设置'),'<form id="modelForm" class="dialog-content" data-index="'+index+'"><label class="field">Model name<input name="name" required value="'+escapeHTML(name)+'"></label><label class="field">'+t('上下文窗口')+'<input name="context" type="number" min="1" required value="'+p.context+'"></label><div class="checks"><label><input name="image" type="checkbox" '+(p.image?'checked':'')+'>'+t('图片理解')+'</label><label><input name="search" type="checkbox" '+(p.search?'checked':'')+'>'+t('原生搜索')+'</label></div><details><summary>'+t('高级配置')+'</summary><p class="quiet" style="margin:8px 0">'+t('思考等级可拖动排序，点击 × 删除。')+'</p><div id="efforts" class="efforts">'+efforts.map(e=>'<span class="effort" draggable="true" data-effort="'+escapeHTML(e)+'">'+escapeHTML(e)+button('delete-effort','×',e,'')+'</span>').join('')+'</div><div class="effort-row"><input class="field-control" id="newEffort" placeholder="'+t('自定义等级')+'">'+button('add-effort',t('添加'),undefined,'secondary')+'</div></details><div class="actions">'+button('settings',t('取消'),undefined,'secondary')+'<button class="primary">'+t('保存模型')+'</button></div></form>');
-}
 function showStartupLoading(onReady) {
   if(typeof closeSettingsPage==='function')closeSettingsPage();
   $('onboarding').hidden=false;
@@ -1475,12 +1536,12 @@ document.addEventListener('click', event=>{
     case 'question-custom-save': submitCustomAnswer();break;
     case 'edit-queue': if($('prompt').value.trim()){toast(t('请先处理输入框中的草稿'));break;}$('prompt').value=queue.splice(Number(value),1)[0];renderQueue();updateSendControl();$('prompt').focus();break;
     case 'remove-queue': queue.splice(Number(value),1);renderQueue();break;
-    case 'home': isHome=true;$('app').classList.add('hide-right');if(innerWidth<=650)$('app').classList.add('hide-left');renderFeed();updateDrawers();break;
+    case 'home': switchReferenceDraft('home');isHome=true;$('app').classList.add('hide-right');if(innerWidth<=650)$('app').classList.add('hide-left');renderFeed();updateDrawers();break;
     case 'new': {
       if(busy){toast(t('请先停止当前运行，再新建会话'));break;}
-      isHome=true;refs=[];queue=[];renderReferences();renderQueue();$('interaction').innerHTML='';$('prompt').value='';$('app').classList.add('hide-right');if(innerWidth<=650)$('app').classList.add('hide-left');renderFeed();updateDrawers();$('prompt').focus();break;
+      switchReferenceDraft('home');isHome=true;refs=[];queue=[];renderReferences();renderQueue();$('interaction').innerHTML='';$('prompt').value='';$('app').classList.add('hide-right');if(innerWidth<=650)$('app').classList.add('hide-left');renderFeed();updateDrawers();$('prompt').focus();break;
     }
-    case 'session': if(busy){toast(t('请先停止当前运行，再切换会话'));break;}active=value;isHome=false;$('app').classList.add('hide-right');if(innerWidth<=650)$('app').classList.add('hide-left');renderFeed();updateDrawers();break;
+    case 'session': if(busy){toast(t('请先停止当前运行，再切换会话'));break;}switchReferenceDraft(value);active=value;isHome=false;$('app').classList.add('hide-right');if(innerWidth<=650)$('app').classList.add('hide-left');renderFeed();updateDrawers();break;
     case 'sidebar': $('app').classList.toggle('hide-left');updateDrawers();break;
         case 'close-inspector': $('app').classList.add('hide-right');updateDrawers();break;
     case 'close-drawers': $('app').classList.add('hide-right');if(innerWidth<=650)$('app').classList.add('hide-left');updateDrawers();break;
@@ -1503,7 +1564,8 @@ document.addEventListener('click', event=>{
       else openSideDiff(stepId);
       break;
     }
-    case 'close-file': openFiles=openFiles.filter(f=>f!==value);if(!openFiles.length)openFiles=['App.py'];selectedFile=openFiles.at(-1);renderInspector();break;
+    case 'select-file': { selectedFile=value; const display=String(value).split('/').filter(Boolean).pop(); const match=collectPreviewFiles(new Set()).find(p=>String(p).split('/').filter(Boolean).pop()===display); if(match){selectedTraceDiff=null;openTextPreview(display,match);}else{textPreview=null;renderInspector();} break; }
+    case 'close-file': openFiles=openFiles.filter(f=>f!==value);if(!openFiles.length)openFiles=['App.py'];selectedFile=openFiles.at(-1);textPreview=null;renderInspector();break;
     case 'agent': selectedAgent=value;if(selectedAgentRecord())openInspector('agent');break;
     case 'kill-agent': {
       const agent=selectedAgentRecord();
@@ -1618,7 +1680,8 @@ function chooseWorkspaceFolder() {
 }
 function renderReferences() {
   $('references').hidden=!refs.length;
-  $('references').innerHTML=refs.map((r,i)=>'<span class="chip">'+icon('file')+escapeHTML(r.slice(0,45))+button('remove-ref','×',i,'')+'</span>').join('');
+  updateSendControl();
+  $('references').innerHTML=refs.map((r,i)=>'<span class="chip">'+icon('file')+escapeHTML((typeof r==='string'?r:r.name).slice(0,45))+button('remove-ref','×',i,'')+'</span>').join('');
 }
 document.addEventListener('approval-demo',()=>{ $('interaction').innerHTML='<div class="interaction"><h3>'+t('允许执行 Shell？')+'</h3><p>python3 check_layout.py</p><div class="actions">'+button('reject-tool',t('拒绝'),undefined,'secondary')+button('approve-tool',t('允许本次'),undefined,'primary')+'</div></div>'; });
 document.addEventListener('submit',event=>{
@@ -1663,7 +1726,7 @@ document.addEventListener('submit',event=>{
         // REST 语义：draft/active 目标 → edit；无目标 / 暂停 / 完成 / 删除 → start 新建并激活。
         (async()=>{
           if(isHome){
-            try{await newSession();}
+            try{const created=await newSession();if(!created||isHome||active!==created)return;}
             catch(error){toast(t('无法创建会话以设定目标'));return;}
           }
           if(!bridgeGoalSid()){toast(t('当前会话未连接后端，目标操作不可用'));return;}
@@ -1727,7 +1790,7 @@ document.addEventListener('change',event=>{
     document.documentElement.dataset.theme=el.value;
     try{localStorage.setItem('budian-theme',el.value);}catch{}
   }
-  if(el.id==='attachment'){refs.push(...Array.from(el.files).map(f=>f.name));renderReferences();el.value='';}
+  if(el.id==='attachment'){document.dispatchEvent(new CustomEvent('budian-files',{detail:Array.from(el.files)}));el.value='';}
   if(el.id==='folder'&&el.files.length){const name=el.files[0].webkitRelativePath.split('/')[0];addWorkspaceName(name);el.value='';}
 });
 let installedSkills=null;
@@ -1760,7 +1823,8 @@ function renderReferenceSuggestions(query='',includeAgents=false) {
     (!query?button('attach-local',icon('plus')+'<span>'+t('添加本地文件')+'</span>',undefined,'reference-option reference-local'):'')+
     group('Skill',skillNames,name=>button('reference',icon('spark')+'<span>'+escapeHTML(name)+'</span>',name,'reference-option'))+
     group(t('代理'),agents,name=>button('reference',icon('robot')+'<span>@'+escapeHTML(name)+'</span>',name,'reference-option'))+
-    ((!fileNames.length&&!skillNames.length&&!agents.length&&query)?'<div class="reference-empty">'+t('没有找到匹配项')+'</div>':'');
+    (!fileNames.length&&!query?'<div class="reference-empty quiet">'+t('工作区暂无可引用文件')+'</div>':'')
+    +((!fileNames.length&&!skillNames.length&&!agents.length&&query)?'<div class="reference-empty">'+t('没有找到匹配项')+'</div>':'');
 }
 $('prompt').addEventListener('input',()=>{
   const text=$('prompt').value;
@@ -1836,13 +1900,8 @@ document.addEventListener('drop',event=>{
   event.preventDefault();
   delete document.documentElement.dataset.fileDrop;
   const input=$('prompt');
-  const names=files.map(file=>file.name).filter(Boolean);
-  if(!names.length)return;
-  const prefix=input.value&&!/\s$/.test(input.value)?' ':'';
-  input.value+=prefix+names.map(name=>'@'+name).join(' ')+' ';
-  input.dispatchEvent(new Event('input',{bubbles:true}));
+  document.dispatchEvent(new CustomEvent('budian-files',{detail:files}));
   input.focus();
-  toast(t('已引用 {n} 个文件',{n:names.length}));
 });
 document.addEventListener('drop',event=>{
   const target=event.target.closest('[data-effort]');if(!target||!draggedEffort)return;

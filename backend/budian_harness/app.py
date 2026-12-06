@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import mimetypes
 import os
 import secrets as secure_random
@@ -19,14 +20,16 @@ from fastapi import (
     File,
     Form,
     HTTPException,
+    Query,
     Request,
     Response,
     UploadFile,
     WebSocket,
     WebSocketDisconnect,
 )
+from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse, HTMLResponse, RedirectResponse
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
@@ -45,7 +48,7 @@ from .providers.router import ProviderRouter
 from .providers.opencode_go import OpenCodeGoProvider
 from .queue import QueueError
 from .runtime import ActiveRunError, Runtime
-from .media import MediaError, guess_mime
+from .media import DEFAULT_MAX_IMAGE_BYTES, MediaError, normalize_image
 from .search import SearchClient
 from .settings_store import (
     default_secret_store,
@@ -108,12 +111,18 @@ class SessionPatch(BaseModel):
     pinned: bool | None = None
 
 
+class AttachmentRef(BaseModel):
+    path: str = Field(max_length=4096)
+    name: str = Field(max_length=255)
+
+
 class MessageCreate(BaseModel):
     text: str = Field(min_length=1, max_length=200_000)
     model: str | None = None
     effort: str | None = None
     mode: Literal["approval", "full"] | None = None
     images: list[str] = Field(default_factory=list, max_length=8)
+    attachments: list[AttachmentRef] = Field(default_factory=list, max_length=8)
     # 界面语言跟随：'en' 时系统提示注入英文回复要求；默认 zh 不变。
     language: Literal["zh", "en"] | None = None
 
@@ -133,6 +142,12 @@ class ModelConfigBody(BaseModel):
     efforts: list[str] = Field(default_factory=lambda: ["high"])
     default_effort: str = "high"
     protocol: Literal["openai-chat", "openai-responses", "anthropic-messages"] | None = None
+
+
+class BasicSettingsBody(BaseModel):
+    """设置页「基础 → 自定义指令」写入体。"""
+
+    custom_instructions: str = Field(default="", max_length=8000)
 
 
 class ProviderBody(BaseModel):
@@ -361,6 +376,48 @@ def create_app(
         app.state.provider_router = router
         # /api/models 等路由据此区分“自动升级后的 router”与原始启动参数。
         app.state.router_mode = router_mode
+        # 启动恢复：进程被杀（引擎/设备重启）时 runs 行会永远停在 running，
+        # 而 _start_run_locked 会因为 active_run 一直拒绝新消息——会话就此永久锁死，
+        # 用户点“停止”也无效（没有 task 可取消）。这里把孤儿 run 收尾为 interrupted。
+        reconciled = 0
+        for stale in store.list_runs("running"):
+            session_id = stale["session_id"]
+            if store.get_session(session_id) is None:
+                continue
+            runtime._append(session_id, "run.interrupted", {
+                "run_id": stale["id"],
+                "reason": "process_restart",
+                "started_at": stale.get("started_at"),
+            })
+            store.finish_run(stale["id"], status="interrupted")
+            if store.get_session(session_id).get("parent_session_id"):
+                store.update_session(session_id, agent_status="failed")
+            reconciled += 1
+        if reconciled:
+            app.state.reconciled_runs = reconciled
+        # 队列 sent 行对账：pop→建 run 之间进程被杀时，这行会停在 sent，
+        # 消息静默消失（既没进对话也没失败提示）。启动时收尾并广播，让用户看见。
+        # 注入恢复：崩溃前「已入队未投递」的后台完成/子代理结果/问题答案放回内存队列。
+        try:
+            app.state.injected_restored = runtime.restore_pending_injections()
+        except Exception:
+            app.state.injected_restored = 0
+        try:
+            for lost in store.reconcile_sent_queue():
+                event = store.append_event(lost["session_id"], "queue.updated", {
+                    "queue_id": lost["id"], "status": "failed", "error": lost["error"],
+                })
+                runtime.bus.publish(lost["session_id"], {**event, "transient": True})
+            app.state.lost_queue_items = getattr(app.state, "lost_queue_items", 0)
+        except Exception:
+            pass
+        # 上传附件回收：uploads 目录以前只增不减，长期使用会吃满磁盘。
+        # 只清理超过保留期且未被排队消息引用的文件（见 retention.py）。
+        try:
+            from .retention import gc_uploads
+            app.state.upload_gc = gc_uploads(store, settings)
+        except Exception:
+            app.state.upload_gc = {"deleted": 0, "freed_bytes": 0}
         try:
             yield
         finally:
@@ -371,12 +428,184 @@ def create_app(
     # The browser gets an opaque, process-local session, never the API token.
     browser_session = secure_random.token_urlsafe(32)
     cookie_name = "budian_session"
-    app.add_middleware(
-        CORSMiddleware,
-        allow_origins=["*"],
-        allow_methods=["*"],
-        allow_headers=["*"],
+    # 安全（F-01）：Origin==Host 不能作为同源依据。Host 由浏览器按访问域名填写，
+    # 攻击者可用 DNS 重绑定把 evil.example 解析到 127.0.0.1：此时 Origin 与 Host 同时
+    # 是 evil.example，旧的 Origin==Host 判定会放行，任意网页即可读取本机 API。
+    # 修法：入口先校验 Host 的主机名 ∈ 本机允许列表；额外主机名（反代/自定义域名）
+    # 用环境变量 BUDIAN_ALLOWED_HOSTS 逗号分隔配置。
+    allowed_hosts: set[str] = {"127.0.0.1", "localhost", "::1"}
+    for item in os.getenv("BUDIAN_ALLOWED_HOSTS", "").split(","):
+        extra_host = item.strip().strip("[]").lower()
+        if extra_host:
+            allowed_hosts.add(extra_host)
+    bind_host = (settings.host or "").strip().strip("[]").lower()
+    if bind_host and bind_host not in {"0.0.0.0", "::", "*"}:
+        allowed_hosts.add(bind_host)
+    # Starlette TestClient 的进程内 Host 固定为 testserver。只对本进程内测试客户端
+    # （client.host == "testclient"）放行，网络请求的 client 是真实 IP，永远不命中。
+    IN_PROCESS_TEST_HOST = "testserver"
+
+    def _hostname_of(value: str) -> str:
+        """从 Host 头（可带端口/IPv6 括号）取出小写主机名；非法 Host 一律返回空串。
+
+        严格性：Host 里不允许出现 userinfo（``@``）、路径/查询分隔符、反斜杠或空白；
+        端口必须可解析且落在 1..65535。这样 ``evil@127.0.0.1:8787``、
+        ``localhost:8787.evil`` 之类畸形 Host 不会被误判成合法本机主机。
+        """
+        raw = (value or "").strip()
+        if not raw:
+            return ""
+        if any(char in raw for char in ("@", "/", "\\", "?", "#", " ", "\t", "\r", "\n")):
+            return ""
+        try:
+            parsed = urlsplit("//" + raw)
+        except ValueError:
+            return ""
+        if parsed.username is not None or parsed.password is not None:
+            return ""
+        try:
+            port = parsed.port
+        except ValueError:
+            # 端口不是 0..65535 的整数（例如 localhost:8787.evil.example）。
+            return ""
+        if port is not None and not (1 <= port <= 65535):
+            return ""
+        return (parsed.hostname or "").lower()
+
+    def host_header_allowed(host_header: str, *, in_process: bool = False) -> bool:
+        hostname = _hostname_of(host_header)
+        if not hostname:
+            return False
+        if hostname in allowed_hosts:
+            return True
+        return bool(in_process and hostname == IN_PROCESS_TEST_HOST)
+
+    def client_is_in_process(connection: Any) -> bool:
+        client = getattr(connection, "client", None)
+        return bool(client is not None and getattr(client, "host", None) == "testclient")
+
+    # WebSocket 是同源 ws://<location.host>，CSP 的 connect-src 需要显式列出 ws/wss。
+    def _csp_host(host: str) -> str:
+        return f"[{host}]" if ":" in host else host
+
+    # Z-59：带端口通配的方括号 IPv6 源（ws://[::1]:*）被浏览器判非法并整段忽略，
+    # 每次加载报 console error，且 IPv6 WS 反而脱离策略约束。IPv6 入口同源 ws
+    # 由 connect-src 'self' 覆盖，因此只显式列出 IPv4/主机名源。
+    ws_sources = " ".join(
+        f"ws://{_csp_host(host)}:* wss://{_csp_host(host)}:*"
+        for host in sorted(allowed_hosts | {IN_PROCESS_TEST_HOST})
+        if ":" not in host
     )
+    # CSP 说明：dist 里 api-bridge.js 会动态注入 <style> 元素（ensureSheetStyle 等），
+    # 且大量 DOM 使用内联 style="" 属性。若 style-src 不含 'unsafe-inline'，这些样式会被
+    # 浏览器整段丢弃（交互卡/审批弹层/子代理面板会裸奔）。脚本侧不放水：script-src 仍为 'self'，
+    # 页面无内联 <script> 与内联事件处理器，不引入 'unsafe-inline'/'unsafe-eval'。
+    csp_value = (
+        "default-src 'self'; script-src 'self'; "
+        "style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; "
+        "font-src 'self' data:; "
+        f"connect-src 'self' {ws_sources}; "
+        "object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'"
+    )
+    security_headers = {
+        "Content-Security-Policy": csp_value,
+        "X-Frame-Options": "DENY",
+        "X-Content-Type-Options": "nosniff",
+        "Referrer-Policy": "no-referrer",
+    }
+
+    def _with_security_headers(response: Response) -> Response:
+        for name, value in security_headers.items():
+            response.headers.setdefault(name, value)
+        return response
+
+    # 安全：不再使用 allow_origins=["*"]。UI 与 API 同源，跨域没有正当用途；
+    # 而 * 会让「用户访问的任意网页」跨域读取本机 API（含 /api/providers/{id}/key 的真实 Key）。
+    # 这里改为中间件：Host 白名单 + 只放行同源，跨域一律 403；并统一附加安全响应头。
+
+    @app.middleware("http")
+    async def guard_cross_origin(request: Request, call_next):
+        origin = request.headers.get("origin")
+        host_header = request.headers.get("host", "")
+        in_process = client_is_in_process(request)
+        # F-01：Host 不在本机白名单 → 拒绝，无论 Origin 是否与之匹配（DNS 重绑定防线）。
+        if not host_header_allowed(host_header, in_process=in_process):
+            return _with_security_headers(
+                JSONResponse({"detail": "host not allowed"}, status_code=403)
+            )
+        if origin and not same_origin(origin, request.url.scheme, host_header):
+            return _with_security_headers(
+                JSONResponse({"detail": "cross-origin request blocked"}, status_code=403)
+            )
+        # R2B-05：JSON 端点此前无 body 上限（30MB 也会先解析再 422，白耗内存）。
+        # 文本上限 200k 字符 ≈ 600KB UTF-8，2MB 封顶足够宽裕；/api/uploads 走自己的
+        # multipart 10MB 通道，豁免。
+        length = request.headers.get("content-length", "")
+        if (
+            request.method in {"POST", "PUT", "PATCH"}
+            and request.url.path.startswith("/api/")
+            and request.url.path != "/api/uploads"
+        ):
+            # Do not trust an absent length or chunked encoding: otherwise the
+            # size check can be bypassed before the framework buffers the body.
+            if request.headers.get("transfer-encoding") or not length.isdecimal():
+                return _with_security_headers(
+                    JSONResponse({"detail": "request requires a content length"}, status_code=411)
+                )
+            if int(length) > 2_000_000:
+                return _with_security_headers(
+                    JSONResponse({"detail": "request body too large"}, status_code=413)
+                )
+        response = await call_next(request)
+        if origin:
+            response.headers["Access-Control-Allow-Origin"] = origin
+            response.headers["Vary"] = "Origin"
+        return _with_security_headers(response)
+
+    def _scrub_surrogates(value: Any) -> Any:
+        """剔除孤立代理对（U+D800–U+DFFF）：它们无法 UTF-8 编码，曾让错误回显变裸 500。"""
+        if isinstance(value, str):
+            return "".join(ch for ch in value if not 0xD800 <= ord(ch) <= 0xDFFF)
+        if isinstance(value, list):
+            return [_scrub_surrogates(item) for item in value]
+        if isinstance(value, dict):
+            return {key: _scrub_surrogates(item) for key, item in value.items()}
+        return value
+
+    @app.exception_handler(RequestValidationError)
+    async def _validation_error(request: Request, exc: RequestValidationError) -> Response:
+        return _with_security_headers(JSONResponse(
+            {"detail": _scrub_surrogates(exc.errors())}, status_code=422,
+        ))
+
+    @app.exception_handler(UnicodeEncodeError)
+    async def _unicode_encode_error(request: Request, exc: UnicodeEncodeError) -> Response:
+        return _with_security_headers(JSONResponse(
+            {"detail": "request text is not encodable as UTF-8"}, status_code=400,
+        ))
+
+    @app.exception_handler(Exception)
+    async def _unhandled_error(request: Request, exc: Exception) -> Response:
+        # R2B-04：未处理异常的 500 也必须带安全头（此前 ServerErrorMiddleware 裸奔）。
+        return _with_security_headers(JSONResponse(
+            {"detail": "internal server error"}, status_code=500,
+        ))
+
+    @app.options("/{rest:path}")
+    async def cors_preflight(rest: str, request: Request) -> Response:
+        # 仅同源预检通过（跨域已在中间件被拒）。
+        return Response(status_code=204, headers={"Vary": "Origin"})
+
+    @app.middleware("http")
+    async def limit_upload_request(request: Request, call_next):
+        # Reject oversized multipart bodies before Starlette spools them to disk.
+        if request.url.path == "/api/uploads" and request.method == "POST":
+            value = request.headers.get("content-length", "")
+            if not value.isdecimal() or request.headers.get("transfer-encoding"):
+                return JSONResponse({"detail": "upload requires a content length"}, status_code=411)
+            if int(value) > 10_065_536:
+                return JSONResponse({"detail": "upload too large"}, status_code=413)
+        return await call_next(request)
 
     def same_origin(origin: str | None, scheme: str, host: str) -> bool:
         return bool(origin and origin == f"{scheme}://{host}")
@@ -563,7 +792,7 @@ def create_app(
     @app.get("/api/sessions/{session_id}/events", dependencies=[Depends(auth)])
     async def list_events(
         session_id: str,
-        after: int = 0,
+        after: int = Query(0, ge=0, le=2**63 - 1),
         limit: int = 500,
     ) -> dict[str, Any]:
         store: EventStore = app.state.store
@@ -588,10 +817,23 @@ def create_app(
         response: Response,
     ) -> dict[str, Any]:
         runtime: Runtime = app.state.runtime
+        # Only dereference files created by our upload endpoint, never workspace paths.
+        upload_dir = (settings.data_dir / "uploads").resolve()
+        # 文件只作为路径引用；内容由模型按需读取，避免把附件正文注入提示或事件。
+        # JSON 行结构也供保留策略精确识别，名称始终作为数据而非路径。
+        parts = []
+        for ref in body.attachments:
+            path = Path(ref.path).resolve()
+            if path.parent != upload_dir or not path.is_file():
+                raise HTTPException(status_code=400, detail="invalid attachment")
+            parts.append("\n[File reference] " + json.dumps(
+                {"name": ref.name, "path": str(path)}, ensure_ascii=True
+            ))
+        text = body.text + "".join(parts)
         try:
             result = await runtime.start_run(
                 session_id,
-                text=body.text,
+                text=text,
                 model=body.model,
                 effort=body.effort,
                 mode=body.mode,
@@ -600,20 +842,21 @@ def create_app(
             )
         except KeyError:
             raise HTTPException(status_code=404, detail="session not found") from None
-        except ValueError as exc:
+        except (ValueError, MediaError) as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from None
         except ActiveRunError as exc:
-            if body.language in {"zh", "en"}:
-                runtime.set_session_language(session_id, body.language)
             try:
                 queued = runtime.enqueue_message(
                     session_id,
-                    text=body.text,
+                    text=text,
                     model=body.model,
                     effort=body.effort,
                     mode=body.mode,
                     images=body.images,
+                    language=body.language,
                 )
+            except MediaError as image_exc:
+                raise HTTPException(status_code=400, detail=str(image_exc)) from None
             except QueueError as queue_exc:
                 raise HTTPException(status_code=409, detail=str(queue_exc)) from None
             response.status_code = 202
@@ -645,6 +888,24 @@ def create_app(
         if not cancelled:
             raise HTTPException(status_code=404, detail="queued message not found")
         return {"cancelled": True, "message_id": message_id}
+
+    @app.post("/api/sessions/{session_id}/queue/{message_id}/promote", dependencies=[Depends(auth)])
+    async def promote_queued_message(session_id: str, message_id: str) -> dict[str, Any]:
+        """「立即发送」：原子地把队列项提升为运行；失败时消息仍保留在队列。"""
+        from .runtime import QueueItemMissing, QueuePromoteError
+        runtime: Runtime = app.state.runtime
+        try:
+            result = await runtime.promote_queued(session_id, message_id)
+        except QueueItemMissing:
+            # 必须排在 KeyError 之前：QueueItemMissing 继承 KeyError
+            raise HTTPException(status_code=404, detail="queued message not found") from None
+        except KeyError:
+            raise HTTPException(status_code=404, detail="session not found") from None
+        except QueuePromoteError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from None
+        except QueueError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from None
+        return {"ok": True, "promoted": True, **result}
 
     @app.delete("/api/sessions/{session_id}/queue", dependencies=[Depends(auth)])
     async def clear_queue(session_id: str) -> dict[str, Any]:
@@ -716,32 +977,42 @@ def create_app(
         store: EventStore = app.state.store
         if store.get_session(session_id) is None:
             raise HTTPException(status_code=404, detail="session not found")
-        try:
-            current = latest_goal(store, session_id)
-            if body.action == "edit":
-                goal = goal_edited(current, body.text)
-            elif body.action == "start":
-                goal = goal_user_started(current, body.text)
-            elif body.action == "pause":
-                goal = goal_paused(current)
-            elif body.action == "resume":
-                goal = goal_resumed(current)
-            else:
-                goal = goal_deleted(current)
-        except GoalStateError as exc:
-            status_code = 409 if exc.conflict else 400
-            raise HTTPException(status_code=status_code, detail=str(exc)) from None
-        goal["source"] = "user"
-        event = store.append_event(session_id, "goal.updated", goal)
-        app.state.runtime.bus.publish(session_id, event)
-        active = store.active_run(session_id)
-        return {
-            "ok": True,
-            "action": body.action,
-            "goal": goal,
-            "event_seq": event["seq"],
-            "active_run_id": active["id"] if active else None,
-        }
+        runtime: Runtime = app.state.runtime
+        async with runtime._lock_for(session_id):
+            try:
+                current = latest_goal(store, session_id)
+                if body.action == "edit":
+                    goal = goal_edited(current, body.text)
+                elif body.action == "start":
+                    goal = goal_user_started(current, body.text)
+                elif body.action == "pause":
+                    goal = goal_paused(current)
+                elif body.action == "resume":
+                    goal = goal_resumed(current)
+                else:
+                    goal = goal_deleted(current)
+            except GoalStateError as exc:
+                status_code = 409 if exc.conflict else 400
+                raise HTTPException(status_code=status_code, detail=str(exc)) from None
+            goal["source"] = "user"
+            event = store.append_event(session_id, "goal.updated", goal)
+            app.state.runtime.bus.publish(session_id, event)
+            if body.action in {"start", "resume"}:
+                runtime._goal_continuations[session_id] = 0
+                if store.active_run(session_id) is None:
+                    runtime._start_run_locked(
+                        session_id,
+                        text="请开始推进当前目标，拆解任务并执行验证。",
+                        synthetic=True,
+                    )
+            active = store.active_run(session_id)
+            return {
+                "ok": True,
+                "action": body.action,
+                "goal": goal,
+                "event_seq": event["seq"],
+                "active_run_id": active["id"] if active else None,
+            }
 
     @app.post("/api/sessions/{session_id}/agents/{agent_id}/message", dependencies=[Depends(auth)])
     async def send_agent_message(session_id: str, agent_id: str, body: dict[str, Any]) -> dict[str, Any]:
@@ -833,10 +1104,23 @@ def create_app(
             api_key_ref=provider_id,
         )
         try:
+            previous = next((item for item in store.load() if item.id == provider_id), None)
             stored = store.upsert_provider(config, api_key=body.api_key)
         except SettingsError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from None
-        return _provider_payload(stored, store.secrets)
+        payload = _provider_payload(stored, store.secrets)
+        # Z-20（安全 F-05）：换了 base_url 却没重填 Key 时，已存 Key 会随请求发往新地址。
+        # 不阻止（改地址换网关是合法操作），但必须显式告知，不能静默外发。
+        if (
+            previous is not None
+            and str(previous.base_url).rstrip("/") != str(body.base_url).rstrip("/")
+            and not body.api_key
+            and store.secrets.get(provider_id)
+        ):
+            payload["warning"] = (
+                "Base URL 已更改，已保存的 API Key 将发送到新地址；如非有意，请重新填写 Key。"
+            )
+        return payload
 
     @app.delete("/api/providers/{provider_id}", dependencies=[Depends(auth)])
     async def delete_provider(provider_id: str) -> dict[str, Any]:
@@ -865,6 +1149,16 @@ def create_app(
             raise HTTPException(status_code=404, detail="provider not found")
         key = store.secrets.get(provider.api_key_ref) if provider.api_key_ref else None
         return {"provider_id": provider_id, "api_key": key}
+
+    @app.get("/api/settings/basic", dependencies=[Depends(auth)])
+    def read_basic_settings() -> dict[str, Any]:
+        from .settings_store import load_basic_settings
+        return load_basic_settings(settings.data_dir)
+
+    @app.put("/api/settings/basic", dependencies=[Depends(auth)])
+    def write_basic_settings(body: BasicSettingsBody) -> dict[str, Any]:
+        from .settings_store import save_basic_settings
+        return save_basic_settings(settings.data_dir, body.model_dump())
 
     @app.get("/api/settings/token-usage", dependencies=[Depends(auth)])
     def local_token_usage() -> dict[str, int]:
@@ -913,13 +1207,32 @@ def create_app(
 
     @app.websocket("/ws/sessions/{session_id}")
     async def session_socket(websocket: WebSocket, session_id: str) -> None:
+        scheme = "https" if websocket.url.scheme == "wss" else "http"
+        host_header = websocket.headers.get("host", "")
+        in_process = client_is_in_process(websocket)
+        # F-01：WebSocket 握手不吃 http 中间件，必须在这里独立做 Host 白名单校验，
+        # 否则 DNS 重绑定后照样能连上订阅事件流。
+        if not host_header_allowed(host_header, in_process=in_process):
+            # 有意 accept 前拒绝：握手层直接 403，不占订阅资源；
+            # 「策略违规」的 1008 关闭码用于下方 Origin 路径（那里必须先 accept 才能发关闭帧）。
+            await websocket.close(code=1008)
+            return
         if settings.api_token:
             authorized = valid_bearer(websocket.headers.get("authorization", ""))
             if not authorized and valid_cookie(websocket.cookies.get(cookie_name)):
-                scheme = "https" if websocket.url.scheme == "wss" else "http"
-                authorized = same_origin(websocket.headers.get("origin"), scheme, websocket.headers.get("host", ""))
+                authorized = same_origin(websocket.headers.get("origin"), scheme, host_header)
             if not authorized:
                 await websocket.close(code=4401)
+                return
+        else:
+            # F-02：无 token 模式也必须校验 Origin（浏览器 WS 必带 Origin），
+            # 异源直接拒绝，挡住跨站 WebSocket 劫持；非浏览器客户端（CLI/测试）无 Origin 仍允许。
+            origin = websocket.headers.get("origin")
+            if origin is not None and not same_origin(origin, scheme, host_header):
+                # 先 accept 再 close(1008)：客户端能观察到标准「策略违规」关闭码；
+                # accept 后立即关闭，不订阅事件、不回放历史、不发送任何数据。
+                await websocket.accept()
+                await websocket.close(code=1008)
                 return
         store: EventStore = app.state.store
         runtime: Runtime = app.state.runtime
@@ -931,14 +1244,48 @@ def create_app(
             after = int(websocket.query_params.get("after", "0"))
         except ValueError:
             after = 0
+        # F-04 残差：2^63 以上的 after 曾在 sqlite 层 OverflowError——与 REST 同口径 clamp。
+        after = max(0, min(after, 2**63 - 1))
         await websocket.accept()
         queue = runtime.bus.subscribe(session_id)
 
         async def sender() -> None:
-            for event in store.list_events(session_id, after_seq=after, limit=2000):
-                await websocket.send_json(event)
+            # 重连回放必须完整：以前固定 limit=2000 就停，长会话重连后尾部事件
+            # 直接丢失（审计实测 2501 → 2000，501 条无声消失），前端也没有缺口检测。
+            # 现在分页拉完整个历史再转入实时；分页大小保持 2000 以限制单次查询。
+            cursor = after
+            total = 0
+            while True:
+                batch = store.list_events(session_id, after_seq=cursor, limit=2000)
+                if not batch:
+                    break
+                for event in batch:
+                    await websocket.send_json(event)
+                    seq = event.get("seq")
+                    if isinstance(seq, int):
+                        cursor = max(cursor, seq)
+                total += len(batch)
+                if len(batch) < 2000:
+                    break
+            if total > 2000:
+                # 让客户端知道这是一次长回放（便于诊断，不改变行为）
+                await websocket.send_json({
+                    "type": "replay.completed",
+                    "transient": True,
+                    "data": {"events": total, "after": after},
+                })
             while True:
                 event = await queue.get()
+                if getattr(queue, "dropped_events", 0) > 0:
+                    # 预算队列丢弃过事件（停滞读者）：流已不完整，以 1013 关闭，
+                    # 客户端重连后从 seq 回放补齐，不做有缺口的静默推送。
+                    await websocket.close(code=1013, reason="slow consumer")
+                    break
+                # 订阅发生在回放之前：回放期间写入的事件会同时进 live 队列，
+                # 按其 seq 去重（transient 事件没有 seq，必须照常转发）。
+                seq = event.get("seq")
+                if isinstance(seq, int) and seq <= cursor:
+                    continue
                 await websocket.send_json(event)
 
         async def receiver() -> None:
@@ -965,27 +1312,56 @@ def create_app(
             runtime.bus.unsubscribe(session_id, queue)
 
     @app.post("/api/uploads", dependencies=[Depends(auth)])
-    async def upload_image(file: UploadFile = File(...)) -> dict[str, Any]:
-        suffix = Path(file.filename or "").suffix.lower()
-        if suffix not in {".png", ".jpg", ".jpeg", ".gif", ".webp"}:
-            raise HTTPException(status_code=400, detail="只接受 PNG/JPEG/GIF/WebP 图片")
-        data = await file.read()
-        if len(data) > 10_000_000:
-            raise HTTPException(status_code=413, detail="图片超过 10MB 上限")
+    async def upload_image(file: UploadFile = File(...), kind: str = Form("image")) -> dict[str, Any]:
+        if kind not in {"image", "attachment"}:
+            raise HTTPException(status_code=400, detail="invalid upload kind")
+        data = await file.read(DEFAULT_MAX_IMAGE_BYTES + 1)
+        if len(data) > DEFAULT_MAX_IMAGE_BYTES:
+            raise HTTPException(status_code=413, detail="文件超过 10MB 上限")
         upload_dir = (settings.data_dir / "uploads").resolve()
         upload_dir.mkdir(parents=True, exist_ok=True)
-        target = upload_dir / f"{uuid4().hex}{suffix}"
-        target.write_bytes(data)
+        if kind == "attachment":
+            # Attachments stay opaque: no sniffing, no decoding, no rewriting.
+            target = upload_dir / f"{uuid4().hex}.bin"
+            target.write_bytes(data)
+            return {"path": str(target), "mime": "application/octet-stream", "bytes": len(data)}
         try:
-            mime = guess_mime(target)
+            # Uploads are normalized: magic bytes win over the declared name, so a
+            # PNG saved as .jpg is re-encoded to .png instead of being rejected.
+            normalized = normalize_image(
+                data,
+                directory=upload_dir,
+                declared_name=file.filename,
+                stem=uuid4().hex,
+            )
         except MediaError as exc:
-            target.unlink(missing_ok=True)
             raise HTTPException(status_code=400, detail=str(exc)) from None
-        return {"path": str(target), "mime": mime, "bytes": len(data)}
+        return {
+            "path": str(normalized.path),
+            "mime": normalized.mime,
+            "bytes": normalized.size,
+        }
 
     @app.get("/api/files", dependencies=[Depends(auth)])
     async def get_file(path: str) -> FileResponse:
         file_path = Path(path).expanduser().resolve()
+        # 安全：数据目录里有 secrets.json / settings.json（真实 API Key），
+        # 预览接口绝不能把本机凭据回显给前端或任何调用方。
+        # 但 data_dir/uploads 是用户自己上传的附件，必须仍可预览。
+        data_dir = settings.data_dir.resolve()
+        try:
+            file_path.relative_to(data_dir)
+            inside_data_dir = True
+        except ValueError:
+            inside_data_dir = False
+        if inside_data_dir:
+            try:
+                file_path.relative_to((data_dir / "uploads").resolve())
+                inside_uploads = True
+            except ValueError:
+                inside_uploads = False
+            if not inside_uploads:
+                raise HTTPException(status_code=403, detail="file is inside the app data directory")
         if not file_path.is_file():
             raise HTTPException(status_code=404, detail="file not found")
         try:

@@ -22,11 +22,12 @@ def test_resolve_file_mentions_with_relative_paths(tmp_path: Path):
     notes, plan = result["mentions"]
     assert notes["kind"] == "file"
     assert notes["path"] == str((tmp_path / "notes.md").resolve())
-    assert notes["content"] == "# 笔记\n内容"
+    # 产品口径：@引用文件只传路径，不把正文注入提示或事件。
+    assert "content" not in notes
 
     assert plan["kind"] == "file"
     assert plan["path"] == str((docs / "plan.md").resolve())
-    assert plan["content"] == "计划正文"
+    assert "content" not in plan
 
 
 def test_resolve_skill_mentions(tmp_path: Path):
@@ -69,7 +70,8 @@ def test_file_wins_over_skill_with_same_name(tmp_path: Path):
 
     result = resolve_mentions("@shared", workspace, manager)
     assert [item["kind"] for item in result["mentions"]] == ["file"]
-    assert result["mentions"][0]["content"] == "文件正文"
+    assert result["mentions"][0]["path"] == str((workspace / "shared").resolve())
+    assert "content" not in result["mentions"][0]
 
 
 def test_unknown_and_escaping_tokens_are_unresolved(tmp_path: Path):
@@ -83,14 +85,14 @@ def test_unknown_and_escaping_tokens_are_unresolved(tmp_path: Path):
     assert result["unresolved"] == ["missing.md", "../outside.txt"]
 
 
-def test_large_file_is_truncated_to_limit(tmp_path: Path):
+def test_large_file_resolves_as_reference_without_reading(tmp_path: Path):
     (tmp_path / "big.log").write_bytes(b"a" * (MAX_CONTENT_BYTES + 4096))
 
     result = resolve_mentions("@big.log", tmp_path)
 
     assert len(result["mentions"]) == 1
-    assert len(result["mentions"][0]["content"]) == MAX_CONTENT_BYTES
-    assert result["mentions"][0]["content"] == "a" * MAX_CONTENT_BYTES
+    assert result["mentions"][0]["path"] == str((tmp_path / "big.log").resolve())
+    assert "content" not in result["mentions"][0]
 
 
 def test_duplicate_and_email_like_tokens(tmp_path: Path):

@@ -176,8 +176,9 @@ def test_block_goal_requires_double_confirmation(tmp_path):
     assert latest["data"]["reason"] == "缺 Key"
 
 
-def test_active_goal_is_resident_in_system_prompt(tmp_path):
-    """目标模式：active goal 必须常驻注入 system prompt（用户 2026-12-05 口径）。"""
+def test_active_goal_is_resident_in_context_reminder(tmp_path):
+    """目标模式：active goal 常驻注入每次请求末尾合成的 <context-reminder>
+    （用户 2026-12-05 口径；前缀缓存改造后不再写进 system）。"""
     import asyncio
     from pathlib import Path
     import tempfile
@@ -218,10 +219,17 @@ def test_active_goal_is_resident_in_system_prompt(tmp_path):
         await runtime.start_run(sid, text="开始", model="m", effort="high", mode="full")
         await asyncio.sleep(0.3)
         await runtime.shutdown()
-        system = provider.requests[0].messages[0].content
-        assert "当前目标（常驻）" in system
-        assert "交付可视化总结" in system
-        assert "二次确认" in system
-        assert "倾向于继续推进" in system
+        reminder = next(
+            m for m in provider.requests[0].messages
+            if m.role == "user" and "<context-reminder>" in str(m.content)
+        )
+        assert "当前目标（常驻）" in reminder.content
+        assert "交付可视化总结" in reminder.content
+        assert "二次确认" in reminder.content
+        assert "倾向于继续推进" in reminder.content
+        # goal 属于动态内容：system（前缀缓存静态段）不得再携带它。
+        system = next(m for m in provider.requests[0].messages if m.role == "system")
+        assert "当前目标" not in system.content
+        assert "交付可视化总结" not in system.content
 
     asyncio.run(run_check())

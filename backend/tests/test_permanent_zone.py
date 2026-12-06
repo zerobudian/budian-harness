@@ -1,0 +1,53 @@
+"""PRD §4「永久保留区」：用户消息与模型回答不参与压缩，必须原文保留。
+
+实现口径（如实）：user.message / assistant.message 始终原文投影；goal/plan/file.changed
+不进消息投影，但其关键字段固定写进确定性摘要（被压掉的只有 patch 全文等大字段）。
+这些事件的 id 通过 CompactionResult.permanent_event_ids 暴露，摘要头部也写明规模，便于核对。
+"""
+from __future__ import annotations
+
+from budian_harness.context import compact_events
+
+
+def _events():
+    events = [{"id": "u1", "type": "user.message", "data": {"text": "第一问"}},
+              {"id": "a1", "type": "assistant.message", "data": {"text": "第一答"}},
+              {"id": "g1", "type": "goal.updated", "data": {"goal_id": "g", "text": "目标", "status": "active"}},
+              {"id": "p1", "type": "plan.updated", "data": {"items": [{"id": "p1", "text": "步骤", "status": "pending"}]}},
+              {"id": "f1", "type": "file.changed", "data": {"path": "app.py", "added": 15, "removed": 3}}]
+    for index in range(6):
+        events.append({"id": f"t{index}", "type": "tool.result",
+                       "data": {"tool_call_id": f"c{index}", "content": "X" * 4000}})
+        events.append({"id": f"u{index}", "type": "user.message", "data": {"text": f"追问 {index}"}})
+        events.append({"id": f"a2{index}", "type": "assistant.message", "data": {"text": f"回 {index}"}})
+    return events
+
+
+def test_messages_are_permanent_and_stay_verbatim():
+    result = compact_events(_events(), context_limit=2_000, threshold=0.85)
+    assert result.triggered is True
+    permanent = set(result.permanent_event_ids)
+    assert {"u1", "a1"} <= permanent
+    # 压缩区里没有消息类事件被丢掉
+    user_texts = [m["content"] for m in result.messages if m["role"] == "user"]
+    assistant_texts = [m["content"] for m in result.messages if m["role"] == "assistant"]
+    assert "第一问" in user_texts
+    assert "第一答" in assistant_texts
+
+
+def test_summary_declares_zone_sizes():
+    result = compact_events(_events(), context_limit=2_000, threshold=0.85)
+    assert "permanent_zone=" in result.summary
+    assert "pinned_in_summary=" in result.summary
+    # goal/plan/file 的关键字段仍在摘要里
+    assert "## Current goal" in result.summary
+    assert "## File changes" in result.summary
+    assert "app.py" in result.summary
+
+
+def test_zone_is_reported_even_when_compaction_does_not_fire():
+    """永久区是投影的固有属性，与是否触发压缩无关。"""
+    result = compact_events(_events()[:3], context_limit=10_000_000, threshold=0.85)
+    assert result.triggered is False
+    assert result.permanent_event_ids == ["u1", "a1"]
+    assert result.summary == ""

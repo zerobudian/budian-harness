@@ -100,6 +100,147 @@ async def test_child_agent_inherits_parent_language():
         assert "只读" in child_systems[0] or "read-only" in child_systems[0].lower()
 
 
+@pytest.mark.asyncio
+async def test_fifo_midrun_language_and_restart(tmp_path):
+    class GatedProvider(Scripted):
+        def __init__(self):
+            super().__init__()
+            self.entered = asyncio.Event()
+            self.release = asyncio.Event()
+            self.finished = asyncio.Event()
+
+        async def stream(self, request):
+            self.requests.append(request)
+            index = len(self.requests)
+            if index == 1:
+                self.entered.set()
+                await self.release.wait()
+            if index <= 2:
+                yield Chunk(type="tool_call", tool_call={
+                    "index": 0, "id": f"call_{index}", "type": "function",
+                    "function": {"name": "nonexistent_tool", "arguments": "{}"},
+                })
+            else:
+                self.finished.set()
+                yield Chunk(type="text", text="done")
+
+    provider = GatedProvider()
+    runtime = _runtime(tmp_path, provider)
+    sid = runtime.store.create_session(title="fifo", workspace=str(tmp_path), mode="full")["id"]
+    result = await runtime.start_run(sid, text="start", language="zh")
+    task = runtime._tasks[result["run"]["id"]]
+    await asyncio.wait_for(provider.entered.wait(), 2)
+    first = runtime.enqueue_message(sid, text="first", language="en")
+    cancelled = runtime.enqueue_message(sid, text="cancel", language="zh")
+    runtime.enqueue_message(sid, text="second", language="zh")
+    assert runtime.cancel_queued(sid, cancelled.id)
+    assert first.language == "en"
+    assert runtime._session_language(sid) == "zh"
+    provider.release.set()
+    await asyncio.wait_for(provider.finished.wait(), 2)
+    await asyncio.wait_for(task, 2)
+    prompts = [request.messages[0].content for request in provider.requests]
+    assert "当前语言：中文（简体）" in prompts[0]
+    assert "Current language: English" in prompts[1]
+    assert "当前语言：中文（简体）" in prompts[2]
+    assert runtime._session_language(sid) == "zh"
+    await runtime.shutdown()
+
+    restarted_provider = Scripted()
+    restarted = _runtime(tmp_path, restarted_provider)
+    assert restarted._session_language(sid) == "zh"
+    result = await restarted.start_run(sid, text="continue", synthetic=True)
+    await asyncio.wait_for(restarted._tasks[result["run"]["id"]], 2)
+    assert "当前语言：中文（简体）" in restarted_provider.requests[0].messages[0].content
+    await restarted.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_failed_enqueue_and_failed_drain_preserve_language(tmp_path):
+    from budian_harness.queue import QueueError
+
+    runtime = _runtime(tmp_path, Scripted())
+    sid = runtime.store.create_session(title="failure", workspace=str(tmp_path), mode="full")["id"]
+    runtime.set_session_language(sid, "en")
+    runtime.queues.get(sid).max_size = 1
+    item = runtime.enqueue_message(sid, text="/goal", language="zh")
+    with pytest.raises(QueueError):
+        runtime.enqueue_message(sid, text="full", language="zh")
+    assert runtime._session_language(sid) == "en"
+    assert not await runtime._drain_queue(session_id=sid, model="m", effort=None, mode="full")
+    assert runtime.queue_snapshot(sid)[0].id == item.id
+    assert runtime.queue_snapshot(sid)[0].status == "failed"
+    assert runtime._session_language(sid) == "en"
+    await runtime.shutdown()
+    restarted = _runtime(tmp_path, Scripted())
+    assert restarted._session_language(sid) == "en"
+    await restarted.shutdown()
+
+
+def test_api_queues_language_without_applying_it(tmp_path, monkeypatch):
+    from fastapi.testclient import TestClient
+    from budian_harness.app import create_app
+    from budian_harness.runtime import ActiveRunError
+
+    app = create_app(Settings(data_dir=tmp_path, provider="mock", serve_ui=False), provider=Scripted())
+    with TestClient(app) as client:
+        sid = client.post("/api/sessions", json={"title": "api", "workspace": str(tmp_path)}).json()["id"]
+        runtime = app.state.runtime
+        runtime.set_session_language(sid, "en")
+        runtime.queues.get(sid).max_size = 1
+
+        async def active(*args, **kwargs):
+            raise ActiveRunError("active")
+
+        monkeypatch.setattr(runtime, "start_run", active)
+        response = client.post(f"/api/sessions/{sid}/messages", json={"text": "queued", "language": "zh"})
+        assert response.status_code == 202
+        assert response.json()["message"]["language"] == "zh"
+        assert runtime._session_language(sid) == "en"
+        response = client.post(f"/api/sessions/{sid}/messages", json={"text": "full", "language": "zh"})
+        assert response.status_code == 409
+        assert runtime._session_language(sid) == "en"
+        assert client.delete(f"/api/sessions/{sid}/queue/{runtime.queue_snapshot(sid)[0].id}").status_code == 200
+        assert runtime._session_language(sid) == "en"
+
+
+@pytest.mark.asyncio
+async def test_end_of_run_queue_delivery_and_restart(tmp_path):
+    provider = Scripted()
+    runtime = _runtime(tmp_path, provider)
+    sid = runtime.store.create_session(title="drain", workspace=str(tmp_path), mode="full")["id"]
+    runtime.enqueue_message(sid, text="hello", language="en")
+    assert await runtime._drain_queue(session_id=sid, model="m", effort=None, mode="full")
+    tasks = list(runtime._tasks.values())
+    await asyncio.wait_for(asyncio.gather(*tasks), 2)
+    assert "Current language: English" in provider.requests[0].messages[0].content
+    await runtime.shutdown()
+    restarted_provider = Scripted()
+    restarted = _runtime(tmp_path, restarted_provider)
+    result = await restarted.start_run(sid, text="continue", synthetic=True, goal_continuation=True)
+    await asyncio.wait_for(restarted._tasks[result["run"]["id"]], 2)
+    assert "Current language: English" in restarted_provider.requests[0].messages[0].content
+    await restarted.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_child_inherits_language_after_restart(tmp_path):
+    runtime = _runtime(tmp_path, Scripted())
+    sid = runtime.store.create_session(title="parent", workspace=str(tmp_path), mode="full")["id"]
+    runtime.set_session_language(sid, "en")
+    await runtime.shutdown()
+    provider = Scripted()
+    restarted = _runtime(tmp_path, provider)
+    child = await restarted.spawn_agent(sid, name="worker", description="x", prompt="work", permission="read-only")
+    tasks = list(restarted._tasks.values())
+    await asyncio.wait_for(asyncio.gather(*tasks), 2)
+    assert "Current language: English" in provider.requests[0].messages[0].content
+    await restarted.shutdown()
+    again = _runtime(tmp_path, Scripted())
+    assert again._session_language(child["agent_id"]) == "en"
+    await again.shutdown()
+
+
 def test_zh_default_unchanged_without_language():
     with tempfile.TemporaryDirectory() as raw:
         tmp = Path(raw)

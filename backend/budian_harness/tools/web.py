@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import html as html_lib
 import ipaddress
 import re
@@ -15,12 +16,10 @@ from .base import ToolContext, ToolResult, ToolSpec
 MAX_BYTES = 2_000_000
 MAX_TEXT_CHARS = 80_000
 FETCH_TIMEOUT = 20.0
+DOH_TIMEOUT = 3.0
 MAX_REDIRECTS = 3
 MAX_URL_CHARS = 8192
 USER_AGENT = "budian-harness/1.0"
-# RFC 2544 基准测试段；同时被 fake-ip DNS 代理（Clash 等）用作公网域名的占位解析。
-# 域名解析落在该段视为代理环境放行；URL 直接写字面量 IP 则一律按严格规则拒绝。
-FAKE_IP_RANGE = ipaddress.ip_network("198.18.0.0/15")
 
 _DROP_BLOCK = re.compile(r"<(script|style|noscript|template|svg)\b[^>]*>.*?</\1>", re.IGNORECASE | re.DOTALL)
 _TITLE_RE = re.compile(r"<title[^>]*>(.*?)</title>", re.IGNORECASE | re.DOTALL)
@@ -29,53 +28,194 @@ _ANY_TAG = re.compile(r"<[^>]+>")
 _WS_RUN = re.compile(r"[ \t\r\f\v]+")
 
 
-def _guard_url(raw: str) -> str:
-    """Validate an http(s) URL and reject private/loopback targets (SSRF guard).
+class FetchPolicyError(ValueError):
+    """A target could not be proven safe for a direct request."""
 
-    The backend serves authenticated endpoints on localhost (including a
-    reveal-API-key route); the agent must never be able to point web_fetch at
-    it. Every resolved address must be globally routable.
-    """
+
+class ResolverUnavailable(Exception):
+    """The DoH transport failed before a usable answer was received."""
+
+
+_FAKE_IP = ipaddress.ip_network("198.18.0.0/15")
+
+
+def _public_address(ip: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
+    return not (getattr(ip, "scope_id", None) is not None or not ip.is_global
+                or (isinstance(ip, ipaddress.IPv4Address) and ip in _FAKE_IP)
+                or ip.is_multicast or ip.is_reserved or ip.is_unspecified
+                or (isinstance(ip, ipaddress.IPv6Address)
+                    and (ip.ipv4_mapped is not None or ip.sixtofour is not None
+                         or ip.teredo is not None
+                         or ip in ipaddress.ip_network("64:ff9b::/96")
+                         or ip in ipaddress.ip_network("64:ff9b:1::/48"))))
+
+
+def _dns_name(name: str) -> str:
+    if not isinstance(name, str):
+        raise FetchPolicyError("DoH 响应无效。")
+    name = name.rstrip(".").lower()
+    if len(name) > 253 or not name or any(
+        not re.fullmatch(r"[a-z0-9_-]{1,63}", label) for label in name.split(".")
+    ):
+        raise FetchPolicyError("DoH 响应域名无效。")
+    return name
+
+
+def _cloudflare_query(client: httpx.Client, name: str, qtype: int) -> dict:
+    # The TCP destination is a literal bootstrap IP, while Host and SNI retain
+    # Cloudflare's identity for certificate verification. No system DNS/proxy.
+    request = client.build_request(
+        "GET", "https://1.1.1.1/dns-query", params={"name": name, "type": str(qtype)},
+        headers={"Host": "cloudflare-dns.com", "Accept": "application/dns-json", "Accept-Encoding": "identity"},
+    )
+    request.extensions["sni_hostname"] = "cloudflare-dns.com"
+    response = client.send(request, stream=True)
+    try:
+        if (response.status_code != 200 or response.headers.get("content-type", "").split(";")[0].strip().lower() != "application/dns-json"
+                or response.headers.get("content-encoding", "identity").lower() not in ("", "identity")):
+            raise FetchPolicyError("DoH 响应无效。")
+        body = bytearray()
+        for chunk in response.iter_bytes():
+            body.extend(chunk)
+            if len(body) > 65536:
+                raise FetchPolicyError("DoH 响应过大。")
+        import json
+        result = json.loads(body)
+        if not isinstance(result, dict):
+            raise FetchPolicyError("DoH 响应无效。")
+        return result
+    finally:
+        response.close()
+
+
+def _cloudflare_resolve(host: str) -> list:
+    """Resolve both families via verified Cloudflare DoH, following bounded CNAMEs."""
+    addresses = []
+    try:
+        with httpx.Client(timeout=min(DOH_TIMEOUT, FETCH_TIMEOUT / 2), trust_env=False, follow_redirects=False) as client:
+            for qtype in (1, 28):
+                name = _dns_name(host)
+                seen = set()
+                for _ in range(9):
+                    if name in seen:
+                        raise FetchPolicyError("DoH CNAME 循环。")
+                    seen.add(name)
+                    result = _cloudflare_query(client, name, qtype)
+                    if type(result.get("Status")) is not int or result["Status"] != 0 or result.get("TC") is not False:
+                        raise FetchPolicyError("DoH 响应状态无效。")
+                    questions = result.get("Question")
+                    if (not isinstance(questions, list) or len(questions) != 1 or not isinstance(questions[0], dict)
+                            or _dns_name(questions[0].get("name")) != name
+                            or type(questions[0].get("type")) is not int or questions[0]["type"] != qtype):
+                        raise FetchPolicyError("DoH 问题不匹配。")
+                    records = result.get("Answer", [])
+                    if not isinstance(records, list) or len(records) > 128:
+                        raise FetchPolicyError("DoH 应答无效。")
+                    by_name = {}
+                    for record in records:
+                        if not isinstance(record, dict) or type(record.get("type")) is not int or record["type"] not in (1, 28, 5):
+                            raise FetchPolicyError("DoH 记录无效。")
+                        owner = _dns_name(record.get("name"))
+                        kind, data = record["type"], record.get("data")
+                        if kind == 5:
+                            value = _dns_name(data)
+                        else:
+                            if not isinstance(data, str):
+                                raise FetchPolicyError("DoH 地址无效。")
+                            value = ipaddress.ip_address(data)
+                            if value.version != (4 if kind == 1 else 6) or not _public_address(value):
+                                raise FetchPolicyError("拒绝访问非公网地址。")
+                        by_name.setdefault(owner, []).append((kind, value))
+                    current = name
+                    local_seen = set()
+                    while current in by_name:
+                        if current in local_seen:
+                            raise FetchPolicyError("DoH CNAME 循环。")
+                        local_seen.add(current)
+                        entries = by_name.pop(current)
+                        aliases = [value for kind, value in entries if kind == 5]
+                        ips = [value for kind, value in entries if kind != 5]
+                        if aliases:
+                            if len(aliases) != 1 or ips:
+                                raise FetchPolicyError("DoH CNAME 无效。")
+                            current = aliases[0]
+                        else:
+                            if any(kind != qtype for kind, _ in entries):
+                                raise FetchPolicyError("DoH 地址类型无效。")
+                            addresses.extend(ips)
+                            break
+                    if by_name:
+                        raise FetchPolicyError("DoH 应答包含无关记录。")
+                    if current != name and current not in local_seen:
+                        name = current
+                        continue
+                    break
+                else:
+                    raise FetchPolicyError("DoH CNAME 过长。")
+        if not addresses:
+            raise FetchPolicyError("DoH 未返回公网地址。")
+        return addresses
+    except FetchPolicyError:
+        raise
+    except (httpx.TimeoutException, httpx.NetworkError) as exc:
+        raise ResolverUnavailable("Cloudflare DoH 传输不可用。") from exc
+    except (httpx.HTTPError, ValueError, TypeError, UnicodeError) as exc:
+        raise FetchPolicyError("无法安全使用 Cloudflare DoH 解析主机。") from exc
+
+
+def _resolve_target(raw: str) -> tuple[str, str]:
+    """Validate every DNS answer and return the URL and one pinned address."""
     url = str(raw or "").strip()
     if len(url) > MAX_URL_CHARS:
-        raise ValueError(f"URL 超过 {MAX_URL_CHARS} 字符上限。")
-    parsed = urlsplit(url)
-    if parsed.scheme not in {"http", "https"}:
-        raise ValueError("仅支持 http/https URL。")
-    host = parsed.hostname
-    if not host:
-        raise ValueError("URL 缺少主机名。")
+        raise FetchPolicyError(f"URL 超过 {MAX_URL_CHARS} 字符上限。")
+    try:
+        parsed = urlsplit(url)
+        host = parsed.hostname
+        port = parsed.port
+        if parsed.scheme not in {"http", "https"}:
+            raise FetchPolicyError("仅支持 http/https URL。")
+        if not host:
+            raise FetchPolicyError("URL 缺少主机名。")
+        if parsed.username is not None or parsed.password is not None:
+            raise FetchPolicyError("URL 不允许包含用户凭据。")
+        # Reject ambiguous or malformed URL syntax before asking DNS.
+        normalized = httpx.URL(url)
+        host = normalized.raw_host.decode("ascii")
+    except (ValueError, UnicodeError, httpx.InvalidURL) as exc:
+        if isinstance(exc, FetchPolicyError):
+            raise
+        raise FetchPolicyError("URL 格式无效。") from exc
     try:
         literal = ipaddress.ip_address(host)
     except ValueError:
         literal = None
     if literal is not None:
-        # URL 直接写字面量 IP：严格公网校验，无任何让步。
-        if not literal.is_global:
-            raise ValueError(f"拒绝访问非公网地址（{host}）：web_fetch 只允许抓取公网页面。")
-        return url
-    try:
-        infos = socket.getaddrinfo(host, parsed.port or (443 if parsed.scheme == "https" else 80), proto=socket.IPPROTO_TCP)
-    except OSError as exc:
-        raise ValueError(f"无法解析主机 {host}：{exc}") from exc
-    for info in infos:
-        address = info[4][0]
+        addresses = [literal]
+    else:
         try:
-            ip = ipaddress.ip_address(address)
-        except ValueError:
-            continue
-        if ip in FAKE_IP_RANGE:
-            # fake-ip DNS 环境：公网域名的占位解析，放行。
-            continue
-        if not ip.is_global:
-            raise ValueError(f"拒绝访问非公网地址（{host} 解析到 {address}）：web_fetch 只允许抓取公网页面。")
-    return url
+            addresses = _cloudflare_resolve(host)
+        except ResolverUnavailable:
+            # Only transport failure permits fallback; never bypass an unsafe answer.
+            try:
+                infos = socket.getaddrinfo(host, port or (443 if parsed.scheme == "https" else 80), proto=socket.IPPROTO_TCP)
+                addresses = [ipaddress.ip_address(info[4][0]) for info in infos]
+            except (OSError, ValueError, IndexError, TypeError) as exc:
+                raise FetchPolicyError("无法安全解析主机。") from exc
+    if not addresses:
+        raise FetchPolicyError("无法安全解析主机。")
+    if any(not _public_address(ip) for ip in addresses):
+        raise FetchPolicyError("拒绝访问非公网地址：web_fetch 只允许抓取公网页面。")
+    return url, str(addresses[0])
+
+
+def _guard_url(raw: str) -> str:
+    return _resolve_target(raw)[0]
 
 
 def _html_to_text(page: str) -> tuple[str, str]:
     """Extract (title, readable text) from an HTML page; zero dependencies."""
     title_match = _TITLE_RE.search(page)
-    title = html_lib.unescape(title_match.group(1)).strip() if title_match else ""
+    title = html_lib.unescape(title_match.group(1)).strip()[:1000] if title_match else ""
     body = _DROP_BLOCK.sub(" ", page)
     body = _BLOCK_TAGS.sub("\n", body)
     body = _ANY_TAG.sub(" ", body)
@@ -92,17 +232,31 @@ def _html_to_text(page: str) -> tuple[str, str]:
 
 
 async def _direct_fetch(url: str, *, transport: httpx.AsyncBaseTransport | None = None) -> dict[str, Any]:
-    """Native HTTP crawl: manual redirects (each hop re-guarded), capped body."""
-    target = _guard_url(url)
-    final_url = target
-    async with httpx.AsyncClient(
-        timeout=FETCH_TIMEOUT,
-        follow_redirects=False,
-        headers={"User-Agent": USER_AGENT, "Accept": "text/html,application/xhtml+xml,text/plain,application/json;q=0.9,*/*;q=0.5"},
-        transport=transport,
-    ) as client:
-        for _ in range(MAX_REDIRECTS + 1):
+    """Bound the whole request including DNS and all redirects."""
+    async with asyncio.timeout(FETCH_TIMEOUT):
+        return await _direct_fetch_inner(url, transport=transport)
+
+
+async def _direct_fetch_inner(url: str, *, transport: httpx.AsyncBaseTransport | None = None) -> dict[str, Any]:
+    target = url
+    for hop in range(MAX_REDIRECTS + 1):
+        target, address = await asyncio.to_thread(_resolve_target, target)
+        final_url = target
+        # A fresh pool per hop prevents sharing an IP-keyed TLS connection
+        # between different hostnames with different certificate identities.
+        async with httpx.AsyncClient(
+            timeout=FETCH_TIMEOUT,
+            follow_redirects=False,
+            trust_env=False,
+            headers={"User-Agent": USER_AGENT, "Accept": "text/html,application/xhtml+xml,text/plain,application/json;q=0.9,*/*;q=0.5", "Accept-Encoding": "identity"},
+            transport=transport,
+        ) as client:
             request = client.build_request("GET", target)
+            hostname = request.url.raw_host.decode("ascii")
+            # Build first to preserve the original authority in Host; only the
+            # TCP destination changes. httpcore uses this for SNI and TLS checks.
+            request.url = request.url.copy_with(host=address)
+            request.extensions["sni_hostname"] = hostname
             response = await client.send(request, stream=True)
             try:
                 if response.status_code in {301, 302, 303, 307, 308}:
@@ -110,11 +264,19 @@ async def _direct_fetch(url: str, *, transport: httpx.AsyncBaseTransport | None 
                     if not location:
                         raise ValueError(f"HTTP {response.status_code} 缺少 Location 头。")
                     # 相对地址补全后逐跳复检（防重定向绕过 SSRF 守卫）。
-                    target = _guard_url(str(httpx.URL(target).join(location)))
-                    final_url = target
+                    if hop == MAX_REDIRECTS:
+                        raise FetchPolicyError(f"重定向超过 {MAX_REDIRECTS} 次上限。")
+                    try:
+                        target = str(httpx.URL(target).join(location))
+                    except (ValueError, httpx.InvalidURL) as exc:
+                        raise FetchPolicyError("重定向地址无效。") from exc
                     continue
                 if response.status_code >= 400:
                     raise ValueError(f"HTTP {response.status_code}：{response.reason_phrase}")
+                # 不接受压缩响应，避免解压炸弹在大小检查前占用大量内存。
+                encoding = response.headers.get("content-encoding", "identity").strip().lower()
+                if encoding not in {"", "identity"}:
+                    raise ValueError("不支持压缩响应，请求已中止。")
                 chunks: list[bytes] = []
                 total = 0
                 truncated = False
@@ -205,15 +367,17 @@ class WebFetchTool:
     """读取已知 URL 的网页正文。
 
     主路径为后端原生直连抓取（模型只传 url，不依赖任何搜索 API，任何供应商可用）；
-    仅当直连失败且配置了 DeepSeek Search API Key 时回退到 Fetch API（能渲染 JS 页）。
-    SSRF 守卫：只允许公网地址，内网/本机一律拒绝。
+    SSRF 守卫：只允许公网地址，内网/本机一律拒绝；不使用无法固定地址的远端回退。
+    域名默认发送至 Cloudflare DoH；仅传输不可用时回退系统 DNS，
+    所有解析结果仍必须为公网地址，无效或不安全的应答直接拒绝。
     """
 
     spec = ToolSpec(
         name="web_fetch",
         description=(
             "读取一个已知 URL 的网页，返回标题与正文文本。"
-            "默认由后端直接抓取公网页面（不依赖搜索 API）；直连失败且已配置 DeepSeek Key 时自动回退 Fetch API。"
+            "由后端直接抓取公网页面（不依赖搜索 API），不使用远端回退。"
+            "域名默认使用 Cloudflare DoH 解析，传输不可用时回退系统 DNS；不安全应答将被拒绝。"
             "适合查阅官方文档、API 说明等已知地址的内容，不要凭记忆猜测网页内容。"
         ),
         parameters={
@@ -231,8 +395,11 @@ class WebFetchTool:
         direct_error = ""
         try:
             payload = await _direct_fetch(url)
+        except TimeoutError:
+            direct_error = f"抓取超时（{FETCH_TIMEOUT:g} 秒）"
+            payload = None
         except Exception as exc:  # noqa: BLE001 - tool boundary
-            direct_error = str(exc)
+            direct_error = str(exc) or type(exc).__name__
             payload = None
         if payload is not None:
             title = payload.get("title") or ""
@@ -246,26 +413,9 @@ class WebFetchTool:
                 head + meta + str(payload.get("text") or ""),
                 data={"title": title, "url": url, "via": "direct", "final_url": payload.get("final_url")},
             )
-        # 直连失败：有 DeepSeek Fetch API 配置时回退（可渲染 JS 页）。
-        client = _client(ctx)
-        if client is not None:
-            try:
-                fallback = await client.fetch(url)
-            except Exception as exc:  # noqa: BLE001
-                return ToolResult(
-                    f"直连抓取失败：{direct_error}\nDeepSeek Fetch API 回退也失败：{exc}",
-                    is_error=True,
-                )
-            title = fallback.get("title") or ""
-            content = fallback.get("content") or ""
-            text = (f"# {title}\n\n" if title else "") + str(content)
-            if len(text) > MAX_TEXT_CHARS:
-                text = text[:MAX_TEXT_CHARS] + "\n\n[truncated]"
-            return ToolResult(
-                f"[直连抓取失败，已回退 DeepSeek Fetch API]\n{text}",
-                data={"title": title, "url": url, "via": "deepseek-fetch"},
-            )
+        # Remote fetch would resolve and follow redirects independently, so it
+        # cannot satisfy the pinning/SSRF policy even after an ordinary error.
         return ToolResult(
-            f"直连抓取失败：{direct_error}\n（未配置 DeepSeek Search API Key，无回退路径。）",
+            f"直连抓取失败：{direct_error}\n（安全原因已禁用远端回退。）",
             is_error=True,
         )

@@ -1,8 +1,15 @@
 from __future__ import annotations
 
 import base64
+import io
+import os
+import warnings
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
+from uuid import uuid4
+
+from PIL import Image, ImageOps, UnidentifiedImageError
 
 SUPPORTED_IMAGE_MIME = {
     "image/png",
@@ -14,6 +21,12 @@ SUPPORTED_IMAGE_MIME = {
 DEFAULT_MAX_IMAGE_BYTES = 10_000_000
 DEFAULT_MAX_IMAGES = 8
 
+# Hard bound on decoded pixels (~40M). Pillow's own decompression-bomb guard is
+# pinned to the same value so that absurd headers are refused before any pixel
+# buffer is allocated.
+MAX_IMAGE_PIXELS = 40_000_000
+Image.MAX_IMAGE_PIXELS = MAX_IMAGE_PIXELS
+
 _EXTENSION_MIME = {
     ".png": "image/png",
     ".jpg": "image/jpeg",
@@ -22,11 +35,35 @@ _EXTENSION_MIME = {
     ".gif": "image/gif",
 }
 
+_CANONICAL_SUFFIX = {
+    "image/png": ".png",
+    "image/jpeg": ".jpg",
+    "image/gif": ".gif",
+    "image/webp": ".webp",
+}
+
+_PIL_FORMAT_MIME = {
+    "PNG": "image/png",
+    "JPEG": "image/jpeg",
+    "GIF": "image/gif",
+    "WEBP": "image/webp",
+}
+
 _HEADER_SIZE = 16
 
 
 class MediaError(Exception):
     """Raised when an image cannot be validated or encoded."""
+
+
+@dataclass(frozen=True)
+class NormalizedImage:
+    """A file written to disk whose bytes match its suffix and MIME type."""
+
+    path: Path
+    mime: str
+    size: int
+    reencoded: bool
 
 
 def _read_header(path: Path) -> bytes:
@@ -37,7 +74,8 @@ def _read_header(path: Path) -> bytes:
         raise MediaError(f"无法读取图片文件: {path}") from exc
 
 
-def _header_mime(header: bytes) -> str | None:
+def sniff_image_mime(header: bytes) -> str | None:
+    """Detect the real image format from its magic bytes."""
     if header.startswith(b"\x89PNG\r\n\x1a\n"):
         return "image/png"
     if header.startswith(b"\xff\xd8\xff"):
@@ -49,15 +87,44 @@ def _header_mime(header: bytes) -> str | None:
     return None
 
 
+def _unsupported_format_hint(data: bytes) -> str | None:
+    """Name a format that Pillow may not be able to decode, for honest errors."""
+    head = data[:32]
+    if head.startswith(b"BM"):
+        return "BMP"
+    if head.startswith((b"II*\x00", b"MM\x00*")):
+        return "TIFF"
+    if len(head) >= 12 and head[4:8] == b"ftyp":
+        brand = head[8:12].lower()
+        if brand in {b"heic", b"heix", b"heim", b"heis", b"hevc", b"mif1", b"msf1"}:
+            return "HEIC/HEIF"
+        if brand in {b"avif", b"avis"}:
+            return "AVIF"
+        return "HEIF 容器"
+    if head.startswith(b"\x00\x00\x01\x00"):
+        return "ICO"
+    return None
+
+
+def _declared_mime(name: str | None) -> str | None:
+    if not name:
+        return None
+    return _EXTENSION_MIME.get(Path(name).suffix.lower())
+
+
 def guess_mime(path: Path) -> str:
-    """Return the image MIME type, requiring extension and header to agree."""
+    """Return the image MIME type, requiring extension and header to agree.
+
+    Workspace paths (e.g. the read_image tool) stay strict; uploads go through
+    :func:`normalize_image`, which rewrites a mismatched file instead.
+    """
     path = Path(path)
     expected = _EXTENSION_MIME.get(path.suffix.lower())
     if expected is None:
         suffix = path.suffix or "(无扩展名)"
         raise MediaError(f"不支持的图片扩展名: {suffix}")
 
-    actual = _header_mime(_read_header(path))
+    actual = sniff_image_mime(_read_header(path))
     if actual is None:
         raise MediaError(f"无法识别的图片文件头: {path.name}")
     if actual != expected:
@@ -65,6 +132,178 @@ def guess_mime(path: Path) -> str:
             f"图片扩展名与文件头不一致: {path.name} 扩展名为 {expected}，文件头为 {actual}"
         )
     return actual
+
+
+def _decode_image(data: bytes, *, max_pixels: int) -> tuple[Image.Image, str]:
+    """Decode ``data`` with Pillow, guarding against bombs and corrupt input."""
+    try:
+        with warnings.catch_warnings():
+            # Pillow warns just above MAX_IMAGE_PIXELS; the explicit bound below
+            # turns that into a hard error using our own limit.
+            warnings.simplefilter("ignore", Image.DecompressionBombWarning)
+            image = Image.open(io.BytesIO(data))
+    except Image.DecompressionBombError as exc:
+        raise MediaError(
+            f"图片像素数超过上限（最多 {max_pixels} 像素），疑似解压炸弹，已拒绝"
+        ) from exc
+    except (UnidentifiedImageError, OSError, ValueError, SyntaxError) as exc:
+        raise MediaError(
+            "无法解码图片：文件已损坏或不是受支持的图片（PNG/JPEG/GIF/WebP）"
+        ) from exc
+
+    mime = _PIL_FORMAT_MIME.get((image.format or "").upper())
+    if mime is None:
+        detected = image.format or "未知"
+        image.close()
+        raise MediaError(f"不支持的图片格式: {detected}，仅支持 PNG/JPEG/GIF/WebP")
+
+    width, height = image.size
+    if width <= 0 or height <= 0:
+        image.close()
+        raise MediaError("图片尺寸无效")
+    if width * height > max_pixels:
+        image.close()
+        raise MediaError(f"图片像素数超过上限: {width}x{height}，最多 {max_pixels} 像素")
+
+    try:
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", Image.DecompressionBombWarning)
+            image.load()
+    except Image.DecompressionBombError as exc:
+        image.close()
+        raise MediaError(
+            f"图片像素数超过上限（最多 {max_pixels} 像素），疑似解压炸弹，已拒绝"
+        ) from exc
+    except (OSError, ValueError, SyntaxError) as exc:
+        image.close()
+        raise MediaError("图片数据损坏，无法解码") from exc
+    return image, mime
+
+
+def _transpose(image: Image.Image) -> Image.Image:
+    """Apply EXIF orientation so a re-encoded file displays correctly anywhere."""
+    try:
+        oriented = ImageOps.exif_transpose(image)
+    except (OSError, ValueError):
+        return image
+    return oriented if oriented is not None else image
+
+
+def _encode_animated(image: Image.Image, mime: str) -> bytes:
+    frames: list[Image.Image] = []
+    durations: list[int] = []
+    for index in range(getattr(image, "n_frames", 1)):
+        image.seek(index)
+        frames.append(image.convert("RGBA"))
+        durations.append(int(image.info.get("duration", 100) or 100))
+    image.seek(0)
+    buffer = io.BytesIO()
+    frames[0].save(
+        buffer,
+        format="GIF" if mime == "image/gif" else "WEBP",
+        save_all=True,
+        append_images=frames[1:],
+        duration=durations,
+        loop=int(image.info.get("loop", 0) or 0),
+    )
+    return buffer.getvalue()
+
+
+def _encode_image(image: Image.Image, mime: str) -> bytes:
+    """Re-encode a decoded image into its true, canonical format."""
+    if mime in {"image/gif", "image/webp"} and getattr(image, "is_animated", False):
+        return _encode_animated(image, mime)
+
+    frame = _transpose(image)
+    buffer = io.BytesIO()
+    if mime == "image/jpeg":
+        if frame.mode not in {"RGB", "L"}:
+            frame = frame.convert("RGB")
+        frame.save(buffer, format="JPEG", quality=95)
+    elif mime == "image/png":
+        if frame.mode not in {"1", "L", "LA", "P", "RGB", "RGBA", "I", "I;16"}:
+            frame = frame.convert("RGBA")
+        frame.save(buffer, format="PNG")
+    elif mime == "image/gif":
+        frame.save(buffer, format="GIF")
+    else:
+        if frame.mode not in {"RGB", "RGBA"}:
+            frame = frame.convert("RGBA")
+        frame.save(buffer, format="WEBP", quality=95)
+    return buffer.getvalue()
+
+
+def normalize_image(
+    data: bytes,
+    *,
+    directory: Path,
+    declared_name: str | None = None,
+    stem: str | None = None,
+    max_bytes: int = DEFAULT_MAX_IMAGE_BYTES,
+    max_pixels: int = MAX_IMAGE_PIXELS,
+) -> NormalizedImage:
+    """Validate image bytes and store them with a suffix that matches the bytes.
+
+    The real format is sniffed from magic bytes and confirmed by decoding with
+    Pillow. If the declared extension/MIME disagrees with the bytes, the image is
+    re-encoded into its true format instead of being rejected.
+    """
+    if not data:
+        raise MediaError("图片文件为空")
+    if len(data) > max_bytes:
+        raise MediaError(f"图片文件过大: {len(data)} 字节，上限为 {max_bytes} 字节")
+
+    sniffed = sniff_image_mime(data[:_HEADER_SIZE])
+    if sniffed is None:
+        hint = _unsupported_format_hint(data)
+        if hint is not None:
+            raise MediaError(f"不支持的图片格式: {hint}，仅支持 PNG/JPEG/GIF/WebP")
+
+    image, mime = _decode_image(data, max_pixels=max_pixels)
+    try:
+        if sniffed is not None and sniffed != mime:
+            raise MediaError(
+                f"图片文件头（{sniffed}）与解码结果（{mime}）不一致，已拒绝"
+            )
+        declared = _declared_mime(declared_name)
+        reencoded = declared != mime
+        try:
+            payload = _encode_image(image, mime) if reencoded else data
+        except (OSError, ValueError) as exc:
+            raise MediaError(f"图片重新编码失败: {exc}") from exc
+    finally:
+        image.close()
+
+    if len(payload) > max_bytes:
+        raise MediaError(
+            f"重新编码后的图片过大: {len(payload)} 字节，上限为 {max_bytes} 字节"
+        )
+
+    target_stem = stem or uuid4().hex
+    if (
+        not target_stem
+        or target_stem in {".", ".."}
+        or "/" in target_stem
+        or "\\" in target_stem
+        or Path(target_stem).name != target_stem
+    ):
+        raise MediaError(f"图片文件名不合法: {target_stem}")
+
+    directory = Path(directory).expanduser().resolve()
+    directory.mkdir(parents=True, exist_ok=True)
+    target = directory / f"{target_stem}{_CANONICAL_SUFFIX[mime]}"
+    if target.parent.resolve() != directory:
+        raise MediaError("图片写入路径非法")
+
+    temp = directory / f".{target_stem}.{uuid4().hex}.tmp"
+    try:
+        temp.write_bytes(payload)
+        os.replace(temp, target)
+    except OSError as exc:
+        temp.unlink(missing_ok=True)
+        raise MediaError(f"无法保存图片: {exc}") from exc
+
+    return NormalizedImage(path=target, mime=mime, size=len(payload), reencoded=reencoded)
 
 
 def encode_image_data_url(path: Path, *, max_bytes: int = DEFAULT_MAX_IMAGE_BYTES) -> str:
@@ -80,8 +319,6 @@ def encode_image_data_url(path: Path, *, max_bytes: int = DEFAULT_MAX_IMAGE_BYTE
     if size > max_bytes:
         raise MediaError(f"图片文件过大: {size} 字节，上限为 {max_bytes} 字节")
 
-    mime = guess_mime(path)
-
     try:
         data = path.read_bytes()
     except OSError as exc:
@@ -91,6 +328,15 @@ def encode_image_data_url(path: Path, *, max_bytes: int = DEFAULT_MAX_IMAGE_BYTE
         raise MediaError(f"图片文件为空: {path}")
     if len(data) > max_bytes:
         raise MediaError(f"图片文件过大: {len(data)} 字节，上限为 {max_bytes} 字节")
+
+    expected = _EXTENSION_MIME.get(path.suffix.lower())
+    if expected is None:
+        raise MediaError(f"不支持的图片扩展名: {path.suffix or '(无扩展名)'}")
+    mime = sniff_image_mime(data[:_HEADER_SIZE])
+    if mime is None:
+        raise MediaError(f"无法识别的图片文件头: {path.name}")
+    if mime != expected:
+        raise MediaError(f"图片扩展名与文件头不一致: {path.name} 扩展名为 {expected}，文件头为 {mime}")
 
     encoded = base64.b64encode(data).decode("ascii")
     return f"data:{mime};base64,{encoded}"

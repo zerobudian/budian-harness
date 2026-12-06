@@ -20,7 +20,7 @@ from __future__ import annotations
 
 import copy
 import json
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any
 
 _TOKEN_OVERHEAD = 4
@@ -28,6 +28,20 @@ _ARGS_PREVIEW_CHARS = 400
 _RUNTIME_PREVIEW_CHARS = 500
 
 _MESSAGE_EVENT_TYPES = {"user.message", "assistant.message"}
+# PRD §4「永久保留区」：这些轨迹不参与压缩，payload 必须完整保留。
+# 用户消息/模型回答始终原文进入投影；goal/plan/file.changed 进入确定性摘要而
+# 不截断其关键字段 —— 三者合起来构成可核对的"永久保留区"。
+PERMANENT_EVENT_TYPES = {
+    "user.message",
+    "assistant.message",
+}
+# 这些不进入消息投影，但关键字段固定在摘要里（goal/plan 当前状态、文件路径与 +N/-N），
+# 它们的原始 payload（如 patch 全文）可以被压掉 —— 与 PRD「永久保留区」互补。
+PINNED_IN_SUMMARY_TYPES = {
+    "goal.updated",
+    "plan.updated",
+    "file.changed",
+}
 _HANDLED_EVENT_TYPES = {
     "user.message",
     "assistant.message",
@@ -50,12 +64,27 @@ class CompactionResult:
     before_tokens: int
     after_tokens: int
     threshold: float
+    permanent_event_ids: list[str] = field(default_factory=list)
 
 
 def estimate_tokens(text: str) -> int:
-    """Deterministic character-based token estimate (chars / 4 + fixed cost)."""
+    """Deterministic token estimate that is honest about CJK.
 
-    return _TOKEN_OVERHEAD + len(text) // 4
+    纯 len//4 对中文低估 1.7–2.4 倍（审计实测；DeepSeek 自身约 0.6 token/字符），
+    导致 85% 阈值迟迟不触发、上下文先一步超限。这里按字符类别分别估算：
+    CJK/全角字符按 1 字符 ≈ 0.6 token，ASCII 仍按 4 字符 ≈ 1 token。
+    仍是确定性估算（不用分词器），但比单一 //4 更接近真实占用。
+    """
+    if not text:
+        return _TOKEN_OVERHEAD
+    wide = 0
+    for char in text:
+        code = ord(char)
+        if 0x2E80 <= code <= 0x9FFF or 0xF900 <= code <= 0xFAFF or 0xFF00 <= code <= 0xFFEF:
+            wide += 1
+    narrow = len(text) - wide
+    estimated = int(wide * 0.6 + narrow / 4)
+    return _TOKEN_OVERHEAD + max(1, estimated)
 
 
 # -- small helpers --------------------------------------------------------
@@ -272,7 +301,15 @@ def _build_messages(
         if event_type == "user.message":
             text = data.get("text")
             if isinstance(text, str) and text:
-                messages.append({"role": "user", "content": text})
+                images = data.get("images")
+                paths = [p for p in images if isinstance(p, str) and p] if isinstance(images, list) else []
+                if old and paths:
+                    # 压缩旧图为可再次 read_image 的路径；用户原文保持不变。
+                    text += "".join("\n[Image reference] " + json.dumps(p, ensure_ascii=True) for p in paths)
+                message = {"role": "user", "content": text}
+                if paths and not old:
+                    message["images"] = paths
+                messages.append(message)
             continue
 
         if event_type == "assistant.message":
@@ -282,6 +319,11 @@ def _build_messages(
             if not content and not calls:
                 continue
             message: dict[str, Any] = {"role": "assistant", "content": content}
+            # DeepSeek 要求：带 tools 的请求必须完整回传历史 reasoning_content，
+            # 压缩投影此前把它丢了 —— 任何一次压缩后的请求都会 400（不可自愈）。
+            reasoning = data.get("reasoning")
+            if isinstance(reasoning, str) and reasoning:
+                message["reasoning_content"] = reasoning
             if calls:
                 message["tool_calls"] = calls
                 declared.update(call["id"] for call in calls)
@@ -498,6 +540,16 @@ def _build_summary(
         for index, event in enumerate(events)
         if event.get("type") not in _HANDLED_EVENT_TYPES
     ]
+    # PRD §4：轨迹里要保留"模型思考时长"。此前完全没进摘要（审计 P0-4）。
+    thinking = [
+        f"- step {_data(event).get('step')}: "
+        f"{int(_data(event).get('thinking_ms') or 0)} ms "
+        f"{_trace(_event_id(event, index))}"
+        for index, event in enumerate(events)
+        if event.get("type") == "assistant.message"
+        and isinstance(_data(event).get("thinking_ms"), int)
+        and _data(event).get("thinking_ms") > 0
+    ]
     truncated = _describe_truncated_results(
         events,
         triggered=triggered,
@@ -512,10 +564,15 @@ def _build_summary(
         "# Deterministic context compaction",
         f"events={len(events)} compacted_region={max(0, min(cutoff, len(events)))} "
         f"before_tokens={before_tokens} threshold_applied={triggered}",
+        f"permanent_zone={len([e for e in events if e.get('type') in PERMANENT_EVENT_TYPES])} "
+        f"user/assistant events kept verbatim; "
+        f"pinned_in_summary={len([e for e in events if e.get('type') in PINNED_IN_SUMMARY_TYPES])} "
+        f"(goal/plan/file-change fields)",
         "",
         *section("Current goal", _describe_goal(_latest_event(events, "goal.updated"))),
         *section("Current plan", _describe_plan(_latest_event(events, "plan.updated"))),
         *section("File changes", file_changes),
+        *section("Thinking duration", thinking),
         *section("Tool calls", tool_calls),
         *section("Runtime events", runtime_events),
         *section("Truncated tool results", truncated),
@@ -606,12 +663,18 @@ def compact_events(
         compacted_event_ids = []
 
     after_tokens = estimate_tokens(_generated_text(messages, summary))
+    permanent_ids = [
+        _event_id(event, index)
+        for index, event in enumerate(events)
+        if event.get("type") in PERMANENT_EVENT_TYPES
+    ]
     return CompactionResult(
         triggered=triggered,
         messages=messages,
         summary=summary,
         kept_event_ids=kept_event_ids,
         compacted_event_ids=compacted_event_ids,
+        permanent_event_ids=permanent_ids,
         before_tokens=before_tokens,
         after_tokens=after_tokens,
         threshold=threshold,

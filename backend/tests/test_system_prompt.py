@@ -1,56 +1,69 @@
+"""system 头部已冻结为纯静态段（前缀缓存友好，参照 Claude Code / Codex CLI /
+OpenCode 的公开做法）：roster 不再进 system，改由每次请求末尾合成的
+<context-reminder> user 消息携带（见 runtime.build_context_reminder）。"""
 from __future__ import annotations
 
 from pathlib import Path
 
-from budian_harness.runtime import build_system_prompt
+from budian_harness.runtime import build_context_reminder, build_system_prompt
 
 
-def test_agent_roster_is_injected_into_system_prompt(tmp_path: Path):
-    prompt = build_system_prompt(
-        tmp_path,
-        agents=[
-            {
-                "agent_id": "ses_child_1",
-                "name": "审计员",
-                "description": "检查 PRD 覆盖",
-                "permission": "read-only",
-                "status": "running",
-            },
-            {
-                "agent_id": "ses_child_2",
-                "name": "实现员",
-                "description": "写后端测试",
-                "permission": "full",
-                "status": "idle",
-            },
-        ],
-    )
-    assert "当前子代理" in prompt
-    assert "主代理（你）" in prompt
-    assert "审计员（运行中，只读）：检查 PRD 覆盖 [agent_id=ses_child_1]" in prompt
-    assert "实现员（空闲，完全权限）：写后端测试 [agent_id=ses_child_2]" in prompt
-    assert "spawn_agent" in prompt
+def _agents() -> list[dict]:
+    return [
+        {
+            "agent_id": "ses_child_1",
+            "name": "审计员",
+            "description": "检查 PRD 覆盖",
+            "permission": "read-only",
+            "status": "running",
+        },
+        {
+            "agent_id": "ses_child_2",
+            "name": "实现员",
+            "description": "写后端测试",
+            "permission": "full",
+            "status": "idle",
+        },
+    ]
 
 
-def test_system_prompt_with_empty_roster_still_lists_main_agent(tmp_path: Path):
-    prompt = build_system_prompt(tmp_path, agents=[])
-    assert "主代理（你）" in prompt
-    assert "当前子代理（最多 8 个并行）：\n- 无" in prompt
+def test_agent_roster_is_injected_into_context_reminder(tmp_path: Path):
+    reminder = build_context_reminder(today="2026-12-06", agents=_agents())
+    assert "<context-reminder>" in reminder and reminder.endswith("</context-reminder>")
+    assert "当前日期：2026-12-06" in reminder
+    assert "当前子代理" in reminder
+    assert "主代理（你）" in reminder
+    assert "审计员（运行中，只读）：检查 PRD 覆盖 [agent_id=ses_child_1]" in reminder
+    assert "实现员（空闲，完全权限）：写后端测试 [agent_id=ses_child_2]" in reminder
+    assert "spawn_agent" in reminder
 
 
-def test_child_system_prompt_excludes_inactive_agents(tmp_path: Path):
+def test_reminder_with_empty_roster_still_lists_main_agent(tmp_path: Path):
+    reminder = build_context_reminder(today="2026-12-06", agents=[])
+    assert "主代理（你）" in reminder
+    assert "当前子代理（最多 8 个并行）：\n- 无" in reminder
+
+
+def test_child_reminder_excludes_inactive_agents(tmp_path: Path):
     inactive_statuses = ("completed", "killed", "failed", "unknown")
-    prompt = build_system_prompt(
-        tmp_path,
-        agent_name="审计员",
-        agent_permission="read-only",
-        parent_session_id="ses_parent",
+    reminder = build_context_reminder(
+        today="2026-12-06",
         agents=[
             {"agent_id": f"ses_{status}", "name": status, "status": status}
             for status in inactive_statuses
         ],
+        is_child=True,
     )
-    assert "主代理 [target=parent]" in prompt
-    assert "spawn_agent" not in prompt
-    assert "kill_agent" not in prompt
-    assert all(f"agent_id=ses_{status}" not in prompt for status in inactive_statuses)
+    assert "主代理 [target=parent]" in reminder
+    assert "spawn_agent" not in reminder
+    assert "kill_agent" not in reminder
+    assert all(f"agent_id=ses_{status}" not in reminder for status in inactive_statuses)
+
+
+def test_system_prompt_is_frozen_static_segment(tmp_path: Path):
+    """前缀缓存：system 字节稳定，且不再携带任何每请求变化的动态内容。"""
+    first = build_system_prompt(tmp_path, model="m", effort="high")
+    second = build_system_prompt(tmp_path, model="m", effort="high")
+    assert first == second, "同状态两次构建 system 必须字节一致"
+    assert "当前日期" not in first, "日期必须移出 system"
+    assert "当前子代理" not in first, "roster 必须移出 system"
