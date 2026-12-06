@@ -13,6 +13,26 @@ from budian_harness.providers import MockProvider
 from budian_harness.runtime import build_system_prompt, sanitize_custom_instructions
 
 
+def test_skill_multipart_body_has_its_own_limit(tmp_path):
+    import io
+    import zipfile
+
+    archive = io.BytesIO()
+    with zipfile.ZipFile(archive, 'w', compression=zipfile.ZIP_STORED) as z:
+        z.writestr('SKILL.md', '---\nname: large-skill\ndescription: test\n---\n\nbody\n')
+        for i in range(4):
+            z.writestr(f'payload-{i}.bin', b'x' * 750_000)
+    with TestClient(create_app(Settings(data_dir=tmp_path / 'data', provider='mock', serve_ui=False), provider=MockProvider())) as client:
+        response = client.post('/api/skills', files={'file': ('skill.zip', archive.getvalue(), 'application/zip')})
+        assert response.status_code == 200, response.text
+        too_big = client.post('/api/skills', files={'file': ('skill.md', b'x' * 6_000_001, 'text/plain')})
+        assert too_big.status_code == 413
+        chunked = client.post('/api/skills', content=iter([b'x']), headers={'transfer-encoding': 'chunked'})
+        assert chunked.status_code == 411
+        json_too_big = client.post('/api/sessions', content=b'x' * 2_000_001)
+        assert json_too_big.status_code == 413
+
+
 def test_attachment_is_reference_only_and_points_to_file(tmp_path):
     """附件不再内联正文，模型按需读取，避免大事件和未授权内容注入。"""
     with TestClient(create_app(Settings(data_dir=tmp_path / "data", provider="mock", serve_ui=False), provider=MockProvider())) as client:

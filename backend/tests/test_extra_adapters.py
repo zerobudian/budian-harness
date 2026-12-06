@@ -289,6 +289,23 @@ async def test_anthropic_tool_roundtrip_and_image_effort():
     call=next(c.tool_call for c in chunks if c.type == 'tool_call')
     assert call['id'] == 'call_1' and json.loads(call['function']['arguments']) == {'path':'a'}
 
+def test_multimodal_tool_results_convert_to_provider_formats():
+    parts = [{'type': 'text', 'text': 'image'},
+             {'type': 'image_url', 'image_url': {'url': 'data:image/png;base64,AA=='}}]
+    req = ChatRequest(model='fixture', session_id='s', messages=[
+        Message(role='assistant', content='', tool_calls=[{'id': 'call_1', 'function': {'name': 'read_image', 'arguments': '{}'}}]),
+        Message(role='tool', content=parts, tool_call_id='call_1'),
+    ])
+    anthropic = AnthropicMessagesProvider(api_key='key')._body(req)
+    blocks = anthropic['messages'][1]['content'][0]['content']
+    assert blocks == [{'type': 'text', 'text': 'image'}, {'type': 'image', 'source': {'type': 'base64', 'media_type': 'image/png', 'data': 'AA=='}}]
+    responses = OpenAIResponsesProvider(api_key='key')._body(req)
+    assert responses['input'][1]['output'] == [
+        {'type': 'input_text', 'text': 'image'},
+        {'type': 'input_image', 'image_url': 'data:image/png;base64,AA=='},
+    ]
+
+
 @pytest.mark.asyncio
 async def test_anthropic_tool_start_with_complete_input():
     events = [

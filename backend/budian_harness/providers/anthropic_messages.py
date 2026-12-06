@@ -29,6 +29,20 @@ def _error_is_retryable(error_type: Any) -> bool:
     return error_type in {"overloaded_error", "rate_limit_error", "api_error"}
 
 
+def _content_blocks(content: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    blocks = []
+    for part in content:
+        if part.get("type") == "image_url":
+            url = part.get("image_url", {}).get("url", "")
+            if not url.startswith("data:") or ";base64," not in url:
+                raise ProviderError("Anthropic image must be a base64 data URL")
+            media_type, data = url[5:].split(";base64,", 1)
+            blocks.append({"type": "image", "source": {"type": "base64", "media_type": media_type, "data": data}})
+        elif part.get("type") == "text":
+            blocks.append({"type": "text", "text": part.get("text", "")})
+    return blocks
+
+
 class AnthropicMessagesProvider:
     """Anthropic Messages adapter.
 
@@ -86,21 +100,13 @@ class AnthropicMessagesProvider:
                 continue
             if message.role == "tool":
                 role = "user"
-                blocks = [{"type": "tool_result", "tool_use_id": message.tool_call_id, "content": message.content}]
+                content = _content_blocks(message.content) if isinstance(message.content, list) else message.content
+                blocks = [{"type": "tool_result", "tool_use_id": message.tool_call_id, "content": content}]
             else:
                 role = message.role
                 content = message.content
                 if isinstance(content, list):
-                    blocks = []
-                    for part in content:
-                        if part.get("type") == "image_url":
-                            url = part.get("image_url", {}).get("url", "")
-                            if not url.startswith("data:") or ";base64," not in url:
-                                raise ProviderError("Anthropic image must be a base64 data URL")
-                            media_type, data = url[5:].split(";base64,", 1)
-                            blocks.append({"type": "image", "source": {"type": "base64", "media_type": media_type, "data": data}})
-                        elif part.get("type") == "text":
-                            blocks.append({"type": "text", "text": part.get("text", "")})
+                    blocks = _content_blocks(content)
                 else:
                     blocks = [{"type": "text", "text": content}] if content else []
                 for call in message.tool_calls or []:

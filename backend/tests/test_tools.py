@@ -50,6 +50,26 @@ async def test_write_edit_read_and_diff_stats(tmp_path):
 
 
 @pytest.mark.asyncio
+async def test_read_file_rejects_special_and_oversized_files(tmp_path):
+    paths = [tmp_path]
+    if hasattr(os, "mkfifo"):
+        fifo = tmp_path / "pipe"
+        os.mkfifo(fifo)
+        paths.append(fifo)
+    big = tmp_path / "big.txt"
+    with big.open("wb") as stream:
+        stream.truncate(10_000_001)
+    paths.append(big)
+    tool = ReadFileTool()
+    for path in paths:
+        result = await tool.run({"path": str(path)}, _ctx(tmp_path))
+        assert result.is_error
+    if os.path.exists("/dev/zero"):
+        result = await tool.run({"path": "/dev/zero"}, _ctx(tmp_path))
+        assert result.is_error
+
+
+@pytest.mark.asyncio
 async def test_edit_rejects_missing_or_ambiguous_strings(tmp_path):
     ctx = _ctx(tmp_path)
     await WriteFileTool().run({"path": "b.txt", "content": "x x"}, ctx)
