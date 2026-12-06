@@ -1,5 +1,6 @@
 # Rust build output
 /target/
+/binaries/
 
 # Tauri generated schemas (regenerated on build)
 /gen/schemas/

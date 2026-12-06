@@ -69,7 +69,7 @@ SKIP_E2E=1 sh scripts/test.sh                 # 只跑无浏览器部分
 
 ## 桌面客户端（Tauri 2）
 
-仓库内置 `src-tauri/` 桌面客户端脚手架：单一主窗口加载 `http://127.0.0.1:8787`，后端需先启动（暂无 sidecar 自动拉起）。
+桌面客户端方案内置后端与 UI sidecar，启动时使用独立随机本机端口，无需手动启动 8787；**仍在开发中**，UI 设置持久化、安全竞态及安装包验证尚未完成。
 构建走 GitHub Actions 三平台 matrix 或桌面机 `cargo tauri build`，安装包不由本仓库开发环境产出。
 验收清单与两条构建路径见 [`docs/desktop.md`](docs/desktop.md)。
 

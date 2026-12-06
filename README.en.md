@@ -69,7 +69,7 @@ Non-browser full regression: **527 passed** (measured 2026-12-06; re-run for you
 
 ## Desktop client (Tauri 2)
 
-The repo ships a `src-tauri/` desktop scaffold: a single main window loading `http://127.0.0.1:8787`; the backend must be started first (no sidecar auto-launch yet).
+The work-in-progress desktop design bundles the backend and UI as a sidecar, starting it on an independent random local port without an existing 8787 service. UI settings persistence, a security race, and installer verification remain unresolved.
 Builds go through the three-platform GitHub Actions matrix or `cargo tauri build` on a desktop machine — installers are not produced by this repo's development environment.
 See [`docs/desktop.md`](docs/desktop.md) for both build paths and the acceptance checklist.
 

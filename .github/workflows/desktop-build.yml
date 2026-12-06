@@ -53,6 +53,17 @@ jobs:
         with:
           workspaces: src-tauri
 
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Bundle Python backend and web assets
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install ./backend "pyinstaller>=6,<7"
+          python desktop-packaging/build.py
+
       # Builds src-tauri with `tauri build` and produces the per-platform
       # bundles declared in tauri.conf.json (deb/AppImage, msi/nsis, dmg).
       # On tag pushes it also attaches them to a draft release.

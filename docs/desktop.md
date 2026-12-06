@@ -1,36 +1,25 @@
 # 桌面客户端（Tauri 2）
 
-budian harness 的桌面客户端是一个 **薄壳**：单一主窗口加载本机后端
-`http://127.0.0.1:8787`，UI 仍然是仓库里那套零依赖静态 Web UI，不引入任何
-Tauri 插件或自定义命令。脚手架位于 [`src-tauri/`](../src-tauri/)，
-构建产物为三平台安装包（Linux deb/AppImage、Windows msi/nsis、macOS dmg）。
+**开发中，尚不可视为完整交付**：桌面客户端方案通过 sidecar 自动启动本机后端，并加载内置 Web UI；无需预先启动 8787。安全竞态、UI 设置持久化与三平台安装验证仍待解决。
+脚手架位于 [`src-tauri/`](../src-tauri/)，打包入口位于 [`desktop-packaging/`](../desktop-packaging/)；目标为 Linux deb/AppImage、Windows msi/nsis、macOS dmg。
 
 ## 现状与诚实边界
 
 - **本仓库的开发环境（手机 proot Ubuntu）没有 Rust 工具链**，本脚手架从未在本机
   `cargo build` 过。它能被 CI 或任意装好 Rust 的桌面机构建，但"可编译"目前是
   基于对官方模板的最小改写 + 人工复查，**不是**本机实测结论。
-- 本机已做的验证只有：`tauri.conf.json` / capabilities JSON 语法解析、workflow
-  YAML 语法解析、图标文件 PIL 回读、Rust 源码肉眼复查（见下文验收清单）。
+- 本机可运行隔离的 Python sidecar 测试及 JSON/YAML 语法检查；这些不能代替安装包验证。`desktop-packaging/test_sidecar.py` 不使用用户数据，也不访问 8787。
 - 安装包**不由本仓库开发环境产出**，一律走 CI 或用户桌面机。
 - 应用未签名：Windows SmartScreen 与 macOS Gatekeeper 首次运行会弹警告
   （处理方式见"验收清单"）。
 
-## 启动契约：后端先启动
+## 启动与安全边界
 
-窗口加载的是 `http://127.0.0.1:8787`，**后端必须先手动启动**，桌面端不做
-sidecar 自动拉起（后续项，见下）。后端没开时，窗口会显示 webview 的连接失败页
-——这是当前设计下的诚实失败态，不是 bug。
+sidecar 自行绑定 127.0.0.1 的系统随机端口（排除 8787），持有监听 socket 直到退出；启动完成且健康检查成功后才经子进程管道向桌面端报告地址和一次性引导秘密。后端使用随机 API token；一次性引导页面通过同源登录换取 HttpOnly、SameSite cookie。后端 Host/Origin 防护仍生效，桌面端不允许导航到其他网络地址。关闭应用时仅操作自己启动的子进程，不按 PID 搜索、不接管或关闭 8787。启动失败或子进程停止会显示错误页；按产品要求，不增加托盘菜单。
 
-```sh
-# 先起后端（任选一种，详见根 README）
-cd backend
-.venv/bin/budian-harness --mock --data-dir .runtime      # 离线体验
-# 或 BUDIAN_PROVIDER=router .venv/bin/budian-harness --data-dir .runtime
-```
+数据仍使用后端默认 `~/.budian-harness`（或原有 `BUDIAN_DATA_DIR`），不会清空或迁移。与现有实例共享数据目录时同时运行可能导致并发操作或后台任务冲突；建议避免同时使用，或明确设置独立数据目录并先备份。**已知未解决：** UI 的语言、主题、onboarding、工作区名使用 localStorage；随机端口和无痕 webview 使其不能跨次启动保存，也不会自动继承旧 Web UI 的设置，不能认为已完整保留用户数据。需要后续设计持久化和迁移，再作为正式版交付。
 
-后续项（不做任何承诺）：连接等待页 / 自动重试、把后端打包成 sidecar 随应用
-启动、tray 菜单。当前版本刻意保持最小。
+引导秘密存在于短暂本地 URL，token 和 cookie 仅针对本次进程；本地同用户恶意程序、进程内存/管道读取不在保护范围。若后端异常退出后端口被立即劫持，webview 连接仍存在竞争窗口，尚需真实平台测试和进一步加固；不要视为抵御恶意本地进程的安全边界。强制终止、系统崩溃下不保证优雅完成后台任务。
 
 ## 构建路径 A：GitHub Actions 一键（推荐）
 
@@ -62,6 +51,9 @@ Node/前端构建步骤。
 git clone https://github.com/zerobudian/budian-harness.git
 cd budian-harness
 cargo install tauri-cli --version '^2'   # 一次性；或用 cargo-binstall
+# 安装 Python 3.12，使用隔离环境后：
+python -m pip install ./backend "pyinstaller>=6,<7"
+python desktop-packaging/build.py       # 必须在目标平台和架构上执行
 cargo tauri build
 ```
 
@@ -80,15 +72,15 @@ Windows `msi/`+`nsis/`，macOS `dmg/`）。
 | 0 | 图标文件有效（PNG/ICO/ICNS） | PIL 回读 + icns 结构校验 | ✅ 已做（外观未人工复核） |
 | 1 | **可编译** | CI 三平台 matrix 或桌面机 `cargo tauri build` 全绿 | ❌ 首次构建即验证 |
 | 2 | **安装与启动** | 三平台各自安装 deb/AppImage/msi 或 nsis/dmg，启动出现主窗口 | ❌ |
-| 3 | **后端先行契约** | 不启后端→窗口显示连接失败页；启后端→刷新后正常加载 | ❌ |
+| 3 | **sidecar 生命周期与隔离** | 不启 8787 启动；再与已有 8787 并存，关闭桌面端确认原服务仍在；测试启动失败、异常退出和重新启动 | ❌ |
 | 4 | **WS 流式** | 发一条消息，观察逐 token 流式渲染与中断/续传表现 | ❌（后端 WS 本身已有 E2E，桌面 webview 内的实测必须真机） |
-| 5 | **10MB 上传** | 拖入/粘贴一个 ≥10MB 文件，确认上传进度与图片理解正常 | ❌ |
+| 5 | **附件与图片上传** | 分别测试接近 10,000,000 字节的文件和受支持的图片；确认上传与图片理解，并测试超限时提示 | ❌ |
 | 6 | **三平台 webview UI 检查** | WebView2（Win）/ WebKitGTK（Linux）/ WKWebView（macOS）下过一遍样式：中英切换、暗色主题、滚动条、右键菜单、窗口缩放 | ❌ |
 | 7 | 未签名提示 | Windows SmartScreen「仍要运行」；macOS 右键打开或 `xattr -d com.apple.quarantine` | ❌ |
 
 ## CI 上线后需要你做的
 
-1. 把本目录提交推送（仓库当前未提交任何桌面端文件，需要一次 commit+push）。
+1. 确认 GitHub 上所选分支包含桌面客户端和 workflow 文件。
 2. Actions 页确认 `desktop-build` 出现，先手动 Run workflow 跑一次 dispatch，
    看三平台是否全绿；红了把日志贴回来修。
 3. 全绿后按上面的验收清单 2–7 在三台真机上过一遍。

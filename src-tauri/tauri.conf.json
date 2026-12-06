@@ -4,21 +4,10 @@
   "version": "0.1.0",
   "identifier": "dev.budian.harness",
   "build": {
-    "frontendDist": "../dist"
+    "frontendDist": "../desktop-packaging/ui"
   },
   "app": {
-    "windows": [
-      {
-        "label": "main",
-        "title": "BUDIAN HARNESS",
-        "url": "http://127.0.0.1:8787",
-        "width": 1280,
-        "height": 800,
-        "minWidth": 960,
-        "minHeight": 600,
-        "resizable": true
-      }
-    ],
+    "windows": [],
     "security": {
       "csp": null
     }
@@ -26,6 +15,7 @@
   "bundle": {
     "active": true,
     "targets": ["deb", "appimage", "msi", "nsis", "dmg", "app"],
+    "externalBin": ["binaries/budian-backend"],
     "icon": [
       "icons/32x32.png",
       "icons/128x128.png",
