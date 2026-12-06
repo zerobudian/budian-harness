@@ -966,7 +966,7 @@ function renderStrip() {
       const elapsed=(status==='active'&&Number.isFinite(started))?'<small>'+t('已 {d}',{d:formatRunDuration(Date.now()-started)})+'</small>':'';
       if(label)goalChip=button('inspector',icon('target')+'<span>'+t(label)+'</span>'+elapsed,'goal','context-chip goal-chip');
       ensureGoalTicker();
-    }else if(current().demo&&goalActive)goalChip=button('inspector',icon('target')+'<span>'+t(goalPaused?'已暂停的目标':'目标进行中')+'</span>'+(goalPaused?'':'<small>3h 14m 35s</small>'),'goal','context-chip goal-chip');
+    }else if(current().demo&&goalActive)goalChip=button('inspector',icon('target')+'<span>'+t(goalPaused?'Goal 已暂停':'Goal')+'</span>'+(goalPaused?'':'<small>已 3h 14m 35s</small>'),'goal','context-chip goal-chip');
   }
   // 2026-12-05 用户口径：开新对话时隐藏上下文条（没有上下文可显示）；
   // 工作区选择改为左对齐、常驻底部工具行，真正开始任务后才按需显示上下文/进度 chip。
