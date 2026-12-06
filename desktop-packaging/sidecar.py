@@ -28,6 +28,10 @@ def main():
     bootstrap = secrets.token_urlsafe(32)
     os.environ.pop('BUDIAN_ALLOWED_HOSTS', None)
     settings = Settings()
+    # Do not run the desktop and a separately started web server against the
+    # same SQLite database unless the user explicitly opts in.
+    if not os.getenv('BUDIAN_DATA_DIR'):
+        settings.data_dir = Path.home() / '.budian-harness-desktop'
     settings.host = "127.0.0.1"
     # Desktop users configure providers through the UI; start the router now so
     # saving a key does not leave this process on the offline mock provider.
@@ -37,13 +41,17 @@ def main():
     settings.ui_dir = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parents[1])) / "dist"
     settings.ensure_dirs()
     app = create_app(settings)
-    while True:
-        sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-        sock.bind(("127.0.0.1", 0))
-        port = sock.getsockname()[1]
-        if port != 8787:
-            break
-        sock.close()
+    # A stable origin is required for WebView localStorage to survive restarts.
+    # An occupied port is a hard startup failure: never attach to its owner.
+    port = int(os.getenv('BUDIAN_DESKTOP_PORT', '49293'))
+    if port <= 0 or port > 65535 or port == 8787:
+        raise ValueError('invalid desktop port')
+    sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    if hasattr(socket, 'SO_EXCLUSIVEADDRUSE'):
+        sock.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+    else:
+        sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    sock.bind(("127.0.0.1", port))
     sock.listen(128)
     used = False
 

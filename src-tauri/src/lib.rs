@@ -13,6 +13,18 @@ fn sidecar_path() -> std::io::Result<std::path::PathBuf> {
     Ok(path)
 }
 
+// External links belong in the system browser, never inside the trusted app
+// window. Command arguments are passed directly, without invoking a shell.
+fn open_external(url: &str) {
+    #[cfg(target_os = "windows")]
+    let mut command = { let mut c = Command::new("rundll32.exe"); c.args(["url.dll,FileProtocolHandler", url]); c };
+    #[cfg(target_os = "macos")]
+    let mut command = { let mut c = Command::new("open"); c.arg(url); c };
+    #[cfg(all(not(target_os = "windows"), not(target_os = "macos")))]
+    let mut command = { let mut c = Command::new("xdg-open"); c.arg(url); c };
+    let _ = command.spawn();
+}
+
 fn stop(child: &Arc<Mutex<Option<Child>>>) {
     if let Ok(mut slot) = child.lock() {
         if let Some(mut process) = slot.take() {
@@ -38,13 +50,19 @@ pub fn run() {
             let gate = port_state.clone();
             let window = WebviewWindowBuilder::new(app, "main", WebviewUrl::App("index.html".into()))
                 .title("BUDIAN HARNESS").inner_size(1280.0, 800.0).min_inner_size(960.0, 600.0)
-                .incognito(true)
                 .disable_drag_drop_handler()
                 .on_navigation(move |url| {
                     let local_asset = url.scheme() == "tauri" || (url.scheme() == "http" && url.host_str() == Some("tauri.localhost"));
-                    local_asset || (url.scheme() == "http" && url.host_str() == Some("127.0.0.1") && url.port() == Some(gate.load(Ordering::SeqCst)) && gate.load(Ordering::SeqCst) != 0)
+                    let local_backend = url.scheme() == "http" && url.host_str() == Some("127.0.0.1") && url.port() == Some(gate.load(Ordering::SeqCst)) && gate.load(Ordering::SeqCst) != 0;
+                    if !local_asset && !local_backend && matches!(url.scheme(), "https" | "mailto") {
+                        open_external(url.as_str());
+                    }
+                    local_asset || local_backend
                 })
-                .on_new_window(|_, _| NewWindowResponse::Deny)
+                .on_new_window(|url, _| {
+                    if matches!(url.scheme(), "https" | "mailto") { open_external(url.as_str()); }
+                    NewWindowResponse::Deny
+                })
                 .build()?;
             let error_url = window.url()?.join("error.html")?;
             let child_slot = state.clone();
