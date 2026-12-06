@@ -1,15 +1,79 @@
 # budian harness
 
-BuDian Harness frontend UI prototype.
+**[简体中文](README.md) · [English](README.en.md)**
 
-## Run locally
+本地优先的 AI 编程代理运行时：FastAPI 后端 + 零依赖静态 Web UI，把 DeepSeek 官方 API、OpenCode Go 网关与自定义供应商统一到一个可审计、可审批、可回放的工作台里。
 
-Serve `dist/` as static files, for example:
+> 名字里的「不断」（budian）是设计目标：会话、队列、注入与目标状态都先落 SQLite 再生效，进程崩溃后重启不丢正在进行的工作。
+
+## 它能做什么
+
+- **多供应商路由**：`mock` / `deepseek` / `opencode-go` / `router` 四种运行模式；设置页可视化增删供应商与模型（每供应商 ≤5 模型，模型级协议、上下文窗口、图片、思考档位）。
+- **代理工具集**：读写文件（带 diff）、前台/后台 Shell、图片理解、网页搜索/抓取、计划与目标状态机、向用户提问、历史检索——敏感操作先审批。
+- **子代理团队**：最多 8 个并发子代理，`read-only` / `full` 权限，完成后自动回报主代理。
+- **确定性上下文压缩**：80% 阈值触发；用户/模型消息原文永久保留，旧工具结果带 `[trace:]` 可回读；CJK 加权估算避免中文上下文被低估。
+- **安全模型**：默认只绑 `127.0.0.1`；Host 白名单防 DNS 重绑定，跨源一律 403；CSP/nosniff/X-Frame-Options 全响应附加；WS 校验 Origin；可选 Bearer Token 登录。
+- **中英双语 UI**：`localStorage` 一键切换，静态文案与运行时文案全部过词典。
+
+## 快速开始
 
 ```sh
-python -m http.server 8000 --directory dist
+git clone https://github.com/zerobudian/budian-harness.git
+cd budian-harness/backend
+python3.12 -m venv .venv
+.venv/bin/pip install -e ".[dev]"
+
+# 离线体验（无需任何 Key）
+.venv/bin/budian-harness --mock --data-dir .runtime
 ```
 
-Then open `http://localhost:8000`.
+打开 `http://127.0.0.1:8787`。接真实模型：
 
-See [`docs/opencode-go-contract.md`](docs/opencode-go-contract.md) for the OpenCode Go API contract and [`docs/harness-todo.md`](docs/harness-todo.md) for implementation notes.
+```sh
+# DeepSeek 官方
+BUDIAN_PROVIDER=deepseek BUDIAN_DEEPSEEK_API_KEY='sk-...' \
+.venv/bin/budian-harness --data-dir .runtime
+
+# OpenCode Go（用你自己的 Key）
+BUDIAN_PROVIDER=opencode-go BUDIAN_OPENCODE_API_KEY='oc_sk_...' \
+.venv/bin/budian-harness --data-dir .runtime
+
+# router：在设置页里管理供应商与模型
+BUDIAN_PROVIDER=router .venv/bin/budian-harness --data-dir .runtime
+```
+
+密钥只从环境变量或设置页进入（macOS 存 Keychain，其余平台 0600 文件），不落仓库、不进日志。
+
+## 测试
+
+```sh
+cd backend
+sh scripts/test.sh          # pytest 全量 + 浏览器 E2E 六套件
+SKIP_E2E=1 sh scripts/test.sh   # 只跑无浏览器部分
+```
+
+无浏览器全量回归 **527 passed**（2026-12-06 实测；代码演进后以实际输出为准），覆盖事件回放、SSE 契约、审批三态、队列 CAS、压缩质量、安全边界（重绑定/跨源/注入净化）、红队 R2B 回归、子代理并发与无浏览器前端契约脚本。
+
+## 文档
+
+| 文档 | 内容 |
+| --- | --- |
+| [`backend/README.md`](backend/README.md) | 后端全量说明：环境变量、工具表、API/事件清单、已知边界 |
+| [`docs/opencode-go-contract.md`](docs/opencode-go-contract.md) | OpenCode Go API 契约与预设模型口径 |
+| [`backend/docs/frontend-integration.md`](backend/docs/frontend-integration.md) | 前端接入契约（REST/WS/事件） |
+| [`backend/docs/prd-coverage.md`](backend/docs/prd-coverage.md) | PRD 逐页覆盖与缺口 |
+| [`docs/harness-todo.md`](docs/harness-todo.md) | 实现笔记与待办 |
+| [`docs/prompt-design.md`](docs/prompt-design.md) | 系统提示设计 |
+
+## 当前状态与已知边界（如实）
+
+- 桌面客户端（Tauri 2.x 候选）**已纳入计划未开工**；当前交付物是响应式 Web UI。
+- 远程设备控制为 `501` 占位（「此功能开发中」），不返回伪造数据。
+- 压缩 token 数是 CJK 加权的确定性估算，不是分词器精确值；原始事件永不删除，可随时回读。
+- 流式思考（CoT）不推送不落库，仅保留 reasoning token 计数——是否开放灰字流式展示待产品确认。
+- `@` 引用解析器已实现并测试，尚未接进 runtime 提示构建。
+- 浏览器 E2E 六套件在无 Chromium 环境自动 SKIP；视觉验收当前由人工实机完成。
+
+## 协议
+
+项目按「现状」提供，使用前请阅读 UI 内置的用户协议要点（合法使用、后果自负）。
