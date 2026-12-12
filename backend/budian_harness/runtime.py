@@ -434,6 +434,8 @@ class Runtime:
         self._token_stats: dict[str, tuple[int, int, int]] = {}
         # provider 消息的增量投影：事件只追加，新事件映射后拼到缓存尾部。
         self._provider_cache: dict[str, dict[str, Any]] = {}
+        # read_file 短路：文件自上次读取后 mtime/size 未变时直接复用上次结果。
+        self._read_cache: dict[tuple[str, str, int, int], tuple[tuple[int, int], ToolResult]] = {}
         # 上下文重建（压缩/换模型）后排队的会话：下一次系统提示并入最新指令。
         self._rebuild_pending: set[str] = set()
 
@@ -1405,6 +1407,42 @@ class Runtime:
             return None
         return self._parse_audit_verdict(text)
 
+    def _cached_read(self, workspace: Path, args: dict[str, Any]) -> ToolResult | None:
+        path = args.get("path")
+        if not isinstance(path, str) or not path.strip():
+            return None
+        target = Path(path)
+        if not target.is_absolute():
+            target = workspace / target
+        try:
+            stat = target.stat()
+        except OSError:
+            return None
+        key = (str(workspace), str(target), int(args.get("offset") or 0), int(args.get("limit") or 0))
+        entry = self._read_cache.get(key)
+        if entry is None or entry[0] != (stat.st_mtime_ns, stat.st_size):
+            return None
+        cached = entry[1]
+        return ToolResult(
+            content="[文件自上次读取后未变化，复用上次结果]\n" + cached.content,
+            is_error=False,
+            data=dict(cached.data or {}),
+        )
+
+    def _remember_read(self, workspace: Path, args: dict[str, Any], result: ToolResult) -> None:
+        path = args.get("path")
+        if not isinstance(path, str) or not path.strip():
+            return
+        target = Path(path)
+        if not target.is_absolute():
+            target = workspace / target
+        try:
+            stat = target.stat()
+        except OSError:
+            return
+        key = (str(workspace), str(target), int(args.get("offset") or 0), int(args.get("limit") or 0))
+        self._read_cache[key] = ((stat.st_mtime_ns, stat.st_size), result)
+
     def _tool_is_parallel_safe(self, call: dict[str, Any]) -> bool:
         """Only pure read tools may run concurrently; writes/shells keep order."""
         function = call.get("function") or {}
@@ -1482,6 +1520,8 @@ class Runtime:
             )
             if not allowed:
                 result = ToolResult(f"用户未允许该工具调用（{detail}）。", is_error=True)
+            elif name == "read_file" and (cached := self._cached_read(workspace, parsed)) is not None:
+                result = cached
             else:
                 ctx = ToolContext(
                     session_id=session_id,
@@ -1498,6 +1538,8 @@ class Runtime:
                     result = await tool.run(parsed, ctx)
                 except Exception as exc:  # noqa: BLE001 - tool boundary
                     result = ToolResult(f"工具执行失败：{exc}", is_error=True)
+                if name == "read_file" and not result.is_error:
+                    self._remember_read(workspace, parsed, result)
 
         trace_id = new_id("trc")
         duration_ms = int((asyncio.get_running_loop().time() - started) * 1000)
