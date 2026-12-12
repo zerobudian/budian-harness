@@ -155,8 +155,10 @@ class ProviderRouter:
     ) -> Provider:
         parsed = urlsplit(provider.base_url)
         client = self._shared_client()
+        # 没有事件循环时（同步调用/测试）不注入 client，保持适配器自建。
+        extra = {"client": client} if client is not None else {}
         if parsed.hostname == "opencode.ai" and parsed.path.rstrip("/") == "/inference/go":
-            return OpenCodeGoProvider(api_key=api_key, base_url=provider.base_url, user_agent=self.user_agent, timeout=self.timeout, client=client)
+            return OpenCodeGoProvider(api_key=api_key, base_url=provider.base_url, user_agent=self.user_agent, timeout=self.timeout, **extra)
         if protocol == "openai-chat":
             return self._build_openai_chat(provider, api_key, client)
 
@@ -166,7 +168,7 @@ class ProviderRouter:
                 base_url=provider.base_url,
                 user_agent=self.user_agent,
                 timeout=self.timeout,
-                client=client,
+                **extra,
             )
 
         if protocol == "openai-responses":
@@ -175,7 +177,7 @@ class ProviderRouter:
                 base_url=provider.base_url,
                 user_agent=self.user_agent,
                 timeout=self.timeout,
-                client=client,
+                **extra,
             )
 
         raise RouterError(
@@ -186,6 +188,7 @@ class ProviderRouter:
     def _build_openai_chat(
         self, provider: ProviderConfig, api_key: str, client: Any = None
     ) -> OpenAIChatProvider:
+        extra = {"client": client} if client is not None else {}
         if _is_deepseek(provider):
             return OpenAIChatProvider(
                 api_key=api_key,
@@ -196,7 +199,7 @@ class ProviderRouter:
                 effort_field="reasoning_effort",
                 extra_body={"thinking": {"type": "enabled"}},
                 reasoning_passthrough=True,
-                client=client,
+                **extra,
             )
 
         return OpenAIChatProvider(
@@ -204,5 +207,5 @@ class ProviderRouter:
             base_url=provider.base_url,
             user_agent=self.user_agent,
             timeout=self.timeout,
-            client=client,
+            **extra,
         )

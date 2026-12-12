@@ -41,7 +41,10 @@ class OpenCodeGoProvider:
         expected, actual = urlsplit(self.base_url), urlsplit(base or "")
         if (expected.scheme, expected.netloc) != (actual.scheme, actual.netloc):
             raise ProviderError("catalog API endpoint is not on the configured OpenCode host")
-        common = dict(api_key=self.api_key, base_url=base, user_agent=self.user_agent, timeout=self.timeout, client=self._client)
+        common = dict(api_key=self.api_key, base_url=base, user_agent=self.user_agent, timeout=self.timeout)
+        # 只有真正持有连接池时才注入，避免覆盖调用方/测试传进来的 client。
+        if self._client is not None:
+            common["client"] = self._client
         if protocol == "chat-completions":
             adapter = OpenAIChatProvider(**common, chat_path="/chat/completions" if live else "/openai/v1/chat/completions", effort_field=self.effort_field)
         elif protocol == "responses":
