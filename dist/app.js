@@ -129,7 +129,7 @@ let homeWorkspace=workspaceNames[0];
 let active='demo', isHome=true, tab='task', selectedFile='App.py', openFiles=['App.py'], busy=false, timer, queue=[], refs=[], statusPreviewOpen=false, statusHoverTimer;
 let permission='full', model='deepseek-flash', effort='max', goalPaused=false;
 let runStartedAt=null,runClock=null,thinkingTimer=null,toolTimer=null,streamTimer=null,activeRunMessage=null,cotExpandedStep=null,runToken=0;
-let renderedConversation=null,renderedTraceState=new Map(),selectedTraceDiff=null;
+let renderedConversation=null,renderedTraceState=new Map(),selectedTraceDiff=null,shellAutoShown=new Set();
 // P16-1/P11：子代理卡片计时器、子代理详情缓存、文件文本预览缓存。
 let agentClock=null,agentDetail=null;
 const filePreviews=new Map();
@@ -637,7 +637,12 @@ function renderRunTrace(message,key,extraLive=false) {
     // 仅当前运行中的前台 shell 卡片提供「移至后台」；历史卡、后台工具和 demo 不显示。
     const shellAction=step.type==='tool'&&step.kind==='shell'&&step.callId&&shellCommand(step)
       ?renderShellBackground(step,{demo:Boolean(message.demo),live,running}):'';
-    return '<details class="tool-detail run-tool" data-step-id="'+stepId+'" '+(view?.tools.has(step.id||('tool-'+index))?'open':'')+'><summary>'+icon('chevron')+icon(iconName)+label+count+'<span class="trace-tool-meta">'+duration+end+'</span></summary><div class="tool-info">'+renderToolDetails(step,status,message.demo,shellAction)+'</div></details>';
+    // 关注运行时，正在跑的 shell 首次出现默认展开，用户能直接看到命令与「移至后台」；
+    // 只自动展开一次，用户手动收起后不再强行打开。
+    const stepKey=step.id||('tool-'+index);
+    const autoOpen=running&&live&&step.kind==='shell'&&!shellAutoShown.has(stepKey);
+    if(autoOpen)shellAutoShown.add(stepKey);
+    return '<details class="tool-detail run-tool" data-step-id="'+stepId+'" '+(autoOpen||view?.tools.has(step.id||('tool-'+index))?'open':'')+'><summary>'+icon('chevron')+icon(iconName)+label+count+'<span class="trace-tool-meta">'+duration+end+'</span></summary><div class="tool-info">'+renderToolDetails(step,status,message.demo,shellAction)+'</div></details>';
   }).join('');
   const {count,added,removed}=traceStats(steps);
   const thoughts=steps.filter(step=>step.type==='thinking');
