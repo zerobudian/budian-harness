@@ -126,6 +126,27 @@ class EventStore:
         })
         return self.get_session(session_id)  # type: ignore[return-value]
 
+    def events_of_type(self, session_id: str, event_type: str, limit: int = 200) -> list[dict[str, Any]]:
+        """Newest-first events of one type (index-only, avoids loading the whole log)."""
+        conn = connect(self.db_path)
+        try:
+            rows = conn.execute(
+                "SELECT id, session_id, seq, type, data, created_at FROM events "
+                "WHERE session_id = ? AND type = ? ORDER BY seq DESC LIMIT ?",
+                (session_id, event_type, int(limit)),
+            ).fetchall()
+        finally:
+            conn.close()
+        result = []
+        for row in rows:
+            item = dict(row)
+            try:
+                item["data"] = json.loads(item["data"])
+            except (TypeError, ValueError):
+                item["data"] = {}
+            result.append(item)
+        return result
+
     def last_event_seq(self, session_id: str) -> int:
         """Newest event seq for a session (0 when empty). Cheap: index-only."""
         conn = connect(self.db_path)

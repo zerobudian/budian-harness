@@ -26,7 +26,7 @@ from .providers.router import ProviderRouter, RouterError
 from .questions import QuestionManager
 from .queue import QueueError, QueueRegistry
 from .store import EventStore, is_terminal_run_status, repair_tool_call_pairs, utc_now
-from .tools import ToolContext, ToolRegistry, ToolResult, default_registry
+from .tools import ToolContext, ToolRegistry, ToolResult, default_registry, openai_tool_spec
 from .tools.mentions import resolve_mentions
 from .tools.shell import ShellManager
 
@@ -425,6 +425,9 @@ class Runtime:
         # 长对话每个工具轮都重建全量历史是 O(n²)；这里把稳态请求降为一次
         # MAX(seq) 查询（走索引）。
         self._history_cache: dict[str, dict[str, Any]] = {}
+        # 工具 schema / IR 渲染缓存：33 个工具每次请求重新投影约 2ms，内容只随
+        # 工具表与允许集合变化。
+        self._tool_render_cache: dict[Any, tuple[list[dict[str, Any]], list[Any]]] = {}
         # 上下文重建（压缩/换模型）后排队的会话：下一次系统提示并入最新指令。
         self._rebuild_pending: set[str] = set()
 
@@ -1866,17 +1869,28 @@ class Runtime:
             return True
 
     def _tool_ir(self, allowed_tools: set[str] | None) -> list[Any]:
+        return self._rendered_tools(allowed_tools)[1]
+
+    def _rendered_tools(
+        self, allowed_tools: set[str] | None
+    ) -> tuple[list[dict[str, Any]], list[Any]]:
+        key = None if allowed_tools is None else frozenset(allowed_tools)
+        cached = self._tool_render_cache.get(key)
+        if cached is not None:
+            return cached
         from .tool_ir import from_spec
+
         tools = self.tools.tool_list()
         if allowed_tools is not None:
             tools = [tool for tool in tools if tool.spec.name in allowed_tools]
-        return [from_spec(tool.spec) for tool in tools]
+        specs = [openai_tool_spec(tool.spec) for tool in tools]
+        irs = [from_spec(tool.spec) for tool in tools]
+        rendered = (specs, irs)
+        self._tool_render_cache[key] = rendered
+        return rendered
 
     def _tool_specs(self, allowed_tools: set[str] | None) -> list[dict[str, Any]]:
-        specs = self.tools.specs()
-        if allowed_tools is None:
-            return specs
-        return [spec for spec in specs if spec["function"]["name"] in allowed_tools]
+        return self._rendered_tools(allowed_tools)[0]
 
     def _server_tools(self, model: str) -> list[dict[str, Any]] | None:
         if not self.settings.native_search or model not in self.server_tool_models:
@@ -2021,12 +2035,11 @@ class Runtime:
             root_id, _ = self._agents_root(session_id)
             # Session titles are not descriptions. Cache immutable spawn metadata for this run.
             descriptions.update(dict.fromkeys(missing, ""))
-            for event in self.store.all_events(root_id):
-                if event["type"] == "agent.spawned":
-                    data = event["data"]
-                    agent_id = data.get("agent_id")
-                    if agent_id in missing:
-                        descriptions[agent_id] = data.get("description") or ""
+            for event in reversed(self.store.events_of_type(root_id, "agent.spawned")):
+                data = event["data"]
+                agent_id = data.get("agent_id")
+                if agent_id in missing:
+                    descriptions[agent_id] = data.get("description") or ""
         return [{**agent, "description": descriptions[agent["agent_id"]]} for agent in agents]
 
     def _find_child(self, root_session_id: str, target: str) -> dict[str, Any] | None:
