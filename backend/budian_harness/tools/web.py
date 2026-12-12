@@ -8,7 +8,7 @@ import socket
 from typing import TYPE_CHECKING, Any
 from urllib.parse import urlsplit
 
-from .base import ToolContext, ToolResult, ToolSpec
+from .base import ToolContext, ToolResult, ToolSpec, wrap_untrusted
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
     import httpx
@@ -367,7 +367,7 @@ class WebSearchTool:
         text = "\n".join(lines)
         if len(text) > 50_000:
             text = text[:50_000] + "\n\n[truncated]"
-        return ToolResult(text, data={"results": results})
+        return ToolResult(wrap_untrusted(text), data={"results": results})
 
 
 class WebFetchTool:
@@ -417,7 +417,7 @@ class WebFetchTool:
                 f" · {payload.get('bytes', 0)}B · {payload.get('content_type') or '未知类型'}]\n"
             )
             return ToolResult(
-                head + meta + str(payload.get("text") or ""),
+                wrap_untrusted(head + meta + str(payload.get("text") or "")),
                 data={"title": title, "url": url, "via": "direct", "final_url": payload.get("final_url")},
             )
         # Remote fetch would resolve and follow redirects independently, so it

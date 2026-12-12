@@ -1831,4 +1831,16 @@ body:has(.app.home-mode) { background:var(--bg); }
    固定左组不收缩，让模型的弹性收缩 + 省略号吸收差额。 */
 @media (max-width: 640px) {
   #toolbarLeft { flex: 0 0 auto; }
+  /* 同名规则被 :root 作用域覆盖成 clip，窄屏需要真正的省略号。 */
+  :root .composer-toolbar .model-control .model-name {
+    overflow: hidden; text-overflow: ellipsis;
+  }
 }
+
+
+/* 应用铺满视口：外层不再留边距/圆角/阴影，避免浏览器里出现一圈底色。 */
+.app.home-mode, .app.chat-mode {
+  margin: 0 !important; width: 100% !important; height: 100dvh !important;
+  border-radius: 0 !important; box-shadow: none !important;
+}
+body:has(.app.home-mode), body:has(.app.chat-mode) { background: var(--bg); }

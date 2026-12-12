@@ -24,7 +24,7 @@ import shlex
 from pathlib import Path
 from typing import Any
 
-from .base import ToolContext, ToolResult, ToolSpec
+from .base import ToolContext, ToolResult, ToolSpec, wrap_untrusted
 
 MAX_OUTPUT_CHARS = 2_000_000
 DEFAULT_TIMEOUT_MS = 120_000
@@ -208,4 +208,4 @@ class BrowserTool:
                 is_error=True,
                 data={"exit_code": process.returncode, "truncated": truncated},
             )
-        return ToolResult(content=text, data={"exit_code": 0, "truncated": truncated})
+        return ToolResult(content=wrap_untrusted(text), data={"exit_code": 0, "truncated": truncated})
