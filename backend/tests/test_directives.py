@@ -153,3 +153,26 @@ async def test_runtime_injects_directives_in_tail_and_merges_after_rebuild(tmp_p
         assert "已并入系统提示" in third.messages[0].content
     finally:
         await runtime.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_agent_roster_is_only_repeated_when_it_changes(tmp_path: Path):
+    store = EventStore(tmp_path / "h.sqlite3")
+    settings = Settings(data_dir=tmp_path, provider="mock", serve_ui=False, goal_auto_continue=False)
+    runtime = Runtime(store, Capture(), settings, default_model="m", model_contexts={"m": 100_000})
+    try:
+        sid = store.create_session(title="roster", workspace=str(tmp_path), mode="full")["id"]
+
+        async def drive(text: str):
+            run = await runtime.start_run(sid, text=text, model="m", effort="high", mode="full")
+            await asyncio.wait_for(runtime._tasks[run["run"]["id"]], timeout=10)
+
+        await drive("第一轮")
+        await drive("第二轮")
+        first = runtime.provider.requests[0].messages[-1].content
+        second = runtime.provider.requests[1].messages[-1].content
+        assert "代理团队" in first
+        assert "状态与上一条通知相同" in second
+        assert "当前子代理（最多 8 个并行）" not in second
+    finally:
+        await runtime.shutdown()
