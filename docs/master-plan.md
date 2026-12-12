@@ -53,7 +53,7 @@
 - [ ] C5 ZCode UI 参考下的原创视觉重构（间距/字号/密度）
 
 ### D. 质量保障
-- [ ] D1 固定任务集基线（成功/轮数/Token/耗时）
+- [x] D1 固定任务集基线（`backend/scripts/eval_suite.py`，结果 `docs/capability-baseline.json`）
 - [ ] D2 全量回归每次合并前跑
 - [ ] D3 性能回归门槛（超过基线 10% 即失败）
 
@@ -108,3 +108,16 @@
 - health 19ms 中约 10–26ms 是 uvicorn + 新建 TCP 连接的固有开销（空应用实测），
   继续优化收益很小；应改为连接复用/本地 IPC 才有意义。
 - 因此性能目标按"可测收益"分层推进，不承诺 100×。
+
+## 8. 能力基线（2026-12-12，deepseek-v4.1-flash / low）
+
+工具：`backend/scripts/eval_suite.py`。每个任务在独立临时工作区里跑，验收用真实 pytest
+或断言，不看模型自述。
+
+| 任务 | 结果 | 耗时 | prompt tokens | completion | 工具调用 |
+| --- | --- | --- | --- | --- | --- |
+| fix_add（定位失败测试并修源码） | ✅ 验证通过 | 29.0s | 32,560 | 573 | 6 |
+| implement_parse（按规格实现 + 自写测试） | ✅ 验证通过 | 29.2s | 33,175 | 1,297 | 7 |
+
+观察：**每轮 prompt 约 5k tokens，其中工具 schema 约 4k（33 个工具 16.3KB）**。
+这是当前最值得优化的 Token 大头；用同一套任务可在改动后做 A/B，确认能力不掉。

@@ -1,0 +1,54 @@
+{
+  "measured_at": "2026-12-12T20:46:12+0800",
+  "model": "deepseek-v4.1-flash",
+  "effort": "low",
+  "tasks": 2,
+  "verified": 2,
+  "total_seconds": 58.2,
+  "results": [
+    {
+      "task": "fix_add",
+      "status": "completed",
+      "verified": true,
+      "verify_output": ".                                                                        [100%]\n1 passed in 0.10s\n/opt/python/lib/python3.12/site-packages/pytest_asyncio/plugin.py:306: PytestDeprecationWarning: The configuration option \"asyncio_default_fixture_loop_scope\" is unset.\nThe event loop scope for asynchronous fixtures will default to the fixture scope. Future versions of pytest-asyncio will default the loop scope for asynchronous fixtures to \"function\" scope. Set the default fixture loop scope explicitly in order to avoid unexpected behavior in the future. Valid fixture loop scopes are: \"function\", \"class\", \"module\", \"package\", \"session\". Set it to \"fixture-scope\" to keep the current behavior.\n\n  warnings.warn(PytestDeprecationWarning(_DEFAULT_FIXTURE_LOOP_SCOPE_UNSET))\n",
+      "duration_s": 29.0,
+      "usage": {
+        "prompt_tokens": 32560,
+        "completion_tokens": 573,
+        "total_tokens": 33133,
+        "cost": 0,
+        "completion_tokens_details": {
+          "reasoning_tokens": 21
+        },
+        "prompt_tokens_details": {
+          "cached_tokens": 49664
+        }
+      },
+      "tool_calls": 6,
+      "error": null,
+      "workspace": "/tmp/eval-fix_add-uu5fory1"
+    },
+    {
+      "task": "implement_parse",
+      "status": "completed",
+      "verified": true,
+      "verify_output": "",
+      "duration_s": 29.2,
+      "usage": {
+        "prompt_tokens": 33175,
+        "completion_tokens": 1297,
+        "total_tokens": 34472,
+        "cost": 0,
+        "completion_tokens_details": {
+          "reasoning_tokens": 30
+        },
+        "prompt_tokens_details": {
+          "cached_tokens": 50432
+        }
+      },
+      "tool_calls": 7,
+      "error": null,
+      "workspace": "/tmp/eval-implement_parse-p7bgvih1"
+    }
+  ]
+}
