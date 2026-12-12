@@ -1851,3 +1851,55 @@ body:has(.app.home-mode), body:has(.app.chat-mode) { background: var(--bg); }
 @media (max-width: 640px) {
   .app.home-mode:not(.hide-left) .reveal-left { display: inline-grid; }
 }
+
+
+/* 2026-12-13 细节修复 1：设置页在 1280×800 内直接露出底部操作按钮。
+   model-picker.css 在 ui.css 之后加载，这里用 :root 提高特异性覆盖其 padding。 */
+@media (min-width:651px) {
+  :root .settings-page .settings-page-shell { padding-top:18px; padding-bottom:24px; }
+  :root .settings-page h1 { margin-bottom:18px; }
+  :root .settings-page .basic-section { margin-bottom:18px; }
+}
+
+/* 2026-12-13 细节修复 2：深色设置页的输入框描边与占位符对比度。
+   深色下 --line 是 12% 前景色，输入框边界几乎消失；占位符是 UA 默认 #757575。
+   提高到 36% 前景色（输入框面板底上约 3:1），占位符用 --hint（约 5.4:1）。 */
+:root[data-theme="dark"] .settings-page .field input,
+:root[data-theme="dark"] .settings-page .field select,
+:root[data-theme="dark"] .settings-page .field textarea,
+:root[data-theme="dark"] .settings-page .field-control,
+:root[data-theme="dark"] .settings-page .language-trigger {
+  border-color: color-mix(in srgb, var(--ink) 36%, transparent);
+}
+:root[data-theme="dark"] .settings-page .field input::placeholder,
+:root[data-theme="dark"] .settings-page .field textarea::placeholder,
+:root[data-theme="dark"] .settings-page #instruction::placeholder {
+  color: var(--hint);
+  opacity: 1;
+}
+
+/* 2026-12-13 细节修复 4：onboarding「开始使用」未勾选协议时不再只降透明度。
+   改为灰底/灰字/描边/禁用光标，勾选后恢复品牌蓝主按钮。 */
+#onboardingContent button[data-do="start"]:disabled {
+  opacity: 1;
+  background: var(--soft);
+  color: color-mix(in srgb, var(--muted) 72%, var(--ink));
+  border: 1px solid var(--line);
+  box-shadow: none;
+  cursor: not-allowed;
+}
+
+/* 2026-12-13 细节修复 5：390px 起底栏显示短档位（Max/Ultra 等）。
+   档位约 20px 宽，390px 下模型名必须让出空间（省略号）才能与「完全权限」保留 10px 间距；
+   375px 及以下空间不足，继续隐藏档位，优先保证模型名可读。 */
+@media (min-width:390px) and (max-width:640px) {
+  :root .composer-toolbar .model-control {
+    max-width: calc(100vw - 260px) !important;
+    gap: 3px;
+  }
+  :root .composer-toolbar .model-control .mono {
+    display: inline;
+    flex: none;
+    font-size: 10.5px;
+  }
+}

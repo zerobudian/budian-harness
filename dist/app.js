@@ -993,7 +993,10 @@ function renderTimeline(){
     if(turn.classList.contains('user-turn'))pairs.push({id:turn.id,user:firstSentence(turn.querySelector('.user-message')?.textContent),assistant:''});
     else if(pairs.length&&!pairs.at(-1).assistant)pairs.at(-1).assistant=firstSentence(turn.querySelector('.answer')?.textContent);
   }
-  $('timeline').innerHTML=pairs.map((pair,index)=>'<button type="button" class="jump-mark" data-do="jump" data-value="'+escapeHTML(pair.id)+'" aria-label="'+t('定位第 {n} 轮对话',{n:index+1})+'" aria-expanded="false"><span class="jump-preview"><span><b>'+t('你')+'</b>'+escapeHTML(pair.user)+'</span><span><b>'+t('模型')+'</b>'+escapeHTML(pair.assistant||t('等待回复'))+'</span></span></button>').join('');
+  // 只有一轮对话时，时间线是一条孤立的短横线；留空并隐藏，等第二轮再出现。
+  const emptyTimeline=isHome||pairs.length<=1;
+  $('timeline').hidden=emptyTimeline;
+  $('timeline').innerHTML=emptyTimeline?'':pairs.map((pair,index)=>'<button type="button" class="jump-mark" data-do="jump" data-value="'+escapeHTML(pair.id)+'" aria-label="'+t('定位第 {n} 轮对话',{n:index+1})+'" aria-expanded="false"><span class="jump-preview"><span><b>'+t('你')+'</b>'+escapeHTML(pair.user)+'</span><span><b>'+t('模型')+'</b>'+escapeHTML(pair.assistant||t('等待回复'))+'</span></span></button>').join('');
 }
 function formatRunDuration(milliseconds){
   const seconds=Math.max(0,Math.floor(milliseconds/1000));

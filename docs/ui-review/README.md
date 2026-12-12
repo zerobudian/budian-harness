@@ -79,23 +79,56 @@
 4. 真实浏览器里应用外圈留 14px 边距 + 圆角阴影形成一圈底色：改为铺满视口（`4f8cacc`），桌面/移动/深色截图均为全幅。
 5. 窄屏省略号失效：`:root .model-control .model-name` 的 `overflow:visible;text-overflow:clip` 覆盖了移动端规则，模型名被硬切。以同特异性补 `overflow:hidden;text-overflow:ellipsis`（`4f8cacc` 随附），360/320px 显示真省略号。
 
-### 细节（未改 / 取舍）
+### 细节（2026-12-13 复验后状态）
 
-1. 单条助手回复时左侧时间线只渲染一个 `jump-mark`（22×18），视觉上像一条孤立短横线；它是快速定位控件，功能正常，未改。
-2. 设置页内容 854px 高于 800px 视口，底部「重新查看首次引导」落在折叠线下，且无吸底操作条；滚动可及，未改。
-3. 移动端底栏隐藏思考档位（仅在选择器内显示），属于空间取舍；桌面仍显示 `Max/Ultra`。
-4. onboarding 的「开始使用」禁用态仅用 `opacity:.45`，看起来仍像可点按钮；属引导视觉，未改。
-5. 问候语会随机轮换（截图出现「美国作息都没你牛逼」「熬夜 coding Go Go Go!」等），文案风格问题，非布局问题。
-6. 深色主题只覆盖首页/对话，设置页深色未截图验证。
-7. 未做对比度数值、屏幕阅读器与长文案/长会话压力测量。
+1. 单条助手回复时左侧时间线只渲染一个 `jump-mark`（22×18），视觉上像一条孤立短横线。**已修**：只有一轮时隐藏时间线，第二轮出现后恢复（见下节）。
+2. 设置页内容 854px 高于 800px 视口，底部「重新查看首次引导」落在折叠线下，且无吸底操作条。**已修**：压缩桌面设置页顶部/分区间距，1280×800 下 `scrollHeight` 与视口同为 800，按钮完整可见。
+3. 移动端底栏隐藏思考档位（仅在选择器内显示）。**已改**：390px 起显示短档位 `Max`（模型名让出空间并省略）；375px 及以下仍隐藏以保留模型名（见下节实测）。
+4. onboarding 的「开始使用」禁用态仅用 `opacity:.45`，看起来仍像可点按钮。**已修**：禁用态改为灰底/灰字/描边/`not-allowed`，勾选协议后恢复品牌蓝主按钮。
+5. 问候语会随机轮换（截图出现「美国作息都没你牛逼」「熬夜 coding Go Go Go!」等），文案风格问题，非布局问题；未改。
+6. 深色主题只覆盖首页/对话，设置页深色未截图验证。**已补验**：深色设置页与「关于」页均截图，修正占位符与输入框描边对比度（见下节）。
+7. 未做行为级屏幕阅读器、200% 缩放与长文案压力测量；本轮补充了关键前景/背景对比度数值。
 
-## 本轮改动
+## 2026-12-13 01:00 细节修复复验（真实浏览器）
+
+- 同一 mock 后端（`--mock`，8795）与 Playwright Chromium；桌面 1280×800 DPR 1，移动 390×844 DPR 2，深色用 `color_scheme="dark"` 上下文。
+- 修复前后截图均为 `detail-before-*.png` / `detail-after-*.png`；`page_errors` 为空（本次复验脚本）。
+
+| # | 问题 | 修复前实测 | 最小修复 | 修复后实测 / 截图 |
+| --- | --- | --- | --- | --- |
+| 1 | 桌面设置页底部按钮在折叠线下 | `#settingsPage` scrollHeight 854 / clientHeight 800；「重新查看首次引导」y 771–806，`inViewport=false` | `dist/ui.css`：≥651px 时设置页 shell 上下 padding 28/48→18/24、h1 下边距 24→18、`.basic-section` 下边距 28→18（`:root` 提高特异性覆盖 `model-picker.css`） | scrollHeight 800；按钮 y 735–770，`inViewport=true`；移动端保持 696–731（844 内）。`detail-before/after-desktop-settings.png`、`detail-before/after-mobile-settings.png` |
+| 2 | 深色设置页未验证 | 深色设置页实际可读，但占位符为 UA 默认 `#757575`（3.85:1），输入框描边为 12% 前景色（≈1.4:1，几乎不可见） | `dist/ui.css`：深色设置页输入框/语言选择器描边提到 36% 前景色（≈3.0:1）；占位符改 `var(--hint)` 并 `opacity:1`（5.62:1） | 正文 15.27:1、次级标签 7.98:1、标题 16.35:1；无白底白字/黑底黑字。「关于」页深色也正常。`detail-before/after-dark-settings.png`、`detail-before/after-dark-settings-about.png` |
+| 3 | 单轮对话时间线只剩短横线 | `#timeline` 可见，1 个 `jump-mark`（22×18，`::before` 9×2） | `dist/app.js` `renderTimeline()`：`pairs.length<=1` 时 `hidden=true` 且清空 `innerHTML` | `hidden=true`、`marks=[]`；聊天气泡与输入卡不变。`detail-before/after-single-trace.png` |
+| 4 | onboarding 禁用态只有 opacity | `disabled=true`，但仍是品牌蓝底白字，仅 `opacity:.45` | `dist/ui.css`：禁用态 `opacity:1`、`background:var(--soft)`、灰字（实测 5.33:1）、1px 描边、`cursor:not-allowed`；勾选后原蓝色主按钮样式不变 | 禁用态灰底灰字，明确不可点；勾选后 `disabled=false`、品牌蓝 + 阴影恢复。`detail-before/after-onboarding-disabled.png`、`detail-after-onboarding-enabled.png` |
+| 5 | 移动端底栏不显示档位 | 390px 下 `.mono` 被隐藏；模型名 119.5px 完整，权限与模型控件间距 19px | `dist/ui.css`：390–640px 显示 `.mono`，档位 10.5px；模型控件 `max-width:calc(100vw - 260px)`（390 下 130px）、`gap:3px` | 390px：`Max` 宽 19.7px 可见，模型名 105.3/120px 省略，权限—模型间距 10.5px，模型—发送 6px，无文档横向溢出。375/360/320 仍隐藏档位以保留模型名。`detail-before/after-mobile-home-390.png`、`detail-after-mobile-home-360.png` |
+
+### 取舍与观察
+
+- 移动端档位：390px 显示 `Max` 的代价是模型名从「DeepSeek V4.1 Flash」截为「DeepSeek V4.1 …」；375px 若显示档位，模型名只能剩约 94px，360px 约 79px。因此把分界放在 390px：常见 390/393/414 宽机型可见档位，375/360/320 优先保留模型名。档位在选择器内仍始终可见。
+- 设置页没有新增吸底操作条：仅压缩间距就让 1280×800 完整放下，避免 sticky 覆盖内容。当前只验证了 800 高；更矮视口（如 1280×720）仍可能需要滚动，未在本轮处理。
+- 深色主题预览卡中的浅色缩略图是「浅色/跟随系统」预览，不是浅色残留；保持原样。
+
+### 验证（本轮）
+
+- `node --check dist/app.js` → 通过。
+- `cd backend && python3 -m pytest -q tests/test_css_contract.py` → `15 passed`。
+- 修复后截图 `page_errors` 为空；桌面/移动/深色设置页 `#settingsPage` 均无纵向滚动（`scrollHeight === clientHeight`）。
+- 移动端 390/375/360/320 均无文档横向溢出；390px 档位显示，≤375px 档位隐藏。
+
+### 本轮仍未验证
+
+- 真机软键盘顶起后的输入卡与底栏、安全区；Safari/WKWebView 字体差异。
+- 屏幕阅读器、键盘焦点顺序、200% 缩放、超长模型名/工作区名与长会话压力。
+- 深色移动端设置页、深浅色运行时切换动画。
+
+## 改动清单
 
 - `backend/scripts/ui_screenshots.py`：真实关闭 onboarding（等待欢迎页 → 勾选协议 → 开始使用 → 跳过供应商 → 等待隐藏）；等待输入框与模型名就绪；设置页改为从侧栏进入（`#settings` 直接刷新会落在 app 就绪前）；模型选择器拖到最低/最高档并记录 CSS 变量；扩展计算样式、容器溢出、文档滚动测量；增加深色主题与 `measurements.dark` 一致 schema；汇总 console/WS。
 - `dist/ui.css`：`#toolbarLeft { flex:0 0 auto }`（`63561b6`）与 `:root .composer-toolbar .model-control .model-name { overflow:hidden; text-overflow:ellipsis }`（`4f8cacc`），解决 ≤360px 左组溢出与硬切。
 - 同轮并发提交带入并在最终截图中复验：`7df2484` 品牌蓝填充/档位标签/390 底栏；`4f8cacc` 全幅布局；`2ef58e3` 深色截图；`7806abe` 全幅后截图刷新。
+- 2026-12-13 细节修复：`dist/ui.css` 追加设置页桌面紧凑间距、深色设置页输入框/占位符对比度、onboarding 禁用态、390–640px 档位显示；`dist/app.js` 单轮对话时隐藏时间线。截图与测量见上节「2026-12-13 01:00 细节修复复验」。
 
-## 验证
+## 首轮验证（历史）
 
 - `node --check dist/app.js` → 通过。
 - `cd backend && python3 -m pytest -q tests/test_css_contract.py` → `15 passed`。
@@ -109,11 +142,11 @@ python3 -m budian_harness --data-dir /tmp/ui-review-data --mock --host 127.0.0.1
 python3 scripts/ui_screenshots.py --base http://127.0.0.1:8795 --out ../docs/ui-review
 ```
 
-## 仍未验证
+## 仍未验证（首轮清单；对比度数值与深色设置页已在本轮补充）
 
 - 真机手势（拖拽惯性、长按菜单）、软键盘弹出/收起与安全区。
 - Safari/WKWebView、Windows WebView2 的字体与布局差异。
 - 系统主题运行时切换、深浅色过渡动画。
 - 长会话/长列表滚动性能与虚拟化、200% 缩放、超长模型名/工作区名。
-- 屏幕阅读器、焦点顺序、对比度数值。
+- 屏幕阅读器、焦点顺序（对比度数值已在本轮补充：见 5.62:1 / 3.0:1 等）。
 - 未签名安装包与桌面端首启体验。
