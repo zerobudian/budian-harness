@@ -2093,7 +2093,7 @@ class Runtime:
         if not parent_id:
             return
         name = child_session.get("agent_name") or child_session.get("title") or "子代理"
-        self._append(parent_id, "agent.failed" if failed else "agent.completed", {
+        event = self._append(parent_id, "agent.failed" if failed else "agent.completed", {
             "agent_id": child_session["id"],
             "name": name,
             "permission": child_session.get("agent_permission"),
@@ -2101,9 +2101,19 @@ class Runtime:
             "usage": usage,
             "failed": failed,
         })
+        # 长输出不整段灌进父上下文：给摘要 + 事件 ID，需要细节时用 read_history 回读。
+        limit = 4000
+        if len(final_text) > limit:
+            summary = (
+                final_text[:limit]
+                + f"\n\n[子代理输出共 {len(final_text)} 字符，已截断；"
+                f"完整内容见事件 {event.get('id')}，可用 read_history 读取]"
+            )
+        else:
+            summary = final_text
         text = (
             f"[子代理「{name}」{'执行失败' if failed else '已完成'}]\n"
-            f"{final_text or '（没有文本输出）'}"
+            f"{summary or '（没有文本输出）'}"
         )
         if self.store.active_run(parent_id) is not None:
             self._queue_injection(parent_id, text, source="child")
