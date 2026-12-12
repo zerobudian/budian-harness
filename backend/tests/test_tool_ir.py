@@ -88,3 +88,31 @@ async def test_runtime_request_carries_ir(tmp_path):
         assert request.tools  # legacy field kept for compatibility
     finally:
         await runtime.shutdown()
+
+
+def test_normalize_schema_forces_object_root():
+    from budian_harness.tool_ir import normalize_schema
+
+    assert normalize_schema({}) == {"type": "object", "properties": {}}
+    assert normalize_schema({"properties": {"a": {"type": "string"}}})["type"] == "object"
+    assert normalize_schema({"type": "array"})["type"] == "object"
+    assert normalize_schema(None) == {"type": "object", "properties": {}}
+
+
+def test_strict_mode_sets_additional_properties_false():
+    ir = ToolIR(name="x", description="d", parameters={"type": "object", "properties": {}}, strict=True)
+    assert ir.as_openai()["function"]["strict"] is True
+    assert ir.as_openai()["function"]["parameters"]["additionalProperties"] is False
+    assert ir.as_anthropic()["input_schema"]["additionalProperties"] is False
+    assert ir.as_responses()["strict"] is True
+
+
+def test_every_registered_tool_has_an_object_root():
+    from budian_harness.tools.registry import default_registry
+    from budian_harness.tools.shell import ShellManager
+
+    registry = default_registry(ShellManager())
+    for tool in registry.tool_list():
+        schema = from_spec(tool.spec).parameters
+        assert schema["type"] == "object", tool.spec.name
+        assert isinstance(schema["properties"], dict), tool.spec.name

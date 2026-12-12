@@ -23,6 +23,28 @@ from dataclasses import dataclass, field
 from typing import Any, Iterable
 
 
+def normalize_schema(schema: Any) -> dict[str, Any]:
+    """Guarantee an object root.
+
+    Almost every provider rejects a tool schema whose root is ``{}`` or a bare
+    ``properties`` map (OpenCode calls this "object root"). Normalizing once in
+    the IR keeps every renderer and every provider happy.
+    """
+    if not isinstance(schema, dict):
+        return {"type": "object", "properties": {}}
+    normal = dict(schema)
+    if "type" not in normal:
+        normal = {"type": "object", **normal}
+    elif normal.get("type") != "object":
+        # A non-object root cannot be a tool argument object; force it.
+        normal["type"] = "object"
+    if "properties" not in normal:
+        normal["properties"] = {}
+    if not isinstance(normal["properties"], dict):
+        normal["properties"] = {}
+    return normal
+
+
 @dataclass(slots=True)
 class ToolIR:
     name: str
@@ -30,24 +52,38 @@ class ToolIR:
     parameters: dict[str, Any] = field(default_factory=lambda: {"type": "object", "properties": {}})
     read_only: bool = False
     sensitive: bool = False
+    # Strict mode (OpenAI/Anthropic): the model must match the schema exactly.
+    strict: bool = False
+
+    def __post_init__(self) -> None:
+        self.parameters = normalize_schema(self.parameters)
 
     def as_openai(self) -> dict[str, Any]:
-        return {
-            "type": "function",
-            "function": {
-                "name": self.name,
-                "description": self.description,
-                "parameters": self.parameters,
-            },
+        function: dict[str, Any] = {
+            "name": self.name,
+            "description": self.description,
+            "parameters": self.parameters,
         }
+        if self.strict:
+            function["strict"] = True
+            function["parameters"] = {**self.parameters, "additionalProperties": False}
+        return {"type": "function", "function": function}
 
     def as_responses(self) -> dict[str, Any]:
-        return {"type": "function", "name": self.name,
-                "description": self.description, "parameters": self.parameters}
+        payload = {"type": "function", "name": self.name,
+                   "description": self.description, "parameters": self.parameters}
+        if self.strict:
+            payload["strict"] = True
+            payload["parameters"] = {**self.parameters, "additionalProperties": False}
+        return payload
 
     def as_anthropic(self) -> dict[str, Any]:
-        return {"name": self.name, "description": self.description,
-                "input_schema": self.parameters}
+        payload = {"name": self.name, "description": self.description,
+                   "input_schema": self.parameters}
+        if self.strict:
+            payload["strict"] = True
+            payload["input_schema"] = {**self.parameters, "additionalProperties": False}
+        return payload
 
     def as_xml(self) -> str:
         return (
