@@ -298,7 +298,6 @@ def build_context_reminder(
     *,
     today: str,
     agents: list[dict[str, Any]] | None = None,
-    agents_unchanged: str | None = None,
     is_child: bool = False,
     goal_text: str | None = None,
     plan_mode: bool = False,
@@ -343,8 +342,6 @@ def build_context_reminder(
         parts.append(directives)
     if agents is not None:
         parts.append(_format_agent_roster(agents, is_child=is_child))
-    elif agents_unchanged:
-        parts.append(agents_unchanged)
     if plan_mode:
         parts.append(
             "当前处于计划模式：先调查与规划，写 plan.md，并向用户说明计划等待批准；"
@@ -424,8 +421,6 @@ class Runtime:
         self._session_models: dict[str, str] = {}
         # 上一次请求时告知模型的会话指令；用于只通知变动部分。
         self._last_directives: dict[str, Any] = {}
-        # 上一次请求时的代理名册指纹：没变化就只回一行摘要，不重复灌全量名册。
-        self._last_agent_roster: dict[str, str] = {}
         # 上下文重建（压缩/换模型）后排队的会话：下一次系统提示并入最新指令。
         self._rebuild_pending: set[str] = set()
 
@@ -1035,24 +1030,10 @@ class Runtime:
                 )
                 self._last_directives[session_id] = directives
                 roster = self._agent_roster(session_id, agent_descriptions)
-                roster_key = json.dumps(roster, sort_keys=True, ensure_ascii=False, default=str)
-                roster_changed = self._last_agent_roster.get(session_id) != roster_key
-                self._last_agent_roster[session_id] = roster_key
-                running = sum(1 for agent in roster if agent.get("status") == "running")
-                idle = sum(1 for agent in roster if agent.get("status") == "idle")
-                # 摘要行措辞必须与“第几次请求”无关，否则 reminder 字节会变，
-                # 破坏前缀缓存与“无变化时上下文不动”的契约。
-                unchanged_line = (
-                    f"代理团队：运行中 {running}，空闲 {idle}。"
-                    "需要完整名册（名字、描述、状态）时调用 list_agents。"
-                )
-                # 空名册或没有变化：只发这一句，不发完整列表。
-                send_full_roster = roster_changed and bool(roster)
                 reminder = build_context_reminder(
                     today=today,
-                    # 名册只在有变化时重复；没变化时系统提示与上下文都不动。
-                    agents=roster if send_full_roster else None,
-                    agents_unchanged=None if send_full_roster else unchanged_line,
+                    # reminder 不落历史：名册必须每次重发，否则模型看不到成员与状态。
+                    agents=roster,
                     is_child=bool(parent_session_id),
                     goal_text=goal_text,
                     plan_mode=plan_mode,
