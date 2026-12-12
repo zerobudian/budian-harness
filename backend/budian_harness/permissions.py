@@ -47,6 +47,9 @@ class PermissionManager:
         self.store = store
         self.emit = emit
         self.timeout = timeout
+        # 可选：替审批模式下的「AI 审计员」。返回 (是否放行, 理由) 或 None 表示
+        # 无法判断（此时回退到询问用户）。
+        self.auditor: Callable[..., Any] | None = None
         self._pending: dict[str, asyncio.Future[tuple[str, bool]]] = {}
         self._run_pending: dict[str, set[str]] = {}
         self._meta: dict[str, dict[str, Any]] = {}
@@ -70,6 +73,24 @@ class PermissionManager:
             return True, "non-sensitive"
         if self.store.is_tool_remembered(session_id, tool):
             return True, "remembered"
+        # 疑难情况交给一个新起的 AI 审计员：只看工具、参数与近期上下文，
+        # 不给它工具，避免它自己产生副作用；失败就回退到人工审批。
+        if self.auditor is not None:
+            try:
+                verdict = await asyncio.wait_for(
+                    self.auditor(tool=tool, arguments=arguments, session_id=session_id),
+                    timeout=25,
+                )
+            except Exception:
+                verdict = None
+            if verdict is not None:
+                allowed, reason = verdict
+                self.emit(session_id, "approval.audited", {
+                    "tool": tool,
+                    "allowed": bool(allowed),
+                    "reason": str(reason)[:500],
+                })
+                return bool(allowed), "auditor"
 
         approval_id = new_id("apr")
         future: asyncio.Future[tuple[str, bool]] = asyncio.get_running_loop().create_future()

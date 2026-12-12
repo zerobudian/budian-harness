@@ -404,6 +404,7 @@ class Runtime:
             emit=self._append,
             timeout=settings.approval_timeout,
         )
+        self.permissions.auditor = self._audit_approval
         self.questions = QuestionManager(emit=self._append, timeout=settings.question_timeout)
         self.queues = QueueRegistry(max_size=20, db_path=store.db_path)
         self._tasks: dict[str, asyncio.Task[None]] = {}
@@ -1211,16 +1212,16 @@ class Runtime:
                     tool_calls=tool_calls,
                     reasoning_content="".join(reasoning_parts) or None,
                 ))
-                for call in tool_calls:
-                    tool_content = await self._execute_tool_call(
-                        call,
-                        session_id=session_id,
-                        run_id=run_id,
-                        workspace=workspace,
-                        mode=mode,
-                        step=step,
-                        allowed_tools=allowed_tools,
-                    )
+                tool_results = await self._execute_tool_calls(
+                    tool_calls,
+                    session_id=session_id,
+                    run_id=run_id,
+                    workspace=workspace,
+                    mode=mode,
+                    step=step,
+                    allowed_tools=allowed_tools,
+                )
+                for call, tool_content in zip(tool_calls, tool_results):
                     messages.append(Message(
                         role="tool",
                         content=tool_content,
@@ -1335,6 +1336,98 @@ class Runtime:
             self.store.finish_run(run_id, status="failed", error=message[:2000], usage=usage_total)
         finally:
             self._tasks.pop(run_id, None)
+
+    def _approval_auditor_enabled(self) -> bool:
+        try:
+            from .settings_store import basic_settings_path, load_basic_settings
+            path = basic_settings_path(self.settings.data_dir)
+            stamp = path.stat().st_mtime if path.exists() else 0.0
+        except OSError:
+            stamp = 0.0
+        cached = getattr(self, "_auditor_cache", None)
+        if cached and cached[0] == stamp:
+            return cached[1]
+        enabled = bool(load_basic_settings(self.settings.data_dir).get("approval_auditor"))
+        self._auditor_cache = (stamp, enabled)
+        return enabled
+
+    @staticmethod
+    def _parse_audit_verdict(text: str) -> tuple[bool, str] | None:
+        import re as _re
+        match = _re.search(r"\{.*\}", text or "", _re.S)
+        if not match:
+            return None
+        try:
+            data = json.loads(match.group(0))
+        except ValueError:
+            return None
+        if not isinstance(data, dict) or not isinstance(data.get("allow"), bool):
+            return None
+        return bool(data["allow"]), str(data.get("reason") or "")[:500]
+
+    async def _audit_approval(self, *, tool: str, arguments: dict[str, Any], session_id: str):
+        """替审批模式下的疑难裁决：起一次无工具的模型调用，返回放行/拒绝。
+
+        只读上下文由调用方截断；模型无法调用任何工具，因此不会产生副作用。
+        任何异常或无法解析都返回 None，让流程回退到人工审批。
+        """
+        if not self._approval_auditor_enabled():
+            return None
+        model = self._session_models.get(session_id) or self.default_model
+        if not model or self.provider_router is None:
+            return None
+        history = self._provider_history(session_id)[-6:]
+        context = "\n".join(
+            f"{item.get('role')}: {str(item.get('content'))[:300]}" for item in history
+        )[:1500]
+        system = (
+            "你是 Budian Harness 的审批审计员。你只判断一次工具调用是否应当被允许，"
+            "不执行任何操作。用户处于『替我审批』模式，遇到疑难时才由你裁决。\n"
+            "原则：只读/可逆/工作区内、与用户目标相关 → 放行；删除、写入工作区外、"
+            "联网外发敏感数据、明显偏离用户目标 → 拒绝。不确定时拒绝。\n"
+            '只输出一个 JSON：{"allow": true|false, "reason": "一句话理由"}。'
+        )
+        prompt = (
+            f"工具：{tool}\n参数：{json.dumps(arguments, ensure_ascii=False)[:2000]}\n"
+            f"近期上下文：\n{context or '（无）'}"
+        )
+        text = ""
+        try:
+            async for chunk in self.provider.stream(ChatRequest(
+                model=model,
+                messages=[Message(role="system", content=system), Message(role="user", content=prompt)],
+                session_id=session_id,
+                effort="low",
+            )):
+                if chunk.type == "text" and chunk.text:
+                    text += chunk.text
+        except Exception:
+            return None
+        return self._parse_audit_verdict(text)
+
+    def _tool_is_parallel_safe(self, call: dict[str, Any]) -> bool:
+        """Only pure read tools may run concurrently; writes/shells keep order."""
+        function = call.get("function") or {}
+        name = function.get("name")
+        spec = self.tools.spec(name) if isinstance(name, str) else None
+        return bool(spec is not None and spec.read_only)
+
+    async def _execute_tool_calls(
+        self, calls: list[dict[str, Any]], **kwargs: Any
+    ) -> list[str]:
+        """Run a round's tool calls; parallel only when every call is read-only.
+
+        Serial execution makes N independent reads cost N round trips even though
+        they have no ordering constraints. Mixed rounds (any write/shell) stay
+        strictly sequential so side effects keep model order.
+        """
+        if len(calls) > 1 and all(self._tool_is_parallel_safe(call) for call in calls):
+            return list(await asyncio.gather(
+                *(self._execute_tool_call(call, **kwargs) for call in calls)
+            ))
+        return [
+            await self._execute_tool_call(call, **kwargs) for call in calls
+        ]
 
     async def _execute_tool_call(
         self,
