@@ -1,0 +1,896 @@
+{
+  "base": "http://127.0.0.1:8795",
+  "generated_at": "2026-12-12T16:03:36+00:00",
+  "shots": [
+    {
+      "file": "desktop-home.png",
+      "viewport": "1280x800",
+      "state": "home / new chat"
+    },
+    {
+      "file": "desktop-chat.png",
+      "viewport": "1280x800",
+      "state": "after sending 你好 (mock reply)"
+    },
+    {
+      "file": "desktop-picker.png",
+      "viewport": "1280x800",
+      "state": "model picker open"
+    },
+    {
+      "file": "picker-min.png",
+      "viewport": "1280x800",
+      "state": "picker, slider at lowest tier"
+    },
+    {
+      "file": "picker-max.png",
+      "viewport": "1280x800",
+      "state": "picker, slider at highest tier"
+    },
+    {
+      "file": "desktop-settings.png",
+      "viewport": "1280x800",
+      "state": "settings page (基础 tab)"
+    },
+    {
+      "file": "mobile-home.png",
+      "viewport": "390x844@2x",
+      "state": "mobile home"
+    }
+  ],
+  "styles": {},
+  "layout": {},
+  "picker": {
+    "states": {
+      "initial": {
+        "label": "Max",
+        "ariaValueText": "Max",
+        "value": "2",
+        "min": "0",
+        "max": "3",
+        "effort": null,
+        "isUltra": false,
+        "stops": [
+          "Low",
+          "High",
+          "Max",
+          "Ultra"
+        ],
+        "cssVars": {
+          "progress": "calc(66.66666666666666% - 5.333333333333332px)",
+          "particleDuration": "3.33s",
+          "nebulaHue": "238.3",
+          "meteorDuration": "3.87s",
+          "meteorStrength": "0.50",
+          "particleStrength": "0.59"
+        }
+      },
+      "min": {
+        "label": "Low",
+        "ariaValueText": "Low",
+        "value": "0",
+        "min": "0",
+        "max": "3",
+        "effort": "low",
+        "isUltra": false,
+        "stops": [
+          "Low",
+          "High",
+          "Max",
+          "Ultra"
+        ],
+        "cssVars": {
+          "progress": "calc(0% + 16px)",
+          "particleDuration": "6.00s",
+          "nebulaHue": "165",
+          "meteorDuration": "7.20s",
+          "meteorStrength": "0.20",
+          "particleStrength": "0.18"
+        }
+      },
+      "max": {
+        "label": "Ultra",
+        "ariaValueText": "Ultra",
+        "value": "3",
+        "min": "0",
+        "max": "3",
+        "effort": "ultra",
+        "isUltra": true,
+        "stops": [
+          "Low",
+          "High",
+          "Max",
+          "Ultra"
+        ],
+        "cssVars": {
+          "progress": "calc(100% - 16px)",
+          "particleDuration": "2.00s",
+          "nebulaHue": "275",
+          "meteorDuration": "2.20s",
+          "meteorStrength": "0.65",
+          "particleStrength": "0.80"
+        }
+      }
+    },
+    "errors": [],
+    "method": {
+      "min": "drag",
+      "max": "drag"
+    }
+  },
+  "websockets": {
+    "opened": [
+      "ws://127.0.0.1:8795/ws/sessions/ses_01m9nft334wx7cen73xty117nz?after=0",
+      "ws://127.0.0.1:8795/ws/sessions/ses_01m9nfxvg12detvj5cpyzz5n04?after=0",
+      "ws://127.0.0.1:8795/ws/sessions/ses_01m9nfxvg12detvj5cpyzz5n04?after=0"
+    ],
+    "closed": [
+      "ws://127.0.0.1:8795/ws/sessions/ses_01m9nft334wx7cen73xty117nz?after=0"
+    ]
+  },
+  "console_errors": [],
+  "console_warnings": [],
+  "browser": {
+    "version": "160.0.8195.19",
+    "user_agent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) HeadlessChrome/160.0.8195.19 Safari/537.36"
+  },
+  "onboarding": {
+    "needed": true,
+    "path": "start+finish",
+    "error": null
+  },
+  "checks": {
+    "onboarding_dismissed": true,
+    "picker_extremes_ok": true,
+    "ws_connected": true,
+    "console_errors_empty": true
+  },
+  "measurements": {
+    "desktop": {
+      "styles": {
+        "body": {
+          "fontSize": "14px",
+          "lineHeight": "22.4px",
+          "lineHeightRatio": 1.6,
+          "fontWeight": "400",
+          "fontFamily": "Inter",
+          "color": "rgb(32, 36, 45)",
+          "padding": "0px",
+          "width": 1280,
+          "height": 772
+        },
+        "answer": {
+          "fontSize": "14px",
+          "lineHeight": "22.4px",
+          "lineHeightRatio": 1.6,
+          "fontWeight": "400",
+          "fontFamily": "Inter",
+          "color": "rgb(32, 36, 45)",
+          "padding": "0px",
+          "width": 744,
+          "height": 53
+        },
+        "turn": {
+          "fontSize": "14px",
+          "lineHeight": "22.4px",
+          "lineHeightRatio": 1.6,
+          "fontWeight": "400",
+          "fontFamily": "Inter",
+          "color": "rgb(32, 36, 45)",
+          "padding": "0px",
+          "width": 744,
+          "height": 59
+        },
+        "sidebarItem": {
+          "fontSize": "13px",
+          "lineHeight": "18.2px",
+          "lineHeightRatio": 1.4,
+          "fontWeight": "450",
+          "fontFamily": "Inter",
+          "color": "rgb(33, 41, 54)",
+          "padding": "6px 10px 6px 20px",
+          "width": 181,
+          "height": 30
+        },
+        "toolDetail": null,
+        "composer": {
+          "fontSize": "14px",
+          "lineHeight": "21px",
+          "lineHeightRatio": 1.5,
+          "fontWeight": "400",
+          "fontFamily": "Inter",
+          "color": "rgb(32, 36, 45)",
+          "padding": "1px 5px 7px",
+          "width": 838,
+          "height": 40
+        },
+        "homeTitle": {
+          "fontSize": "25px",
+          "lineHeight": "31.25px",
+          "lineHeightRatio": 1.25,
+          "fontWeight": "600",
+          "fontFamily": "Inter",
+          "color": "rgb(95, 107, 128)",
+          "padding": "0px",
+          "width": 0,
+          "height": 0
+        },
+        "newChat": {
+          "fontSize": "13px",
+          "lineHeight": "20.8px",
+          "lineHeightRatio": 1.6,
+          "fontWeight": "600",
+          "fontFamily": "Inter",
+          "color": "rgb(23, 31, 44)",
+          "padding": "0px 10px",
+          "width": 216,
+          "height": 34
+        },
+        "topTask": {
+          "fontSize": "12px",
+          "lineHeight": "19.2px",
+          "lineHeightRatio": 1.6,
+          "fontWeight": "600",
+          "fontFamily": "Inter",
+          "color": "rgb(61, 70, 84)",
+          "padding": "0px",
+          "width": 0,
+          "height": 0
+        },
+        "pickerModel": null,
+        "pickerLabel": null,
+        "settingsTitle": {
+          "fontSize": "24px",
+          "lineHeight": "31.2px",
+          "lineHeightRatio": 1.3,
+          "fontWeight": "650",
+          "fontFamily": "Inter",
+          "color": "rgb(32, 36, 45)",
+          "padding": "0px",
+          "width": 0,
+          "height": 0
+        },
+        "settingsNavItem": null
+      },
+      "layout": {
+        "viewport": {
+          "width": 1280,
+          "height": 800,
+          "dpr": 1
+        },
+        "document": {
+          "scrollWidth": 1280,
+          "clientWidth": 1280,
+          "horizontalOverflow": false
+        },
+        "app": {
+          "visible": true,
+          "width": 1252,
+          "height": 772,
+          "scrollWidth": 1311,
+          "clientWidth": 1252,
+          "scrollHeight": 772,
+          "clientHeight": 772,
+          "horizontalOverflow": true
+        },
+        "sidebar": {
+          "visible": true,
+          "width": 236,
+          "height": 772,
+          "scrollWidth": 240,
+          "clientWidth": 236,
+          "scrollHeight": 772,
+          "clientHeight": 772,
+          "horizontalOverflow": true
+        },
+        "topbar": {
+          "visible": true,
+          "width": 1016,
+          "height": 46,
+          "scrollWidth": 1016,
+          "clientWidth": 1016,
+          "scrollHeight": 45,
+          "clientHeight": 45,
+          "horizontalOverflow": false
+        },
+        "stage": {
+          "visible": true,
+          "width": 1016,
+          "height": 726,
+          "scrollWidth": 1016,
+          "clientWidth": 1016,
+          "scrollHeight": 726,
+          "clientHeight": 726,
+          "horizontalOverflow": false
+        },
+        "feed": {
+          "visible": true,
+          "width": 1016,
+          "height": 608,
+          "scrollWidth": 1016,
+          "clientWidth": 1016,
+          "scrollHeight": 608,
+          "clientHeight": 608,
+          "horizontalOverflow": false
+        },
+        "composerArea": {
+          "visible": true,
+          "width": 1016,
+          "height": 118,
+          "scrollWidth": 1016,
+          "clientWidth": 1016,
+          "scrollHeight": 118,
+          "clientHeight": 118,
+          "horizontalOverflow": false
+        },
+        "composer": {
+          "visible": true,
+          "width": 860,
+          "height": 108,
+          "scrollWidth": 858,
+          "clientWidth": 858,
+          "scrollHeight": 106,
+          "clientHeight": 106,
+          "horizontalOverflow": false
+        },
+        "inspector": {
+          "visible": false,
+          "width": 1,
+          "height": 772,
+          "scrollWidth": 58,
+          "clientWidth": 0,
+          "scrollHeight": 772,
+          "clientHeight": 772,
+          "horizontalOverflow": false
+        },
+        "settingsPage": {
+          "visible": false,
+          "width": 0,
+          "height": 0,
+          "scrollWidth": 0,
+          "clientWidth": 0,
+          "scrollHeight": 0,
+          "clientHeight": 0,
+          "horizontalOverflow": false
+        },
+        "settingsShell": {
+          "visible": false,
+          "width": 0,
+          "height": 0,
+          "scrollWidth": 0,
+          "clientWidth": 0,
+          "scrollHeight": 0,
+          "clientHeight": 0,
+          "horizontalOverflow": false
+        },
+        "settingsBody": {
+          "visible": false,
+          "width": 0,
+          "height": 0,
+          "scrollWidth": 0,
+          "clientWidth": 0,
+          "scrollHeight": 0,
+          "clientHeight": 0,
+          "horizontalOverflow": false
+        },
+        "picker": null,
+        "pickerSlider": null
+      }
+    },
+    "settings": {
+      "styles": {
+        "body": {
+          "fontSize": "14px",
+          "lineHeight": "22.4px",
+          "lineHeightRatio": 1.6,
+          "fontWeight": "400",
+          "fontFamily": "Inter",
+          "color": "rgb(32, 36, 45)",
+          "padding": "0px",
+          "width": 1280,
+          "height": 0
+        },
+        "answer": {
+          "fontSize": "14px",
+          "lineHeight": "22.4px",
+          "lineHeightRatio": 1.6,
+          "fontWeight": "400",
+          "fontFamily": "Inter",
+          "color": "rgb(32, 36, 45)",
+          "padding": "0px",
+          "width": 0,
+          "height": 0
+        },
+        "turn": {
+          "fontSize": "14px",
+          "lineHeight": "22.4px",
+          "lineHeightRatio": 1.6,
+          "fontWeight": "400",
+          "fontFamily": "Inter",
+          "color": "rgb(32, 36, 45)",
+          "padding": "0px",
+          "width": 0,
+          "height": 0
+        },
+        "sidebarItem": {
+          "fontSize": "13px",
+          "lineHeight": "18.2px",
+          "lineHeightRatio": 1.4,
+          "fontWeight": "450",
+          "fontFamily": "Inter",
+          "color": "rgb(33, 41, 54)",
+          "padding": "6px 10px 6px 20px",
+          "width": 0,
+          "height": 0
+        },
+        "toolDetail": null,
+        "composer": {
+          "fontSize": "14px",
+          "lineHeight": "21px",
+          "lineHeightRatio": 1.5,
+          "fontWeight": "400",
+          "fontFamily": "Inter",
+          "color": "rgb(32, 36, 45)",
+          "padding": "1px 5px 7px",
+          "width": 0,
+          "height": 0
+        },
+        "homeTitle": {
+          "fontSize": "25px",
+          "lineHeight": "31.25px",
+          "lineHeightRatio": 1.25,
+          "fontWeight": "600",
+          "fontFamily": "Inter",
+          "color": "rgb(95, 107, 128)",
+          "padding": "0px",
+          "width": 0,
+          "height": 0
+        },
+        "newChat": {
+          "fontSize": "13px",
+          "lineHeight": "20.8px",
+          "lineHeightRatio": 1.6,
+          "fontWeight": "600",
+          "fontFamily": "Inter",
+          "color": "rgb(23, 31, 44)",
+          "padding": "0px 10px",
+          "width": 0,
+          "height": 0
+        },
+        "topTask": {
+          "fontSize": "12px",
+          "lineHeight": "19.2px",
+          "lineHeightRatio": 1.6,
+          "fontWeight": "600",
+          "fontFamily": "Inter",
+          "color": "rgb(61, 70, 84)",
+          "padding": "0px",
+          "width": 0,
+          "height": 0
+        },
+        "pickerModel": {
+          "fontSize": "14px",
+          "lineHeight": "22.4px",
+          "lineHeightRatio": 1.6,
+          "fontWeight": "400",
+          "fontFamily": "Inter",
+          "color": "rgb(32, 36, 45)",
+          "padding": "5px 8px",
+          "width": 0,
+          "height": 0
+        },
+        "pickerLabel": {
+          "fontSize": "15px",
+          "lineHeight": "24px",
+          "lineHeightRatio": 1.6,
+          "fontWeight": "600",
+          "fontFamily": "Inter",
+          "color": "rgb(32, 36, 45)",
+          "padding": "0px",
+          "width": 0,
+          "height": 0
+        },
+        "settingsTitle": {
+          "fontSize": "24px",
+          "lineHeight": "31.2px",
+          "lineHeightRatio": 1.3,
+          "fontWeight": "650",
+          "fontFamily": "Inter",
+          "color": "rgb(32, 36, 45)",
+          "padding": "0px",
+          "width": 1172,
+          "height": 31
+        },
+        "settingsNavItem": {
+          "fontSize": "13px",
+          "lineHeight": "20.8px",
+          "lineHeightRatio": 1.6,
+          "fontWeight": "550",
+          "fontFamily": "Inter",
+          "color": "rgb(32, 36, 45)",
+          "padding": "8px 12px",
+          "width": 180,
+          "height": 37
+        }
+      },
+      "layout": {
+        "viewport": {
+          "width": 1280,
+          "height": 800,
+          "dpr": 1
+        },
+        "document": {
+          "scrollWidth": 1280,
+          "clientWidth": 1280,
+          "horizontalOverflow": false
+        },
+        "app": {
+          "visible": false,
+          "width": 0,
+          "height": 0,
+          "scrollWidth": 0,
+          "clientWidth": 0,
+          "scrollHeight": 0,
+          "clientHeight": 0,
+          "horizontalOverflow": false
+        },
+        "sidebar": {
+          "visible": false,
+          "width": 0,
+          "height": 0,
+          "scrollWidth": 0,
+          "clientWidth": 0,
+          "scrollHeight": 0,
+          "clientHeight": 0,
+          "horizontalOverflow": false
+        },
+        "topbar": {
+          "visible": false,
+          "width": 0,
+          "height": 0,
+          "scrollWidth": 0,
+          "clientWidth": 0,
+          "scrollHeight": 0,
+          "clientHeight": 0,
+          "horizontalOverflow": false
+        },
+        "stage": {
+          "visible": false,
+          "width": 0,
+          "height": 0,
+          "scrollWidth": 0,
+          "clientWidth": 0,
+          "scrollHeight": 0,
+          "clientHeight": 0,
+          "horizontalOverflow": false
+        },
+        "feed": {
+          "visible": false,
+          "width": 0,
+          "height": 0,
+          "scrollWidth": 0,
+          "clientWidth": 0,
+          "scrollHeight": 0,
+          "clientHeight": 0,
+          "horizontalOverflow": false
+        },
+        "composerArea": {
+          "visible": false,
+          "width": 0,
+          "height": 0,
+          "scrollWidth": 0,
+          "clientWidth": 0,
+          "scrollHeight": 0,
+          "clientHeight": 0,
+          "horizontalOverflow": false
+        },
+        "composer": {
+          "visible": false,
+          "width": 0,
+          "height": 0,
+          "scrollWidth": 0,
+          "clientWidth": 0,
+          "scrollHeight": 0,
+          "clientHeight": 0,
+          "horizontalOverflow": false
+        },
+        "inspector": {
+          "visible": false,
+          "width": 0,
+          "height": 0,
+          "scrollWidth": 0,
+          "clientWidth": 0,
+          "scrollHeight": 0,
+          "clientHeight": 0,
+          "horizontalOverflow": false
+        },
+        "settingsPage": {
+          "visible": true,
+          "width": 1280,
+          "height": 800,
+          "scrollWidth": 1280,
+          "clientWidth": 1280,
+          "scrollHeight": 854,
+          "clientHeight": 800,
+          "horizontalOverflow": false
+        },
+        "settingsShell": {
+          "visible": true,
+          "width": 1220,
+          "height": 798,
+          "scrollWidth": 1220,
+          "clientWidth": 1220,
+          "scrollHeight": 798,
+          "clientHeight": 798,
+          "horizontalOverflow": false
+        },
+        "settingsBody": {
+          "visible": true,
+          "width": 1172,
+          "height": 666,
+          "scrollWidth": 1172,
+          "clientWidth": 1172,
+          "scrollHeight": 666,
+          "clientHeight": 666,
+          "horizontalOverflow": false
+        },
+        "picker": {
+          "visible": false,
+          "width": 0,
+          "height": 0,
+          "scrollWidth": 0,
+          "clientWidth": 0,
+          "scrollHeight": 0,
+          "clientHeight": 0,
+          "horizontalOverflow": false
+        },
+        "pickerSlider": {
+          "visible": false,
+          "width": 0,
+          "height": 0,
+          "scrollWidth": 0,
+          "clientWidth": 0,
+          "scrollHeight": 0,
+          "clientHeight": 0,
+          "horizontalOverflow": false
+        }
+      }
+    },
+    "mobile": {
+      "styles": {
+        "body": {
+          "fontSize": "14px",
+          "lineHeight": "22.4px",
+          "lineHeightRatio": 1.6,
+          "fontWeight": "400",
+          "fontFamily": "Inter",
+          "color": "rgb(32, 36, 45)",
+          "padding": "0px",
+          "width": 390,
+          "height": 844
+        },
+        "answer": {
+          "fontSize": "14px",
+          "lineHeight": "22.4px",
+          "lineHeightRatio": 1.6,
+          "fontWeight": "400",
+          "fontFamily": "Inter",
+          "color": "rgb(32, 36, 45)",
+          "padding": "0px",
+          "width": 0,
+          "height": 0
+        },
+        "turn": {
+          "fontSize": "14px",
+          "lineHeight": "22.4px",
+          "lineHeightRatio": 1.6,
+          "fontWeight": "400",
+          "fontFamily": "Inter",
+          "color": "rgb(32, 36, 45)",
+          "padding": "0px",
+          "width": 0,
+          "height": 0
+        },
+        "sidebarItem": {
+          "fontSize": "13px",
+          "lineHeight": "18.85px",
+          "lineHeightRatio": 1.45,
+          "fontWeight": "450",
+          "fontFamily": "Inter",
+          "color": "rgb(32, 36, 45)",
+          "padding": "10px 8px 10px 18px",
+          "width": 195,
+          "height": 39
+        },
+        "toolDetail": null,
+        "composer": {
+          "fontSize": "14px",
+          "lineHeight": "21px",
+          "lineHeightRatio": 1.5,
+          "fontWeight": "400",
+          "fontFamily": "Inter",
+          "color": "rgb(32, 36, 45)",
+          "padding": "1px 5px 7px",
+          "width": 340,
+          "height": 38
+        },
+        "homeTitle": {
+          "fontSize": "25px",
+          "lineHeight": "31.25px",
+          "lineHeightRatio": 1.25,
+          "fontWeight": "600",
+          "fontFamily": "Inter",
+          "color": "rgb(95, 107, 128)",
+          "padding": "0px",
+          "width": 245,
+          "height": 31
+        },
+        "newChat": {
+          "fontSize": "13px",
+          "lineHeight": "20.8px",
+          "lineHeightRatio": 1.6,
+          "fontWeight": "600",
+          "fontFamily": "Inter",
+          "color": "rgb(32, 36, 45)",
+          "padding": "8px 12px",
+          "width": 232,
+          "height": 39
+        },
+        "topTask": {
+          "fontSize": "11px",
+          "lineHeight": "17.6px",
+          "lineHeightRatio": 1.6,
+          "fontWeight": "600",
+          "fontFamily": "Inter",
+          "color": "rgb(61, 70, 84)",
+          "padding": "0px",
+          "width": 0,
+          "height": 0
+        },
+        "pickerModel": null,
+        "pickerLabel": null,
+        "settingsTitle": {
+          "fontSize": "22px",
+          "lineHeight": "28.6px",
+          "lineHeightRatio": 1.3,
+          "fontWeight": "650",
+          "fontFamily": "Inter",
+          "color": "rgb(32, 36, 45)",
+          "padding": "0px",
+          "width": 0,
+          "height": 0
+        },
+        "settingsNavItem": null
+      },
+      "layout": {
+        "viewport": {
+          "width": 390,
+          "height": 844,
+          "dpr": 2
+        },
+        "document": {
+          "scrollWidth": 390,
+          "clientWidth": 390,
+          "horizontalOverflow": false
+        },
+        "app": {
+          "visible": true,
+          "width": 390,
+          "height": 844,
+          "scrollWidth": 390,
+          "clientWidth": 390,
+          "scrollHeight": 844,
+          "clientHeight": 844,
+          "horizontalOverflow": false
+        },
+        "sidebar": {
+          "visible": false,
+          "width": 252,
+          "height": 844,
+          "scrollWidth": 252,
+          "clientWidth": 252,
+          "scrollHeight": 844,
+          "clientHeight": 844,
+          "horizontalOverflow": false
+        },
+        "topbar": {
+          "visible": true,
+          "width": 390,
+          "height": 51,
+          "scrollWidth": 390,
+          "clientWidth": 390,
+          "scrollHeight": 50,
+          "clientHeight": 50,
+          "horizontalOverflow": false
+        },
+        "stage": {
+          "visible": true,
+          "width": 390,
+          "height": 793,
+          "scrollWidth": 390,
+          "clientWidth": 390,
+          "scrollHeight": 793,
+          "clientHeight": 793,
+          "horizontalOverflow": false
+        },
+        "feed": {
+          "visible": false,
+          "width": 0,
+          "height": 0,
+          "scrollWidth": 0,
+          "clientWidth": 0,
+          "scrollHeight": 0,
+          "clientHeight": 0,
+          "horizontalOverflow": false
+        },
+        "composerArea": {
+          "visible": true,
+          "width": 390,
+          "height": 114,
+          "scrollWidth": 390,
+          "clientWidth": 390,
+          "scrollHeight": 114,
+          "clientHeight": 114,
+          "horizontalOverflow": false
+        },
+        "composer": {
+          "visible": true,
+          "width": 362,
+          "height": 104,
+          "scrollWidth": 360,
+          "clientWidth": 360,
+          "scrollHeight": 102,
+          "clientHeight": 102,
+          "horizontalOverflow": false
+        },
+        "inspector": {
+          "visible": false,
+          "width": 340,
+          "height": 844,
+          "scrollWidth": 339,
+          "clientWidth": 339,
+          "scrollHeight": 844,
+          "clientHeight": 844,
+          "horizontalOverflow": false
+        },
+        "settingsPage": {
+          "visible": false,
+          "width": 0,
+          "height": 0,
+          "scrollWidth": 0,
+          "clientWidth": 0,
+          "scrollHeight": 0,
+          "clientHeight": 0,
+          "horizontalOverflow": false
+        },
+        "settingsShell": {
+          "visible": false,
+          "width": 0,
+          "height": 0,
+          "scrollWidth": 0,
+          "clientWidth": 0,
+          "scrollHeight": 0,
+          "clientHeight": 0,
+          "horizontalOverflow": false
+        },
+        "settingsBody": {
+          "visible": false,
+          "width": 0,
+          "height": 0,
+          "scrollWidth": 0,
+          "clientWidth": 0,
+          "scrollHeight": 0,
+          "clientHeight": 0,
+          "horizontalOverflow": false
+        },
+        "picker": null,
+        "pickerSlider": null
+      }
+    }
+  },
+  "onboarding_mobile": {
+    "needed": true,
+    "path": "start+finish",
+    "error": null
+  }
+}

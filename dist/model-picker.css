@@ -2194,3 +2194,21 @@ body { font:14px/1.6 var(--font); letter-spacing:normal; }
   .popover.model-popover .picker-model { min-height:44px; padding:8px 9px; }
   .model-popover.provider-picker .picker-provider-option { min-height:46px; }
 }
+
+
+/* 品牌蓝收口（2026-12-12）：弹层作用域里有一条按 --nebula-hue 变化的渐变，
+   高挡会滑到紫红。统一回品牌蓝系，保留档位亮度差，不出现彩虹。 */
+.popover.model-popover .thinking-slider .thinking-fill,
+.popover.model-popover .thinking-slider.is-maximum .thinking-fill,
+.popover.model-popover .thinking-slider.is-ultra .thinking-fill {
+ background:linear-gradient(100deg,#3479e3,#5f93ee 58%,#7aa8f2);
+ animation:none;
+}
+.popover.model-popover .thinking-slider.is-maximum .thinking-fill {
+ background:linear-gradient(100deg,#2f6fd8,#5a8fef 55%,#7fb0ff);
+}
+
+
+/* 选中档的标签会被滑块圆点压住：给标签留出下方空间。 */
+.popover.model-popover .thinking-slider { height: 54px; }
+.popover.model-popover .thinking-stops em { top: 46px; }

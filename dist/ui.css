@@ -1799,3 +1799,30 @@ body:has(.app.home-mode) { background:var(--bg); }
   .shell-bg-btn { min-height:30px; padding:4px 10px; font-size:12px; }
   .shell-bg-note, .shell-bg-hint { font-size:12px; }
 }
+
+
+/* 移动端底栏：权限/模型/档位挤成一行会重叠，允许模型名收缩省略。 */
+@media (max-width: 640px) {
+  .composer-toolbar { min-width: 0; gap: 6px; }
+  .composer-toolbar > * { min-width: 0; }
+  .model-control { flex: 1 1 auto; min-width: 0; max-width: 52vw; overflow: hidden; }
+  .model-control .model-name {
+    min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  }
+  .model-control .mono { flex: none; }
+  .composer-toolbar .text-btn { flex: 0 1 auto; min-width: 0; }
+}
+
+
+/* 移动端收口（覆盖后续同选择器规则）：档位字样在菜单里已有，底栏只留模型名。 */
+@media (max-width: 640px) {
+  .composer-toolbar { flex-wrap: nowrap; gap: 4px; }
+  .composer-toolbar .text-btn { flex: 0 0 auto; }
+  .composer-toolbar .model-control {
+    flex: 1 1 90px; min-width: 0; max-width: 38vw; overflow: hidden;
+  }
+  .composer-toolbar .model-control .mono { display: none; }
+  .composer-toolbar .model-control .model-name {
+    min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  }
+}
