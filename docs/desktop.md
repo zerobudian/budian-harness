@@ -16,11 +16,17 @@ Tauri 插件或自定义命令。脚手架位于 [`src-tauri/`](../src-tauri/)�
 - 应用未签名：Windows SmartScreen 与 macOS Gatekeeper 首次运行会弹警告
   （处理方式见"验收清单"）。
 
-## 启动契约：后端先启动
+## 启动契约：splash → 后端 → 主界面
 
-窗口加载的是 `http://127.0.0.1:8787`，**后端必须先手动启动**，桌面端不做
-sidecar 自动拉起（后续项，见下）。后端没开时，窗口会显示 webview 的连接失败页
-——这是当前设计下的诚实失败态，不是 bug。
+窗口先加载仓库内的 `dist/desktop-splash.html`：它每 600ms 探测
+`http://127.0.0.1:8787/api/health`，就绪后跳到后端首页；超过 4 秒会显示手动启动
+命令。启动时若端口已开，桌面端不重复拉起；否则尝试启动安装包旁边的
+`budian-harness-sidecar`（可用 `BUDIAN_BACKEND_BIN` 显式指定）。没有 sidecar 的
+开发构建保持"后端先启动"的契约。
+
+打包时需要把后端做成名为 `budian-harness-sidecar` 的可执行文件放到主程序同目录
+（Windows 加 `.exe`），参数为 `--host 127.0.0.1 --port 8787`。本仓库尚未提供该
+打包脚本，也未在本机编译过 Rust（见下）。
 
 ```sh
 # 先起后端（任选一种，详见根 README）

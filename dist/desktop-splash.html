@@ -1,0 +1,79 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>BUDIAN HARNESS</title>
+<style>
+  :root { color-scheme: light dark; }
+  html, body { height: 100%; margin: 0; }
+  body {
+    display: grid; place-items: center; gap: 18px;
+    font: 14px/1.6 -apple-system, "Segoe UI", "PingFang SC", "Noto Sans SC", sans-serif;
+    background: #f6f7f9; color: #26303c;
+  }
+  @media (prefers-color-scheme: dark) {
+    body { background: #14171b; color: #e6e9ee; }
+    .muted { color: #8b93a1; }
+    .card { background: #1c2026; border-color: #2a3038; }
+  }
+  .card {
+    width: min(420px, calc(100vw - 48px));
+    padding: 26px 26px 22px; border: 1px solid #e3e6ea; border-radius: 14px;
+    background: #fff; box-shadow: 0 1px 2px rgba(38,48,60,.05);
+  }
+  .brand { display: flex; align-items: center; gap: 9px; font-weight: 650; letter-spacing: -.01em; }
+  .dot {
+    width: 18px; height: 18px; border-radius: 50%;
+    background: conic-gradient(from 210deg, #2f6bff, #7aa2ff, #2f6bff);
+    animation: spin 1.6s linear infinite;
+  }
+  @keyframes spin { to { transform: rotate(1turn); } }
+  h1 { margin: 16px 0 6px; font-size: 17px; font-weight: 650; }
+  p { margin: 0; }
+  .muted { color: #6b7480; font-size: 13px; }
+  code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; }
+  .hint { margin-top: 14px; padding-top: 14px; border-top: 1px solid #e8eaee; display: none; }
+  .hint.show { display: block; }
+  @media (prefers-color-scheme: dark) { .hint { border-color: #2a3038; } }
+</style>
+</head>
+<body>
+  <div class="card">
+    <div class="brand"><span class="dot" aria-hidden="true"></span> BUDIAN HARNESS</div>
+    <h1 id="title">正在连接本地后端…</h1>
+    <p class="muted" id="sub">首次启动需要几秒钟。</p>
+    <div class="hint" id="hint">
+      <p class="muted">后端还没有就绪。可以在终端手动启动：</p>
+      <p class="muted" style="margin-top:6px"><code>budian-harness --mock --data-dir .runtime</code></p>
+    </div>
+  </div>
+<script>
+  const BACKEND = 'http://127.0.0.1:8787';
+  const started = Date.now();
+  const title = document.getElementById('title');
+  const sub = document.getElementById('sub');
+  const hint = document.getElementById('hint');
+  let attempts = 0;
+
+  async function probe() {
+    attempts += 1;
+    try {
+      const res = await fetch(BACKEND + '/api/health', { cache: 'no-store' });
+      if (res.ok) {
+        title.textContent = '已连接，正在打开…';
+        location.replace(BACKEND + '/');
+        return;
+      }
+    } catch (_) { /* backend not up yet */ }
+    const waited = Date.now() - started;
+    if (waited > 4000) {
+      sub.textContent = `已等待 ${Math.round(waited / 1000)} 秒（第 ${attempts} 次探测）。`;
+      hint.classList.add('show');
+    }
+    setTimeout(probe, 600);
+  }
+  probe();
+</script>
+</body>
+</html>

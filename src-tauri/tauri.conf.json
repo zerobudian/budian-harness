@@ -11,7 +11,7 @@
       {
         "label": "main",
         "title": "BUDIAN HARNESS",
-        "url": "http://127.0.0.1:8787",
+        "url": "desktop-splash.html",
         "width": 1280,
         "height": 800,
         "minWidth": 960,
@@ -25,7 +25,14 @@
   },
   "bundle": {
     "active": true,
-    "targets": ["deb", "appimage", "msi", "nsis", "dmg", "app"],
+    "targets": [
+      "deb",
+      "appimage",
+      "msi",
+      "nsis",
+      "dmg",
+      "app"
+    ],
     "icon": [
       "icons/32x32.png",
       "icons/128x128.png",
