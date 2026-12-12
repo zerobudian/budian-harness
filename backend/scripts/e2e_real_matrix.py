@@ -703,7 +703,7 @@ async def step_directives(client, base: str, root: Path, ws_base: str) -> dict:
     updated = await api(client, "PUT", f"/api/sessions/{sid}/directives", json=body)
     evidence.append(f"PUT directives 用户指示长度={len(updated.get('user_instruction') or '')}")
     run_id, completed, events = await run_turn(
-        client, sid, "暗号是什么？只回答暗号本身，不要解释。", timeout=120,
+        client, sid, "请从系统提示的『会话指令』段落里原样复述暗号字符串，只回答字符串本身。", timeout=120,
     )
     answer = final_text(events, run_id)
     evidence.append(f"回答={short(answer, 80)!r}")
@@ -840,6 +840,14 @@ async def step_goal(client, base: str, root: Path, ws_base: str) -> dict:
     if not target.is_file():
         issues.append("目标交付物 goal.txt 不存在")
 
+    # goal.updated 可能先于 run.completed 落库；统计 token 前必须等本轮真正结束。
+    goal_run = started.get("active_run_id")
+    if goal_run:
+        try:
+            await wait_terminal(client, sid, goal_run, timeout=180)
+        except TimeoutError:
+            issues.append("目标 run 未在时限内结束")
+
     # complete_goal 必须同 run 连续两次：第一次只给严格自查提示，第二次才写 completed。
     complete_results = tool_results(events, "complete_goal")
     complete_events = [item for item in events if item.get("type") == "tool.result"
@@ -851,26 +859,112 @@ async def step_goal(client, base: str, root: Path, ws_base: str) -> dict:
         second = complete_events[1].get("data") or {}
         first_text = first.get("content") or ""
         second_text = second.get("content") or ""
-        evidence.append(f"complete_goal#1 needs_confirmation={(first.get('data') or {}).get('needs_confirmation')} "
-                        f"text={short(first_text, 100)!r}")
+        # tool.result 事件只落文本与元数据，不落 ToolResult.data；用文案判断确认流程。
+        evidence.append(f"complete_goal#1 text={short(first_text, 120)!r}")
         evidence.append(f"complete_goal#2 text={short(second_text, 80)!r}")
-        if "严格自查" not in first_text or not (first.get("data") or {}).get("needs_confirmation"):
-            issues.append("complete_goal 第一次调用没有返回严格自查提示/needs_confirmation")
+        if "需要确认" not in first_text or "严格自查" not in first_text:
+            issues.append("complete_goal 第一次调用没有返回严格自查提示")
         if "目标已完成" not in second_text:
             issues.append("complete_goal 第二次调用没有生效")
-    # pause state machine smoke: paused goal can be resumed without starting a run
-    paused = await api(client, "POST", f"/api/sessions/{sid}/goal", json={"action": "pause"})
-    evidence.append(f"pause -> {paused.get('goal', {}).get('status')}")
-    resumed = await api(client, "POST", f"/api/sessions/{sid}/goal", json={"action": "resume"})
-    evidence.append(f"resume -> {resumed.get('goal', {}).get('status')}")
+    # 非法迁移：已 completed 的目标不允许 pause，必须 409 且不改变状态。
+    try:
+        await api(client, "POST", f"/api/sessions/{sid}/goal", json={"action": "pause"})
+        issues.append("已完成目标仍允许 pause（状态机缺口）")
+    except ProbeError as exc:
+        evidence.append(f"对 completed 目标 pause 被拒绝={short(str(exc), 120)!r}")
+        if "409" not in str(exc):
+            issues.append(f"非法迁移返回了非 409：{short(str(exc), 80)}")
+
+    # 独立会话验证 pause/resume/delete 状态机（立即操作，避免多跑模型）
+    sid2 = await create_session(client, "e2e-goal-state", root / "goal-state")
+    started2 = await api(
+        client, "POST", f"/api/sessions/{sid2}/goal",
+        json={"action": "start", "text": "状态机冒烟：回复 OK 即可。"},
+    )
+    paused = await api(client, "POST", f"/api/sessions/{sid2}/goal", json={"action": "pause"})
+    resumed = await api(client, "POST", f"/api/sessions/{sid2}/goal", json={"action": "resume"})
+    deleted = await api(client, "POST", f"/api/sessions/{sid2}/goal", json={"action": "delete"})
+    evidence.append(
+        f"状态机：start={started2.get('goal', {}).get('status')} "
+        f"pause={paused.get('goal', {}).get('status')} "
+        f"resume={resumed.get('goal', {}).get('status')} "
+        f"delete={deleted.get('goal', {}).get('status')}"
+    )
     if paused.get("goal", {}).get("status") != "paused" or resumed.get("goal", {}).get("status") != "active":
         issues.append("pause/resume 状态机异常")
-    # stop the resumed run so it cannot burn continuations
-    active = resumed.get("active_run_id")
-    if active:
-        await api(client, "POST", f"/api/runs/{active}/cancel")
-        await asyncio.sleep(0.5)
-        await api(client, "POST", f"/api/sessions/{sid}/goal", json={"action": "pause"})
+    for run_id in {started2.get("active_run_id"), resumed.get("active_run_id")}:
+        if run_id:
+            try:
+                await api(client, "POST", f"/api/runs/{run_id}/cancel")
+            except ProbeError:
+                pass
+    return {
+        "status": "PASS" if not issues else "FAIL",
+        "evidence": evidence,
+        "issues": issues,
+        "tokens": usage_tokens(await get_events(client, sid)) + usage_tokens(await get_events(client, sid2)),
+    }
+
+
+async def step_goal_continue(client, base: str, root: Path, ws_base: str) -> dict:
+    """强制一次真实续跑：第一阶段只用一句话结束，目标仍 active，runtime 必须续跑。"""
+    evidence: list[str] = []
+    issues: list[str] = []
+    workspace = root / "goal-continue"
+    workspace.mkdir(parents=True, exist_ok=True)
+    (workspace / "phase2.txt").unlink(missing_ok=True)
+    sid = await create_session(client, "e2e-goal-continue-2", workspace)
+    started = await api(
+        client, "POST", f"/api/sessions/{sid}/goal",
+        json={
+            "action": "start",
+            "text": (
+                "本目标分两阶段。第一阶段：只回复『阶段一完成』四个字，"
+                "禁止调用任何工具（包括 complete_goal），回复完立即结束本轮。"
+                "第二阶段：收到系统自动续跑提示后，在工作区创建 phase2.txt（内容 TWO），"
+                "确认文件存在后连续调用两次 complete_goal 结束目标。"
+            ),
+        },
+    )
+    evidence.append(f"start status={started.get('goal', {}).get('status')} run={bool(started.get('active_run_id'))}")
+    try:
+        events = await wait_until(
+            client, sid,
+            lambda items: any(item.get("type") == "goal.continued" for item in items),
+            420,
+        )
+        continued = [event["data"] for event in events if event.get("type") == "goal.continued"]
+        evidence.append(f"goal.continued x{len(continued)} count={continued[0].get('count')}")
+    except TimeoutError:
+        events = await get_events(client, sid)
+        issues.append("第一轮结束后没有触发 goal.continued 续跑")
+    try:
+        final_events = await wait_until(
+            client, sid,
+            lambda items: any(
+                item.get("type") == "goal.updated"
+                and (item.get("data") or {}).get("status") in {"completed", "paused", "blocked"}
+                for item in items
+            ),
+            600,
+        )
+    except TimeoutError:
+        final_events = await get_events(client, sid)
+        issues.append("续跑后目标未进入终态")
+    goals = [event["data"] for event in final_events if event.get("type") == "goal.updated"]
+    if goals:
+        evidence.append(
+            f"终态={goals[-1].get('status')} reason={goals[-1].get('reason')} "
+            f"continued={sum(1 for e in final_events if e.get('type') == 'goal.continued')}"
+        )
+        if goals[-1].get("status") != "completed":
+            issues.append(f"续跑后目标未完成：{goals[-1].get('status')}")
+    evidence.append(f"phase2={ (workspace / 'phase2.txt').is_file() }")
+    if not (workspace / "phase2.txt").is_file():
+        issues.append("续跑阶段产物 phase2.txt 不存在")
+    failures = [event for event in final_events if event.get("type") == "run.failed"]
+    if failures:
+        issues.append(f"续跑流程出现 run.failed：{short(failures[-1].get('data'), 120)}")
     return {
         "status": "PASS" if not issues else "FAIL",
         "evidence": evidence,
@@ -967,7 +1061,8 @@ STEPS = [
     ("directives", "会话指令 reminder 生效", step_directives),
     ("mcp", "真实 filesystem MCP：mcp_list/mcp_call", step_mcp),
     ("compact", "上下文压缩 + 摘要注入 + 后续对话", step_compact),
-    ("goal", "目标状态机 + 续跑/完成", step_goal),
+    ("goal", "目标状态机 + 完成流程", step_goal),
+    ("goal_continue", "目标真实续跑（goal.continued）", step_goal_continue),
     ("image", "附件/图片上传与理解", step_image),
     ("ui", "UI 冒烟（/、静态资源、WS）", step_ui),
 ]
