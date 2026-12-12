@@ -203,8 +203,11 @@ class BrowserTool:
         err = stderr.decode("utf-8", errors="replace")
         text, truncated = _clip(out + (("\n" + err) if err.strip() else ""))
         if process.returncode != 0:
+            # Failure output is still page/CLI text (stderr often carries the
+            # DOM snippet that made the command fail), so it is third-party
+            # data exactly like a successful snapshot.
             return ToolResult(
-                content=(text or f"agent-browser 退出码 {process.returncode}"),
+                content=wrap_untrusted(text or f"agent-browser 退出码 {process.returncode}"),
                 is_error=True,
                 data={"exit_code": process.returncode, "truncated": truncated},
             )

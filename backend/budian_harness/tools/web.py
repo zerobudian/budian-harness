@@ -351,7 +351,9 @@ class WebSearchTool:
                 need_content=bool(args.get("need_content")),
             )
         except Exception as exc:  # noqa: BLE001 - tool boundary
-            return ToolResult(f"搜索失败：{exc}", is_error=True)
+            # The search API is a third party: its error text may quote remote
+            # content, so it is marked as data too.
+            return ToolResult(wrap_untrusted(f"搜索失败：{exc}"), is_error=True)
         results = payload.get("results") or []
         if not results:
             return ToolResult("没有搜索到结果。")
@@ -422,7 +424,9 @@ class WebFetchTool:
             )
         # Remote fetch would resolve and follow redirects independently, so it
         # cannot satisfy the pinning/SSRF policy even after an ordinary error.
+        # The error text can quote the remote server (status line, body), so it
+        # is untrusted data just like a successful page.
         return ToolResult(
-            f"直连抓取失败：{direct_error}\n（安全原因已禁用远端回退。）",
+            wrap_untrusted(f"直连抓取失败：{direct_error}\n（安全原因已禁用远端回退。）"),
             is_error=True,
         )

@@ -7,7 +7,7 @@ import pytest
 
 from budian_harness.mcp import MCPError, MCPManager, load_server_configs
 from budian_harness.runtime import build_system_prompt
-from budian_harness.tools.base import ToolContext
+from budian_harness.tools.base import ToolContext, UNTRUSTED_PREFIX, UNTRUSTED_SUFFIX
 from budian_harness.tools.mcp import MCPCallTool, MCPListTool
 
 FAKE_SERVER = '''#!/usr/bin/env python3
@@ -96,7 +96,12 @@ async def test_tools_surface_text_and_errors(tmp_path):
         called = await MCPCallTool(manager).run(
             {"server": "fake", "tool": "echo", "arguments": {"text": "你好"}}, _ctx(tmp_path)
         )
-        assert not called.is_error and called.content == "echo:你好"
+        assert not called.is_error
+        # MCP 输出是第三方内容：必须带首尾不可信标记，标记内部逐字保留。
+        assert called.content.startswith(UNTRUSTED_PREFIX)
+        assert called.content.endswith(UNTRUSTED_SUFFIX)
+        payload = called.content[len(UNTRUSTED_PREFIX):-len(UNTRUSTED_SUFFIX)]
+        assert payload == "echo:你好"
 
         bad = await MCPCallTool(manager).run(
             {"server": "fake", "tool": "echo", "arguments": {"text": "x"}}, _ctx(tmp_path)

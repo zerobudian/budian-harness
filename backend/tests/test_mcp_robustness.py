@@ -18,7 +18,7 @@ from pathlib import Path
 import pytest
 
 from budian_harness.mcp import MCPClient, MCPError, MCPManager, MCPServerConfig
-from budian_harness.tools.base import ToolContext
+from budian_harness.tools.base import ToolContext, UNTRUSTED_PREFIX, UNTRUSTED_SUFFIX
 from budian_harness.tools.mcp import MCPCallTool
 
 BIG_CHARS = 200_000
@@ -144,7 +144,12 @@ async def test_large_result_line_beyond_64k(tmp_path):
             timeout=10,
         )
         assert not called.is_error
-        assert len(called.content) == BIG_CHARS
+        # 大结果不能被截断：只多了首尾标记，正文必须完整且未被改写。
+        assert called.content.startswith(UNTRUSTED_PREFIX)
+        assert called.content.endswith(UNTRUSTED_SUFFIX)
+        payload = called.content[len(UNTRUSTED_PREFIX):-len(UNTRUSTED_SUFFIX)]
+        assert len(payload) == BIG_CHARS
+        assert payload == "x" * BIG_CHARS
     finally:
         await manager.close()
 
