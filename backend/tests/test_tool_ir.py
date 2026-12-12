@@ -1,11 +1,16 @@
 from __future__ import annotations
 
 import json
+import os
+import subprocess
+import sys
+from pathlib import Path
 
 import pytest
 
 from budian_harness.tool_ir import (
     ToolIR,
+    _xml_escape,
     from_spec,
     render_anthropic,
     render_openai,
@@ -88,6 +93,79 @@ async def test_runtime_request_carries_ir(tmp_path):
         assert request.tools  # legacy field kept for compatibility
     finally:
         await runtime.shutdown()
+
+
+# -- XML escaping: byte-for-byte parity with xml.sax.saxutils.escape -------
+
+_ESCAPE_SAMPLES = [
+    "",
+    "plain text",
+    "&",
+    "<",
+    ">",
+    '"',
+    "'",
+    "&<>\"'",
+    "a & b < c > d",
+    "中文技能 & emoji 🚀 <tag>",
+    "already &amp; escaped",
+    "]]><!-- <![CDATA[",
+    "line\nbreak\ttab\r\n",
+    "é ü ß ñ",
+    "\x00 control \x1f",
+]
+
+
+@pytest.mark.parametrize("text", _ESCAPE_SAMPLES)
+def test_xml_escape_matches_saxutils(text):
+    import xml.sax.saxutils as saxutils
+
+    expected = saxutils.escape(text)
+    assert _xml_escape(text) == expected
+    assert _xml_escape(text).encode("utf-8") == expected.encode("utf-8")
+
+
+def test_xml_renderer_bytes_match_saxutils_reference():
+    import xml.sax.saxutils as saxutils
+
+    ir = ToolIR(
+        name="tool&<name>\"'",
+        description="中文 & emoji 🚀 <x> \"双击\" '单'",
+        parameters={
+            "type": "object",
+            "properties": {"a&b": {"type": "string", "description": "<&>"}},
+        },
+        read_only=True,
+        sensitive=True,
+    )
+    expected = (
+        f'<tool name="{saxutils.escape(ir.name)}" read_only="true" sensitive="true">\n'
+        f"  <description>{saxutils.escape(ir.description)}</description>\n"
+        f'  <parameters><![CDATA[{json.dumps(ir.parameters, ensure_ascii=False)}]]></parameters>\n'
+        "</tool>"
+    )
+    assert ir.as_xml() == expected
+    assert ir.as_xml().encode("utf-8") == expected.encode("utf-8")
+    # Quotes are intentionally left alone (saxutils default), byte-parity above.
+    assert "&quot;" not in expected and "&#x27;" not in expected
+
+
+def test_importing_tool_ir_does_not_load_saxutils():
+    backend = Path(__file__).resolve().parents[1]
+    code = (
+        "import sys\n"
+        "import budian_harness.tool_ir\n"
+        "assert 'xml.sax.saxutils' not in sys.modules, "
+        "sorted(m for m in sys.modules if m.startswith('xml.sax'))\n"
+    )
+    subprocess.run(
+        [sys.executable, "-c", code],
+        check=True,
+        cwd=str(backend),
+        env={**os.environ, "PYTHONPATH": str(backend)},
+        capture_output=True,
+        text=True,
+    )
 
 
 def test_normalize_schema_forces_object_root():

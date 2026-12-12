@@ -1,8 +1,11 @@
 from __future__ import annotations
 
 import asyncio
+import builtins
 import hashlib
+import io
 import json
+import shutil
 import zipfile
 from pathlib import Path
 from types import SimpleNamespace
@@ -527,3 +530,99 @@ async def test_install_skill_tool_obeys_runtime_permissions(
     finally:
         runtime.bus.unsubscribe(session_id, events)
         await runtime.shutdown()
+
+
+# -- listing cache: visibility + no redundant file I/O ---------------------
+
+
+def test_list_skills_sees_install_and_uninstall_immediately(tmp_path):
+    manager = SkillManager(tmp_path)
+    assert manager.list_skills() == []  # warm the empty listing
+
+    manager.install_markdown(write_skill(tmp_path / "one.md", name="skill-one"))
+    assert [skill["name"] for skill in manager.list_skills()] == ["skill-one"]
+
+    assert manager.uninstall("skill-one") is True
+    assert manager.list_skills() == []
+
+
+def test_list_skills_sees_external_add_edit_and_delete(tmp_path):
+    manager = SkillManager(tmp_path)
+    manager.list_skills()  # warm an empty listing
+
+    skill_dir = tmp_path / "skills" / "hand-written"
+    skill_dir.mkdir()
+    skill_md = skill_dir / "SKILL.md"
+    skill_md.write_text(
+        skill_markdown(name="hand-written", description="Before."), encoding="utf-8"
+    )
+    assert [(item["name"], item["description"]) for item in manager.list_skills()] == [
+        ("hand-written", "Before."),
+    ]
+
+    # Edit in place behind the manager's back: the next call must re-read it.
+    skill_md.write_text(
+        skill_markdown(name="hand-written", description="After.", body="Changed body."),
+        encoding="utf-8",
+    )
+    assert [item["description"] for item in manager.list_skills()] == ["After."]
+    assert "Changed body." in manager.get_skill("hand-written")["content"]
+
+    shutil.rmtree(skill_dir)
+    assert manager.list_skills() == []
+
+
+def test_edited_skill_becomes_invisible_and_recovers(tmp_path):
+    manager = SkillManager(tmp_path)
+    skill_dir = tmp_path / "skills" / "hand-written"
+    skill_dir.mkdir()
+    skill_md = skill_dir / "SKILL.md"
+    skill_md.write_text(skill_markdown(name="hand-written"), encoding="utf-8")
+    assert len(manager.list_skills()) == 1
+
+    # Break the frontmatter: a cached "valid" parse must not survive.
+    skill_md.write_text("---\nname: hand-written\n---\n\nBody.\n", encoding="utf-8")
+    assert manager.list_skills() == []
+    assert manager.get_skill("hand-written") is None
+
+    skill_md.write_text(
+        skill_markdown(name="hand-written", description="Back.", body="Recovered."),
+        encoding="utf-8",
+    )
+    assert len(manager.list_skills()) == 1
+    assert "Recovered." in manager.get_skill("hand-written")["content"]
+
+
+def test_unchanged_skills_are_not_opened_again(tmp_path, monkeypatch):
+    manager = SkillManager(tmp_path)
+    for index in range(20):
+        manager.install_markdown(write_skill(
+            tmp_path / f"seed-{index}.md",
+            name=f"skill-{index:02d}",
+            description=f"Skill {index}.",
+        ))
+    assert len(manager.list_skills()) == 20  # warm the cache
+
+    opened: list[object] = []
+    real_open = io.open
+
+    def counting_open(file, *args, **kwargs):
+        opened.append(file)
+        return real_open(file, *args, **kwargs)
+
+    # pathlib.Path.open() resolves io.open at call time; some paths use the
+    # builtins binding directly, so patch both.
+    monkeypatch.setattr(io, "open", counting_open)
+    monkeypatch.setattr(builtins, "open", counting_open)
+
+    # Positive control: the counter must observe an ordinary file write.
+    (tmp_path / "probe.txt").write_text("probe", encoding="utf-8")
+    assert opened, "the open() counter is not wired up"
+    opened.clear()
+
+    assert len(manager.list_skills()) == 20
+    assert opened == []
+
+    # get_skill() on an already-listed skill is a stat-only cache hit too.
+    assert manager.get_skill("skill-00")["name"] == "skill-00"
+    assert opened == []

@@ -18,11 +18,19 @@ The IR is deliberately a plain dataclass with no provider imports.
 from __future__ import annotations
 
 import json
-import xml.sax.saxutils as saxutils
 from dataclasses import dataclass, field
 from typing import Any, Iterable
 
 from .tool_schema import for_model
+
+# ``xml.sax.saxutils`` pulls in ``urllib.request`` (~300 ms cold) just for
+# escape(); this table is byte-identical to its default (only ``&``, ``<`` and
+# ``>`` are escaped, never quotes).
+_XML_ESCAPE_TABLE = str.maketrans({"&": "&amp;", "<": "&lt;", ">": "&gt;"})
+
+
+def _xml_escape(text: str) -> str:
+    return text.translate(_XML_ESCAPE_TABLE)
 
 
 def normalize_schema(schema: Any) -> dict[str, Any]:
@@ -102,10 +110,10 @@ class ToolIR:
 
     def as_xml(self) -> str:
         return (
-            f'<tool name="{saxutils.escape(self.name)}"'
+            f'<tool name="{_xml_escape(self.name)}"'
             f' read_only="{str(self.read_only).lower()}"'
             f' sensitive="{str(self.sensitive).lower()}">\n'
-            f"  <description>{saxutils.escape(self.description)}</description>\n"
+            f"  <description>{_xml_escape(self.description)}</description>\n"
             f"  <parameters><![CDATA[{json.dumps(self.parameters, ensure_ascii=False)}]]></parameters>\n"
             "</tool>"
         )

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import re
 import shutil
 import stat
@@ -228,6 +229,13 @@ class SkillManager:
         if self.max_files <= 0:
             raise ValueError("max_files must be positive")
         self.skills_dir.mkdir(parents=True, exist_ok=True)
+        # Cache layout (invalidated by install/uninstall and keyed by on-disk
+        # stamps, so external edits are still picked up on the next call):
+        #   _skill_cache[name] = ((SKILL.md st_mtime_ns, st_ctime_ns, st_size,
+        #                          st_ino), parsed|None, str(SKILL.md path))
+        self._skill_cache: dict[
+            str, tuple[tuple[int, int, int, int], dict[str, Any] | None, str]
+        ] = {}
 
     # -- installation -----------------------------------------------------
     def install(self, path: Path) -> dict[str, Any]:
@@ -421,6 +429,7 @@ class SkillManager:
         )
         target = self._skill_dir(name)
         self._replace_directory(staging, target)
+        self._invalidate()
         return {**metadata, "path": str(target)}
 
     def _skill_dir(self, name: str) -> Path:
@@ -446,14 +455,45 @@ class SkillManager:
             shutil.rmtree(backup, ignore_errors=True)
 
     # -- registry ---------------------------------------------------------
-    def list_skills(self) -> list[dict[str, Any]]:
-        if not self.skills_dir.is_dir():
+    def _invalidate(self) -> None:
+        """Drop cached parses after this manager changed the tree."""
+        self._skill_cache.clear()
+
+    def _skill_names(self) -> list[str]:
+        """List valid skill directories from the current entry set.
+
+        The entry set is re-read on every call: directory ``st_mtime_ns`` is
+        not a reliable change signal on coarse-timestamp filesystems (this
+        device reports 50 ms granularity, so a rapid add/remove can leave the
+        mtime untouched). One ``readdir`` per call costs ~1 ms for 20 skills and
+        never opens a file; there is no TTL. The per-entry ``is_symlink``/``is_dir``
+        checks preserve the original refusal to follow skill-directory links.
+        """
+        names: list[str] = []
+        try:
+            with os.scandir(self.skills_dir) as entries:
+                for entry in entries:
+                    if entry.name.startswith("."):
+                        continue
+                    try:
+                        if entry.is_symlink() or not entry.is_dir(follow_symlinks=False):
+                            continue
+                    except OSError:
+                        continue
+                    names.append(entry.name)
+        except OSError:
             return []
+        names.sort()
+        if self._skill_cache:
+            keep = set(names)
+            for stale in [name for name in self._skill_cache if name not in keep]:
+                del self._skill_cache[stale]
+        return names
+
+    def list_skills(self) -> list[dict[str, Any]]:
         skills: list[dict[str, Any]] = []
-        for child in sorted(self.skills_dir.iterdir(), key=lambda item: item.name):
-            if child.name.startswith(".") or child.is_symlink() or not child.is_dir():
-                continue
-            skill = self.get_skill(child.name)
+        for name in self._skill_names():
+            skill = self._cached_skill(name)
             if skill is None:
                 continue
             skills.append({
@@ -464,16 +504,74 @@ class SkillManager:
             })
         return sorted(skills, key=lambda item: item["name"])
 
+    def _cached_skill(self, name: str) -> dict[str, Any] | None:
+        """Cache-hit fast path: one ``stat`` and no path building or file I/O."""
+        cached = self._skill_cache.get(name)
+        if cached is not None:
+            try:
+                file_stat = os.stat(cached[2])
+            except OSError:
+                return None
+            if (
+                file_stat.st_mtime_ns,
+                file_stat.st_ctime_ns,
+                file_stat.st_size,
+                file_stat.st_ino,
+            ) == cached[0]:
+                skill = cached[1]
+                return dict(skill) if skill is not None else None
+        return self._load_skill(name, self.skills_dir / name)
+
     def get_skill(self, name: str) -> dict[str, Any] | None:
         if not isinstance(name, str) or not SLUG_PATTERN.fullmatch(name):
             return None
         directory = self.skills_dir / name
-        if directory.is_symlink() or not directory.is_dir():
+        try:
+            info = os.lstat(directory)
+        except OSError:
             return None
+        if stat.S_ISLNK(info.st_mode) or not stat.S_ISDIR(info.st_mode):
+            return None
+        return self._load_skill(name, directory)
+
+    def _load_skill(self, name: str, directory: Path) -> dict[str, Any] | None:
+        """Parse one skill, reusing the cached copy while its stamps are unchanged.
+
+        The hot path costs one ``stat`` per ``SKILL.md``: unchanged files are
+        never opened, re-decoded, re-YAML-parsed or re-hashed. The stamp
+        ``(st_mtime_ns, st_ctime_ns, st_size, st_ino)`` catches in-place edits
+        (ctime cannot be restored with ``utime``) and file replacement on the
+        next call; install/uninstall additionally invalidates explicitly, so
+        no TTL is involved.
+        """
         skill_md = directory / SKILL_FILENAME
         try:
-            if skill_md.stat().st_size > MAX_SKILL_BYTES:
-                return None
+            file_stat = os.stat(skill_md)
+        except OSError:
+            return None
+        stamp = (
+            file_stat.st_mtime_ns,
+            file_stat.st_ctime_ns,
+            file_stat.st_size,
+            file_stat.st_ino,
+        )
+        cached = self._skill_cache.get(name)
+        if cached is not None and cached[0] == stamp:
+            skill = cached[1]
+            return dict(skill) if skill is not None else None
+        skill = self._read_skill(directory, skill_md, stamp)
+        self._skill_cache[name] = (stamp, skill, str(skill_md))
+        return dict(skill) if skill is not None else None
+
+    def _read_skill(
+        self,
+        directory: Path,
+        skill_md: Path,
+        stamp: tuple[int, int, int, int],
+    ) -> dict[str, Any] | None:
+        if stamp[2] > MAX_SKILL_BYTES:
+            return None
+        try:
             raw = skill_md.read_bytes()
         except OSError:
             return None
@@ -527,4 +625,5 @@ class SkillManager:
         except OSError:
             return False
         shutil.rmtree(trash, ignore_errors=True)
+        self._invalidate()
         return True
