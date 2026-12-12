@@ -101,7 +101,7 @@ class OpenAIChatProvider:
             body[self.effort_field] = request.effort
         if request.tool_ir:
             from ..tool_ir import render_openai
-            body["tools"] = render_openai(request.tool_ir) + list(request.server_tools or [])
+            body["tools"] = render_openai(request.tool_ir, request.model) + list(request.server_tools or [])
         elif request.tools or request.server_tools:
             body["tools"] = list(request.tools or []) + list(request.server_tools or [])
             body["tool_choice"] = request.tool_choice or "auto"

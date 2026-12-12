@@ -22,6 +22,8 @@ import xml.sax.saxutils as saxutils
 from dataclasses import dataclass, field
 from typing import Any, Iterable
 
+from .tool_schema import for_model
+
 
 def normalize_schema(schema: Any) -> dict[str, Any]:
     """Guarantee an object root.
@@ -57,6 +59,19 @@ class ToolIR:
 
     def __post_init__(self) -> None:
         self.parameters = normalize_schema(self.parameters)
+
+    def projected(self, model: str | None = None, *, sanitizer: str | None = None) -> "ToolIR":
+        """Return a copy whose schema is projected for ``model`` (Gemini/Moonshot)."""
+        if not model and sanitizer is None:
+            return self
+        return ToolIR(
+            name=self.name,
+            description=self.description,
+            parameters=for_model(self.parameters, model, sanitizer=sanitizer),
+            read_only=self.read_only,
+            sensitive=self.sensitive,
+            strict=self.strict,
+        )
 
     def as_openai(self) -> dict[str, Any]:
         function: dict[str, Any] = {
@@ -114,17 +129,17 @@ def from_spec(spec: Any) -> ToolIR:
     )
 
 
-def render_openai(tools: Iterable[ToolIR]) -> list[dict[str, Any]]:
-    return [tool.as_openai() for tool in tools]
+def render_openai(tools: Iterable[ToolIR], model: str | None = None) -> list[dict[str, Any]]:
+    return [tool.projected(model).as_openai() for tool in tools]
 
 
-def render_responses(tools: Iterable[ToolIR]) -> list[dict[str, Any]]:
-    return [tool.as_responses() for tool in tools]
+def render_responses(tools: Iterable[ToolIR], model: str | None = None) -> list[dict[str, Any]]:
+    return [tool.projected(model).as_responses() for tool in tools]
 
 
-def render_anthropic(tools: Iterable[ToolIR]) -> list[dict[str, Any]]:
-    return [tool.as_anthropic() for tool in tools]
+def render_anthropic(tools: Iterable[ToolIR], model: str | None = None) -> list[dict[str, Any]]:
+    return [tool.projected(model).as_anthropic() for tool in tools]
 
 
-def render_xml(tools: Iterable[ToolIR]) -> str:
-    return "<tools>\n" + "\n".join(tool.as_xml() for tool in tools) + "\n</tools>"
+def render_xml(tools: Iterable[ToolIR], model: str | None = None) -> str:
+    return "<tools>\n" + "\n".join(tool.projected(model).as_xml() for tool in tools) + "\n</tools>"

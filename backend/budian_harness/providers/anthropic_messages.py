@@ -139,7 +139,7 @@ class AnthropicMessagesProvider:
         if request.tools:
             if request.tool_ir:
                 from ..tool_ir import render_anthropic
-                body["tools"] = render_anthropic(request.tool_ir)
+                body["tools"] = render_anthropic(request.tool_ir, request.model)
             else:
                 body["tools"] = [{"name": tool["function"]["name"], "description": tool["function"].get("description", ""), "input_schema": tool["function"].get("parameters", {"type": "object"})} for tool in request.tools if tool.get("type") == "function"]
         if request.extra:

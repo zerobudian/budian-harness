@@ -41,8 +41,20 @@ ToolIR(name, description, parameters, read_only, sensitive, strict)
 5. strict 模式正确附加 `strict` 与 `additionalProperties: false`；
 6. Runtime 请求携带 `tool_ir`，同时保留 `tools` 兼容字段。
 
+## 按模型族的投影（`tool_schema.py`）
+
+移植自 OpenCode 的 `tool-schema.ts` / `gemini-json-schema.ts`：
+
+- **Gemini**：`required` 只保留已声明字段；draft-04 布尔 `exclusiveMinimum/Maximum`
+  转数值并去掉成对的 `minimum/maximum`；数组型 `items` 转 `prefixItems`
+  （`additionalItems` 转 `items`）；不安全的递归 `$ref` 环截断为 `{}`。
+- **Moonshot / Kimi**：无 `type` 的 `enum` 推导类型（两个类型含 null 时写
+  `["string","null"]`）；`$ref` 丢弃兄弟字段；元组 `items`/`prefixItems` 折叠成
+  `anyOf`。
+- 模型名匹配（`gemini` / `kimi|moonshot`）或显式 `sanitizer` 选择；`render_*`
+  接收模型名后自动投影。
+
 ## 尚未做
 
-- 按模型族的深度清洗（Gemini 的 `$ref`/`anyOf` 折叠、Moonshot 的 enum 补 type）；
-  目前只有对象根归一化 + 可选 strict。等实际接入这些模型再补，避免凭空猜规则。
-- 工具集合的运行中变更（OpenCode 的 tool-updates 折叠）；当前每请求整表发送。
+- 运行中的工具集变更（OpenCode 的 tool-updates 折叠）；当前每请求整表发送。
+- Gemini 之外的供应商族（如部分网关）尚未做专门规则，按 `none` 处理。

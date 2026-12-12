@@ -126,7 +126,7 @@ class OpenAIResponsesProvider:
             body["max_output_tokens"] = request.max_tokens
         if request.tool_ir:
             from ..tool_ir import render_responses
-            body["tools"] = render_responses(request.tool_ir)
+            body["tools"] = render_responses(request.tool_ir, request.model)
         elif request.tools:
             body["tools"] = [{"type": "function", **tool["function"]} for tool in request.tools if tool.get("type") == "function"]
             body["tool_choice"] = request.tool_choice or "auto"
