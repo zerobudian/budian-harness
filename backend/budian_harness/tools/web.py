@@ -5,12 +5,13 @@ import html as html_lib
 import ipaddress
 import re
 import socket
-from typing import Any
+from typing import TYPE_CHECKING, Any
 from urllib.parse import urlsplit
 
-import httpx
-
 from .base import ToolContext, ToolResult, ToolSpec
+
+if TYPE_CHECKING:  # pragma: no cover - typing only
+    import httpx
 
 # 直连抓取上限：2MB 原始字节 / 80k 输出字符，超长截断（与事件库存储上限协调）。
 MAX_BYTES = 2_000_000
@@ -90,6 +91,8 @@ def _cloudflare_query(client: httpx.Client, name: str, qtype: int) -> dict:
 
 def _cloudflare_resolve(host: str) -> list:
     """Resolve both families via verified Cloudflare DoH, following bounded CNAMEs."""
+    import httpx  # only web_fetch needs the HTTP client; keep imports off the boot path
+
     addresses = []
     try:
         with httpx.Client(timeout=min(DOH_TIMEOUT, FETCH_TIMEOUT / 2), trust_env=False, follow_redirects=False) as client:
@@ -165,6 +168,8 @@ def _cloudflare_resolve(host: str) -> list:
 
 def _resolve_target(raw: str) -> tuple[str, str]:
     """Validate every DNS answer and return the URL and one pinned address."""
+    import httpx
+
     url = str(raw or "").strip()
     if len(url) > MAX_URL_CHARS:
         raise FetchPolicyError(f"URL 超过 {MAX_URL_CHARS} 字符上限。")
@@ -238,6 +243,8 @@ async def _direct_fetch(url: str, *, transport: httpx.AsyncBaseTransport | None 
 
 
 async def _direct_fetch_inner(url: str, *, transport: httpx.AsyncBaseTransport | None = None) -> dict[str, Any]:
+    import httpx
+
     target = url
     for hop in range(MAX_REDIRECTS + 1):
         target, address = await asyncio.to_thread(_resolve_target, target)

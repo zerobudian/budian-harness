@@ -9,11 +9,10 @@ import tempfile
 from contextlib import asynccontextmanager
 from dataclasses import asdict
 from pathlib import Path
-from typing import Any, Literal
+from typing import TYPE_CHECKING, Any, Literal
 from urllib.parse import urlsplit
 from uuid import uuid4
 
-import httpx
 from fastapi import (
     Depends,
     FastAPI,
@@ -34,22 +33,9 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
 from .config import Settings
-from .providers import (
-    DeepSeekCatalog,
-    ModelCatalog,
-    MockProvider,
-    OpenAIChatProvider,
-    Provider,
-    RetryingProvider,
-    deepseek_preset_models,
-    preset_models,
-)
-from .providers.router import ProviderRouter
-from .providers.opencode_go import OpenCodeGoProvider
 from .queue import QueueError
 from .runtime import ActiveRunError, Runtime
 from .media import DEFAULT_MAX_IMAGE_BYTES, MediaError, normalize_image
-from .search import SearchClient
 from .settings_store import (
     default_secret_store,
     KeychainSecretStore,
@@ -80,10 +66,27 @@ from .tools.state import (
     latest_goal,
 )
 
+if TYPE_CHECKING:  # pragma: no cover - typing only
+    from .providers import Provider
+
 VERSION = "0.1.0"
 
 
+def __getattr__(name: str) -> Any:
+    # Provider adapters and the HTTP client are imported on demand so the mock
+    # provider (default offline/test mode) never pays for httpx at boot.  This
+    # hook keeps ``budian_harness.app.httpx`` importable for callers/tests that
+    # patch it; the returned object is the real module either way.
+    if name == "httpx":
+        import httpx
+
+        return httpx
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
+
 def active_presets(settings: Settings) -> list[dict[str, Any]]:
+    from .providers import deepseek_preset_models, preset_models
+
     if settings.provider == "deepseek":
         return deepseek_preset_models()
     return preset_models()
@@ -218,6 +221,8 @@ def _provider_payload(
 
 
 def make_provider(settings: Settings) -> Provider:
+    from .providers import MockProvider, OpenAIChatProvider, RetryingProvider
+
     if settings.provider in {"mock", "offline"}:
         return MockProvider()
     if settings.provider == "deepseek":
@@ -233,6 +238,8 @@ def make_provider(settings: Settings) -> Provider:
         )
         return RetryingProvider(inner, attempts=settings.retry_attempts, delay=settings.retry_delay)
     if settings.provider in {"opencode-go", "opencode_go"}:
+        from .providers.opencode_go import OpenCodeGoProvider
+
         inner = OpenCodeGoProvider(
             api_key=settings.opencode_api_key, base_url=settings.opencode_base_url,
             user_agent=settings.user_agent, timeout=settings.request_timeout,
@@ -261,6 +268,10 @@ def create_app(
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
+        from .providers import DeepSeekCatalog, MockProvider, ModelCatalog
+        from .providers.router import ProviderRouter
+        from .search import SearchClient
+
         settings.ensure_dirs()
         store = EventStore(settings.db_path)
         settings_store = SettingsStore(
@@ -1353,6 +1364,8 @@ def create_app(
             "Authorization": f"Bearer {api_key}",
             "User-Agent": settings.user_agent,
         }
+        import httpx  # only /api/usage talks to the vendor quota API
+
         async with httpx.AsyncClient(timeout=30) as client:
             response = await client.get(f"{base_url.rstrip('/')}/v1/usage", headers=headers)
         if response.status_code >= 400:

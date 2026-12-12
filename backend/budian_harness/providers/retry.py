@@ -1,9 +1,10 @@
 from __future__ import annotations
 
 import asyncio
-from typing import AsyncIterator
+from typing import TYPE_CHECKING, AsyncIterator
 
-import httpx
+if TYPE_CHECKING:  # pragma: no cover - typing only
+    import httpx
 
 from .base import ChatRequest, Chunk, Provider, ProviderError
 
@@ -21,6 +22,8 @@ class RetryingProvider:
         self.delay = max(0.0, delay)
 
     async def stream(self, request: ChatRequest) -> AsyncIterator[Chunk]:
+        import httpx  # deferred: only the retry path needs transport exceptions
+
         last_error: Exception | None = None
         for attempt in range(1, self.attempts + 1):
             emitted = False

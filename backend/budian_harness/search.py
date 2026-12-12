@@ -1,8 +1,9 @@
 from __future__ import annotations
 
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
-import httpx
+if TYPE_CHECKING:  # pragma: no cover - typing only
+    import httpx
 
 
 class SearchError(Exception):
@@ -43,6 +44,8 @@ class SearchClient:
         }
 
     async def _post(self, path: str, body: dict[str, Any]) -> dict[str, Any]:
+        import httpx  # deferred so mock-only starts never load the HTTP stack
+
         owns_client = self._client is None
         client = self._client or httpx.AsyncClient(timeout=self.timeout)
         try:

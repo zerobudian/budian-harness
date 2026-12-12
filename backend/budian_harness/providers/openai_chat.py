@@ -1,9 +1,10 @@
 from __future__ import annotations
 
 import json
-from typing import Any, AsyncIterator
+from typing import TYPE_CHECKING, Any, AsyncIterator
 
-import httpx
+if TYPE_CHECKING:  # pragma: no cover - typing only
+    import httpx
 
 from .base import ChatRequest, Chunk, ProviderError
 
@@ -112,6 +113,8 @@ class OpenAIChatProvider:
         return body
 
     async def stream(self, request: ChatRequest) -> AsyncIterator[Chunk]:
+        import httpx  # deferred: mock-only starts never load the HTTP stack
+
         if not self.api_key:
             raise ProviderError("provider API key is not configured", status_code=401)
         owns_client = self._client is None

@@ -3,8 +3,6 @@ from __future__ import annotations
 import time
 from typing import Any
 
-import httpx
-
 PRESETS: list[dict[str, Any]] = [
     {
         "id": "deepseek-v4.1-flash",
@@ -193,6 +191,8 @@ class ModelCatalog:
             return self._cached, "live"
 
         headers = {"User-Agent": self.user_agent, "Authorization": f"Bearer {api_key}"}
+        import httpx  # deferred: importing the catalog must not load the HTTP stack
+
         try:
             async with httpx.AsyncClient(timeout=30) as client:
                 response = await client.get(f"{self.base_url}/v1/models", headers=headers)
@@ -243,6 +243,8 @@ class DeepSeekCatalog:
             return self._cached, "live"
 
         headers = {"User-Agent": self.user_agent, "Authorization": f"Bearer {api_key}"}
+        import httpx  # deferred: importing the catalog must not load the HTTP stack
+
         try:
             async with httpx.AsyncClient(timeout=30) as client:
                 response = await client.get(f"{self.base_url}/models", headers=headers)
