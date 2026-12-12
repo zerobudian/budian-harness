@@ -361,7 +361,7 @@ class ShellManager:
             if call is None:
                 # No addressable tool call: keep the historical wait exactly.
                 try:
-                    await asyncio.wait_for(_wait_process_exit(process), timeout=timeout)
+                    await asyncio.wait_for(_wait_process_exit(process, poll=0.002), timeout=timeout)
                 except asyncio.TimeoutError:
                     timed_out = True
                     await self._kill(process)
@@ -374,7 +374,7 @@ class ShellManager:
                 # move this command to the background (the process is not
                 # killed on detach; it keeps running as a BackgroundJob).
                 outcome: str | None = None
-                exit_waiter = asyncio.create_task(_wait_process_exit(process))
+                exit_waiter = asyncio.create_task(_wait_process_exit(process, poll=0.002))
                 try:
                     try:
                         outcome = await asyncio.wait_for(
