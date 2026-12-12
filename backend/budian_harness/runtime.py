@@ -1343,7 +1343,7 @@ class Runtime:
         try:
             from .settings_store import basic_settings_path, load_basic_settings
             path = basic_settings_path(self.settings.data_dir)
-            stamp = path.stat().st_mtime if path.exists() else 0.0
+            stamp = path.stat().st_mtime_ns if path.exists() else 0
         except OSError:
             stamp = 0.0
         cached = getattr(self, "_auditor_cache", None)
@@ -1808,7 +1808,7 @@ class Runtime:
         try:
             from .settings_store import basic_settings_path, load_basic_settings
             path = basic_settings_path(self.settings.data_dir)
-            stamp = path.stat().st_mtime if path.exists() else 0.0
+            stamp = path.stat().st_mtime_ns if path.exists() else 0
         except OSError:
             stamp = 0.0
         cached = getattr(self, "_agent_limits_cache", None)
@@ -1824,7 +1824,7 @@ class Runtime:
         try:
             from .settings_store import basic_settings_path, load_basic_settings
             path = basic_settings_path(self.settings.data_dir)
-            stamp = path.stat().st_mtime if path.exists() else 0.0
+            stamp = path.stat().st_mtime_ns if path.exists() else 0
         except OSError:
             return ""
         if getattr(self, "_custom_cache", None) is None or self._custom_cache[0] != stamp:
