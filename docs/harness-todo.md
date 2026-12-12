@@ -38,3 +38,9 @@
 - MIX 会话指令：`update_directives`（用户指示 ≤750 字、会话规则 ≤500 字），默认只进尾部差量通知，压缩/换模型等重建时才并入系统提示；长期规则可写 AGENTS.md。
 - 代理名册：状态没变时只回一行摘要，变化时才重发完整名册（名字＋描述＋状态）。
 - UI：运行中去掉重复的“本轮进展”标题；字号统一到 `--fs-*` 令牌（视觉尺寸不变）。
+
+## 2026-12-12 第二轮
+
+- ToolIR 增加按模型投影：Gemini（required 过滤、布尔 exclusive 边界、tuple→prefixItems、递归 $ref 截断）、Moonshot/Kimi（enum 补 type、$ref 去兄弟、tuple→anyOf），移植自 OpenCode。
+- 会话指令开放 REST：`GET/PUT /api/sessions/{id}/directives`，服务端校验 750/500 字上限，可选写入 AGENTS.md。
+- Agents 设置接通：`basic.json` 的 `agents_enabled` / `max_subagents` 由 spawn 强制执行。
