@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 from typing import Any, Callable, Literal
 
+from .approval_rules import classify as classify_by_rule
 from .ids import new_id
 from .store import EventStore
 
@@ -73,6 +74,16 @@ class PermissionManager:
             return True, "non-sensitive"
         if self.store.is_tool_remembered(session_id, tool):
             return True, "remembered"
+        # 确定性规则：可证明只读的命令不必等一次模型往返（审计 A3）。
+        ruled = classify_by_rule(tool, arguments)
+        if ruled is not None:
+            allowed, reason = ruled
+            self.emit(session_id, "approval.ruled", {
+                "tool": tool,
+                "allowed": bool(allowed),
+                "reason": str(reason)[:200],
+            })
+            return bool(allowed), "rule"
         # 疑难情况交给一个新起的 AI 审计员：只看工具、参数与近期上下文，
         # 不给它工具，避免它自己产生副作用；失败就回退到人工审批。
         if self.auditor is not None:
