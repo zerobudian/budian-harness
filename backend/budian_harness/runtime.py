@@ -431,6 +431,8 @@ class Runtime:
         # 增量 Token 统计：事件只追加，按 (wide, narrow, count) 累加，
         # 避免每次请求把所有事件重新 JSON 化（1000 事件约 62ms）。
         self._token_stats: dict[str, tuple[int, int, int]] = {}
+        # provider 消息的增量投影：事件只追加，新事件映射后拼到缓存尾部。
+        self._provider_cache: dict[str, dict[str, Any]] = {}
         # 上下文重建（压缩/换模型）后排队的会话：下一次系统提示并入最新指令。
         self._rebuild_pending: set[str] = set()
 
@@ -549,6 +551,17 @@ class Runtime:
         except Exception:
             pass
 
+    def _provider_history(self, session_id: str) -> list[dict[str, Any]]:
+        cache = self._provider_cache.get(session_id)
+        after = int(cache["seq"]) if cache else 0
+        items, last_seq = self.store.provider_messages_since(session_id, after)
+        if cache is None or last_seq < after:
+            combined = list(items)
+        else:
+            combined = [*cache["items"], *items]
+        self._provider_cache[session_id] = {"seq": last_seq, "items": combined}
+        return repair_tool_call_pairs(combined)
+
     def _history_messages(self, session_id: str, model: str) -> list[Message]:
         cached = self._history_cache.get(session_id)
         latest_seq = self.store.last_event_seq(session_id)
@@ -624,7 +637,7 @@ class Runtime:
                 history = result.messages
         else:
             # 未达阈值：直接投影，跳过整段 compact_events 的构建与估算。
-            history = self.store.provider_messages(session_id)
+            history = self._provider_history(session_id)
             if previous_summary:
                 self._last_compaction_summaries[session_id] = previous_summary
         # 压缩投影是直接从事件重建的，会绕过 provider_messages 的配对修复；

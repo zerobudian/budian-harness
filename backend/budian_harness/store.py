@@ -74,6 +74,78 @@ def repair_tool_call_pairs(messages: list[dict[str, Any]]) -> list[dict[str, Any
     return out
 
 
+
+def _map_provider_event(event_type: str, data: dict[str, Any]) -> dict[str, Any] | None:
+    """Map one persisted event to a provider-facing message (stateless)."""
+    if event_type == "user.message":
+        text = data.get("text")
+        if not (isinstance(text, str) and text):
+            return None
+        mentions = data.get("mentions")
+        if isinstance(mentions, list) and mentions:
+            blocks = []
+            for mention in mentions:
+                if not isinstance(mention, dict):
+                    continue
+                if mention.get("kind", "file") == "file":
+                    # 与附件一致：文件引用只带路径，不回灌旧内容。
+                    blocks.append(
+                        "[引用 file " + str(mention.get("name", "")) + "]\n"
+                        "[File reference] " + json.dumps(
+                            {"name": mention.get("name", ""), "path": mention.get("path", "")},
+                            ensure_ascii=True,
+                        )
+                    )
+                else:
+                    blocks.append(
+                        f"[引用 {mention.get('kind', 'file')} {mention.get('name', '')}]\n"
+                        f"{mention.get('content', '')}"
+                    )
+            if blocks:
+                text = text + "\n\n" + "\n\n".join(blocks)
+        item: dict[str, Any] = {"role": "user", "content": text}
+        images = data.get("images")
+        if isinstance(images, list) and images:
+            item["images"] = [str(path) for path in images]
+        return item
+
+    if event_type == "assistant.message":
+        text = data.get("text") or ""
+        tool_calls = data.get("tool_calls")
+        if not text and not tool_calls:
+            return None
+        item = {"role": "assistant", "content": text}
+        reasoning = data.get("reasoning")
+        if isinstance(reasoning, str) and reasoning:
+            item["reasoning_content"] = reasoning
+        if tool_calls:
+            item["tool_calls"] = tool_calls
+        return item
+
+    if event_type == "tool.result":
+        tool_call_id = data.get("tool_call_id")
+        content = data.get("content")
+        if not isinstance(tool_call_id, str) or not tool_call_id:
+            return None
+        images = data.get("images")
+        if isinstance(images, list) and images:
+            from .media import build_content
+
+            try:
+                content = build_content(
+                    content if isinstance(content, str) else "",
+                    [Path(str(path)) for path in images],
+                )
+            except Exception:
+                pass
+        return {
+            "role": "tool",
+            "tool_call_id": tool_call_id,
+            "content": content if isinstance(content, (str, list)) else "",
+        }
+    return None
+
+
 class EventStore:
     """Append-only session event log plus small projections.
 
@@ -451,88 +523,32 @@ class EventStore:
         reasoning_content（含未发生工具调用的轮次），否则 API 返回 400。
         runtime 落库完整 reasoning，此处一并重建。
         """
+        items, _ = self.provider_messages_since(session_id, 0)
+        return repair_tool_call_pairs(items)
+
+    def provider_messages_since(
+        self, session_id: str, after_seq: int
+    ) -> tuple[list[dict[str, Any]], int]:
+        """Model-visible turns with an event seq > ``after_seq`` (incremental)."""
         conn = connect(self.db_path)
         try:
             rows = conn.execute(
-                "SELECT type, data FROM events "
-                "WHERE session_id=? AND type IN ('user.message', 'assistant.message', 'tool.result') "
+                "SELECT seq, type, data FROM events "
+                "WHERE session_id=? AND seq > ? "
+                "AND type IN ('user.message', 'assistant.message', 'tool.result') "
                 "ORDER BY seq ASC",
-                (session_id,),
+                (session_id, int(after_seq)),
             ).fetchall()
         finally:
             conn.close()
-        messages: list[dict[str, Any]] = []
+        items: list[dict[str, Any]] = []
+        last_seq = int(after_seq)
         for row in rows:
-            data = _loads(row["data"])
-            if row["type"] == "user.message":
-                text = data.get("text")
-                if isinstance(text, str) and text:
-                    mentions = data.get("mentions")
-                    if isinstance(mentions, list) and mentions:
-                        blocks = []
-                        for mention in mentions:
-                            if not isinstance(mention, dict):
-                                continue
-                            if mention.get("kind", "file") == "file":
-                                # 产品口径：与附件一致，文件引用只带路径；
-                                # 旧事件里遗留的 content 也不再注入提示。
-                                blocks.append(
-                                    "[引用 file " + str(mention.get("name", "")) + "]\n"
-                                    "[File reference] " + json.dumps(
-                                        {
-                                            "name": mention.get("name", ""),
-                                            "path": mention.get("path", ""),
-                                        },
-                                        ensure_ascii=True,
-                                    )
-                                )
-                            else:
-                                blocks.append(
-                                    f"[引用 {mention.get('kind', 'file')} {mention.get('name', '')}]\n"
-                                    f"{mention.get('content', '')}"
-                                )
-                        if blocks:
-                            text = text + "\n\n" + "\n\n".join(blocks)
-                    item: dict[str, Any] = {"role": "user", "content": text}
-                    images = data.get("images")
-                    if isinstance(images, list) and images:
-                        item["images"] = [str(path) for path in images]
-                    messages.append(item)
-                continue
-            if row["type"] == "assistant.message":
-                text = data.get("text") or ""
-                tool_calls = data.get("tool_calls")
-                if not text and not tool_calls:
-                    continue
-                item: dict[str, Any] = {"role": "assistant", "content": text}
-                reasoning = data.get("reasoning")
-                if isinstance(reasoning, str) and reasoning:
-                    item["reasoning_content"] = reasoning
-                if tool_calls:
-                    item["tool_calls"] = tool_calls
-                messages.append(item)
-                continue
-            if row["type"] == "tool.result":
-                tool_call_id = data.get("tool_call_id")
-                content = data.get("content")
-                if not isinstance(tool_call_id, str) or not tool_call_id:
-                    continue
-                images = data.get("images")
-                if isinstance(images, list) and images:
-                    from .media import build_content
-                    try:
-                        content = build_content(
-                            content if isinstance(content, str) else "",
-                            [Path(str(path)) for path in images],
-                        )
-                    except Exception:
-                        pass
-                messages.append({
-                    "role": "tool",
-                    "tool_call_id": tool_call_id,
-                    "content": content if isinstance(content, (str, list)) else "",
-                })
-        return repair_tool_call_pairs(messages)
+            last_seq = max(last_seq, int(row["seq"]))
+            item = _map_provider_event(row["type"], _loads(row["data"]))
+            if item is not None:
+                items.append(item)
+        return items, last_seq
 
     def reconcile_sent_queue(self, *, grace_seconds: float = 120.0) -> list[dict[str, Any]]:
         """把"标记为 sent 但从未变成 user.message"的队列行收尾为 failed。

@@ -44,3 +44,21 @@ def test_returned_list_is_a_copy(tmp_path: Path):
     first = runtime._history_messages(sid, "m")
     first.append("sentinel")
     assert "sentinel" not in runtime._history_messages(sid, "m")
+
+
+def test_incremental_provider_history_equals_full_rebuild(tmp_path: Path):
+    store, runtime, sid = _runtime(tmp_path)
+    store.append_event(sid, "user.message", {"text": "hi"})
+    store.append_event(sid, "assistant.message", {
+        "message_id": "a1", "text": "", "run_id": "r",
+        "tool_calls": [{"id": "c1", "type": "function", "function": {"name": "x", "arguments": "{}"}}],
+    })
+    store.append_event(sid, "tool.result", {"tool_call_id": "c1", "content": "ok"})
+    assert runtime._provider_history(sid) == store.provider_messages(sid)
+
+    store.append_event(sid, "assistant.message", {"message_id": "a2", "text": "done", "run_id": "r"})
+    assert runtime._provider_history(sid) == store.provider_messages(sid)
+
+    # 内容相同但事件继续追加：缓存必须仍与全量重建一致
+    store.append_event(sid, "user.message", {"text": "again", "images": ["/nonexistent.png"]})
+    assert runtime._provider_history(sid) == store.provider_messages(sid)
