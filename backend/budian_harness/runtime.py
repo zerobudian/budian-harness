@@ -1,12 +1,14 @@
 from __future__ import annotations
 
 import asyncio
+import contextvars
 import json
 import platform
 from datetime import datetime
 from pathlib import Path
 from typing import Any
 
+from .approval_rules import classify as classify_by_rule
 from .config import Settings
 from .context import compact_events
 from .directives import (
@@ -72,6 +74,17 @@ READ_ONLY_TOOLS = {
 
 
 _WS_QUEUE_MAX_BYTES = 8_000_000
+
+# 审计 B1：同一轮里的只读调用（web_fetch / read_file / 只读 shell）互不依赖，
+# 并发跑才不会被网络往返拖成 N 倍延迟；上限 4 路，避免无界并发打爆对端或 fd。
+MAX_PARALLEL_READ_ONLY_TOOL_CALLS = 4
+
+# 并发只读调用的事件先写进任务私有的 sink，再按 tool_calls 顺序统一冲刷。
+# 直接写全局事件序列会让顺序随网络抖动漂移（同一输入两次运行不同序列）；
+# 缓冲后 tool.call / tool.result 的内容与顺序完全由模型给出的顺序决定。
+_EVENT_SINK: contextvars.ContextVar[list[tuple[str, dict[str, Any]]] | None] = (
+    contextvars.ContextVar("budian_tool_event_sink", default=None)
+)
 
 
 class BudgetedEventQueue(asyncio.Queue):
@@ -527,9 +540,22 @@ class Runtime:
         return restored
 
     def _append(self, session_id: str, event_type: str, data: dict[str, Any]) -> dict[str, Any]:
+        sink = _EVENT_SINK.get()
+        if sink is not None:
+            # 并发的只读调用处于独立任务上下文中：事件先入私有缓冲，
+            # 由 _execute_tool_calls 按 tool_calls 顺序冲刷，保证事件序列确定。
+            payload = dict(data)
+            sink.append((event_type, payload))
+            return {"type": event_type, "session_id": session_id, "data": payload}
         event = self.store.append_event(session_id, event_type, data)
         self.bus.publish(session_id, event)
         return event
+
+    def _flush_buffered_events(
+        self, session_id: str, events: list[tuple[str, dict[str, Any]]]
+    ) -> None:
+        for event_type, data in events:
+            self._append(session_id, event_type, data)
 
     def _shell_event(self, event_type: str, data: dict[str, Any]) -> None:
         session_id = data.get("session_id")
@@ -1511,29 +1537,190 @@ class Runtime:
         key = (str(workspace), str(target), int(args.get("offset") or 0), int(args.get("limit") or 0))
         self._read_cache[key] = ((stat.st_mtime_ns, stat.st_size), result)
 
+    def _tool_call_arguments(self, call: dict[str, Any]) -> dict[str, Any] | None:
+        """解析 tool_call 的 arguments；解析失败返回 None（保守地不并行）。"""
+        function = call.get("function") or {}
+        raw = function.get("arguments")
+        if isinstance(raw, dict):
+            return raw
+        if not isinstance(raw, str):
+            return None
+        try:
+            value = json.loads(raw) if raw.strip() else {}
+        except json.JSONDecodeError:
+            return None
+        return value if isinstance(value, dict) else None
+
     def _tool_is_parallel_safe(self, call: dict[str, Any]) -> bool:
-        """Only pure read tools may run concurrently; writes/shells keep order."""
+        """可并行的只读调用：spec 明示 read_only，或 shell 命令被规则判为只读。
+
+        只读工具之间没有顺序约束，可以并发；写入/敏感工具仍走串行+审批。
+        规则判定沿用 approval_rules 的保守白名单（不能证明只读的一律不并行）。
+        """
         function = call.get("function") or {}
         name = function.get("name")
-        spec = self.tools.spec(name) if isinstance(name, str) else None
-        return bool(spec is not None and spec.read_only)
+        if not isinstance(name, str):
+            return False
+        spec = self.tools.spec(name)
+        if spec is None:
+            return False
+        if bool(spec.read_only):
+            # 只读但需要人工审批的工具不能并行：它会在任务里等 approval.requested，
+            # 而并发事件是缓冲后统一冲刷的，审批卡就永远发不出去。审批优先，回串行组。
+            return not bool(spec.sensitive)
+        arguments = self._tool_call_arguments(call)
+        if arguments is None:
+            return False
+        ruled = classify_by_rule(name, arguments)
+        return bool(ruled is not None and ruled[0])
+
+    def _emit_tool_call_event(
+        self,
+        call: dict[str, Any],
+        *,
+        session_id: str,
+        run_id: str,
+        step: int,
+        call_id: str | None = None,
+        name: str | None = None,
+        arguments_text: str | None = None,
+    ) -> str:
+        """按模型给出的顺序发出 tool.call，返回（可能新生成的）call id。"""
+        if call_id is None:
+            call_id = str(call.get("id") or new_id("call"))
+        function = call.get("function") or {}
+        if name is None:
+            name = str(function.get("name") or "")
+        if arguments_text is None:
+            raw_arguments = function.get("arguments") or "{}"
+            arguments_text = raw_arguments if isinstance(raw_arguments, str) else json.dumps(
+                raw_arguments, ensure_ascii=False,
+            )
+        tool = self.tools.get(name)
+        self._append(session_id, "tool.call", {
+            "tool_call_id": call_id,
+            "run_id": run_id,
+            "name": name,
+            "arguments": arguments_text[:int(self.settings.max_stored_tool_chars)],
+            "step": step,
+            "sensitive": bool(tool.spec.sensitive) if tool else False,
+        })
+        return call_id
+
+    async def _run_read_only_tool_call(
+        self,
+        call: dict[str, Any],
+        *,
+        sink: list[tuple[str, dict[str, Any]]],
+        semaphore: asyncio.Semaphore,
+        call_id: str,
+        **kwargs: Any,
+    ) -> str | list[dict[str, Any]]:
+        """执行一个只读调用；并发上限由 semaphore 控制，事件写入任务私有 sink。"""
+        async with semaphore:
+            token = _EVENT_SINK.set(sink)
+            try:
+                return await self._execute_tool_call(
+                    call, call_id=call_id, emit_tool_call_event=False, **kwargs,
+                )
+            finally:
+                _EVENT_SINK.reset(token)
+
+    async def _finish_read_only_tool_call(
+        self,
+        task: asyncio.Task[str | list[dict[str, Any]]],
+        *,
+        sink: list[tuple[str, dict[str, Any]]],
+        session_id: str,
+    ) -> str | list[dict[str, Any]]:
+        """按 tool_calls 顺序等待只读任务并冲刷事件；失败时也不漏已产生的事件。"""
+        try:
+            value = await task
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            self._flush_buffered_events(session_id, sink)
+            raise
+        self._flush_buffered_events(session_id, sink)
+        return value
 
     async def _execute_tool_calls(
         self, calls: list[dict[str, Any]], **kwargs: Any
-    ) -> list[str]:
-        """Run a round's tool calls; parallel only when every call is read-only.
+    ) -> list[str | list[dict[str, Any]]]:
+        """执行一轮工具调用：只读组并发，敏感/写入组保持原有串行+审批语义。
 
-        Serial execution makes N independent reads cost N round trips even though
-        they have no ordering constraints. Mixed rounds (any write/shell) stay
-        strictly sequential so side effects keep model order.
+        审计 B1：旧实现只要混进一个敏感工具，整轮就退化串行，N 个 web_fetch
+        被拖成 N 倍延迟。现在按调用粒度分组：
+
+        * 只读组（spec.read_only，或 approval_rules 判为只读的 shell 命令）
+          先启动，内部最多 ``MAX_PARALLEL_READ_ONLY_TOOL_CALLS`` 路并发；
+        * 主循环继续按模型顺序串行处理敏感组（审批、shell、写入语义不变）；
+        * 两组流水执行，最后按 tool_calls 顺序收集结果。
+
+        事件确定性：所有 tool.call 先按模型顺序落盘；并发只读调用产生的其余
+        事件先缓冲，再按 tool_calls 顺序冲刷，因此同一输入的两次运行事件序列
+        完全一致。返回数组顺序永远等于 tool_calls 顺序。
         """
-        if len(calls) > 1 and all(self._tool_is_parallel_safe(call) for call in calls):
-            return list(await asyncio.gather(
-                *(self._execute_tool_call(call, **kwargs) for call in calls)
-            ))
-        return [
-            await self._execute_tool_call(call, **kwargs) for call in calls
+        if len(calls) <= 1:
+            return [await self._execute_tool_call(call, **kwargs) for call in calls]
+
+        read_only_indices = [
+            index for index, call in enumerate(calls) if self._tool_is_parallel_safe(call)
         ]
+        if not read_only_indices:
+            # 全部敏感/写入：完全保留原串行路径（含事件交错顺序）。
+            return [await self._execute_tool_call(call, **kwargs) for call in calls]
+
+        session_id = str(kwargs["session_id"])
+        run_id = str(kwargs["run_id"])
+        step = kwargs["step"]
+
+        # 先按模型顺序发出整轮 tool.call，事件顺序不依赖执行/完成先后。
+        call_ids = [
+            self._emit_tool_call_event(call, session_id=session_id, run_id=run_id, step=step)
+            for call in calls
+        ]
+
+        results: list[str | list[dict[str, Any]] | None] = [None] * len(calls)
+        sinks: dict[int, list[tuple[str, dict[str, Any]]]] = {
+            index: [] for index in read_only_indices
+        }
+        # 每轮一个信号量：同一轮最多 4 路只读并发（不受其他会话影响）。
+        semaphore = asyncio.Semaphore(MAX_PARALLEL_READ_ONLY_TOOL_CALLS)
+        tasks: dict[int, asyncio.Task[str | list[dict[str, Any]]]] = {
+            index: asyncio.create_task(self._run_read_only_tool_call(
+                calls[index],
+                sink=sinks[index],
+                semaphore=semaphore,
+                call_id=call_ids[index],
+                **kwargs,
+            ))
+            for index in read_only_indices
+        }
+        try:
+            # 只读组已在跑；主循环继续按原顺序串行处理敏感组（审批仍逐次 await）。
+            for index, call in enumerate(calls):
+                if index in tasks:
+                    continue
+                results[index] = await self._execute_tool_call(
+                    call,
+                    call_id=call_ids[index],
+                    emit_tool_call_event=False,
+                    **kwargs,
+                )
+            # 敏感组结束后按模型顺序收只读结果并冲刷缓冲事件（顺序确定）。
+            for index in read_only_indices:
+                results[index] = await self._finish_read_only_tool_call(
+                    tasks[index], sink=sinks[index], session_id=session_id,
+                )
+        except BaseException:
+            # 取消/异常路径：撤掉仍在跑的只读任务，绝不留悬挂 task 或死锁。
+            for task in tasks.values():
+                if not task.done():
+                    task.cancel()
+            await asyncio.gather(*tasks.values(), return_exceptions=True)
+            raise
+        return results  # type: ignore[return-value]
 
     async def _execute_tool_call(
         self,
@@ -1545,9 +1732,11 @@ class Runtime:
         mode: str,
         step: int,
         allowed_tools: set[str] | None = None,
+        call_id: str | None = None,
+        emit_tool_call_event: bool = True,
     ) -> str | list[dict[str, Any]]:
         started = asyncio.get_running_loop().time()
-        call_id = str(call.get("id") or new_id("call"))
+        call_id = call_id or str(call.get("id") or new_id("call"))
         function = call.get("function") or {}
         name = str(function.get("name") or "")
         raw_arguments = function.get("arguments") or "{}"
@@ -1555,14 +1744,17 @@ class Runtime:
             raw_arguments, ensure_ascii=False,
         )
         tool = self.tools.get(name)
-        self._append(session_id, "tool.call", {
-            "tool_call_id": call_id,
-            "run_id": run_id,
-            "name": name,
-            "arguments": arguments_text[:int(self.settings.max_stored_tool_chars)],
-            "step": step,
-            "sensitive": bool(tool.spec.sensitive) if tool else False,
-        })
+        if emit_tool_call_event:
+            # 并发只读路径会先按模型顺序统一发 tool.call，这里就不再重复。
+            self._emit_tool_call_event(
+                call,
+                session_id=session_id,
+                run_id=run_id,
+                step=step,
+                call_id=call_id,
+                name=name,
+                arguments_text=arguments_text,
+            )
 
         parsed: dict[str, Any] | None
         try:
