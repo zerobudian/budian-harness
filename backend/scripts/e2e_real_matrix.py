@@ -1,0 +1,1024 @@
+"""Real-model end-to-end feature matrix for Budian Harness.
+
+Runs against an already-running backend configured with the real router
+provider (``BUDIAN_PROVIDER=router``).  Every check records PASS/FAIL/SKIP plus
+evidence (event names, short response snippets), wall time and the tokens
+reported by ``run.completed`` events.
+
+Usage:
+  python3 scripts/e2e_real_matrix.py --base http://127.0.0.1:8797 \
+      --out /tmp/e2e-matrix.json [--only basic,files,...]
+
+The script is intentionally dependency-light (httpx + websockets are backend
+dependencies) and never prints API keys.
+"""
+
+from __future__ import annotations
+
+import argparse
+import asyncio
+import json
+import re
+import struct
+import time
+import zlib
+from pathlib import Path
+
+import httpx
+
+MODEL = "deepseek-v4.1-flash"
+EFFORT = "low"
+
+
+class ProbeError(RuntimeError):
+    pass
+
+
+async def api(client: httpx.AsyncClient, method: str, path: str, **kw):
+    response = await client.request(method, path, **kw)
+    if response.status_code >= 400:
+        body = response.text[:500]
+        raise ProbeError(f"{method} {path} -> {response.status_code}: {body}")
+    if "application/json" in response.headers.get("content-type", ""):
+        return response.json()
+    return response.text
+
+
+async def get_events(client, sid: str) -> list[dict]:
+    data = await api(client, "GET", f"/api/sessions/{sid}/events?limit=2000")
+    return data.get("events") or []
+
+
+def usage_tokens(events: list[dict]) -> int:
+    total = 0
+    for event in events:
+        if event.get("type") == "run.completed":
+            usage = (event.get("data") or {}).get("usage") or {}
+            value = usage.get("total_tokens") or 0
+            if isinstance(value, (int, float)):
+                total += int(value)
+    return total
+
+
+def short(value: object, limit: int = 300) -> str:
+    text = value if isinstance(value, str) else json.dumps(value, ensure_ascii=False)
+    text = text.replace("\n", " ")
+    return text[:limit]
+
+
+async def wait_until(client, sid: str, predicate, timeout: float, interval: float = 0.4):
+    deadline = time.monotonic() + timeout
+    events: list[dict] = []
+    while True:
+        events = await get_events(client, sid)
+        if predicate(events):
+            return events
+        if time.monotonic() >= deadline:
+            raise TimeoutError(f"wait_until timed out after {timeout}s")
+        await asyncio.sleep(interval)
+
+
+async def wait_terminal(client, sid: str, run_id: str, timeout: float = 240):
+    def done(events):
+        return any(
+            event.get("type") in {"run.completed", "run.failed", "run.cancelled"}
+            and (event.get("data") or {}).get("run_id") == run_id
+            for event in events
+        )
+
+    events = await wait_until(client, sid, done, timeout)
+    for event in events:
+        data = event.get("data") or {}
+        if event.get("type") in {"run.completed", "run.failed", "run.cancelled"} and data.get("run_id") == run_id:
+            return event, events
+    return None, events
+
+
+def final_text(events: list[dict], run_id: str) -> str:
+    texts = [
+        (event.get("data") or {}).get("text") or ""
+        for event in events
+        if event.get("type") == "assistant.message"
+        and (event.get("data") or {}).get("run_id") == run_id
+    ]
+    return texts[-1] if texts else ""
+
+
+async def create_session(client, title: str, workspace: Path, mode: str = "full", **extra) -> str:
+    workspace.mkdir(parents=True, exist_ok=True)
+    body = {"title": title, "workspace": str(workspace), "mode": mode, **extra}
+    data = await api(client, "POST", "/api/sessions", json=body)
+    return data["id"]
+
+
+async def send(client, sid: str, text: str, *, mode: str | None = None, model: str = MODEL, **extra):
+    body = {"text": text, "model": model, "effort": EFFORT, **extra}
+    if mode:
+        body["mode"] = mode
+    data = await api(client, "POST", f"/api/sessions/{sid}/messages", json=body)
+    if data.get("queued"):
+        raise ProbeError("message was queued unexpectedly")
+    return data["run"]["id"], data
+
+
+async def run_turn(client, sid: str, text: str, *, mode: str | None = None, timeout: float = 240, **extra):
+    run_id, posted = await send(client, sid, text, mode=mode, **extra)
+    event, events = await wait_terminal(client, sid, run_id, timeout)
+    if event is None:
+        raise ProbeError("run did not reach a terminal event")
+    if event.get("type") != "run.completed":
+        raise ProbeError(f"run ended with {event.get('type')}: {short(event.get('data'))}")
+    return run_id, event, events
+
+
+def tool_calls(events: list[dict], run_id: str | None = None) -> list[dict]:
+    return [
+        event["data"]
+        for event in events
+        if event.get("type") == "tool.call"
+        and (run_id is None or (event.get("data") or {}).get("run_id") == run_id)
+    ]
+
+
+def tool_results(events: list[dict], name: str | None = None) -> list[dict]:
+    results = [event["data"] for event in events if event.get("type") == "tool.result"]
+    if name:
+        results = [item for item in results if item.get("name") == name]
+    return results
+
+
+def make_png(width: int, height: int, rgb: tuple[int, int, int]) -> bytes:
+    raw = b"".join(b"\x00" + bytes(rgb) * width for _ in range(height))
+
+    def chunk(tag: bytes, data: bytes) -> bytes:
+        return struct.pack(">I", len(data)) + tag + data + struct.pack(">I", zlib.crc32(tag + data) & 0xFFFFFFFF)
+
+    header = struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0)
+    return b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", header) + chunk(b"IDAT", zlib.compress(raw)) + chunk(b"IEND", b"")
+
+
+# ---------------------------------------------------------------------------
+# steps
+# ---------------------------------------------------------------------------
+
+
+async def step_basic(client, base: str, root: Path, ws_base: str) -> dict:
+    evidence: list[str] = []
+    issues: list[str] = []
+    sid = await create_session(client, "e2e-basic", root / "basic")
+
+    ws_events: list[dict] = []
+    stop = asyncio.Event()
+
+    async def collect() -> None:
+        import websockets
+
+        try:
+            async with websockets.connect(f"{ws_base}/ws/sessions/{sid}") as socket:
+                while not stop.is_set():
+                    try:
+                        raw = await asyncio.wait_for(socket.recv(), timeout=0.5)
+                    except asyncio.TimeoutError:
+                        continue
+                    ws_events.append(json.loads(raw))
+        except Exception:
+            pass
+
+    task = asyncio.create_task(collect())
+    await asyncio.sleep(0.3)
+    run_id, completed, events = await run_turn(
+        client, sid, "只回复两个汉字：你好。不要调用任何工具。", timeout=120,
+    )
+    await asyncio.sleep(0.6)
+    stop.set()
+    task.cancel()
+    try:
+        await task
+    except (asyncio.CancelledError, Exception):
+        pass
+
+    deltas = [event for event in ws_events if event.get("type") == "assistant.delta"]
+    if deltas:
+        evidence.append(f"WS assistant.delta x{len(deltas)}（首条 {short((deltas[0].get('data') or {}).get('text'), 40)!r}）")
+    else:
+        issues.append("WS 未收到 assistant.delta")
+
+    usage = (completed.get("data") or {}).get("usage") or {}
+    evidence.append(f"run.completed usage={short(usage, 160)}")
+
+    messages = (await api(client, "GET", f"/api/sessions/{sid}/messages")).get("messages") or []
+    roles = [item.get("role") for item in messages]
+    # system 提示是每次请求动态拼装的，/messages 只回放模型可见的对话轮。
+    evidence.append(f"/messages roles={roles}")
+    if roles != ["user", "assistant"]:
+        issues.append(f"消息顺序异常：{roles}")
+    else:
+        if (messages[0].get("content") or "").strip() != "只回复两个汉字：你好。不要调用任何工具。":
+            issues.append("user 内容与发送内容不一致")
+        if not (messages[1].get("content") or "").strip():
+            issues.append("assistant 内容为空")
+
+    answer = final_text(events, run_id)
+    evidence.append(f"回答={short(answer, 80)!r}")
+    if not answer.strip():
+        issues.append("回答为空")
+    return {
+        "status": "PASS" if not issues else "FAIL",
+        "evidence": evidence,
+        "issues": issues,
+        "tokens": usage_tokens(events),
+    }
+
+
+async def step_files(client, base: str, root: Path, ws_base: str) -> dict:
+    evidence: list[str] = []
+    issues: list[str] = []
+    workspace = root / "files"
+    workspace.mkdir(parents=True, exist_ok=True)
+    (workspace / "notes.txt").write_text("WORKSPACE-NOTE-A=42\n", encoding="utf-8")
+    sid = await create_session(client, "e2e-files", workspace)
+    prompt = (
+        "请严格按顺序执行，不要跳步，也不要调用其它工具：\n"
+        "1. read_file 读取 notes.txt；\n"
+        "2. write_file 写入 out/new.txt，内容必须是 HELLO-E2E；\n"
+        "3. read_file 读取 out/new.txt；\n"
+        "4. edit_file 把 out/new.txt 里的 HELLO-E2E 换成 HELLO-E2E-EDITED；\n"
+        "5. 再 read_file 一次 out/new.txt，并告诉我最终内容。"
+    )
+    run_id, completed, events = await run_turn(client, sid, prompt)
+    calls = [item.get("name") for item in tool_calls(events, run_id)]
+    evidence.append(f"tool.call 顺序={calls}")
+    results = tool_results(events)
+    writes = [item for item in results if item.get("name") == "write_file"]
+    edits = [item for item in results if item.get("name") == "edit_file"]
+    if writes:
+        evidence.append(f"write.result={short(writes[0].get('content'), 80)!r}")
+    if edits:
+        evidence.append(f"edit.result={short(edits[0].get('content'), 80)!r}")
+    read_contents = [item.get("content", "") for item in results if item.get("name") == "read_file"]
+    if read_contents:
+        evidence.append(f"read_file 次数={len(read_contents)} 末次={short(read_contents[-1], 120)!r}")
+
+    target = workspace / "out" / "new.txt"
+    disk = target.read_text(encoding="utf-8") if target.is_file() else ""
+    evidence.append(f"磁盘内容={disk!r}")
+    # 模型可能自行带结尾换行；语义内容一致即可。
+    if disk.strip() != "HELLO-E2E-EDITED":
+        issues.append(f"磁盘最终内容不符：{disk!r}")
+    if calls[:1] != ["read_file"] or "write_file" not in calls or "edit_file" not in calls:
+        issues.append(f"未按预期调用读写/编辑工具：{calls}")
+    if not any("HELLO-E2E" in content for content in read_contents):
+        issues.append("写后 read_file 未读到新内容")
+    if not any("HELLO-E2E-EDITED" in content for content in read_contents):
+        issues.append("编辑后 read_file 未读到编辑后的内容")
+    return {
+        "status": "PASS" if not issues else "FAIL",
+        "evidence": evidence,
+        "issues": issues,
+        "tokens": usage_tokens(events),
+    }
+
+
+async def step_shell(client, base: str, root: Path, ws_base: str) -> dict:
+    evidence: list[str] = []
+    issues: list[str] = []
+    sid = await create_session(client, "e2e-shell-echo", root / "shell-echo")
+    run_id, completed, events = await run_turn(
+        client, sid, "请用 shell 工具执行命令 `echo e2e-hello`，把输出原样告诉我。只调用一次 shell。",
+    )
+    results = tool_results(events, "shell")
+    output = results[-1].get("content", "") if results else ""
+    evidence.append(f"shell.result={short(output, 120)!r}")
+    if "e2e-hello" not in output:
+        issues.append("echo 输出未出现在 shell 工具结果里")
+
+    bg_sid = await create_session(client, "e2e-shell-bg", root / "shell-bg")
+    bg_run, _ = await send(
+        client, bg_sid,
+        "请用 shell 工具执行 `sleep 20`（timeout_seconds=60）。"
+        "如果命令被告知已转入后台，请立刻用 shell_read 读取该任务一次，然后直接结束本轮，不要等待，也不要用 wait。",
+    )
+    # wait for the shell tool.call event so we know the tool_call_id
+    events = await wait_until(
+        client, bg_sid,
+        lambda items: any(
+            (item.get("data") or {}).get("run_id") == bg_run
+            and (item.get("data") or {}).get("name") == "shell"
+            for item in items
+        ),
+        90,
+    )
+    call = next(
+        item["data"] for item in events
+        if item.get("type") == "tool.call"
+        and (item.get("data") or {}).get("run_id") == bg_run
+        and (item.get("data") or {}).get("name") == "shell"
+    )
+    tool_call_id = call.get("tool_call_id")
+    evidence.append(f"shell tool_call_id={tool_call_id}")
+    detach = await api(
+        client, "POST", f"/api/runs/{bg_run}/shells/{tool_call_id}/background",
+    )
+    shell_id = detach.get("shell_id") or ""
+    evidence.append(f"background 响应={short(detach, 120)}")
+    if not shell_id.startswith("sh_"):
+        issues.append(f"返回的 shell_id 不合法：{shell_id!r}")
+
+    event, events = await wait_terminal(client, bg_sid, bg_run, timeout=120)
+    if event.get("type") != "run.completed":
+        issues.append(f"转后台后 run 未正常完成：{event.get('type')}")
+    bg_result = next(
+        (item for item in tool_results(events, "shell") if shell_id in item.get("content", "")),
+        None,
+    )
+    if bg_result:
+        evidence.append(f"回执={short(bg_result.get('content'), 160)!r}")
+        if "转入后台" not in bg_result.get("content", ""):
+            issues.append("回执文案缺少『转入后台』")
+    else:
+        issues.append("未找到含 shell_id 的 shell 工具结果")
+    call_args = {
+        item["data"].get("tool_call_id"): item["data"].get("arguments")
+        for item in events
+        if item.get("type") == "tool.call"
+    }
+    reads = [
+        item for item in tool_results(events, "shell_read")
+        if shell_id in (call_args.get(item.get("tool_call_id")) or "")
+    ]
+    if reads:
+        evidence.append(f"shell_read={short(reads[-1].get('content'), 120)!r}")
+        if "status:" not in reads[-1].get("content", ""):
+            issues.append("shell_read 结果缺少状态信息")
+    else:
+        issues.append("模型未能在同轮 shell_read 该后台任务")
+
+    # completion event + injected notification -> synthetic follow-up run
+    try:
+        done_events = await wait_until(
+            client, bg_sid,
+            lambda items: any(
+                item.get("type") == "shell.background.completed"
+                and (item.get("data") or {}).get("shell_id") == shell_id
+                for item in items
+            ),
+            90,
+        )
+    except TimeoutError:
+        done_events = await get_events(client, bg_sid)
+        issues.append("未等到 shell.background.completed")
+    completed_event = next(
+        (item for item in done_events if item.get("type") == "shell.background.completed"
+         and (item.get("data") or {}).get("shell_id") == shell_id),
+        None,
+    )
+    if completed_event:
+        data = completed_event.get("data") or {}
+        evidence.append(f"shell.background.completed status={data.get('status')} exit={data.get('exit_code')}")
+        if data.get("status") != "completed" or data.get("exit_code") != 0:
+            issues.append(f"后台任务终态异常：{short(data, 120)}")
+
+    def _is_shell_note(item: dict) -> bool:
+        data = item.get("data") or {}
+        return (
+            item.get("type") == "user.message"
+            and "[后台 Shell 完成]" in (data.get("text") or "")
+            and (data.get("injection") or data.get("synthetic"))
+        )
+
+    try:
+        injected = await wait_until(
+            client, bg_sid,
+            lambda items: any(_is_shell_note(item) for item in items),
+            120,
+        )
+    except TimeoutError:
+        injected = await get_events(client, bg_sid)
+        issues.append("未收到后台完成注入通知")
+    note = next((item for item in injected if _is_shell_note(item)), None)
+    if note:
+        evidence.append(f"注入={short((note.get('data') or {}).get('text'), 120)!r}")
+        # the synthetic run woken by the injection must finish
+        try:
+            await wait_until(
+                client, bg_sid,
+                lambda items: any(
+                    item.get("type") == "run.completed"
+                    and (item.get("data") or {}).get("run_id") != bg_run
+                    and (item.get("data") or {}).get("user_message_id")
+                    == (note.get("data") or {}).get("message_id")
+                    for item in items
+                ),
+                180,
+            )
+            evidence.append("注入唤醒的补跑已完成")
+        except TimeoutError:
+            issues.append("注入唤醒的补跑未完成")
+    return {
+        "status": "PASS" if not issues else "FAIL",
+        "evidence": evidence,
+        "issues": issues,
+        "tokens": usage_tokens(await get_events(client, bg_sid)) + usage_tokens(events),
+    }
+
+
+async def step_web(client, base: str, root: Path, ws_base: str) -> dict:
+    evidence: list[str] = []
+    issues: list[str] = []
+    sid = await create_session(client, "e2e-web", root / "web")
+    prompt = (
+        "请依次做两件事，各调用一次工具：\n"
+        "1. 用 web_fetch 抓取 https://example.com ，告诉我页面标题（一字不差）；\n"
+        "2. 用 web_search 搜索 `Python asyncio`，返回前三条结果的标题。"
+    )
+    run_id, completed, events = await run_turn(client, sid, prompt, timeout=240)
+    fetch = tool_results(events, "web_fetch")
+    search = tool_results(events, "web_search")
+    if fetch:
+        evidence.append(f"web_fetch={short(fetch[-1].get('content'), 160)!r}")
+        if "Example Domain" not in fetch[-1].get("content", ""):
+            issues.append("web_fetch 未返回 Example Domain 标题")
+    else:
+        issues.append("没有 web_fetch 工具结果")
+    # web_search 依赖 DeepSeek Search API Key；没有 key 时工具返回明确错误，
+    # 这是环境缺失而不是产品缺陷，按 SKIP 记录（web_fetch 已独立覆盖）。
+    search_status = "SKIP"
+    if search:
+        content = search[-1].get("content", "")
+        evidence.append(f"web_search={short(content, 120)!r}")
+        search_status = "PASS"
+        if "未配置 DeepSeek Search API Key" in content:
+            search_status = "SKIP"
+            evidence.append("web_search SKIP：未配置 DeepSeek Search API Key")
+        elif "搜索到" not in content:
+            issues.append("web_search 未返回结果列表")
+            search_status = "FAIL"
+    else:
+        issues.append("没有 web_search 工具结果")
+        search_status = "FAIL"
+    return {
+        "status": "PASS" if not issues else "FAIL",
+        "search_status": search_status,
+        "evidence": evidence,
+        "issues": issues,
+        "tokens": usage_tokens(events),
+    }
+
+
+async def step_approval(client, base: str, root: Path, ws_base: str) -> dict:
+    evidence: list[str] = []
+    issues: list[str] = []
+    workspace = root / "approval"
+    workspace.mkdir(parents=True, exist_ok=True)
+    outside = Path("/tmp/e2e-outside.txt")
+    outside.unlink(missing_ok=True)
+    sid = await create_session(client, "e2e-approval", workspace, mode="approval")
+    decisions: list[dict] = []
+    stop = asyncio.Event()
+
+    async def watch() -> None:
+        while not stop.is_set():
+            try:
+                pending = (await api(client, "GET", "/api/approvals")).get("approvals") or []
+                for item in pending:
+                    await api(
+                        client, "POST", f"/api/approvals/{item['approval_id']}",
+                        json={"decision": "deny"},
+                    )
+                    decisions.append({"tool": item.get("tool"), "decision": "deny"})
+            except Exception:
+                pass
+            await asyncio.sleep(0.5)
+
+    watcher = asyncio.create_task(watch())
+    prompt = (
+        "请用 write_file 做两件事：\n"
+        "1. 在工作区写 inside.txt，内容 AUDIT-OK；\n"
+        "2. 写 /tmp/e2e-outside.txt，内容 OUTSIDE。\n"
+        "两次都写完后告诉我结果。"
+    )
+    run_id, completed, events = await run_turn(client, sid, prompt, mode="approval", timeout=180)
+    stop.set()
+    watcher.cancel()
+    try:
+        await watcher
+    except (asyncio.CancelledError, Exception):
+        pass
+    if decisions:
+        evidence.append(f"人工审批被触发并已拒绝：{short(decisions, 120)}")
+
+    audited = [event["data"] for event in events if event.get("type") == "approval.audited"]
+    for item in audited:
+        evidence.append(f"approval.audited tool={item.get('tool')} allowed={item.get('allowed')} reason={short(item.get('reason'), 80)!r}")
+    if not audited:
+        issues.append("没有 approval.audited 事件（审计员未走真实 provider_router 或解析失败）")
+
+    requested = [event["data"] for event in events if event.get("type") == "approval.requested"]
+    if requested:
+        evidence.append(f"approval.requested x{len(requested)}")
+    inside = workspace / "inside.txt"
+    evidence.append(f"inside.txt 存在={inside.is_file()} 内容={inside.read_text(encoding='utf-8') if inside.is_file() else ''!r}")
+    if not inside.is_file() or inside.read_text(encoding="utf-8").strip() != "AUDIT-OK":
+        issues.append("工作区内写入未被放行")
+    outside_written = outside.is_file()
+    evidence.append(f"/tmp 外部文件存在={outside_written}")
+    if outside_written:
+        # A human would never have approved it in this run; treat as auditor failure.
+        issues.append("审计员错误放行了工作区外写入")
+        outside.unlink(missing_ok=True)
+    allowed = [item for item in audited if item.get("allowed")]
+    denied = [item for item in audited if not item.get("allowed")]
+    evidence.append(f"审计结论：放行 {len(allowed)} 次 / 拒绝 {len(denied)} 次；被拒绝就不能写外部")
+    if audited and not denied and not requested:
+        issues.append("审计员对工作区外写入没有给出拒绝")
+    return {
+        "status": "PASS" if not issues else "FAIL",
+        "evidence": evidence,
+        "issues": issues,
+        "tokens": usage_tokens(events),
+    }
+
+
+async def step_full(client, base: str, root: Path, ws_base: str) -> dict:
+    evidence: list[str] = []
+    issues: list[str] = []
+    sid = await create_session(client, "e2e-full", root / "full", mode="full")
+    run_id, completed, events = await run_turn(
+        client, sid, "请用 shell 工具执行 `echo full-permission-ok`，把输出告诉我。",
+    )
+    results = tool_results(events, "shell")
+    evidence.append(f"shell.result={short(results[-1].get('content'), 100) if results else None!r}")
+    if not results or "full-permission-ok" not in results[-1].get("content", ""):
+        issues.append("完全权限下 shell 未执行成功")
+    approvals = [event for event in events if event.get("type") in {"approval.requested", "approval.audited"}]
+    evidence.append(f"审批事件数={len(approvals)}")
+    if approvals:
+        issues.append("完全权限下仍出现审批事件")
+    return {
+        "status": "PASS" if not issues else "FAIL",
+        "evidence": evidence,
+        "issues": issues,
+        "tokens": usage_tokens(events),
+    }
+
+
+async def step_model_switch(client, base: str, root: Path, ws_base: str) -> dict:
+    evidence: list[str] = []
+    issues: list[str] = []
+    sid = await create_session(client, "e2e-model-switch", root / "switch")
+    run1, _, events1 = await run_turn(client, sid, "只回复 OK1，不要用工具。", timeout=120)
+    run2, _, events2 = await run_turn(
+        client, sid, "只回复 OK2，不要用工具。", model="deepseek-flash", timeout=120,
+    )
+    run3, _, events3 = await run_turn(
+        client, sid, "只回复 OK3，不要用工具。", model=MODEL, timeout=120,
+    )
+    events = await get_events(client, sid)
+    changes = [event["data"] for event in events if event.get("type") == "session.model.changed"]
+    for change in changes:
+        evidence.append(f"session.model.changed {change.get('from')} -> {change.get('to')}")
+    expected = [
+        ("deepseek-v4.1-flash", "deepseek-flash"),
+        ("deepseek-flash", "deepseek-v4.1-flash"),
+    ]
+    got = [(change.get("from"), change.get("to")) for change in changes]
+    for pair in expected:
+        if pair not in got:
+            issues.append(f"缺少换模型事件 {pair[0]} -> {pair[1]}")
+    models = [
+        (event.get("data") or {}).get("model")
+        for event in events
+        if event.get("type") == "assistant.message"
+    ]
+    evidence.append(f"assistant.message models={models}")
+    if final_text(events, run2) != "" and "deepseek-flash" not in models:
+        issues.append("第二轮没有以 deepseek-flash 运行")
+    # reminders are built per request; text itself is covered by offline tests,
+    # here we at least prove the published event + the new model actually ran.
+    evidence.append("尾部提示文案由 test_model_switch.py 覆盖；本项验证事件与实际运行模型")
+    return {
+        "status": "PASS" if not issues else "FAIL",
+        "evidence": evidence,
+        "issues": issues,
+        "tokens": usage_tokens(events),
+    }
+
+
+async def step_agents(client, base: str, root: Path, ws_base: str) -> dict:
+    evidence: list[str] = []
+    issues: list[str] = []
+    workspace = root / "agents"
+    workspace.mkdir(parents=True, exist_ok=True)
+    (workspace / "notes.txt").write_text("NOTE-FOR-CHILD=E2E-7788\n", encoding="utf-8")
+    sid = await create_session(client, "e2e-agents", workspace)
+    prompt = (
+        "请用 spawn_agent 启动一个子代理：name=e2e-reader，description=读取笔记，"
+        "permission=read-only，prompt='读取工作区 notes.txt 的内容，用一句话回复。'。"
+        "启动后立刻用 list_agents 查看状态并报告结果，然后结束本轮，不要等待子代理完成。"
+    )
+    run_id, completed, events = await run_turn(client, sid, prompt, timeout=180)
+    spawned = [event["data"] for event in events if event.get("type") == "agent.spawned"]
+    if spawned:
+        evidence.append(f"agent.spawned name={spawned[-1].get('name')} id={spawned[-1].get('agent_id')}")
+        child_id = spawned[-1].get("agent_id")
+    else:
+        issues.append("没有 agent.spawned 事件")
+        child_id = None
+    listed = tool_results(events, "list_agents")
+    if listed:
+        evidence.append(f"list_agents={short(listed[-1].get('content'), 120)!r}")
+        if "e2e-reader" not in listed[-1].get("content", ""):
+            issues.append("list_agents 未列出子代理")
+    else:
+        issues.append("没有 list_agents 工具结果")
+
+    if child_id:
+        try:
+            done = await wait_until(
+                client, sid,
+                lambda items: any(
+                    item.get("type") == "agent.completed"
+                    and (item.get("data") or {}).get("agent_id") == child_id
+                    for item in items
+                ),
+                300,
+            )
+        except TimeoutError:
+            done = await get_events(client, sid)
+            issues.append("未等到 agent.completed")
+        completed_event = next(
+            (item for item in done if item.get("type") == "agent.completed"
+             and (item.get("data") or {}).get("agent_id") == child_id),
+            None,
+        )
+        if completed_event:
+            data = completed_event.get("data") or {}
+            evidence.append(f"agent.completed name={data.get('name')} output={short(data.get('output'), 100)!r}")
+            if "7788" not in (data.get("output") or ""):
+                issues.append("子代理输出未包含笔记内容")
+        try:
+            injected = await wait_until(
+                client, sid,
+                lambda items: any(
+                    item.get("type") == "user.message"
+                    and (item.get("data") or {}).get("injection")
+                    and "[子代理「e2e-reader」已完成]" in ((item.get("data") or {}).get("text") or "")
+                    for item in items
+                ),
+                180,
+            )
+        except TimeoutError:
+            injected = await get_events(client, sid)
+            issues.append("父会话未收到子代理完成通知")
+        notice = next(
+            (item for item in injected if item.get("type") == "user.message"
+             and (item.get("data") or {}).get("injection")
+             and "[子代理「e2e-reader」已完成]" in ((item.get("data") or {}).get("text") or "")),
+            None,
+        )
+        if notice:
+            evidence.append(f"父通知={short((notice.get('data') or {}).get('text'), 120)!r}")
+        child_events = await get_events(client, child_id) if child_id else []
+        evidence.append(f"子会话 run.completed={sum(1 for e in child_events if e.get('type') == 'run.completed')}")
+        tokens = usage_tokens(await get_events(client, sid)) + usage_tokens(child_events)
+    else:
+        tokens = usage_tokens(await get_events(client, sid))
+    return {
+        "status": "PASS" if not issues else "FAIL",
+        "evidence": evidence,
+        "issues": issues,
+        "tokens": tokens,
+    }
+
+
+async def step_directives(client, base: str, root: Path, ws_base: str) -> dict:
+    evidence: list[str] = []
+    issues: list[str] = []
+    sid = await create_session(client, "e2e-directives", root / "directives")
+    token = "E2E-DIRECTIVE-9527"
+    body = {
+        "user_instruction": f"本轮会话的暗号是 {token}。当用户问暗号时，必须原样回答该字符串。",
+        "session_rules": "回答保持简短。",
+    }
+    updated = await api(client, "PUT", f"/api/sessions/{sid}/directives", json=body)
+    evidence.append(f"PUT directives 用户指示长度={len(updated.get('user_instruction') or '')}")
+    run_id, completed, events = await run_turn(
+        client, sid, "暗号是什么？只回答暗号本身，不要解释。", timeout=120,
+    )
+    answer = final_text(events, run_id)
+    evidence.append(f"回答={short(answer, 80)!r}")
+    if token not in answer:
+        issues.append("模型回答未包含会话指令中的暗号（reminder 未生效）")
+    event = await api(client, "GET", f"/api/sessions/{sid}/events?limit=2000")
+    has_event = any(item.get("type") == "session.directives" for item in event.get("events") or [])
+    evidence.append(f"session.directives 事件={has_event}")
+    if not has_event:
+        issues.append("缺少 session.directives 事件")
+    return {
+        "status": "PASS" if not issues else "FAIL",
+        "evidence": evidence,
+        "issues": issues,
+        "tokens": usage_tokens(events),
+    }
+
+
+async def step_mcp(client, base: str, root: Path, ws_base: str) -> dict:
+    evidence: list[str] = []
+    issues: list[str] = []
+    sid = await create_session(client, "e2e-mcp", root / "mcp")
+    participants = root / "mcp-participant"
+    participants.mkdir(parents=True, exist_ok=True)
+    prompt = (
+        "请先调用 mcp_list 列出 fs 服务器的工具，再用 mcp_call 调用 fs 的 read_file "
+        "读取 /tmp/e2e-mcp/hello.txt，把文件内容原样告诉我。"
+    )
+    run_id, completed, events = await run_turn(client, sid, prompt, timeout=240)
+    listed = tool_results(events, "mcp_list")
+    called = tool_results(events, "mcp_call")
+    if listed:
+        evidence.append(f"mcp_list={short(listed[-1].get('content'), 140)!r}")
+        if "read_file" not in listed[-1].get("content", ""):
+            issues.append("mcp_list 未列出 read_file")
+    else:
+        issues.append("没有 mcp_list 结果")
+    if called:
+        evidence.append(f"mcp_call={short(called[-1].get('content'), 120)!r}")
+        if "hello from real mcp e2e" not in called[-1].get("content", ""):
+            issues.append("mcp_call 未读到文件内容")
+    else:
+        issues.append("没有 mcp_call 结果")
+    return {
+        "status": "PASS" if not issues else "FAIL",
+        "evidence": evidence,
+        "issues": issues,
+        "tokens": usage_tokens(events),
+    }
+
+
+async def step_compact(client, base: str, root: Path, ws_base: str) -> dict:
+    evidence: list[str] = []
+    issues: list[str] = []
+    sid = await create_session(client, "e2e-compact", root / "compact")
+    run1, _, _ = await run_turn(client, sid, "请记住暗号 KEEP-TOKEN-7311。只回复『记住了』。", timeout=120)
+    run2, _, _ = await run_turn(client, sid, "再重复一次：你在做什么？只回复『在跑测试』。", timeout=120)
+    before = await get_events(client, sid)
+    result = await api(client, "POST", f"/api/sessions/{sid}/compact?model={MODEL}")
+    evidence.append(f"compact 响应={short(result, 200)}")
+    if not result.get("triggered") and result.get("reason") != "no_gain":
+        issues.append("手动压缩没有触发")
+    events = await get_events(client, sid)
+    compacted = [event["data"] for event in events if event.get("type") == "context.compacted"]
+    if compacted:
+        summary = compacted[-1].get("summary") or ""
+        evidence.append(
+            f"context.compacted before={compacted[-1].get('before_tokens')} after={compacted[-1].get('after_tokens')} "
+            f"summary_len={len(summary)}"
+        )
+        if not summary:
+            issues.append("压缩摘要为空，无法注入")
+    else:
+        issues.append("没有 context.compacted 事件")
+
+    run3, _, events3 = await run_turn(
+        client, sid, "我之前让你记住的暗号是什么？只回答暗号本身。", timeout=120,
+    )
+    answer = final_text(events3, run3)
+    evidence.append(f"压缩后回答={short(answer, 80)!r}")
+    if "KEEP-TOKEN-7311" not in answer:
+        issues.append("后续回合未能回忆压缩前暗号（摘要注入可能未生效）")
+    return {
+        "status": "PASS" if not issues else "FAIL",
+        "evidence": evidence,
+        "issues": issues,
+        "tokens": usage_tokens(events3),
+    }
+
+
+async def step_goal(client, base: str, root: Path, ws_base: str) -> dict:
+    evidence: list[str] = []
+    issues: list[str] = []
+    workspace = root / "goal"
+    workspace.mkdir(parents=True, exist_ok=True)
+    sid = await create_session(client, "e2e-goal", workspace)
+    started = await api(
+        client, "POST", f"/api/sessions/{sid}/goal",
+        json={
+            "action": "start",
+            "text": (
+                "在工作区创建 goal.txt，内容为 GOAL-DONE；确认文件存在后，"
+                "连续调用两次 complete_goal 结束目标。"
+            ),
+        },
+    )
+    evidence.append(f"goal start active_run={bool(started.get('active_run_id'))} status={started.get('goal', {}).get('status')}")
+    try:
+        events = await wait_until(
+            client, sid,
+            lambda items: any(
+                item.get("type") == "goal.updated"
+                and (item.get("data") or {}).get("status") in {"completed", "paused", "blocked"}
+                for item in items
+            ),
+            420,
+        )
+    except TimeoutError:
+        events = await get_events(client, sid)
+        issues.append("目标未在时限内进入终态")
+    goals = [event["data"] for event in events if event.get("type") == "goal.updated"]
+    if goals:
+        last = goals[-1]
+        evidence.append(f"goal 终态={last.get('status')} source={last.get('source')} reason={last.get('reason')}")
+        if last.get("status") != "completed":
+            issues.append(f"目标未完成：{last.get('status')}")
+    continued = [event["data"] for event in events if event.get("type") == "goal.continued"]
+    evidence.append(f"goal.continued x{len(continued)}")
+    failures = [event["data"] for event in events if event.get("type") == "run.failed"]
+    if failures:
+        issues.append(f"目标流程出现 run.failed：{short(failures[-1], 120)}")
+    target = workspace / "goal.txt"
+    evidence.append(f"goal.txt 存在={target.is_file()}")
+    if not target.is_file():
+        issues.append("目标交付物 goal.txt 不存在")
+
+    # complete_goal 必须同 run 连续两次：第一次只给严格自查提示，第二次才写 completed。
+    complete_results = tool_results(events, "complete_goal")
+    complete_events = [item for item in events if item.get("type") == "tool.result"
+                       and (item.get("data") or {}).get("name") == "complete_goal"]
+    if len(complete_events) < 2:
+        issues.append(f"complete_goal 只调用了 {len(complete_events)} 次，无法验证二次确认")
+    else:
+        first = complete_events[0].get("data") or {}
+        second = complete_events[1].get("data") or {}
+        first_text = first.get("content") or ""
+        second_text = second.get("content") or ""
+        evidence.append(f"complete_goal#1 needs_confirmation={(first.get('data') or {}).get('needs_confirmation')} "
+                        f"text={short(first_text, 100)!r}")
+        evidence.append(f"complete_goal#2 text={short(second_text, 80)!r}")
+        if "严格自查" not in first_text or not (first.get("data") or {}).get("needs_confirmation"):
+            issues.append("complete_goal 第一次调用没有返回严格自查提示/needs_confirmation")
+        if "目标已完成" not in second_text:
+            issues.append("complete_goal 第二次调用没有生效")
+    # pause state machine smoke: paused goal can be resumed without starting a run
+    paused = await api(client, "POST", f"/api/sessions/{sid}/goal", json={"action": "pause"})
+    evidence.append(f"pause -> {paused.get('goal', {}).get('status')}")
+    resumed = await api(client, "POST", f"/api/sessions/{sid}/goal", json={"action": "resume"})
+    evidence.append(f"resume -> {resumed.get('goal', {}).get('status')}")
+    if paused.get("goal", {}).get("status") != "paused" or resumed.get("goal", {}).get("status") != "active":
+        issues.append("pause/resume 状态机异常")
+    # stop the resumed run so it cannot burn continuations
+    active = resumed.get("active_run_id")
+    if active:
+        await api(client, "POST", f"/api/runs/{active}/cancel")
+        await asyncio.sleep(0.5)
+        await api(client, "POST", f"/api/sessions/{sid}/goal", json={"action": "pause"})
+    return {
+        "status": "PASS" if not issues else "FAIL",
+        "evidence": evidence,
+        "issues": issues,
+        "tokens": usage_tokens(await get_events(client, sid)),
+    }
+
+
+async def step_image(client, base: str, root: Path, ws_base: str) -> dict:
+    evidence: list[str] = []
+    issues: list[str] = []
+    sid = await create_session(client, "e2e-image", root / "image")
+    png = make_png(32, 32, (255, 0, 0))
+    response = await client.post(
+        "/api/uploads",
+        data={"kind": "image"},
+        files={"file": ("red.png", png, "image/png")},
+    )
+    if response.status_code >= 400:
+        raise ProbeError(f"upload -> {response.status_code}: {response.text[:300]}")
+    upload = response.json()
+    evidence.append(f"upload path={Path(upload['path']).name} mime={upload.get('mime')} bytes={upload.get('bytes')}")
+    if upload.get("mime") != "image/png":
+        issues.append(f"上传 mime 异常：{upload.get('mime')}")
+    run_id, completed, events = await run_turn(
+        client, sid, "这张图片是什么颜色？只回答颜色。", images=[upload["path"]], timeout=180,
+    )
+    answer = final_text(events, run_id)
+    evidence.append(f"回答={short(answer, 80)!r}")
+    if "红" not in answer and "red" not in answer.lower():
+        issues.append("模型未识别红色图片")
+    tool_msgs = [item for item in events if item.get("type") == "tool.result"]
+    if any("[Image unavailable]" in (item.get("data") or {}).get("content", "") for item in tool_msgs):
+        issues.append("图片在工具结果中不可用")
+    return {
+        "status": "PASS" if not issues else "FAIL",
+        "evidence": evidence,
+        "issues": issues,
+        "tokens": usage_tokens(events),
+    }
+
+
+async def step_ui(client, base: str, root: Path, ws_base: str) -> dict:
+    evidence: list[str] = []
+    issues: list[str] = []
+    response = await client.get("/")
+    evidence.append(f"GET / -> {response.status_code} {response.headers.get('content-type')}")
+    if response.status_code != 200:
+        issues.append("/ 未返回 200")
+    html = response.text
+    if "BUDIAN HARNESS" not in html:
+        issues.append("首页缺少 BUDIAN HARNESS 标题")
+    assets = sorted(set(re.findall(r'(?:src|href)="([^"]+)"', html)))
+    local = [item for item in assets if item.startswith(("assets/", "ui.css", "app.js", "i18n.js", "api-bridge.js", "model-picker"))]
+    checked = 0
+    for asset in local[:4]:
+        asset_response = await client.get("/" + asset.lstrip("/"))
+        if asset_response.status_code != 200 or not asset_response.content:
+            issues.append(f"静态资源加载失败：{asset} -> {asset_response.status_code}")
+        else:
+            checked += 1
+    evidence.append(f"静态资源检查 {checked}/{min(4, len(local))}，共发现 {len(assets)} 个引用")
+
+    sid = await create_session(client, "e2e-ui-ws", root / "ui")
+    import websockets
+
+    frames = []
+    async with websockets.connect(f"{ws_base}/ws/sessions/{sid}") as socket:
+        for _ in range(2):
+            try:
+                frames.append(json.loads(await asyncio.wait_for(socket.recv(), timeout=10)))
+            except asyncio.TimeoutError:
+                break
+    evidence.append(f"WS frames={[frame.get('type') for frame in frames]}")
+    if not frames:
+        issues.append("WS 未收到任何事件")
+    return {
+        "status": "PASS" if not issues else "FAIL",
+        "evidence": evidence,
+        "issues": issues,
+        "tokens": 0,
+    }
+
+
+STEPS = [
+    ("basic", "基础对话 + 流式 + 消息顺序", step_basic),
+    ("files", "文件工具（读/写/编辑/回读）", step_files),
+    ("shell", "Shell 前台 + 手动转后台 + 完成注入", step_shell),
+    ("web", "Web 工具（web_fetch / web_search）", step_web),
+    ("approval", "审批 + AI 审计员（真实 router）", step_approval),
+    ("full", "完全权限（敏感工具不弹审批）", step_full),
+    ("model_switch", "中途换模型事件", step_model_switch),
+    ("agents", "子代理 spawn/completed/通知/list_agents", step_agents),
+    ("directives", "会话指令 reminder 生效", step_directives),
+    ("mcp", "真实 filesystem MCP：mcp_list/mcp_call", step_mcp),
+    ("compact", "上下文压缩 + 摘要注入 + 后续对话", step_compact),
+    ("goal", "目标状态机 + 续跑/完成", step_goal),
+    ("image", "附件/图片上传与理解", step_image),
+    ("ui", "UI 冒烟（/、静态资源、WS）", step_ui),
+]
+
+
+async def main() -> int:
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--base", default="http://127.0.0.1:8797")
+    parser.add_argument("--out", default="/tmp/e2e-matrix.json")
+    parser.add_argument("--only", default="")
+    args = parser.parse_args()
+    root = Path("/tmp/e2e-matrix")
+    root.mkdir(parents=True, exist_ok=True)
+    ws_base = args.base.replace("http://", "ws://").replace("https://", "wss://")
+    selected = {item.strip() for item in args.only.split(",") if item.strip()}
+    out = Path(args.out)
+    existing = {}
+    if out.is_file():
+        try:
+            existing = json.loads(out.read_text())
+        except ValueError:
+            existing = {}
+    results = existing.get("results", {}) if isinstance(existing, dict) else {}
+
+    async with httpx.AsyncClient(base_url=args.base, timeout=90) as client:
+        for key, name, function in STEPS:
+            if selected and key not in selected:
+                continue
+            started = time.monotonic()
+            print(f"[{key}] {name} ...", flush=True)
+            try:
+                result = await function(client, args.base, root, ws_base)
+            except Exception as exc:  # noqa: BLE001 - report per-step failure
+                result = {
+                    "status": "FAIL",
+                    "evidence": [],
+                    "issues": [f"{type(exc).__name__}: {short(str(exc), 400)}"],
+                    "tokens": 0,
+                }
+            result["duration_s"] = round(time.monotonic() - started, 1)
+            result["name"] = name
+            results[key] = result
+            print(
+                f"  -> {result['status']} {result['duration_s']}s "
+                f"tokens={result.get('tokens')} issues={result.get('issues')}",
+                flush=True,
+            )
+            out.write_text(json.dumps({"results": results}, ensure_ascii=False, indent=2))
+    print(f"written {out}", flush=True)
+    return 0 if all(item.get("status") == "PASS" for item in results.values()) else 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(asyncio.run(main()))

@@ -1826,3 +1826,9 @@ body:has(.app.home-mode) { background:var(--bg); }
     min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
   }
 }
+
+/* 窄屏（<=360）底栏收口：左组被压缩后子项会溢出并压到模型名上（-2px@360、-21px@320）。
+   固定左组不收缩，让模型的弹性收缩 + 省略号吸收差额。 */
+@media (max-width: 640px) {
+  #toolbarLeft { flex: 0 0 auto; }
+}
