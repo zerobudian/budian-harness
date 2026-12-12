@@ -37,3 +37,17 @@ async def test_disabled_agents_blocks_spawn(tmp_path: Path):
         assert [child["agent_name"] for child in children] == ["w1"]
     finally:
         await runtime.shutdown()
+
+
+def test_approval_auditor_toggle_via_basic_settings_api(tmp_path: Path):
+    from fastapi.testclient import TestClient
+
+    from budian_harness.app import create_app
+    from budian_harness.providers.mock import MockProvider
+
+    app = create_app(Settings(data_dir=tmp_path, provider="mock", serve_ui=False), provider=MockProvider())
+    with TestClient(app) as client:
+        assert client.get("/api/settings/basic").json()["approval_auditor"] is False
+        saved = client.put("/api/settings/basic", json={"approval_auditor": True})
+        assert saved.status_code == 200
+        assert client.get("/api/settings/basic").json()["approval_auditor"] is True

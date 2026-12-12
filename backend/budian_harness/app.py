@@ -160,6 +160,7 @@ class BasicSettingsBody(BaseModel):
     custom_instructions: str = Field(default="", max_length=8000)
     agents_enabled: bool | None = None
     max_subagents: int | None = Field(default=None, ge=1, le=8)
+    approval_auditor: bool | None = None
 
 
 class ProviderBody(BaseModel):
