@@ -980,6 +980,18 @@ def create_app(
         cancelled = await app.state.runtime.cancel(run_id)
         return {"cancelled": cancelled, "run": store.get_run(run_id)}
 
+    @app.post("/api/runs/{run_id}/shells/{tool_call_id}/background", dependencies=[Depends(auth)])
+    async def background_foreground_shell(run_id: str, tool_call_id: str) -> dict[str, Any]:
+        shells = app.state.runtime.shells
+        # Only the run that owns this tool call may move its foreground command
+        # to the background; unknown or foreign calls are a plain 404.
+        if not shells.request_detach(run_id, tool_call_id):
+            raise HTTPException(status_code=404, detail="foreground shell not found")
+        shell_id = await shells.wait_for_detached(run_id, tool_call_id, timeout=3.0)
+        if shell_id is None:
+            raise HTTPException(status_code=404, detail="foreground shell is no longer running")
+        return {"backgrounded": True, "shell_id": shell_id}
+
     @app.get("/api/approvals", dependencies=[Depends(auth)])
     async def list_approvals(session_id: str | None = None) -> dict[str, Any]:
         return {"approvals": app.state.runtime.permissions.pending(session_id)}

@@ -23,6 +23,18 @@ def _clip(text: str, limit: int = 2_000_000) -> tuple[str, bool]:
 
 
 @dataclass
+class ForegroundCall:
+    """A running foreground command that can be addressed by its tool call."""
+
+    session_id: str
+    run_id: str
+    tool_call_id: str
+    command: str
+    process: asyncio.subprocess.Process
+    started_at: str
+
+
+@dataclass
 class BackgroundJob:
     id: str
     command: str
@@ -43,6 +55,8 @@ async def _drain_capped(
     stream: asyncio.StreamReader | None,
     cap: int,
     sink: bytearray,
+    *,
+    stats: dict[str, int] | None = None,
 ) -> int:
     """边读边截断，只保留最后 cap 字节；返回丢弃的字节数。
 
@@ -61,6 +75,8 @@ async def _drain_capped(
             extra = len(sink) - cap
             del sink[:extra]
             dropped += extra
+            if stats is not None:
+                stats["dropped"] = dropped
 
 
 async def _wait_process_exit(process: asyncio.subprocess.Process, *, poll: float = 0.02) -> int | None:
@@ -88,6 +104,12 @@ class ShellManager:
         # that session, so the OS process (and its children) would leak forever.
         # Track them here so cancellation and shutdown can kill the process group.
         self._foreground: dict[int, asyncio.subprocess.Process] = {}
+        # Frontend can ask to move one running foreground command into the
+        # background. Calls are keyed by tool_call_id (globally unique); the
+        # recorded session/run ids let the API reject another run's call.
+        self._foreground_calls: dict[str, ForegroundCall] = {}
+        self._detach_requests: set[str] = set()
+        self._detached_shells: dict[str, str] = {}
         self._counter = 0
 
     def _new_id(self) -> str:
@@ -101,6 +123,182 @@ class ShellManager:
             except Exception:
                 pass
 
+    def has_foreground(self, run_id: str, tool_call_id: str) -> bool:
+        """Whether this exact run still owns a live foreground command."""
+        call = self._foreground_calls.get(tool_call_id)
+        if call is None or call.process.returncode is not None:
+            return False
+        return not run_id or call.run_id == run_id
+
+    def request_detach(self, session_id: str, tool_call_id: str) -> bool:
+        """Ask ``run_foreground`` to hand one live command over to the background.
+
+        ``session_id`` may be either the owning session id or run id (the HTTP
+        API passes the run id). Returns ``False`` for an unknown tool call, a
+        command that has already exited, or a call owned by another session/run.
+        ``run_foreground`` polls this request every 0.2s; when it observes it,
+        the running process and its reader are promoted to a ``BackgroundJob``
+        without being killed.
+        """
+        if not tool_call_id:
+            return False
+        call = self._foreground_calls.get(tool_call_id)
+        if call is None or call.process.returncode is not None:
+            return False
+        if session_id and session_id not in {call.session_id, call.run_id}:
+            return False
+        self._detach_requests.add(tool_call_id)
+        return True
+
+    async def wait_for_detached(
+        self, run_id: str, tool_call_id: str, *, timeout: float = 3.0,
+    ) -> str | None:
+        """Wait until the requested foreground call has a background shell id."""
+        deadline = time.monotonic() + max(0.0, timeout)
+        while True:
+            shell_id = self._detached_shells.get(tool_call_id)
+            if shell_id is not None:
+                return shell_id
+            call = self._foreground_calls.get(tool_call_id)
+            if call is None or call.process.returncode is not None:
+                return None
+            if run_id and call.run_id != run_id:
+                return None
+            if time.monotonic() >= deadline:
+                return None
+            await asyncio.sleep(0.05)
+
+    async def _wait_exit_or_detach(
+        self, tool_call_id: str, exit_waiter: asyncio.Task[int | None],
+    ) -> str:
+        """Wait for process exit, checking for a detach request every 0.2s."""
+        while True:
+            if exit_waiter.done():
+                return "exited"
+            if tool_call_id in self._detach_requests:
+                return "detach"
+            await asyncio.wait({exit_waiter}, timeout=0.2)
+
+    def _detach_to_background(
+        self,
+        *,
+        process: asyncio.subprocess.Process,
+        buffer: bytearray,
+        reader_task: asyncio.Task[int],
+        reader_stats: dict[str, int],
+        reader_timeout: float,
+        command: str,
+        cwd: Path,
+        session_id: str,
+        tool_call_id: str,
+        started_at: str,
+        started_monotonic: float,
+        max_output: int,
+    ) -> dict[str, Any]:
+        """Promote a live foreground process and its shared output buffer to a job."""
+        snapshot = bytes(buffer)
+        output = snapshot.decode("utf-8", errors="replace")
+        output, truncated = _clip(output, max_output)
+        truncated = truncated or int(reader_stats.get("dropped", 0) or 0) > 0
+        ended_at = _now()
+        duration_ms = int((time.monotonic() - started_monotonic) * 1000)
+
+        job = BackgroundJob(
+            id=self._new_id(),
+            command=command,
+            cwd=str(cwd),
+            process=process,
+            session_id=session_id,
+            # Same bytearray as the still-running foreground reader: no chunk
+            # is lost or read twice while ownership moves to the job.
+            output=buffer,
+            started_at=started_at,
+        )
+        job.dropped_bytes = int(reader_stats.get("dropped", 0) or 0)
+        self.jobs[job.id] = job
+        self._foreground_calls.pop(tool_call_id, None)
+        self._detach_requests.discard(tool_call_id)
+        self._foreground.pop(process.pid, None)
+        self._detached_shells[tool_call_id] = job.id
+        while len(self._detached_shells) > 50:
+            self._detached_shells.pop(next(iter(self._detached_shells)))
+        job.task = asyncio.create_task(
+            self._finish_detached(job, reader_task, reader_stats, reader_timeout),
+            name=f"shell:{job.id}",
+        )
+        self._prune()
+        self._emit("shell.background.started", {
+            "shell_id": job.id,
+            "session_id": session_id,
+            "command": command,
+            "label": job.label,
+            "cwd": str(cwd),
+            "started_at": job.started_at,
+            "detached_from_foreground": True,
+        })
+        return {
+            "command": command,
+            "status": "backgrounded",
+            "exit_code": None,
+            "output": output,
+            "truncated": truncated,
+            "dropped_bytes": job.dropped_bytes,
+            "incomplete": False,
+            "reader_timed_out": False,
+            "duration_ms": duration_ms,
+            "started_at": started_at,
+            "ended_at": ended_at,
+            "shell_id": job.id,
+        }
+
+    async def _finish_detached(
+        self,
+        job: BackgroundJob,
+        reader_task: asyncio.Task[int],
+        reader_stats: dict[str, int],
+        reader_timeout: float,
+    ) -> None:
+        """Reap a detached job and publish its completion exactly once."""
+        exit_code: int | None = job.process.returncode
+        try:
+            exit_code = await _wait_process_exit(job.process)
+            try:
+                dropped = await asyncio.wait_for(asyncio.shield(reader_task), timeout=reader_timeout)
+            except asyncio.TimeoutError:
+                reader_task.cancel()
+                await asyncio.gather(reader_task, return_exceptions=True)
+                dropped = int(reader_stats.get("dropped", 0) or 0)
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                dropped = int(reader_stats.get("dropped", 0) or 0)
+            job.dropped_bytes = int(dropped or 0)
+            if len(job.output) > self.MAX_BUFFER:
+                excess = len(job.output) - self.MAX_BUFFER
+                del job.output[:excess]
+                job.dropped_bytes += excess
+            if job.status == "running":
+                job.status = "completed" if exit_code == 0 else "failed"
+            job.exit_code = exit_code
+        finally:
+            if not reader_task.done():
+                reader_task.cancel()
+                await asyncio.gather(reader_task, return_exceptions=True)
+            if job.exit_code is None:
+                job.exit_code = job.process.returncode
+            if job.ended_at is None:
+                job.ended_at = _now()
+            self._emit("shell.background.completed", {
+                "shell_id": job.id,
+                "session_id": job.session_id,
+                "command": job.command,
+                "label": job.label,
+                "status": job.status,
+                "exit_code": job.exit_code,
+                "started_at": job.started_at,
+                "ended_at": job.ended_at,
+            })
+
     async def run_foreground(
         self,
         command: str,
@@ -109,6 +307,9 @@ class ShellManager:
         timeout: float = 120,
         max_output: int = 2_000_000,
         reader_timeout: float = 5.0,
+        session_id: str = "",
+        run_id: str = "",
+        tool_call_id: str = "",
     ) -> dict[str, Any]:
         started = time.monotonic()
         started_at = _now()
@@ -133,23 +334,82 @@ class ShellManager:
 
         timed_out = False
         reader_timed_out = False
+        detached = False
+        detached_result: dict[str, Any] | None = None
         self._foreground[process.pid] = process
         buffer = bytearray()
         dropped_bytes = 0
+        reader_stats = {"dropped": 0}
         reader_task: asyncio.Task[int] | None = None
+        detach_key = tool_call_id or ""
+        call: ForegroundCall | None = None
+        if detach_key:
+            call = ForegroundCall(
+                session_id=session_id,
+                run_id=run_id,
+                tool_call_id=detach_key,
+                command=command,
+                process=process,
+                started_at=started_at,
+            )
+            self._foreground_calls[detach_key] = call
+            self._detached_shells.pop(detach_key, None)
         try:
             reader_task = asyncio.create_task(
-                _drain_capped(process.stdout, max_output, buffer)
+                _drain_capped(process.stdout, max_output, buffer, stats=reader_stats)
             )
-            try:
-                await asyncio.wait_for(_wait_process_exit(process), timeout=timeout)
-            except asyncio.TimeoutError:
-                timed_out = True
-                await self._kill(process)
+            if call is None:
+                # No addressable tool call: keep the historical wait exactly.
                 try:
-                    await asyncio.wait_for(_wait_process_exit(process), timeout=2)
-                except (asyncio.TimeoutError, ProcessLookupError):
-                    pass
+                    await asyncio.wait_for(_wait_process_exit(process), timeout=timeout)
+                except asyncio.TimeoutError:
+                    timed_out = True
+                    await self._kill(process)
+                    try:
+                        await asyncio.wait_for(_wait_process_exit(process), timeout=2)
+                    except (asyncio.TimeoutError, ProcessLookupError):
+                        pass
+            else:
+                # Same wait, but check every 0.2s whether the user asked to
+                # move this command to the background (the process is not
+                # killed on detach; it keeps running as a BackgroundJob).
+                outcome: str | None = None
+                exit_waiter = asyncio.create_task(_wait_process_exit(process))
+                try:
+                    try:
+                        outcome = await asyncio.wait_for(
+                            self._wait_exit_or_detach(detach_key, exit_waiter),
+                            timeout=timeout,
+                        )
+                    except asyncio.TimeoutError:
+                        timed_out = True
+                        await self._kill(process)
+                        try:
+                            await asyncio.wait_for(_wait_process_exit(process), timeout=2)
+                        except (asyncio.TimeoutError, ProcessLookupError):
+                            pass
+                finally:
+                    if not exit_waiter.done():
+                        exit_waiter.cancel()
+                    if outcome == "detach" and reader_task is not None:
+                        detached_result = self._detach_to_background(
+                            process=process,
+                            buffer=buffer,
+                            reader_task=reader_task,
+                            reader_stats=reader_stats,
+                            reader_timeout=reader_timeout,
+                            command=command,
+                            cwd=cwd,
+                            session_id=session_id,
+                            tool_call_id=detach_key,
+                            started_at=started_at,
+                            started_monotonic=started,
+                            max_output=max_output,
+                        )
+                        detached = True
+                    await asyncio.gather(exit_waiter, return_exceptions=True)
+                if detached_result is not None:
+                    return detached_result
             # 进程结束后把剩余输出读完（有上限，不会撑爆内存）。
             # 若有后代进程逃出进程组继续持有 stdout，reader 可能永远等不到 EOF；
             # 超时后必须如实标注 incomplete，不能把缺尾的输出伪装成完整结果（F-03）。
@@ -192,20 +452,27 @@ class ShellManager:
         except asyncio.CancelledError:
             # Stop button / kill_agent / runtime.shutdown(): the caller is gone but
             # the process group still owns real OS processes. Reap before re-raising.
-            if reader_task is not None and not reader_task.done():
-                reader_task.cancel()
-                await asyncio.gather(reader_task, return_exceptions=True)
-            await self._terminate_foreground(process)
+            # A detached job is now owned by its supervisor; do not kill it.
+            if not detached:
+                if reader_task is not None and not reader_task.done():
+                    reader_task.cancel()
+                    await asyncio.gather(reader_task, return_exceptions=True)
+                await self._terminate_foreground(process)
             raise
         except BaseException:
             # Any other escape (including KeyboardInterrupt) must not leak the child.
-            if reader_task is not None and not reader_task.done():
-                reader_task.cancel()
-                await asyncio.gather(reader_task, return_exceptions=True)
-            await self._terminate_foreground(process)
+            if not detached:
+                if reader_task is not None and not reader_task.done():
+                    reader_task.cancel()
+                    await asyncio.gather(reader_task, return_exceptions=True)
+                await self._terminate_foreground(process)
             raise
         finally:
             self._foreground.pop(process.pid, None)
+            if detach_key:
+                if self._foreground_calls.get(detach_key) is call:
+                    self._foreground_calls.pop(detach_key, None)
+                self._detach_requests.discard(detach_key)
 
     def _kill_group(self, process: asyncio.subprocess.Process) -> None:
         """SIGKILL the whole process group, falling back to the direct child."""
@@ -397,10 +664,20 @@ class ShellTool:
         timeout = min(900, max(1, int(args.get("timeout_seconds", 120) or 120)))
         result = await self.manager.run_foreground(
             str(args["command"]), cwd=ctx.workspace, timeout=timeout,
+            session_id=ctx.session_id, run_id=ctx.run_id, tool_call_id=ctx.tool_call_id,
         )
         result["run_id"] = ctx.run_id
         result["tool_call_id"] = ctx.tool_call_id
         output = result["output"] or "(no output)"
+        if result.get("status") == "backgrounded":
+            shell_id = str(result.get("shell_id") or "")
+            return ToolResult(
+                f"$ {result['command']}\n"
+                f"用户已将该命令转入后台，任务 ID={shell_id}；可用 shell_read 查询，任务结束会通知。\n"
+                f"{output}",
+                is_error=False,
+                data={"shell": result},
+            )
         summary = (
             f"$ {result['command']}\n"
             f"status: {result['status']} · exit {result['exit_code']} · {result['duration_ms']}ms\n"
