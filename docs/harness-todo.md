@@ -28,3 +28,13 @@
 本轮通过 `node --check`（app、settings、model picker）、`git diff --check` 和 jsdom 行为测试；覆盖五个 Go 预设及各自思考等级、GLM 视觉能力、四个右栏标签、目标修正发送、文件差异展开/收起、变更统计和思考占位符。使用 Chromium 390 CSS px / DPR 2 移动视口检查并截图记录文件差异栏与五模型选择器。
 
 真实 OpenCode Go 账户额度尚未联调；移动视口截图属于本地原型预览，不代表 Safari/Android 真机验收。
+
+## 2026-12-12 新增（本轮）
+
+- `browser` 原生工具：转发 agent-browser CLI（argv、无 shell、输出原样），源码 vendor 在 `third_party/agent-browser`。
+- MCP：stdio 客户端 + `mcp_list` / `mcp_call`，配置 `<data_dir>/mcp_servers.json`；系统提示只保留服务器名索引。
+- 中途换模型：记录上次模型，发 `session.model.changed` 并在上下文尾部通知“模型已从 A 更换为 B”。
+- 常驻操作契约：身份/待办/沟通/推理/执行/工程标准/委派/验证/收尾，各档位与子代理都注入；Ultra 原文不动。
+- MIX 会话指令：`update_directives`（用户指示 ≤750 字、会话规则 ≤500 字），默认只进尾部差量通知，压缩/换模型等重建时才并入系统提示；长期规则可写 AGENTS.md。
+- 代理名册：状态没变时只回一行摘要，变化时才重发完整名册（名字＋描述＋状态）。
+- UI：运行中去掉重复的“本轮进展”标题；字号统一到 `--fs-*` 令牌（视觉尺寸不变）。
