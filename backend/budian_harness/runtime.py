@@ -335,8 +335,8 @@ def build_context_reminder(
             "- 工作方式：每轮迭代先用 update_plan 把要做的事拆成 todo 清单，再逐项执行；"
             "本轮结束时系统会自动唤醒下一轮迭代。\n"
             "- 标记完成（complete_goal）或受阻（block_goal）都需要二次确认："
-            "第一次调用只是确认提醒，需再次调用才生效；"
-            "不确定目标是否真的完成/受阻时，倾向于继续推进而不是结束。"
+            "第一次调用只是提醒；再次调用前必须先做严格自查（证据、测试、已尝试的替代路径）。"
+            "确认后再次调用即结束；自查发现还有可做的工作，就不要再次调用，继续推进。"
         )
     if directives:
         parts.append(directives)
@@ -1378,6 +1378,12 @@ class Runtime:
         model = self._session_models.get(session_id) or self.default_model
         if not model or self.provider_router is None:
             return None
+        # router 模式下 self.provider 是 mock 兜底；审计必须走真实路由。
+        try:
+            route = self.provider_router.resolve(model)
+            stream = route.adapter.stream
+        except Exception:
+            return None
         history = self._provider_history(session_id)[-6:]
         context = "\n".join(
             f"{item.get('role')}: {str(item.get('content'))[:300]}" for item in history
@@ -1395,7 +1401,7 @@ class Runtime:
         )
         text = ""
         try:
-            async for chunk in self.provider.stream(ChatRequest(
+            async for chunk in stream(ChatRequest(
                 model=model,
                 messages=[Message(role="system", content=system), Message(role="user", content=prompt)],
                 session_id=session_id,

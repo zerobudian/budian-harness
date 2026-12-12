@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import pytest
+
 from budian_harness.store import EventStore
 from budian_harness.tools.base import ToolContext
 from budian_harness.tools.state import (
@@ -205,3 +207,23 @@ async def test_goal_tools_error_when_no_goal_exists(tmp_path):
         assert "没有目标" in result.content
 
     assert _events(store, session["id"], "goal.updated") == []
+
+
+@pytest.mark.asyncio
+async def test_goal_confirmations_demand_evidence_before_ending(tmp_path):
+    """结束目标前的二次确认必须要求自查证据，而不是一句"请再次确认"。"""
+    store = EventStore(tmp_path / "h.sqlite3")
+    sid = store.create_session(title="g", workspace=str(tmp_path), mode="full")["id"]
+    ctx = ToolContext(session_id=sid, run_id="r1", workspace=tmp_path, store=store,
+                      emit=lambda etype, data: store.append_event(sid, etype, data))
+
+    await SetGoalTool().run({"text": "交付 X"}, ctx)
+    await StartGoalTool().run({}, ctx)
+
+    first = await CompleteGoalTool().run({}, ctx)
+    assert "严格自查" in first.content and "测试" in first.content
+    assert "再次调用" in first.content
+
+    second = await BlockGoalTool().run({"reason": "外部依赖不可用"}, ctx)
+    assert "严格自查" in second.content
+    assert "替代路径" in second.content

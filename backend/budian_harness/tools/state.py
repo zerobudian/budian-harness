@@ -378,8 +378,13 @@ class CompleteGoalTool(_GoalTool):
         if ctx.run_id not in self._pending_confirmations:
             self._pending_confirmations.add(ctx.run_id)
             return ToolResult(
-                f"需要确认：目标「{current.get('text', '')}」将标记为完成。"
-                "请再次调用 complete_goal 确认。",
+                f"需要确认：目标「{current.get('text', '')}」将标记为完成。\n"
+                "再次调用 complete_goal 之前，先做一次严格自查（不要凭印象）：\n"
+                "1) 逐条对照原始要求与待办，每条都要有实际交付物；\n"
+                "2) 相关测试/构建/运行验证是否真的执行过，并给出结果；\n"
+                "3) 是否还有未验证项、占位、mock 通过或被跳过的检查。\n"
+                "任何一条不满足：不要再次调用，继续修复或再跑几轮验证。\n"
+                "确认确实完成：再次调用即生效，目标结束（之后用户仍可让你继续）。",
                 data={"needs_confirmation": True, "goal": dict(current)},
             )
 
@@ -423,8 +428,13 @@ class BlockGoalTool(_GoalTool):
         if ctx.run_id not in self._pending_confirmations:
             self._pending_confirmations.add(ctx.run_id)
             return ToolResult(
-                f"需要确认：目标「{current.get('text', '')}」将标记为受阻（原因：{reason}）。"
-                "请先确认无法绕开该阻塞；仍要标记请再次调用 block_goal。",
+                f"需要确认：目标「{current.get('text', '')}」将标记为受阻（原因：{reason}）。\n"
+                "再次调用 block_goal 之前，先做一次严格自查：\n"
+                "1) 是否用工具实际复现了该阻塞，而不是推断；\n"
+                "2) 是否至少尝试过一种替代路径，并记录结果；\n"
+                "3) 列出已排除的方案与证据。\n"
+                "还有可尝试的路径：不要再次调用，直接继续推进。\n"
+                "确认无法绕开：再次调用即生效，目标结束（之后用户仍可让你继续）。",
                 data={"needs_confirmation": True, "goal": dict(current), "reason": reason},
             )
 
