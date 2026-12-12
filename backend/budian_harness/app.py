@@ -60,9 +60,16 @@ from .settings_store import (
     SettingsStore,
     default_settings,
 )
+from .directives import (
+    EVENT_TYPE as DIRECTIVES_EVENT,
+    DirectivesError,
+    append_rules_to_agents_md,
+    from_event as directives_from_event,
+    merge_update as merge_directives,
+)
 from .questions import QuestionError
 from .skills import SkillError, SkillManager
-from .store import EventStore
+from .store import EventStore, utc_now
 from .tools.state import (
     GoalStateError,
     goal_deleted,
@@ -161,6 +168,12 @@ class ProviderBody(BaseModel):
 
 class QuestionAnswerBody(BaseModel):
     answers: list[dict[str, Any]]
+
+
+class DirectivesBody(BaseModel):
+    user_instruction: str | None = None
+    session_rules: str | None = None
+    persist_rules: bool = False
 
 
 class GoalActionBody(BaseModel):
@@ -793,6 +806,38 @@ def create_app(
         if session is None:
             raise HTTPException(status_code=404, detail="session not found")
         return session
+
+    @app.get("/api/sessions/{session_id}/directives", dependencies=[Depends(auth)])
+    async def get_directives(session_id: str) -> dict[str, Any]:
+        store: EventStore = app.state.store
+        if store.get_session(session_id) is None:
+            raise HTTPException(status_code=404, detail="session not found")
+        current = directives_from_event(store.latest_event(session_id, DIRECTIVES_EVENT))
+        return current.as_event_data()
+
+    @app.put("/api/sessions/{session_id}/directives", dependencies=[Depends(auth)])
+    async def put_directives(session_id: str, body: DirectivesBody) -> dict[str, Any]:
+        store: EventStore = app.state.store
+        session = store.get_session(session_id)
+        if session is None:
+            raise HTTPException(status_code=404, detail="session not found")
+        current = directives_from_event(store.latest_event(session_id, DIRECTIVES_EVENT))
+        try:
+            updated = merge_directives(
+                current,
+                user_instruction=body.user_instruction,
+                session_rules=body.session_rules,
+                updated_at=utc_now(),
+            )
+        except DirectivesError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from None
+        store.append_event(session_id, DIRECTIVES_EVENT, updated.as_event_data())
+        if body.persist_rules and session.get("workspace"):
+            try:
+                append_rules_to_agents_md(Path(session["workspace"]), updated.session_rules)
+            except OSError as exc:
+                raise HTTPException(status_code=400, detail=f"写入 AGENTS.md 失败：{exc}") from None
+        return updated.as_event_data()
 
     @app.patch("/api/sessions/{session_id}", dependencies=[Depends(auth)])
     async def patch_session(session_id: str, body: SessionPatch) -> dict[str, Any]:
