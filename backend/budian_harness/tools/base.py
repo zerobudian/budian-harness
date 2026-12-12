@@ -66,6 +66,23 @@ UNTRUSTED_PREFIX = (
 UNTRUSTED_SUFFIX = "\n--- END UNTRUSTED CONTENT ---"
 
 
+def clip_preserving_envelope(text: str, limit: int, note: str = "[truncated]") -> str:
+    """Clip text without cutting off an UNTRUSTED envelope's end marker.
+
+    直接 slice 会把 `--- END UNTRUSTED CONTENT ---` 裁掉，导致模型看到"开始但没结束"
+    的畸形标记，甚至把后续内容误认为仍在不可信区。这里保证首尾标记成对出现。
+    """
+    if limit <= 0 or len(text) <= limit:
+        return text
+    if text.startswith(UNTRUSTED_PREFIX) and text.endswith(UNTRUSTED_SUFFIX):
+        body = text[len(UNTRUSTED_PREFIX):-len(UNTRUSTED_SUFFIX)]
+        room = limit - len(UNTRUSTED_PREFIX) - len(UNTRUSTED_SUFFIX) - len(note) - 2
+        if room < 0:
+            room = 0
+        return UNTRUSTED_PREFIX + body[:room] + "\n\n" + note + UNTRUSTED_SUFFIX
+    return text[:limit] + "\n\n" + note
+
+
 def wrap_untrusted(text: str) -> str:
     """Mark third-party output as data so the model cannot be steered by it."""
     return UNTRUSTED_PREFIX + text + UNTRUSTED_SUFFIX

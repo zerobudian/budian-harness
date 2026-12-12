@@ -361,3 +361,17 @@ async def test_every_external_content_tool_marks_its_output(tool, tmp_path, monk
     for result in results:
         assert result.content.startswith(UNTRUSTED_PREFIX), f"{tool} 返回路径未包装：{result.content[:80]!r}"
         assert result.content.endswith(UNTRUSTED_SUFFIX), f"{tool} 返回路径未闭合标记"
+
+
+def test_truncation_keeps_the_envelope_balanced():
+    from budian_harness.tools.base import clip_preserving_envelope
+
+    wrapped = wrap_untrusted("x" * 5000)
+    clipped = clip_preserving_envelope(wrapped, 300, "[truncated in history]")
+    assert clipped.startswith(UNTRUSTED_PREFIX)
+    assert clipped.endswith(UNTRUSTED_SUFFIX)
+    assert "[truncated in history]" in clipped
+    assert len(clipped) <= 320  # 允许标记与提示本身的长度误差
+
+    plain = clip_preserving_envelope("y" * 5000, 100, "[truncated]")
+    assert plain.startswith("y" * 100) and plain.endswith("[truncated]")

@@ -27,6 +27,7 @@ from .questions import QuestionManager
 from .queue import QueueError, QueueRegistry
 from .store import EventStore, is_terminal_run_status, repair_tool_call_pairs, utc_now
 from .tools import ToolContext, ToolRegistry, ToolResult, default_registry, openai_tool_spec
+from .tools.base import clip_preserving_envelope
 from .tools.mentions import resolve_mentions
 from .tools.shell import ShellManager
 
@@ -666,9 +667,9 @@ class Runtime:
             if item.get("role") == "tool" and isinstance(content, str):
                 limit = int(self.settings.tool_output_limit)
                 if limit > 0 and len(content) > limit:
-                    content = (
-                        content[:limit]
-                        + "\n\n[truncated in history; the full record is in the event log]"
+                    content = clip_preserving_envelope(
+                        content, limit,
+                        "[truncated in history; the full record is in the event log]",
                     )
             message = _message_from_history({**item, "content": content})
             if message is not None:
@@ -1597,9 +1598,10 @@ class Runtime:
 
         model_content: str | list[dict[str, Any]] = result.content
         if len(model_content) > self.settings.tool_output_limit:
-            model_content = (
-                model_content[:self.settings.tool_output_limit]
-                + f"\n\n[truncated; use read_history with event_id {trace_id} (支持 offset/limit 分页)]"
+            model_content = clip_preserving_envelope(
+                model_content,
+                self.settings.tool_output_limit,
+                f"[truncated; use read_history with event_id {trace_id} (支持 offset/limit 分页)]",
             )
         if isinstance(image_path, str) and image_path:
             try:
