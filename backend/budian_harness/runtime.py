@@ -344,8 +344,10 @@ def build_context_reminder(
         parts.append(_format_agent_roster(agents, is_child=is_child))
     if plan_mode:
         parts.append(
-            "当前处于计划模式：先调查与规划，写 plan.md，并向用户说明计划等待批准；"
-            "在用户批准前不要执行修改。"
+            "当前处于计划模式（常规执行不等批准的唯一例外）：先调查与规划，写 plan.md，"
+            "向用户说明计划并等待批准；在用户批准前不要执行修改。"
+            "这是计划模式的显式要求，优先于契约第 4 节「不要只给计划」；"
+            "批准后按契约立即执行，不要再等待额外确认。"
         )
     return (
         CONTEXT_REMINDER_MARKER + "\n"

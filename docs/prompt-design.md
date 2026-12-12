@@ -1,88 +1,152 @@
 # 系统提示设计（Harness × 模型行为调优）
 
-> 版本：2026-12-05 · 实现：`backend/budian_harness/prompt_guidance.py` + `runtime.build_system_prompt()`
-> 目标：系统提示除了工具约束、定义描述和状态描述之外，还要承载**行为策略**（怎么工作、何时主动组队、如何汇报）与 **Ultra 模式调优**；这部分决定「模型会不会主动用 Ultra-Agents-Team」。
+> 版本：2026-12-13 · 实现：`backend/budian_harness/prompt_guidance.py` + `runtime.build_system_prompt()`
+> 目标：系统提示承载**完整《代理运行契约》**（Identity + 10 章 + Core Operating Principle）、
+> 仓库特有约定、Ultra 原文与档位执行规模；契约对主代理、子代理和所有思考档位常驻。
 
-## 1. 改造前的现状
+## 1. 注入位置与组装顺序
 
-旧提示只有：身份（主代理/子代理）、诚实要求、平台/语言/日期、Ultra 单句（"Ultra code mode 下尽可能用子代理…"）、`AGENTS.md`、Skills、子代理名册。
+`runtime.build_system_prompt()` 是唯一系统提示入口，每次模型请求前按固定顺序拼接：
 
-缺口：
-- 没有「何时拆任务、何时派子代理、派发后主代理做什么」的策略，模型容易全部串行做。
-- 没有权限选择、写范围不重叠、结论复核要求，团队容易互相覆盖或盲信结果。
-- Ultra 只有一句口号，没有用户提供的完整调优文本。
-- 没有「模型 × 思考档位」的语义（ultra 是 UI 档、传输仍是 max）。
+| 顺序 | 内容 | 来源 | 是否静态 |
+|---|---|---|---|
+| 1 | 主代理/子代理身份、诚实原则、系统与语言 | `runtime.py` | 是 |
+| 2 | 用户自定义指令、MIX 会话指令（仅上下文重建时） | `runtime.py` | 会话内稳定 |
+| 3 | **完整运行契约 `AGENT_CONTRACT`** | `prompt_guidance.py` | 是 |
+| 4 | 仓库特有约定 `HARNESS_SPECIFIC` | `prompt_guidance.py` | 是 |
+| 5 | 委派产品参数 `DELEGATION_POLICY`（主代理）/ 子代理职责 `CHILD_BEHAVIOR`（子代理） | `prompt_guidance.py` | 是 |
+| 6 | 交付汇报的 VisualUI 围栏格式 `REPORTING` | `prompt_guidance.py` | 是 |
+| 7 | 当前模型与档位 `model_effort_guidance()` | 请求参数 | 会话内稳定 |
+| 8 | 档位质量底线 + 分档执行规模（主代理、非 Ultra） | `prompt_guidance.py` | 是 |
+| 9 | Ultra 用户原文 `ULTRA_MODE_TUNING`（Ultra，追加不替代） | 用户原文 | 是 |
+| 10 | 工作区 `AGENTS.md`、Skills 摘要、MCP 服务器名 | 工作区/配置 | 低频变化 |
 
-## 2. 设计原则
+契约位于身份段之后、`AGENTS.md`/Skills/MCP 之前，是行为策略的第一段。日期、roster、
+goal、压缩摘要、计划模式等每请求变化的内容仍只走末尾 `<context-reminder>`，因此
+系统提示字节稳定，前缀缓存不受影响（`tests/test_system_prompt.py::test_system_prompt_is_frozen_static_segment`、
+`tests/test_prefix_cache.py`）。
 
-1. **行为层与工具层分离**：提示只写"怎么工作/何时协作"，工具 schema 与参数留在工具描述里，避免重复和漂移。
-2. **可执行、可验收**：每条规则都能对应到可观察行为（是否派子代理、是否复核、是否声明未验证）。
-3. **短**：常驻层约 1.1k 字符（normal），Ultra 模式约 2.0k 字符（含逐字调优），不挤占任务上下文。
-4. **Ultra 原文逐字**：用户提供的调优文本作为产品级 prompt 原样注入，测试断言关键句。
-5. **子代理分支收窄**：子代理不注入组队策略、不允许再派子代理，只保留任务职责与向 parent 汇报。
+### 契约覆盖矩阵
 
-## 3. 分层结构（`build_guidance()` 组装）
+| 场景 | 契约 12 块 | 档位调优 | Ultra 原文 |
+|---|---|---|---|
+| 主代理 None/Minimal/Low/Medium/High/Xhigh/Max | 完整 | 对应档位 + 共用质量底线 | 否 |
+| 主代理 Ultra | 完整 | 不叠加（Ultra 原文替代档位段） | 逐字追加 |
+| 子代理（任意档位，含 Ultra） | 完整 | 不注入（只对主代理生效） | 仅 Ultra 时逐字追加 |
+| 无模型/无档位 | 完整 | 仅共用质量底线 | 否 |
 
-| 层 | 内容 | 生效范围 |
-|---|---|---|
-| L0 身份与诚实 | 主代理/子代理身份、不虚报工具执行、不伪造结果 | 全部 |
-| L1 环境与状态 | 当前系统、语言、日期、`AGENTS.md`、Skills、子代理名册 | 全部（名册每次请求前刷新） |
-| L2 工作原则 | 先取证后结论、小步可验证、只改必要部分、区分已计划/已执行/未验证、长任务落文件、压缩后按轨迹 ID 回读 | 全部 |
-| L3 多智能体协作 | 主动派子代理的典型场景、8 并发上限、权限选择、写范围不重叠、非阻塞沟通、主代理复核、简单任务 solo | 仅主代理 |
-| L4 交付与汇报 | 逐条核对、先结果后证据、未验证/失败如实写、不改验收口径 | 全部 |
-| L5 模型×档位 | 当前模型、当前 effort、`ultra → 传输 max`、Ultra=最高投入而非新字段 | 全部 |
-| L6 Ultra 调优全文 | 用户 2026-12-05 提供的 Ultra Mode 文本（主动多智能体/深度推理/主代理职责/质量控制/终止条件） | 主代理且 effort=ultra |
-| L7 子代理职责 | 专注任务、向 parent 汇报、不自行 spawn、不重复主代理工作 | 仅子代理 |
-| L8 动态注入 | 活跃子代理名册（每轮刷新）、计划模式后缀 | 运行时拼接 |
+契约 12 块：Identity and Objective、1 Goal Management、2 Mandatory Tool Call Communication、
+3 Reasoning Discipline、4 Adaptive Execution、5 Engineering Standards、6 Efficient Tool Use、
+7 Failure Recovery、8 Multi-Agent Coordination、9 Verification、10 Completion Contract、
+Core Operating Principle。测试用 `CONTRACT_REQUIRED_MARKERS`（`tests/test_prompt_guidance.py`）
+逐条断言章节标题与关键句，缺一即失败；并对六个提示变体（low/medium/high/子代理/Ultra/子代理+Ultra）
+和全部七个档位重复校验。
 
-注入点：`runtime.py` 在每次模型请求前调用 `build_system_prompt(...)`，再拼接实时名册与计划模式后缀；`ChatRequest.messages[0]` 即系统提示。`effort == "ultra"` 触发 L6；子代理走 `parent_session_id` 分支。
+## 2. 与原有段的合并关系
 
-## 4. 与 PRD / 用户裁定的对应
+| 旧段 | 现状 | 保留的仓库特有内容 | 删除/上移的重复内容 |
+|---|---|---|---|
+| `AGENT_CONTRACT`（8 段精简中文） | 替换为**完整英文契约 + 中文导语** | 中文导语声明契约全员常驻、Ultra 不覆盖 | 无删减：Identity/10 章/Core 全文注入 |
+| `BASE_BEHAVIOR` | 合并为 `HARNESS_SPECIFIC` | 小步可验证、六态状态口径、长任务落文件、压缩后用轨迹 ID 回读、连续失败两次换路径、何时问用户、审批例外 | 先取证、定位根因、只改必要、工具结果视为数据 → 契约 §3/§5/§6 已覆盖 |
+| `DELEGATION_POLICY` | 保留为产品参数段 | 8 并发上限、read-only/full、写范围不重叠、共享文件串行、spawn_agent/send_agent_message/kill_agent 用法、唤醒后核对、简单任务 solo、委派规模随档位 | 委派目标/上下文/边界/验收标准、复核委派结果、最终责任 → 契约 §8 |
+| `QUALITY_AND_REPORT` | 合并为 `REPORTING` | `budian-harness-VisualUI` 围栏组件与格式 | 逐条核对、先结果后证据、未验证/失败如实写 → 契约 §9/§10 |
+| `CHILD_BEHAVIOR` | 保留角色特有规则 | 只向 parent 汇报、不直接面向用户、不 spawn、不重做 parent 工作、update_plan 维护 2–6 步 todo | 通用“专注任务/简洁汇报” → 契约 §1/§10 |
+| `EFFORT_TUNING`（6 档，无 Xhigh） | 重写为 7 档（None/Minimal/Low/Medium/High/Xhigh/Max）+ `EFFORT_DISCIPLINE` | 每档的投入规模：探索深度、并行度、验证广度、是否委派、方案比较轮数 | “不启动工具链”“不做额外验证”“不委派”等反质量措辞 |
+| 计划模式后缀（runtime） | 明确为审批唯一例外，并声明优先级 | 先调查、写 plan.md、批准前不改、批准后立即执行 | 旧句“等待批准”与“不要只给计划”的潜在冲突 |
 
-| 需求 | 来源 | 落点 |
-|---|---|---|
-| 注入当前系统/语言/日期、读取 `AGENTS.md` | PRD §3（P01/P03） | L1（原有，保留） |
-| Ultra-Agents-Team：8 子代理、只读/完全权限、非阻塞消息、结束唤醒、主代理看子代理回复 | PRD §7（P04） | L3 + 名册 + `spawn_agent` 工具描述 |
-| Ultra 模式调优（主动多智能体、深度推理、主代理职责、质量控制、终止条件） | 用户 2026-12-05 原文 | L6（逐字注入，仅 ultra） |
-| Ultra 档位：滑块最顶、显示 Ultra、请求传 max | 用户 2026-12-05 | L5 + 前端 `is-ultra` |
-| 问用户非阻塞、子代理提问唤醒 | PRD §15 / §7 | L3 + 工具描述 |
-| 诚实与交付质量（不得以部分实现/未验证声明代替） | PRD §17 / 用户目标 | L2 + L4 |
+### 已消解的冲突
 
-## 5. 工具描述协同
+1. **审批口径**：旧 `BASE_BEHAVIOR` 说“说完直接执行，不要等批准”，计划模式又说“等待批准”。
+   现在统一为：常规执行不需要用户先批准；**计划模式是唯一例外**。计划模式后缀进一步声明
+   “这是计划模式的显式要求，优先于契约第 4 节「不要只给计划」；批准后按契约立即执行”。
+   旧绝对句“不要等批准”“必须先批准”不再出现。
+2. **沟通与静默**：契约 §2 要求每次工具调用前有一句可见说明；提示中不再出现“不必说明/无需说明”
+   或允许静默的表述，`test_tool_call_communication_is_never_silent` 断言。
+3. **档位 vs 质量**：旧 None 说“不启动工具链”、Minimal 说“不做额外验证”、Low 曾用“不委派”，
+   等于鼓励牺牲质量。现在所有档位共享 `EFFORT_DISCIPLINE`：档位只调投入规模，任何档位都不得
+   以速度为借口牺牲质量、不得跳过必要工具调用、不得跳过与结论直接相关的验证、不得把“没验证”
+   说成“已验证”、不得删减需求或降低验收标准；工具链在所有档位都允许使用。
+4. **委派全局策略 vs 低档不派**：`DELEGATION_POLICY` 增加“委派规模随档位缩放”，Low 及以下
+   默认串行（不是禁止），Medium 可派只读信息代理，High/Max 主动拆分并行；不再出现绝对的
+   “任何档位都不委派”。
+5. **子代理 vs 契约委派章**：`CHILD_BEHAVIOR` 明确“你的角色没有 spawn_agent 权限，契约第 8 节
+   的委派条款不适用于你的角色，其余契约照常生效”，与工具层权限一致，不构成矛盾。
 
-`spawn_agent` 的描述从"启动子代理"扩展为"主动使用时机"：代码库探索、方案研究、独立模块实现、问题诊断、测试、代码审计、资料检索；并写明权限选择、写范围不重叠、派发后主代理继续推进。模型看到的是"何时用"，而不是只有参数。
+## 3. 尺寸（`estimate_tokens`，空工作区）
 
-## 6. 实现与验证证据
+测量条件：`build_system_prompt(Path("/tmp/sizeprobe"), model="deepseek-v4.1-flash", effort=...)`，
+工作区无 `AGENTS.md`、无 Skills、无 MCP；字符数含身份/系统/语言/模型档位说明。
 
-| 证据 | 内容 |
-|---|---|
-| `backend/budian_harness/prompt_guidance.py` | L0–L7 文本与 `build_guidance()`；Ultra 原文常量 `ULTRA_MODE_TUNING` |
-| `backend/budian_harness/runtime.py` | `build_system_prompt(model/effort...)`、调用点传参、每轮名册刷新 |
-| `backend/tests/test_prompt_guidance.py`（7 项，全过） | 默认提示含主动派发策略；Ultra 含逐字调优与 `实际传输值：max`；子代理不注入组队策略；运行时捕获模型请求，断言 system 内容真的进入 `ChatRequest` |
-| `backend/tests/test_tool_loop.py::test_ultra_mode_maps_to_max_and_injects_prompt` | ultra 请求 `effort == "max"`，系统提示含 Ultra 调优关键段 |
-| `backend/tests/test_mock_delegation.py`（2 项，全过） | 离线 mock 完整跑通：用户消息 → `spawn_agent` 工具调用 → 审批 → 子代理执行 → `agent.completed` → 主代理收到汇报 |
-| 实测（HTTP，mock 模式） | 同一会话两次「演示子代理协作」：`agent.spawned=2`、`approval.requested=1`（allow_always 记住后不再问）、`agent.completed=2` |
+| 提示 | 字符（前） | 字符（后） | token（前） | token（后） | 行数（后） |
+|---|---:|---:|---:|---:|---:|
+| 主代理 Low | 3,016 | **8,536** | 1,529 | **2,578** | 230 |
+| 主代理 Medium | 3,048 | **8,518** | 1,543 | **2,565** | 229 |
+| 主代理 High | 3,050 | **8,544** | 1,547 | **2,584** | 230 |
+| 主代理 Max | 3,068 | **8,561** | 1,556 | **2,595** | 230 |
+| 子代理 | 2,668 | **7,973** | 1,331 | **2,278** | 211 |
+| Ultra | 3,757 | **9,026** | 1,940 | **2,851** | 252 |
 
-尺寸：normal 主代理提示 1134 字符 / 37 行；Ultra 模式 1973 字符 / 70 行；子代理 893 字符。
+分项：完整契约 `AGENT_CONTRACT` 6,598 字符 / 1,674 token（180 行）；Ultra 原文
+`ULTRA_MODE_TUNING` 772 字符 / 435 token（逐字未变）；2026-12-13 的
+`EFFORT_TUNING` 与 `EFFORT_DISCIPLINE` 合计约 1.0k 字符。主代理 High 的 guidance 块
+8,389 字符 / 2,512 token；Ultra guidance 8,871 字符 / 2,778 token；子代理 guidance
+7,769 字符 / 2,176 token。
 
-## 7. 已知限制
+代价：主代理系统提示约增加 **5.4k 字符 / 约 1.0k token**，Ultra 约增加 5.2k 字符 / 0.9k token。
+所有内容都是静态常量，不引入每请求变化，缓存前缀仍稳定。
 
-- 未用真实供应商验证模型是否遵循（本环境无 Go/DeepSeek Key）；mock 只证明机制，不代表模型行为质量。
-- 提示长度固定但未按模型上下文预算动态裁剪；极小上下文模型需再评估。
-- 子代理并发上限由 runtime 强制（第 9 个 spawn 被拒），不依赖提示自觉。
-- 「主动派发」是否触发取决于模型判断；提示给出触发场景，但未做后验统计（需要真实模型流量）。
+## 4. 能力 A/B（真实后端）
 
-## 8. 2026-12-12 变更：常驻操作契约 + MIX 上下文
+- 环境：`cd backend && BUDIAN_PROVIDER=router python3 -m budian_harness --data-dir .runtime --host 127.0.0.1 --port 8798`，任务结束杀服务。
+- 模型/努力：`deepseek-v4.1-flash`、`effort=low`；`python3 scripts/eval_suite.py --base http://127.0.0.1:8798 --model deepseek-v4.1-flash --effort low --out ...`。
+- 两个任务：`fix_add`（修 `calc.py` 让测试通过）、`implement_parse`（实现 `parse_kv` 并自测）。
 
-- **操作契约（AGENT_CONTRACT）**：所有档位、主代理与子代理都注入身份/待办/沟通/
-  推理/执行/工程标准/工具使用/协作验证/收尾九段；Ultra 原文 `ULTRA_MODE_TUNING`
-  仍按原逻辑逐字追加，契约不替代它。
-- **MIX 会话指令**：`session.directives` 保存 `user_instruction`（≤750 字）与
-  `session_rules`（≤500 字）；默认只出现在末尾 `<context-reminder>`，更新时只标注
-  变动字段；压缩或换模型等上下文重建时并入系统提示，之后尾部不再重复。
-- **代理名册差量**：名册指纹不变时，尾部只留一行运行中/空闲摘要，变化时才重发
-  完整名册（名字＋描述＋状态）；完整快照仍可用 `list_agents` 按需取。
-- **模型身份变更**：换模型时发 `session.model.changed`，并在尾部通知
-  “模型已从「A」更换为「B」”，同一次请求即触发上下文重建。
-- **冷门工具索引**：MCP 只在系统提示里保留服务器名，工具 schema 通过 `mcp_list`
-  按需加载；浏览器工具把 CLI 声明为一个原生工具，不额外常驻大段说明。
+| 任务 | 改动前 verified | 改动前 prompt_tokens | 改动前轮数 | 改动前耗时 | 改动后 verified | 改动后 prompt_tokens | 改动后轮数 | 改动后耗时 |
+|---|---|---:|---:|---:|---|---:|---:|---:|
+| fix_add | ✅ | 25,760 | 4 | 22.3 s | ✅ | 32,999 | 5 | 28.4 s |
+| implement_parse | ✅ | 33,860 | 5 | 37.0 s | ✅ | 40,909 | 6 | 29.2 s |
+| 合计 | **2/2** | 59,620 | 9 | 59.3 s | **2/2** | 73,908 | 11 | 57.6 s |
+
+轮数 = 该会话 `assistant.message` 事件数；prompt_tokens 为供应商返回的会话累计值
+（可能含缓存计费口径）。改动后两个任务仍 2/2 verified；prompt token 增加 14,288（+24.0%），主要来自
+完整契约的常驻注入；总耗时 57.6 s（略低于改动前），未观察到任务能力回退。
+改动后共复测两次（另一次 fix_add 34,729 / implement_parse 35,907），两次都 2/2；
+prompt token 随缓存命中与模型轮次有波动，以上为最终代码的最后一次运行。
+
+## 5. 验证
+
+```bash
+cd backend
+python3 -m pytest -q tests/test_prompt_guidance.py tests/test_prefix_cache.py \
+  tests/test_system_prompt.py tests/test_goal_actions.py
+# 61 passed
+```
+
+重点断言：
+
+- `CONTRACT_REQUIRED_MARKERS`：12 块齐全，主代理 low/medium/high、子代理、Ultra、
+  子代理+Ultra 六种提示逐条断言；七个档位（None/Minimal/Low/Medium/High/Xhigh/Max）亦逐条断言。
+- `test_ultra_contract_is_complete_and_ultra_text_is_appended`：契约在前、Ultra 全文在后；
+  `ULTRA_SHA256` 固定原文指纹，改写/漏行即失败。
+- `test_repo_sections_do_not_repeat_contract`：旧 `## 工作原则`、`## 交付与汇报`、
+  “定位根因，再修改”“子代理的结论不等于事实”不再残留；契约第 8 节复核句只出现一次。
+- `test_approval_wording_is_unified`：常规不等批准 + 计划模式唯一例外成对出现；
+  “不要等批准”“必须先批准”不存在；计划模式提醒声明优先于契约第 4 节。
+- `test_each_tier_forbids_speed_over_quality` / `test_old_quality_sacrificing_wording_is_gone`：
+  每档都有质量底线，旧反质量措辞消失。
+- 运行时链路：`test_system_prompt_reaches_model_request_with_delegation_policy` 与
+  `test_ultra_effort_request_carries_full_ultra_tuning_and_max_transport` 捕获真实
+  `ChatRequest.messages[0]`，确认契约与 Ultra 原文确实进入模型请求。
+
+## 6. 风险与限制
+
+- 契约保留英文原文（产品契约的逐字来源），中文界面下为英文段；模型中英混排可理解，
+  但人工审阅需对照英文条款。若后续要做中文逐条等价改写，必须同步更新 `CONTRACT_REQUIRED_MARKERS`，
+  并保持“不得删减条款”的覆盖。
+- 系统提示增加约 1k token；对百万上下文模型可忽略，对极小上下文模型需重新评估，
+  必要时按档位裁剪仓库段（不能裁剪契约条款）。
+- A/B 只覆盖 2 个低难度任务、单次运行，不能证明模型行为质量全面提升；它只证明改动后
+  真实链路仍可完成任务，且契约确实进入请求。
+- 委派是否真的发生仍取决于模型判断；提示给出触发场景与档位规模，但未做大规模后验统计。
+- 子代理不注入档位调优是产品设计（避免与 parent 的规模参数冲突），其进度靠
+  `update_plan`；若未来子代理也需要档位语义，应新增独立段而不是复用主代理 `EFFORT_TUNING`。
