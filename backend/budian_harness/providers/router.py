@@ -6,7 +6,9 @@ request; the runtime calls :meth:`Provider.stream` on the resolved adapter.
 
 from __future__ import annotations
 
+import asyncio
 from dataclasses import dataclass
+from typing import Any
 from urllib.parse import urlsplit
 
 from ..settings_store import ProviderConfig, SecretStore, SettingsStore
@@ -47,11 +49,58 @@ class ProviderRouter:
         secrets: SecretStore,
         user_agent: str = "budian-harness/1.0",
         timeout: float = 600,
+        client: Any = None,
     ) -> None:
         self.store = store
         self.secrets = secrets
         self.user_agent = user_agent
         self.timeout = timeout
+        # 审计 A4：每个模型请求都新建 AsyncClient 等于每步重做一次 TCP+TLS 握手。
+        # 路由持有按事件循环区分的连接池，所有适配器共用；app 关停时 aclose()。
+        self._client_override = client
+        self._clients: dict[int, tuple[Any, Any]] = {}
+
+    def _shared_client(self) -> Any:
+        """Return the pooled client for the running loop, or None outside async.
+
+        ``resolve`` is synchronous and also used by tests without a loop; in that
+        case adapters keep their previous behaviour and create their own client.
+        """
+
+        if self._client_override is not None:
+            return self._client_override
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            return None
+        key = id(loop)
+        entry = self._clients.get(key)
+        if entry is not None and entry[0] is loop and not loop.is_closed():
+            return entry[1]
+        import httpx  # deferred: router construction must stay cold-start friendly
+
+        client = httpx.AsyncClient(
+            timeout=None,  # per-request timeout is set by the adapters
+            limits=httpx.Limits(
+                max_connections=32,
+                max_keepalive_connections=16,
+                keepalive_expiry=90.0,
+            ),
+            follow_redirects=False,
+        )
+        self._clients[key] = (loop, client)
+        return client
+
+    async def aclose(self) -> None:
+        """Close every pooled client (app shutdown / tests)."""
+
+        clients = list(self._clients.values())
+        self._clients.clear()
+        for _loop, client in clients:
+            try:
+                await client.aclose()
+            except Exception:  # pragma: no cover - best-effort cleanup
+                pass
 
     def resolve(self, model_id: str) -> Route:
         if not isinstance(model_id, str) or not model_id.strip():
@@ -105,10 +154,11 @@ class ProviderRouter:
         self, provider: ProviderConfig, protocol: str, api_key: str
     ) -> Provider:
         parsed = urlsplit(provider.base_url)
+        client = self._shared_client()
         if parsed.hostname == "opencode.ai" and parsed.path.rstrip("/") == "/inference/go":
-            return OpenCodeGoProvider(api_key=api_key, base_url=provider.base_url, user_agent=self.user_agent, timeout=self.timeout)
+            return OpenCodeGoProvider(api_key=api_key, base_url=provider.base_url, user_agent=self.user_agent, timeout=self.timeout, client=client)
         if protocol == "openai-chat":
-            return self._build_openai_chat(provider, api_key)
+            return self._build_openai_chat(provider, api_key, client)
 
         if protocol == "anthropic-messages":
             return AnthropicMessagesProvider(
@@ -116,6 +166,7 @@ class ProviderRouter:
                 base_url=provider.base_url,
                 user_agent=self.user_agent,
                 timeout=self.timeout,
+                client=client,
             )
 
         if protocol == "openai-responses":
@@ -124,6 +175,7 @@ class ProviderRouter:
                 base_url=provider.base_url,
                 user_agent=self.user_agent,
                 timeout=self.timeout,
+                client=client,
             )
 
         raise RouterError(
@@ -132,7 +184,7 @@ class ProviderRouter:
         )
 
     def _build_openai_chat(
-        self, provider: ProviderConfig, api_key: str
+        self, provider: ProviderConfig, api_key: str, client: Any = None
     ) -> OpenAIChatProvider:
         if _is_deepseek(provider):
             return OpenAIChatProvider(
@@ -144,6 +196,7 @@ class ProviderRouter:
                 effort_field="reasoning_effort",
                 extra_body={"thinking": {"type": "enabled"}},
                 reasoning_passthrough=True,
+                client=client,
             )
 
         return OpenAIChatProvider(
@@ -151,4 +204,5 @@ class ProviderRouter:
             base_url=provider.base_url,
             user_agent=self.user_agent,
             timeout=self.timeout,
+            client=client,
         )

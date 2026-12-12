@@ -322,3 +322,51 @@ def test_default_opencode_models_use_per_model_protocols(tmp_path):
 
     for model_id in ("deepseek-v4.1-flash", "claude-haiku-5-5", "gpt-6-luna"):
         assert isinstance(router.resolve(model_id).adapter, OpenCodeGoProvider)
+
+
+@pytest.mark.asyncio
+async def test_router_pools_one_client_per_loop(tmp_path):
+    chat = make_provider("chat", models=[make_model("m-chat")])
+    claude = make_provider(
+        "claude",
+        models=[make_model("m-claude", protocol="anthropic-messages")],
+    )
+    responses = make_provider(
+        "responses",
+        models=[make_model("m-gpt", protocol="openai-responses")],
+    )
+    router, _ = make_router(tmp_path, [chat, claude, responses])
+
+    adapters = [
+        router.resolve(model_id).adapter
+        for model_id in ("m-chat", "m-claude", "m-gpt")
+    ]
+
+    clients = {id(adapter._client) for adapter in adapters}
+    assert len(clients) == 1, "all adapters must share one pooled client"
+    assert adapters[0]._client is not None
+    assert adapters[0]._client is adapters[1]._client
+    client = adapters[0]._client
+    assert not client.is_closed
+
+    await router.aclose()
+    assert client.is_closed
+    assert router._clients == {}
+
+
+@pytest.mark.asyncio
+async def test_router_aclose_is_idempotent(tmp_path):
+    router, _ = make_router(tmp_path, preset_providers())
+    router.resolve("deepseek-flash")
+    await router.aclose()
+    await router.aclose()  # must not raise
+
+
+def test_router_does_not_create_a_client_outside_a_loop(tmp_path):
+    router, _ = make_router(tmp_path, [make_provider("chat", models=[make_model("m-chat")])])
+
+    adapter = router.resolve("m-chat").adapter
+
+    # Synchronous call sites (tests, scripts) keep the old self-managed client.
+    assert adapter._client is None
+    assert router._clients == {}

@@ -15,8 +15,10 @@ from .openai_responses import OpenAIResponsesProvider
 class OpenCodeGoProvider:
     name = "opencode-go"
 
-    def __init__(self, *, api_key: str | None, base_url: str, user_agent: str, timeout: float, effort_field: str = "reasoning_effort"):
+    def __init__(self, *, api_key: str | None, base_url: str, user_agent: str, timeout: float, effort_field: str = "reasoning_effort", client=None):
         self.api_key = api_key
+        # 与 router 共用连接池；None 时由内层适配器自行创建（测试/独立用法）。
+        self._client = client
         self.base_url = base_url.rstrip("/")
         self.user_agent = user_agent
         self.timeout = timeout
@@ -39,7 +41,7 @@ class OpenCodeGoProvider:
         expected, actual = urlsplit(self.base_url), urlsplit(base or "")
         if (expected.scheme, expected.netloc) != (actual.scheme, actual.netloc):
             raise ProviderError("catalog API endpoint is not on the configured OpenCode host")
-        common = dict(api_key=self.api_key, base_url=base, user_agent=self.user_agent, timeout=self.timeout)
+        common = dict(api_key=self.api_key, base_url=base, user_agent=self.user_agent, timeout=self.timeout, client=self._client)
         if protocol == "chat-completions":
             adapter = OpenAIChatProvider(**common, chat_path="/chat/completions" if live else "/openai/v1/chat/completions", effort_field=self.effort_field)
         elif protocol == "responses":

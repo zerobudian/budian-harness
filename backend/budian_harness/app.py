@@ -32,6 +32,7 @@ from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Redirect
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
+from .compression import TextGZipMiddleware
 from .config import Settings
 from .queue import QueueError
 from .runtime import ActiveRunError, Runtime
@@ -474,6 +475,8 @@ def create_app(
             yield
         finally:
             await runtime.shutdown()
+            # 审计 A4：关闭共享连接池，避免解释器退出时留下未关闭的传输层。
+            await router.aclose()
 
     app = FastAPI(title="Budian Harness Backend", version=VERSION, lifespan=lifespan)
     app.state.settings = settings
@@ -1591,6 +1594,11 @@ def create_app(
         if not path.is_file():
             raise HTTPException(status_code=404, detail="playground not found")
         return FileResponse(path)
+
+    # A6：静态资源零压缩。只压文本类（js/css/html/json/svg），并跳过 SSE 与
+    # 任何已经开始流式的 /api/ 响应；见 compression.py。放在最后注册，确保它是
+    # 最外层中间件，CORS 中间件追加的 Vary: Origin 不会覆盖 Vary: Accept-Encoding。
+    app.add_middleware(TextGZipMiddleware, minimum_size=1024, compresslevel=6)
 
     if settings.serve_ui and settings.ui_dir and (settings.ui_dir / "index.html").is_file():
         app.mount("/", StaticFiles(directory=str(settings.ui_dir), html=True), name="ui")
