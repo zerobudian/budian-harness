@@ -1,0 +1,64 @@
+# 交付检查表（2026-12-13）
+
+目标：PRD/交接的 7 条交付要求 + 追加约束全部落地并推送到 `main`。
+每条给出**代码位置 / 测试证据 / 文档**，不写"应该可以"。
+
+仓库状态：`main` = `be03ae7`，与 `origin/main` 一致，工作区干净；
+全量后端测试 **739 passed / 3:06**；真实模型 E2E 功能矩阵 **14/14 PASS**。
+
+## 一、原始 7 条要求
+
+| # | 要求 | 实现 | 测试 |
+| --- | --- | --- | --- |
+| 1 | 工具定义走 IR，推理侧按供应商渲染 | `tool_ir.py`：`ToolIR` + `render_openai` / `render_responses` / `render_anthropic` / `render_xml` 四种渲染器 | `test_tool_ir.py`、`test_tool_schema.py`、`test_acceptance_provider_contract.py` |
+| 2 | Mix 上下文：≤750 字用户指示 + ~500 字会话规则；系统提示冻结、只在重建时更新；冷工具只留索引；压缩摘要即新上下文 | `directives.py`（`USER_INSTRUCTION_LIMIT=750`、`SESSION_RULES_LIMIT=500`）；`runtime.py` `_prompt_freeze` 与尾部 `<context-reminder>` 差量；MCP 冷索引；`context.py` 0.85 压缩阈值，压缩/换模型才重建 | `test_directives.py`、`test_directives_api.py`、`test_prompt_freeze.py`、`test_acceptance_compaction.py`、`test_midrun_compaction.py` |
+| 3 | MCP 支持 + 第三方 Skill 兼容 | `mcp.py`（stdio 客户端、崩溃重连、32MiB 行上限）、`tools/mcp.py`（`mcp_list`/`mcp_call`）；agent-browser 技能兼容 | `test_mcp.py`、`test_mcp_robustness.py`、`test_skills_compat.py`、`docs/mcp-real-server.md`（真实 filesystem 服务器 16 工具） |
+| 4 | 主代理可见 Agent 名册；完成是通知 + 回传内容，不改系统提示 | `runtime.py` 名册每轮注入；`_notify_parent` 4,000 字符摘要 + 事件 ID；`list_agents` 工具 | `test_agents_runtime.py`、`test_child_summary.py`、`test_agent_user_api.py` |
+| 5 | UI 参考 ZCode 但不照抄；保留小蓝视觉；设置/引导/错误页冻结；模型选择器冻结 | `dist/`（全幅、品牌蓝、字号令牌、手机工具栏）；视觉复核存图 | `test_css_contract.py`、`docs/ui-review/`（9 张截图 + report.json） |
+| 6 | 集成 agent-browser（Apache-2.0），源码入仓，CLI 声明为原生工具 | `third_party/agent-browser`（v0.45.0 全源码）、`tools/browser.py`、`third_party/README.md` | `test_browser_tool.py`、`test_browser_auth.py`、`docs/mcp-and-browser.md` |
+| 7 | 中途换模型：重建上下文（不压缩）、并入通知、改身份声明、追加更换说明 | `runtime.py` 模型切换路径 + `session.model.changed` 事件 | `test_model_switch.py` |
+
+## 二、追加约束
+
+| 约束 | 实现 | 测试 |
+| --- | --- | --- |
+| 依赖与开源源码都在仓库里 | `third_party/agent-browser` 全量入仓；`third_party/README.md` 记录来源/许可证 | — |
+| Token 节省但不牺牲能力/精度 | 工具描述精简 −9.8%；MCP 冷索引；大输出外置；子代理摘要；提示冻结 | `test_token_stats.py`、`test_tool_output_externalize.py`、`test_prefix_cache.py` |
+| 审批模式：规则 + AI 审计员 | `approval_rules.py` 只读命令短路；`runtime.py` 审计员（无工具、JSON 裁决、失败回落人工） | `test_permissions.py`、`test_approval_auditor.py` |
+| 运行中手动「移至后台」 | 后端 `POST /api/runs/{id}/shells/{call}/background`；前端按钮与回执 | `test_shell_background.py`、`test_gap_fixes.py` |
+| 目标结束前严格证据自查 | 第二轮确认要求证据/替代路径；不确定则继续 | `test_goal_actions.py`、`test_goal_loop.py` |
+| 节约模式：按模型 384K，关闭恢复原值，原值更低保持原值 | `settings_store.economy_context`、`app.effective_context()`、设置页开关 | `test_api.py::test_economy_context_caps_effective_context_per_model`、`test_settings_store.py` |
+| 第三方内容防注入 | `tools/base.py` 信封 + 截断平衡；browser/web/MCP 全路径包装 | `test_untrusted_content.py` |
+| 不做假测试、不谎报 100× | 外部内容测试改为行为测试；文档如实写端到端上限 1.147× | `docs/optimization-report.md`、`docs/highlights.md` |
+
+## 三、性能（详见 `docs/optimization-report.md`）
+
+| 指标 | 前 | 后 |
+| --- | --- | --- |
+| 建会话 | 115 ms | 4.3 ms |
+| 事件写入 | 47 ms | 1.4 ms |
+| 1000 事件上下文重建 | 124 ms | 7.3 ms |
+| 技能目录每步 | 109 ms | ~10 ms |
+| 工具 schema 渲染 | 2.1 ms | 0.003 ms |
+| 首屏传输 | 642 KB | 170 KB |
+| 混合轮次 3 只读+1 敏感 | 6.25 s | 2.03 s |
+| 全量测试 | 16:14 | 3:06 |
+
+## 四、未完成 / 环境受限（不算交付缺口，但必须写明）
+
+- 桌面端 `cargo tauri build`：本机无 Rust 工具链，只做 JSON 语法与人工复查。
+- 真机手势、软键盘、Safari/WKWebView/WebView2：需要目标设备。
+- 真实长上下文截断：只验证 `runtime.model_contexts` 取值，未发超长请求。
+- 图片识别 2/5 不稳定：供应商侧，请求体已自证正确（`docs/e2e-real.md`）。
+- 审计剩余优化项（A5/A8/B2–B9）：非交付要求，见 `docs/repo-audit-100x.md`。
+
+## 五、复验命令
+
+```sh
+cd backend
+python3 -m pytest -q                       # 739 passed
+python3 scripts/bench.py --runs 3
+python3 scripts/tool_bench.py --runs 15
+python3 scripts/e2e_bench.py --runs 10
+BUDIAN_PROVIDER=router python3 -m budian_harness --data-dir .runtime
+```
