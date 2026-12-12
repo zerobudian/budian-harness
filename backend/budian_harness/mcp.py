@@ -23,6 +23,10 @@ PROTOCOL_VERSION = "2024-11-05"
 CLIENT_INFO = {"name": "budian-harness", "version": "0.1.0"}
 DEFAULT_TIMEOUT = 30.0
 CONFIG_FILE = "mcp_servers.json"
+# stdio transport is newline-delimited: one JSON-RPC message is one line. The
+# asyncio default (64 KiB) is far too small for real servers — reading a 100 KB
+# file already overflows it and used to kill the reader loop for good.
+MAX_MESSAGE_BYTES = 32 * 1024 * 1024
 
 
 class MCPError(Exception):
@@ -108,6 +112,7 @@ class MCPClient:
                 stderr=asyncio.subprocess.PIPE,
                 env=env,
                 cwd=self.config.cwd,
+                limit=MAX_MESSAGE_BYTES,
             )
         except FileNotFoundError:
             raise MCPError(f"MCP 服务器 {self.config.name} 的命令不存在：{self.config.command}") from None
@@ -115,55 +120,128 @@ class MCPClient:
             raise MCPError(f"MCP 服务器 {self.config.name} 启动失败：{exc}") from None
         self._reader = asyncio.create_task(self._read_loop())
         self._stderr = asyncio.create_task(self._drain_stderr())
-        result = await self._request(
-            "initialize",
-            {
-                "protocolVersion": PROTOCOL_VERSION,
-                "capabilities": {},
-                "clientInfo": CLIENT_INFO,
-            },
-        )
-        if not isinstance(result, dict):
-            raise MCPError(f"MCP 服务器 {self.config.name} 返回了无效的 initialize 响应。")
-        await self._notify("notifications/initialized", {})
+        try:
+            result = await self._request(
+                "initialize",
+                {
+                    "protocolVersion": PROTOCOL_VERSION,
+                    "capabilities": {},
+                    "clientInfo": CLIENT_INFO,
+                },
+            )
+            if not isinstance(result, dict):
+                raise MCPError(f"MCP 服务器 {self.config.name} 返回了无效的 initialize 响应。")
+            await self._notify("notifications/initialized", {})
+        except BaseException:
+            # A server that never finishes the handshake is unusable. Kill it
+            # instead of keeping a half-started client for the whole session.
+            await self._shutdown(grace=0.0)
+            raise
 
     async def _drain_stderr(self) -> None:
-        assert self._process is not None and self._process.stderr is not None
-        chunks: list[str] = []
+        process = self._process
+        assert process is not None and process.stderr is not None
         while True:
-            line = await self._process.stderr.readline()
+            line = await process.stderr.readline()
             if not line:
                 break
-            chunks.append(line.decode("utf-8", errors="replace"))
-            if sum(len(c) for c in chunks) > 8192:
-                chunks.pop(0)
-        self.stderr_tail = "".join(chunks)[-8192:]
+            # Update the tail while the server runs: it is attached to timeout
+            # and disconnect errors, where the process may still be alive.
+            self.stderr_tail = (self.stderr_tail + line.decode("utf-8", errors="replace"))[-8192:]
+
+    def _stderr_hint(self) -> str:
+        tail = self.stderr_tail.strip()
+        if not tail:
+            return ""
+        return f"服务器 stderr：{tail[-500:]}"
+
+    def _fail_pending(self, error: MCPError) -> None:
+        pending = list(self._pending.values())
+        self._pending.clear()
+        for future in pending:
+            if not future.done():
+                future.set_exception(error)
 
     async def _read_loop(self) -> None:
-        assert self._process is not None and self._process.stdout is not None
-        while True:
-            line = await self._process.stdout.readline()
-            if not line:
-                break
-            text = line.decode("utf-8", errors="replace").strip()
-            if not text:
-                continue
+        process = self._process
+        assert process is not None and process.stdout is not None
+        error: MCPError | None = None
+        try:
+            while True:
+                line = await process.stdout.readline()
+                if not line:
+                    break
+                text = line.decode("utf-8", errors="replace").strip()
+                if not text:
+                    continue
+                try:
+                    message = json.loads(text)
+                except json.JSONDecodeError:
+                    continue
+                if not isinstance(message, dict):
+                    continue
+                msg_id = message.get("id")
+                if msg_id is None:
+                    continue
+                future = self._pending.pop(msg_id, None)
+                if future is not None and not future.done():
+                    future.set_result(message)
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:  # e.g. StreamReader line-length overrun
+            error = MCPError(
+                f"MCP 服务器 {self.config.name} 的响应无法读取：{exc}。"
+                "服务器返回的消息可能超过客户端缓冲上限。"
+            )
+        if error is None:
+            error = MCPError(f"MCP 服务器 {self.config.name} 已断开。")
+        self._fail_pending(error)
+        # The pipe (or the child) is gone: reset so a later call restarts the
+        # server instead of writing into a dead stdin.
+        if self._process is process:
+            self._process = None
+            self._tool_cache = None
+        if process.returncode is None:
             try:
-                message = json.loads(text)
-            except json.JSONDecodeError:
-                continue
-            if not isinstance(message, dict):
-                continue
-            msg_id = message.get("id")
-            if msg_id is None:
-                continue
-            future = self._pending.pop(msg_id, None)
-            if future is not None and not future.done():
-                future.set_result(message)
-        for future in self._pending.values():
-            if not future.done():
-                future.set_exception(MCPError(f"MCP 服务器 {self.config.name} 已断开。"))
-        self._pending.clear()
+                process.kill()
+            except ProcessLookupError:
+                pass
+        try:
+            await asyncio.wait_for(process.wait(), timeout=2)
+        except (asyncio.TimeoutError, ProcessLookupError):
+            pass
+
+    async def _shutdown(self, *, grace: float) -> None:
+        for task in (self._reader, self._stderr):
+            if task is not None:
+                task.cancel()
+        self._reader = None
+        self._stderr = None
+        process, self._process = self._process, None
+        self._tool_cache = None
+        self._fail_pending(MCPError(f"MCP 服务器 {self.config.name} 已关闭。"))
+        if process is None:
+            return
+        try:
+            if process.stdin is not None and not process.stdin.is_closing():
+                process.stdin.close()
+        except Exception:
+            pass
+        if process.returncode is not None:
+            return
+        try:
+            await asyncio.wait_for(process.wait(), timeout=max(grace, 0.01))
+        except asyncio.TimeoutError:
+            try:
+                process.kill()
+            except ProcessLookupError:
+                pass
+            try:
+                await asyncio.wait_for(process.wait(), timeout=2)
+            except (asyncio.TimeoutError, ProcessLookupError):
+                pass
+        except ProcessLookupError:
+            pass
 
     def _write(self, message: dict[str, Any]) -> None:
         if self._process is None or self._process.stdin is None:
@@ -178,23 +256,46 @@ class MCPClient:
         msg_id = self._next_id
         future: asyncio.Future[dict[str, Any]] = asyncio.get_running_loop().create_future()
         self._pending[msg_id] = future
-        self._write({"jsonrpc": "2.0", "id": msg_id, "method": method, "params": params})
-        assert self._process is not None and self._process.stdin is not None
-        await self._process.stdin.drain()
+        try:
+            self._write({"jsonrpc": "2.0", "id": msg_id, "method": method, "params": params})
+        except MCPError:
+            self._pending.pop(msg_id, None)
+            raise
+        except (OSError, RuntimeError) as exc:
+            self._pending.pop(msg_id, None)
+            raise MCPError(f"MCP 服务器 {self.config.name} 的输入管道已断开：{exc}") from None
+        process = self._process
+        if process is None or process.stdin is None:
+            self._pending.pop(msg_id, None)
+            raise MCPError(f"MCP 服务器 {self.config.name} 未运行。")
+        try:
+            await process.stdin.drain()
+        except (OSError, RuntimeError) as exc:
+            self._pending.pop(msg_id, None)
+            raise MCPError(f"MCP 服务器 {self.config.name} 的输入管道已断开：{exc}") from None
         try:
             message = await asyncio.wait_for(future, timeout=self.timeout)
         except asyncio.TimeoutError:
             self._pending.pop(msg_id, None)
-            raise MCPError(f"MCP 服务器 {self.config.name} 在 {self.timeout:g}s 内没有响应 {method}。") from None
+            hint = self._stderr_hint()
+            raise MCPError(
+                f"MCP 服务器 {self.config.name} 在 {self.timeout:g}s 内没有响应 {method}。"
+                + (f"（{hint}）" if hint else "")
+            ) from None
         if "error" in message:
             error = message["error"]
             raise MCPError(f"MCP 服务器 {self.config.name} 返回错误：{error}")
         return message.get("result")
 
     async def _notify(self, method: str, params: dict[str, Any]) -> None:
-        self._write({"jsonrpc": "2.0", "method": method, "params": params})
-        if self._process is not None and self._process.stdin is not None:
-            await self._process.stdin.drain()
+        process = self._process
+        if process is None or process.stdin is None:
+            raise MCPError(f"MCP 服务器 {self.config.name} 未运行。")
+        try:
+            self._write({"jsonrpc": "2.0", "method": method, "params": params})
+            await process.stdin.drain()
+        except (OSError, RuntimeError) as exc:
+            raise MCPError(f"MCP 服务器 {self.config.name} 的输入管道已断开：{exc}") from None
 
     async def list_tools(self, *, refresh: bool = False) -> list[MCPToolInfo]:
         if self._tool_cache is not None and not refresh:
@@ -226,20 +327,7 @@ class MCPClient:
         return result
 
     async def close(self) -> None:
-        if self._reader:
-            self._reader.cancel()
-        if self._stderr:
-            self._stderr.cancel()
-        if self._process is not None:
-            try:
-                self._process.stdin.close()
-            except Exception:
-                pass
-            try:
-                await asyncio.wait_for(self._process.wait(), timeout=5)
-            except (asyncio.TimeoutError, ProcessLookupError):
-                self._process.kill()
-            self._process = None
+        await self._shutdown(grace=5.0)
 
 
 class MCPManager:
