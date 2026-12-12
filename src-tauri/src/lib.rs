@@ -35,13 +35,24 @@ fn sidecar_path() -> Option<PathBuf> {
     }
     let exe = std::env::current_exe().ok()?;
     let dir = exe.parent()?;
-    let name = if cfg!(windows) {
+    // Tauri may suffix bundled sidecars with the target triple
+    // (budian-harness-sidecar-aarch64-apple-darwin); accept both spellings.
+    let exact = dir.join(if cfg!(windows) {
         format!("{SIDECAR_NAME}.exe")
     } else {
         SIDECAR_NAME.to_string()
-    };
-    let candidate = dir.join(name);
-    candidate.is_file().then_some(candidate)
+    });
+    if exact.is_file() {
+        return Some(exact);
+    }
+    let entries = std::fs::read_dir(dir).ok()?;
+    for entry in entries.flatten() {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if name.starts_with(SIDECAR_NAME) && entry.path().is_file() {
+            return Some(entry.path());
+        }
+    }
+    None
 }
 
 /// Start the packaged backend once, without blocking app startup.

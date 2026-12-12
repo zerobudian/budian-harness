@@ -101,3 +101,15 @@ Windows `msi/`+`nsis/`，macOS `dmg/`）。
 4. 想发版：推 `v*` tag，检查 draft Release 内容后 publish。
 5. 后续若要签名/公证：Windows 需要代码签名证书，macOS 需要 Apple Developer
    账号（`APPLE_CERTIFICATE` 等 secret），本 workflow 未包含这部分。
+
+## Sidecar 打包
+
+`desktop/build-sidecar.sh [输出目录]` 在本机把后端打成单文件可执行程序
+`budian-harness-sidecar`（PyInstaller，Python 3.12+），默认输出到
+`src-tauri/binaries/`。桌面壳会在启动时于主程序同目录查找该文件（也接受带
+target triple 后缀的名字），或用 `BUDIAN_BACKEND_BIN` 指定路径。
+
+- 打包机需要 Python 3.12+；PyInstaller 与后端依赖在打包时安装，不进仓库。
+- 必须在目标平台各自构建（macOS 上出 macOS 二进制）。
+- 尚未在本仓库开发容器验证（无 Rust、也无目标平台环境）；脚本只做了
+  `bash -n` 与入口文件 `py_compile` 检查。
