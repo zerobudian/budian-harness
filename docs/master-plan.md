@@ -170,7 +170,7 @@
 | 段 | 当前 | 地板 | 说明 |
 | --- | --- | --- | --- |
 | 建会话 | 4.3ms | ~0.2ms | 还剩 fsync 与两次往返 |
-| 工具事件写 | 1.4ms/条 | 0.2ms（synchronous=NORMAL） | 默认 FULL 保数据安全；批量事务尝试过但破坏审批事件可见性，已回滚 |
+| 工具事件写 | 1.4ms/条（FULL） | 0.2ms（`BUDIAN_SQLITE_SYNC=normal`） | 默认 FULL；opt-in normal 实测 read_file 4.6→2.1ms、shell 24.9→15.3ms，代价是断电可能丢最近提交 |
 | shell 工具 | 21–25ms | ~14ms（进程创建 11–14ms） | 2ms 轮询已收紧；exec 化只省 3ms 且有语义风险，未做 |
 | 历史投影 | 7.3ms/1000 事件 | O(新增事件) | provider 增量已做，剩余是 repair 全表扫描 |
 | 冷启动 | 3.9s | ~2.5s（FastAPI/解释器） | 子代理正在做延迟导入 |

@@ -162,6 +162,13 @@ def _open(db_path: Path) -> sqlite3.Connection:
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA foreign_keys=ON")
     conn.execute("PRAGMA busy_timeout=30000")
+    # 默认 FULL（每次提交落盘）。BUDIAN_SQLITE_SYNC=normal 可把每次提交从 ~1.9ms
+    # 降到 ~0.2ms；代价是机器断电可能丢最近若干次提交（进程崩溃不会）。
+    import os
+
+    mode = os.environ.get("BUDIAN_SQLITE_SYNC", "").strip().lower()
+    if mode in {"normal", "off"}:
+        conn.execute(f"PRAGMA synchronous={mode.upper()}")
     return conn
 
 
