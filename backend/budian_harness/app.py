@@ -1182,6 +1182,88 @@ def create_app(
             )
         return payload
 
+    @app.post("/api/providers/{provider_id}/sync-models", dependencies=[Depends(auth)])
+    async def sync_provider_models(provider_id: str) -> dict[str, Any]:
+        """Refresh model metadata from the live catalog without dropping models.
+
+        目录接口只返回**当前工作区可用**的模型：被工作区禁用的模型（例如
+        Kimi / Claude / GPT 预设）根本不会出现在响应里。因此这里做合并而不是替换——
+        已在配置里的模型保留，命中的更新元数据，目录里新增的追加（受 5 个上限约束）。
+        """
+        from dataclasses import replace as dataclass_replace
+
+        from .providers.catalog import ModelCatalog
+        from .settings_store import ModelConfig
+
+        store: SettingsStore = app.state.settings_store
+        provider = store.get_provider(provider_id)
+        if provider is None:
+            raise HTTPException(status_code=404, detail="provider not found")
+        api_key = store.secrets.get(provider.api_key_ref) if provider.api_key_ref else None
+        if not api_key:
+            raise HTTPException(status_code=400, detail="provider has no API key; save the key first")
+        catalog = ModelCatalog(base_url=provider.base_url, user_agent=settings.user_agent)
+        try:
+            live_models, source = await catalog.list_models(api_key=api_key)
+        except Exception as exc:  # noqa: BLE001 - surface upstream failure to the UI
+            raise HTTPException(status_code=502, detail=f"catalog request failed: {exc}") from None
+
+        protocol_map = {
+            "chat-completions": "openai-chat",
+            "responses": "openai-responses",
+            "messages": "anthropic-messages",
+        }
+        by_id = {model.get("id"): model for model in live_models if model.get("id")}
+        merged: list[ModelConfig] = []
+        updated_ids: list[str] = []
+        for existing in provider.models:
+            live = by_id.pop(existing.id, None)
+            if live is None:
+                # 禁用/暂时不可见的模型保留原样，不删除用户配置。
+                merged.append(existing)
+                continue
+            efforts = list(live.get("efforts") or existing.efforts)
+            merged.append(
+                ModelConfig(
+                    id=existing.id,
+                    name=str(live.get("name") or existing.name),
+                    context=int(live.get("context") or existing.context),
+                    output=int(live["output"]) if live.get("output") else existing.output,
+                    image="image" in " ".join(live.get("input_modalities") or []),
+                    native_search=existing.native_search,
+                    efforts=efforts,
+                    default_effort=existing.default_effort if existing.default_effort in efforts else efforts[0],
+                    protocol=protocol_map.get(live.get("protocol"), existing.protocol),
+                )
+            )
+            updated_ids.append(existing.id)
+        added_ids: list[str] = []
+        for model_id, live in by_id.items():
+            if len(merged) >= store.max_models:
+                break
+            merged.append(
+                ModelConfig(
+                    id=model_id,
+                    name=str(live.get("name") or model_id),
+                    context=int(live.get("context") or 1_000_000),
+                    output=int(live["output"]) if live.get("output") else None,
+                    image="image" in " ".join(live.get("input_modalities") or []),
+                    native_search=False,
+                    efforts=list(live.get("efforts") or ["low", "high", "max"]),
+                    default_effort=(live.get("efforts") or ["high"])[0],
+                    protocol=protocol_map.get(live.get("protocol"), "openai-chat"),
+                )
+            )
+            added_ids.append(model_id)
+        saved = store.upsert_provider(dataclass_replace(provider, models=merged))
+        return {
+            "provider": _provider_payload(saved, store.secrets),
+            "source": source,
+            "updated": updated_ids,
+            "added": added_ids,
+            "count": len(saved.models),
+        }
+
     @app.delete("/api/providers/{provider_id}", dependencies=[Depends(auth)])
     async def delete_provider(provider_id: str) -> dict[str, Any]:
         store: SettingsStore = app.state.settings_store
