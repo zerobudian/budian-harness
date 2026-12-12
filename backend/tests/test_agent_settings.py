@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import os
 from pathlib import Path
 
 import pytest
@@ -35,6 +36,71 @@ async def test_disabled_agents_blocks_spawn(tmp_path: Path):
         await runtime.spawn_agent(parent, name="w1", description="d", prompt="p", permission="read-only")
         children = store.list_children(parent)
         assert [child["agent_name"] for child in children] == ["w1"]
+    finally:
+        await runtime.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_basic_settings_cache_invalidated_when_stat_is_unchanged(tmp_path: Path, monkeypatch):
+    """回归：FAT/FUSE 粒度下两次保存 mtime 相同，第二次的值也必须立刻可见。
+
+    这里把 basic.json 的 os.stat 冻结成同一组 (mtime_ns, st_size, st_ino)，
+    模拟真实文件系统两次写入落在同一时间戳、且替换后 stat 三元组不变。
+    修复前三个缓存只认 st_mtime_ns，第二次保存后会一直返回旧值。
+    """
+    from types import SimpleNamespace
+
+    store = EventStore(tmp_path / "h.sqlite3")
+    settings = Settings(data_dir=tmp_path, provider="mock", serve_ui=False)
+    runtime = Runtime(store, object(), settings, default_model="m")
+    try:
+        save_basic_settings(
+            tmp_path,
+            {
+                "agents_enabled": False,
+                "max_subagents": 2,
+                "custom_instructions": "第一版",
+                "approval_auditor": False,
+            },
+        )
+        assert runtime._agent_limits() == (False, 2)
+        assert runtime._custom_instructions() == "第一版"
+        assert runtime._approval_auditor_enabled() is False
+
+        path = tmp_path / "basic.json"
+        frozen = SimpleNamespace(
+            st_mtime_ns=1_700_000_000_123_456_789,
+            st_size=128,
+            st_ino=424242,
+        )
+        real_stat = os.stat
+
+        def fake_stat(target, *args, **kwargs):
+            try:
+                is_basic = os.fspath(target) == os.fspath(path)
+            except TypeError:  # os.stat(fd)
+                is_basic = False
+            return frozen if is_basic else real_stat(target, *args, **kwargs)
+
+        monkeypatch.setattr(os, "stat", fake_stat)
+        # 用冻结后的同一 stat 再读一次，确保缓存键已落在“旧”三元组上。
+        assert runtime._agent_limits() == (False, 2)
+        assert path.stat().st_mtime_ns == frozen.st_mtime_ns
+
+        save_basic_settings(
+            tmp_path,
+            {
+                "agents_enabled": True,
+                "max_subagents": 5,
+                "custom_instructions": "第二版",
+                "approval_auditor": True,
+            },
+        )
+        assert path.stat().st_mtime_ns == frozen.st_mtime_ns
+        # 保存代次变化必须让同一 stat 三元组的旧缓存立即失效。
+        assert runtime._agent_limits() == (True, 5)
+        assert runtime._custom_instructions() == "第二版"
+        assert runtime._approval_auditor_enabled() is True
     finally:
         await runtime.shutdown()
 

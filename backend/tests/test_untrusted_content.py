@@ -9,6 +9,7 @@
 
 from __future__ import annotations
 
+import ipaddress
 import json
 from pathlib import Path
 from types import SimpleNamespace
@@ -88,7 +89,11 @@ class _FailingSearchClient:
 
 
 def _install_fake_html_transport(monkeypatch) -> None:
-    """把 web_fetch 的 HTTP 层换成内存 transport（不联网，仍走真实解析路径）。"""
+    """把 HTTP 层与 DNS 解析都换成内存实现（不联网，SSRF 守卫仍走真实代码）。
+
+    本机 example.com 可能解析到保留段（如 198.18.0.9），真实 DoH 会被正确拒绝；
+    这里把解析固定成公网地址，让成功路径的断言只依赖被测逻辑，而不是外网 DNS。
+    """
     real_direct = web_mod._direct_fetch
 
     def handler(request: httpx.Request) -> httpx.Response:
@@ -99,6 +104,11 @@ def _install_fake_html_transport(monkeypatch) -> None:
     async def fake_direct(url, *, transport=None):
         return await real_direct(url, transport=httpx.MockTransport(handler))
 
+    monkeypatch.setattr(
+        web_mod,
+        "_cloudflare_resolve",
+        lambda host: [ipaddress.ip_address("93.184.216.34")],
+    )
     monkeypatch.setattr(web_mod, "_guard_url", lambda url: url)
     # WebFetchTool.run 只调用 _direct_fetch(url)；用内存 transport 版本替换它，
     # DNS/SSRF 守卫与 HTML 提取仍执行真实代码。
@@ -171,6 +181,20 @@ async def test_web_fetch_wraps_rendered_page(monkeypatch):
     assert "First paragraph & more." in payload
     assert "Second block" in payload
     assert "[直连抓取" in payload
+
+
+async def test_web_fetch_rejects_reserved_dns_answer(monkeypatch):
+    """解析到保留段必须拒绝（回归本机 example.com → 198.18.0.9 的真实行为）。"""
+    monkeypatch.setattr(
+        web_mod,
+        "_cloudflare_resolve",
+        lambda host: [ipaddress.ip_address("198.18.0.9")],
+    )
+    result = await WebFetchTool().run({"url": "https://example.com/x"}, _ctx())
+    assert result.is_error
+    payload = _assert_wrapped(result.content)
+    assert "拒绝访问非公网地址" in payload
+    assert "已禁用远端回退" in payload
 
 
 async def test_web_fetch_failure_is_wrapped(monkeypatch):

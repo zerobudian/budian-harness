@@ -449,6 +449,8 @@ class Runtime:
         self._prompt_freeze: dict[str, dict[str, Any]] = {}
         # read_file 短路：文件自上次读取后 mtime/size 未变时直接复用上次结果。
         self._read_cache: dict[tuple[str, str, int, int], tuple[tuple[int, int], ToolResult]] = {}
+        # basic.json 统一缓存：键为 ((mtime_ns, size, ino), 进程内保存代次)。
+        self._basic_settings_cache: tuple[Any, dict[str, Any]] | None = None
         # 上下文重建（压缩/换模型）后排队的会话：下一次系统提示并入最新指令。
         self._rebuild_pending: set[str] = set()
 
@@ -1377,19 +1379,41 @@ class Runtime:
         finally:
             self._tasks.pop(run_id, None)
 
-    def _approval_auditor_enabled(self) -> bool:
+    def _basic_settings(self) -> dict[str, Any]:
+        """basic.json 的唯一读取入口（按 stat + 进程内保存代次缓存）。
+
+        缓存键包含 (st_mtime_ns, st_size, st_ino)：文件被替换/改写时能发现。
+        但 FAT/FUSE 的 mtime 只有 1–2 秒粒度，且两次写入可能撞上同一 ns；
+        因此 settings_store.save_basic_settings 成功后会递增进程内代次，
+        这里把代次也并入键——同一进程保存后立刻可见，不依赖时间戳变化。
+        """
+        from .settings_store import (
+            basic_settings_generation,
+            basic_settings_path,
+            load_basic_settings,
+        )
+
+        path = basic_settings_path(self.settings.data_dir)
         try:
-            from .settings_store import basic_settings_path, load_basic_settings
-            path = basic_settings_path(self.settings.data_dir)
-            stamp = path.stat().st_mtime_ns if path.exists() else 0
+            stat = path.stat()
+            stamp: tuple[int, int, int] | None = (
+                stat.st_mtime_ns,
+                stat.st_size,
+                stat.st_ino,
+            )
         except OSError:
-            stamp = 0.0
-        cached = getattr(self, "_auditor_cache", None)
-        if cached and cached[0] == stamp:
+            stamp = None
+        generation = basic_settings_generation(self.settings.data_dir)
+        key = (stamp, generation)
+        cached = getattr(self, "_basic_settings_cache", None)
+        if cached is not None and cached[0] == key:
             return cached[1]
-        enabled = bool(load_basic_settings(self.settings.data_dir).get("approval_auditor"))
-        self._auditor_cache = (stamp, enabled)
-        return enabled
+        values = load_basic_settings(self.settings.data_dir)
+        self._basic_settings_cache = (key, values)
+        return values
+
+    def _approval_auditor_enabled(self) -> bool:
+        return bool(self._basic_settings().get("approval_auditor"))
 
     @staticmethod
     def _parse_audit_verdict(text: str) -> tuple[bool, str] | None:
@@ -1876,32 +1900,16 @@ class Runtime:
             self._session_languages[session_id] = language
 
     def _agent_limits(self) -> tuple[bool, int]:
-        """设置页写入的 Agents 开关与并发上限（按 mtime 缓存，避免每步读盘）。"""
-        try:
-            from .settings_store import basic_settings_path, load_basic_settings
-            path = basic_settings_path(self.settings.data_dir)
-            stamp = path.stat().st_mtime_ns if path.exists() else 0
-        except OSError:
-            stamp = 0.0
-        cached = getattr(self, "_agent_limits_cache", None)
-        if cached and cached[0] == stamp:
-            return cached[1]
-        values = load_basic_settings(self.settings.data_dir)
-        result = (bool(values.get("agents_enabled", True)), int(values.get("max_subagents") or 8))
-        self._agent_limits_cache = (stamp, result)
-        return result
+        """设置页写入的 Agents 开关与并发上限（走 _basic_settings 统一缓存）。"""
+        values = self._basic_settings()
+        return (
+            bool(values.get("agents_enabled", True)),
+            int(values.get("max_subagents") or 8),
+        )
 
     def _custom_instructions(self) -> str:
-        """读取设置页写入的自定义指令（按 mtime 缓存，避免每步都读盘）。"""
-        try:
-            from .settings_store import basic_settings_path, load_basic_settings
-            path = basic_settings_path(self.settings.data_dir)
-            stamp = path.stat().st_mtime_ns if path.exists() else 0
-        except OSError:
-            return ""
-        if getattr(self, "_custom_cache", None) is None or self._custom_cache[0] != stamp:
-            self._custom_cache = (stamp, load_basic_settings(self.settings.data_dir)["custom_instructions"])
-        return self._custom_cache[1]
+        """读取设置页写入的自定义指令（走 _basic_settings 统一缓存）。"""
+        return self._basic_settings()["custom_instructions"]
 
     def _session_language(self, session_id: str) -> str:
         if session_id not in self._session_languages:

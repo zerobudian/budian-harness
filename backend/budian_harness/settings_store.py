@@ -819,6 +819,29 @@ def basic_settings_path(data_dir: Path) -> Path:
     return Path(data_dir).expanduser() / "basic.json"
 
 
+# 进程内保存代次：save_basic_settings 每次成功落盘后递增。
+# runtime 的 basic 设置缓存把代次并入缓存键，因此即使文件系统只给出
+# 1–2 秒粒度的 mtime（FAT/FUSE，或两次写入恰好落在同一 ns），同一进程里
+# 保存后也一定读到新值；外部进程改动仍由 (mtime_ns, size, ino) 兜底。
+_basic_settings_generations: dict[str, int] = {}
+
+
+def _basic_settings_generation_key(path: Path) -> str:
+    return os.path.abspath(os.fspath(path))
+
+
+def basic_settings_generation(data_dir: Path) -> int:
+    """返回该 data_dir 下 basic.json 的进程内保存代次（只增不减）。"""
+    return _basic_settings_generations.get(
+        _basic_settings_generation_key(basic_settings_path(data_dir)), 0
+    )
+
+
+def _invalidate_basic_settings(data_dir: Path) -> None:
+    key = _basic_settings_generation_key(basic_settings_path(data_dir))
+    _basic_settings_generations[key] = _basic_settings_generations.get(key, 0) + 1
+
+
 def _basic_defaults() -> dict[str, Any]:
     return {
         "custom_instructions": "",
@@ -890,4 +913,6 @@ def save_basic_settings(data_dir: Path, values: dict[str, Any]) -> dict[str, Any
     tmp.write_text(json.dumps(merged, ensure_ascii=False, indent=2), encoding="utf-8")
     os.chmod(tmp, 0o600)
     tmp.replace(path)
+    # 主动失效：runtime 下次读取会因代次变化绕过同 mtime 的旧缓存。
+    _invalidate_basic_settings(data_dir)
     return merged
