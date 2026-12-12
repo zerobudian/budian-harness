@@ -61,7 +61,9 @@ def test_chat_roundtrip_is_persisted(client):
 
 def test_message_sent_while_running_is_queued_and_then_sent(tmp_path):
     settings = Settings(data_dir=tmp_path, provider="mock", serve_ui=False)
-    app = create_app(settings, provider=MockProvider(delay=0.02))
+    # 0.15s/块：保证第二条在第一条 run 结束前被观察到为 queued；0.02s 时
+    # run 常在 GET /queue 之前就完成，断言变成对机器速度的竞态。
+    app = create_app(settings, provider=MockProvider(delay=0.15))
     with TestClient(app) as client:
         session = client.post("/api/sessions", json={"title": "busy"}).json()
         first = client.post(f"/api/sessions/{session['id']}/messages", json={"text": "第一条"})

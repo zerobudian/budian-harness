@@ -11,6 +11,7 @@ from .agents import (
     SpawnAgentTool,
 )
 from .ask import AskUserTool
+from .browser import BrowserTool
 from .files import EditFileTool, ListDirTool, ReadFileTool, WriteFileTool
 from .history import ReadHistoryTool, SearchHistoryTool
 from .image import ReadImageTool
@@ -88,4 +89,5 @@ def default_registry(shells: ShellManager) -> ToolRegistry:
         ReadImageTool(),
         WebSearchTool(),
         WebFetchTool(),
+        BrowserTool(),
     ])
