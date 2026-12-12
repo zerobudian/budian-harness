@@ -393,19 +393,35 @@ def main() -> int:
         report["measurements"]["mobile"] = _measure(mp)
 
 
-        dark = browser.new_context(viewport={"width": 1280, "height": 800}, color_scheme="dark")
+        dark = browser.new_context(
+            viewport=DESKTOP, color_scheme="dark", locale="zh-CN"
+        )
         dp = dark.new_page()
         _check_console(dp, "dark", errors, warnings)
+        _track_ws(dp, wslog)
         dp.goto(args.base, wait_until="networkidle")
-        _dismiss_onboarding(dp)
+        report["onboarding_dark"] = _dismiss_onboarding(dp)
+        _wait_ready(dp)
         dp.screenshot(path=str(args.out / "dark-home.png"))
-        report["shots"].append({"file": "dark-home.png", "viewport": "1280x800", "state": "dark theme home"})
-        dp.fill(".composer textarea", "深色测试")
+        report["shots"].append(
+            {"file": "dark-home.png", "viewport": "1280x800", "state": "dark theme home"}
+        )
+        dp.fill("#prompt", "深色测试")
         dp.keyboard.press("Enter")
-        dp.wait_for_timeout(2200)
+        dp.wait_for_function(
+            """() => {
+                const answers = [...document.querySelectorAll('.answer')];
+                return answers.length > 0 &&
+                    (answers[answers.length - 1].innerText || '').trim().length > 0;
+            }""",
+            timeout=25000,
+        )
+        dp.wait_for_timeout(700)
         dp.screenshot(path=str(args.out / "dark-chat.png"))
-        report["shots"].append({"file": "dark-chat.png", "viewport": "1280x800", "state": "dark theme chat"})
-        report["styles"]["dark"] = _measure(dp)
+        report["shots"].append(
+            {"file": "dark-chat.png", "viewport": "1280x800", "state": "dark theme chat"}
+        )
+        report["measurements"]["dark"] = _measure(dp)
         browser.close()
 
     report["checks"]["ws_connected"] = bool(wslog["opened"])

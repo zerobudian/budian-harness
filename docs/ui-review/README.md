@@ -1,44 +1,119 @@
-# UI 真实浏览器评审（2026-12-12T16:03:36+00:00）
+# UI 真实浏览器评审（2026-12-13 00:21 CST）
 
-浏览器：Playwright Chromium（linux-arm64）。后端：mock，`127.0.0.1:8795`。
+- 浏览器：Playwright Chromium 160.0.8195.19（headless，linux-arm64），真实 Chromium 渲染（数据源为 mock 后端）。
+- 后端：`python3 -m budian_harness --mock`，`http://127.0.0.1:8795`。
+- 视口：桌面 1280×800（DPR 1），移动 390×844（DPR 2），另含深色 1280×800。
+- 原始数据：同目录 `report.json`（含每项计算样式、布局盒、选择器档位变量、console/WS 记录）。
+- 截图时的工作树：`7806abe`（全幅布局后的截图提交），前端修复见文末提交号。
 
-## 截图
+## 截图清单与逐张观察
 
-- `desktop-home.png` — 1280x800 · home / new chat
-- `desktop-chat.png` — 1280x800 · after sending 你好 (mock reply)
-- `desktop-picker.png` — 1280x800 · model picker open
-- `picker-min.png` — 1280x800 · picker, slider at lowest tier
-- `picker-max.png` — 1280x800 · picker, slider at highest tier
-- `desktop-settings.png` — 1280x800 · settings page (基础 tab)
-- `mobile-home.png` — 390x844@2x · mobile home
+| 文件 | 视口 | 状态 | 观察 |
+| --- | --- | --- | --- |
+| `desktop-home.png` | 1280×800 | 首页 / 新对话 | 三栏骨架正常：侧栏 236px、顶栏 46px、输入卡 860×108。问候语 25px/31.25，标题与输入区间距宽松；无横向滚动、无遮挡。右侧工作区按首页形态收起。 |
+| `desktop-chat.png` | 1280×800 | 发送「你好」后的 mock 回复 | 用户气泡右对齐、助手正文左对齐；正文 744px 宽，14px/22.4px。运行状态「本轮进展 / 已完成」层级清楚，输入卡固定在底部。左侧时间线只有一条 `jump-mark` 短横线（见细节 1）。 |
+| `desktop-picker.png` | 1280×800 | 模型选择器打开（初始 Max） | 310px 弹层，5 个模型 + 视觉徽标 + 4 档强度；弹层锚在输入卡上方，不遮挡发送键。滑块填充为品牌蓝，拇指位于 2/3（Max）。 |
+| `picker-min.png` | 1280×800 | 滑块拖到最低档 Low | 轨道填充归零、粒子最淡；Low 标签加粗且完整可见，未被拇指遮住。模型名后档位为 `Low`。 |
+| `picker-max.png` | 1280×800 | 滑块拖到最高档 Ultra | 填充 100%、粒子最亮，品牌蓝无紫红偏色；Ultra 标签完整显示，拇指位于最右。`is-ultra` 生效。 |
+| `desktop-settings.png` | 1280×800 | 设置页（基础 tab） | 24px 标题 + 13px 分类导航，主题三卡横排、跟随系统选中态清晰。页面内容高 854 > 视口 800，底部「重新查看首次引导」在折叠线下（见细节 2）。 |
+| `mobile-home.png` | 390×844@2x | 移动端首页 | 顶栏 51px，输入卡 362×104；「不点 AI / + / 完全权限 / 模型名 / 发送」单行排布，390px 下权限与模型名间距 19px，模型名完整显示。无横向滚动；发送键 44px 触达。 |
+| `dark-home.png` | 1280×800 | 深色主题首页 | 背景/卡片/文字对比正常，品牌蓝主按钮可辨；未发现浅色残留块。 |
+| `dark-chat.png` | 1280×800 | 深色主题对话 | 正文 14px/22.4px，用户气泡与助手正文层级正常；侧栏选中态、输入卡描边在深色下可读。 |
 
-- `dark-home.png` / `dark-chat.png` — 1280×800 · 暗色主题（首页/对话）
+补充窄屏验证（同一构建、临时探针，不计入 report）：360px 下权限/模型间距 4px、模型名 106/120px 触发省略号；320px 下间距 4px、模型名 66/120px 省略；均无重叠、无文档横向滚动。
 
-## 实测计算样式（桌面 1280×800）
+## 实测计算样式
 
-| 元素 | 字号 | 行高 | 高度 | 内边距 |
-| --- | --- | --- | --- | --- |
-| body | 14px | 22.4px | 772 | 0px |
-| answer | 14px | 22.4px | 53 | 0px |
-| sidebarItem | 13px | 18.2px | 30 | 6px 10px 6px 20px |
-| composer | 14px | 21px | 40 | 1px 5px 7px |
-| homeTitle | 25px | 31.25px | 0 | 0px |
-| mobile body | 14px | 22.4px | 844 | - |
+桌面（1280×800，聊天态测量）：
 
-## 检查结果
+| 元素 | 字号 | 行高 | 行高比 | 字重 | 内边距 | 尺寸 |
+| --- | --- | --- | --- | --- | --- | --- |
+| body | 14px | 22.4px | 1.6 | 400 | 0 | 1280×800 |
+| .answer（助手正文） | 14px | 22.4px | 1.6 | 400 | 0 | 744×53 |
+| .turn（回合容器） | 14px | 22.4px | 1.6 | 400 | 0 | 744×59 |
+| 侧栏条目 `.session > button` | 13px | 18.2px | 1.4 | 450 | 6px 10px 6px 20px | 181×30 |
+| 输入框 `.composer textarea` | 14px | 21px | 1.5 | 400 | 1px 5px 7px | 838×40 |
+| 新建对话按钮 | 13px | 20.8px | 1.6 | 600 | 0 10px | 216×34 |
 
-- onboarding 关闭：True
-- 选择器最低/最高档可拖：True
-- WebSocket 连接：True
-- 控制台错误为空：True
+设置页：标题 24px/31.2px（1.3，650）；分类导航 13px/20.8px（1.6，550），单项 180×37；正文区 1172×666。
 
-## 本轮修掉的问题
+移动端（390×844，DPR 2）：body 14px/22.4px；`.answer` 同 14px/22.4px；输入框 14px/21px；首页标题 25px/31.25px（1.25，600）；侧栏条目 13px/18.85px（1.45）；输入卡 362×104。
 
-1. 最高档滑轨滑到紫红渐变（`--nebula-hue` 的弹层规则覆盖）→ 统一回品牌蓝，保留档位亮度差。
-2. 选中档标签被滑块圆点压住 → 滑轨高度 44→54px，标签下移。
-3. 手机 390px 底栏「完全权限 / 模型名 / 档位」挤成一行重叠 → 移动端隐藏重复的档位字样、模型名省略号、控件不再互相挤压（截图 `mobile-home.png` 已复核）。
+深色（1280×800）：body/answer/turn/composer 与浅色完全一致（14/22.4、14/22.4、14/22.4、14/21），仅颜色变量变化。
 
-## 仍不能验证
+结论：正文与 `body` 字号/行高一致；侧栏 13px/1.4、输入框 14px/1.5、标题 1.25–1.3，层级统一；未发现同层级字号漂移。
 
-- 真机手势、软键盘弹出、Safari/WKWebView 与 Windows WebView2 的渲染差异。
-- 未签名安装包的首启体验（需桌面端产物）。
+## 布局与溢出
+
+- 桌面：文档 `1280/1280`，无横向滚动。`.app` 1280×800；其内部 `scrollWidth 1339`（收起的 inspector 在画布外）被 `overflow:hidden` 裁掉，不产生可见滚动条。侧栏 `240/236`（4px 内部溢出，无可见截断）。
+- 设置页：1280×800，`scrollHeight 854` → 纵向可滚；正文 1172×666，无横向溢出。
+- 移动：文档 `390/390`；app 390×844；输入卡 362×104，全部容器 `horizontalOverflow=false`。
+- 选择器：弹层锚在输入卡上方，底部与输入卡上沿重叠约 36px（盖住卡片顶部圆角），不遮挡工具行与发送键；档位标签区高 54px，最低/最高档标签均未越界。
+
+## 控制台 / 连接 / 引导
+
+- `console_errors: []`，`console_warnings: []`（桌面、移动、深色三个页面均无 JS 错误）。
+- WebSocket：打开 5 次（会话实时通道），页面能收到 mock 回复，说明 WS 正常。
+- onboarding：桌面/移动/深色三个上下文都走完 `start + finish-api-setup`（勾选协议 → 开始使用 → 跳过供应商配置），之后 `#onboarding` 隐藏、输入框可用；未再出现覆盖层拦截点击。
+- 模型选择器：拖拽方式（`method=drag`）到最低/最高档，无报错；`min/max` 档位与变量如下。
+
+| 档位 | aria-valuetext | value | --particle-duration | --nebula-hue | --meteor-duration | --meteor-strength | --particle-strength |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| Low | Low | 0 | 6.00s | 165 | 7.20s | 0.20 | 0.18 |
+| Max（初始） | Max | 2 | 3.33s | 238.3 | 3.87s | 0.50 | 0.59 |
+| Ultra | Ultra | 3 | 2.00s | 275 | 2.20s | 0.65 | 0.80 |
+
+光效参数随档位单调变化；最高档填充已统一为品牌蓝（不再随 `--nebula-hue` 滑到紫红）。
+
+## 问题分级
+
+### 阻断（最终状态：无）
+
+历史阻断已消除：首轮截图时 `#onboarding` 覆盖层拦截 pointer 事件、页面停在 loading，导致 `#modelControl` 点击 30s 超时。本次用真实 DOM 路径完成协议勾选、开始使用与供应商跳过，并等待输入框/模型名就绪后再操作。
+
+### 明显（已修，均有截图复核）
+
+1. 选择器最高档填充偏紫红：弹层作用域按 `--nebula-hue` 覆盖渐变。改为品牌蓝阶梯（`7df2484`），保留档位亮度差。
+2. 选中档标签被滑块圆点压住：滑轨高度 44→54px、标签下移到 46px（`7df2484`），Low/Ultra 均完整可见。
+3. 390px 底栏「完全权限 / 模型名 / 档位」挤成一行：文字零间距、模型名硬切、权限与模型控件 1px 重叠。移动端隐藏重复的档位字样、模型名省略、左组固定不收缩（`7df2484` + `63561b6`）；390px 实测间距 19px、模型名完整，360/320px 才触发省略号且不再重叠。
+4. 真实浏览器里应用外圈留 14px 边距 + 圆角阴影形成一圈底色：改为铺满视口（`4f8cacc`），桌面/移动/深色截图均为全幅。
+5. 窄屏省略号失效：`:root .model-control .model-name` 的 `overflow:visible;text-overflow:clip` 覆盖了移动端规则，模型名被硬切。以同特异性补 `overflow:hidden;text-overflow:ellipsis`（`4f8cacc` 随附），360/320px 显示真省略号。
+
+### 细节（未改 / 取舍）
+
+1. 单条助手回复时左侧时间线只渲染一个 `jump-mark`（22×18），视觉上像一条孤立短横线；它是快速定位控件，功能正常，未改。
+2. 设置页内容 854px 高于 800px 视口，底部「重新查看首次引导」落在折叠线下，且无吸底操作条；滚动可及，未改。
+3. 移动端底栏隐藏思考档位（仅在选择器内显示），属于空间取舍；桌面仍显示 `Max/Ultra`。
+4. onboarding 的「开始使用」禁用态仅用 `opacity:.45`，看起来仍像可点按钮；属引导视觉，未改。
+5. 问候语会随机轮换（截图出现「美国作息都没你牛逼」「熬夜 coding Go Go Go!」等），文案风格问题，非布局问题。
+6. 深色主题只覆盖首页/对话，设置页深色未截图验证。
+7. 未做对比度数值、屏幕阅读器与长文案/长会话压力测量。
+
+## 本轮改动
+
+- `backend/scripts/ui_screenshots.py`：真实关闭 onboarding（等待欢迎页 → 勾选协议 → 开始使用 → 跳过供应商 → 等待隐藏）；等待输入框与模型名就绪；设置页改为从侧栏进入（`#settings` 直接刷新会落在 app 就绪前）；模型选择器拖到最低/最高档并记录 CSS 变量；扩展计算样式、容器溢出、文档滚动测量；增加深色主题与 `measurements.dark` 一致 schema；汇总 console/WS。
+- `dist/ui.css`：`#toolbarLeft { flex:0 0 auto }`（`63561b6`）与 `:root .composer-toolbar .model-control .model-name { overflow:hidden; text-overflow:ellipsis }`（`4f8cacc`），解决 ≤360px 左组溢出与硬切。
+- 同轮并发提交带入并在最终截图中复验：`7df2484` 品牌蓝填充/档位标签/390 底栏；`4f8cacc` 全幅布局；`2ef58e3` 深色截图；`7806abe` 全幅后截图刷新。
+
+## 验证
+
+- `node --check dist/app.js` → 通过。
+- `cd backend && python3 -m pytest -q tests/test_css_contract.py` → `15 passed`。
+- `report.json`：`onboarding_dismissed=true`、`picker_extremes_ok=true`、`ws_connected=true`、`console_errors_empty=true`。
+
+## 复现
+
+```bash
+cd backend
+python3 -m budian_harness --data-dir /tmp/ui-review-data --mock --host 127.0.0.1 --port 8795 &
+python3 scripts/ui_screenshots.py --base http://127.0.0.1:8795 --out ../docs/ui-review
+```
+
+## 仍未验证
+
+- 真机手势（拖拽惯性、长按菜单）、软键盘弹出/收起与安全区。
+- Safari/WKWebView、Windows WebView2 的字体与布局差异。
+- 系统主题运行时切换、深浅色过渡动画。
+- 长会话/长列表滚动性能与虚拟化、200% 缩放、超长模型名/工作区名。
+- 屏幕阅读器、焦点顺序、对比度数值。
+- 未签名安装包与桌面端首启体验。
