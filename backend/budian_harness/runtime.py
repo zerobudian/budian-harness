@@ -1609,6 +1609,9 @@ class Runtime:
         stored_content = result.content
         original_chars = len(stored_content)
         externalized: dict[str, Any] | None = None
+        # 顺序很重要：先外置，再走下面的 tool_output_limit 与
+        # max_stored_tool_chars。阈值命中后模型/事件只看到回执；shell 的
+        # 2M 上限仍是最坏情况的最后防线，而不是第一道截断。
         threshold = int(self.settings.tool_output_externalize_threshold)
         if isinstance(stored_content, str) and threshold > 0 and len(stored_content) > threshold:
             saved = externalize_tool_output(

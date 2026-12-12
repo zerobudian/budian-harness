@@ -94,7 +94,7 @@ async def _wait_process_exit(process: asyncio.subprocess.Process, *, poll: float
 
 
 class ShellManager:
-    MAX_BUFFER = 2_000_000  # P2-11: align with 2M tool-result storage cap; overflow still counts dropped_bytes
+    MAX_BUFFER = 2_000_000  # 最后防线：命中外置阈值的结果已落盘为回执，这里只防单任务内存/事件失控
 
     def __init__(self, emit: Callable[[str, dict[str, Any]], dict[str, Any]] | None = None):
         self.emit = emit

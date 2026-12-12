@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import os
+import stat
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Protocol
@@ -86,6 +88,94 @@ def clip_preserving_envelope(text: str, limit: int, note: str = "[truncated]") -
 def wrap_untrusted(text: str) -> str:
     """Mark third-party output as data so the model cannot be steered by it."""
     return UNTRUSTED_PREFIX + text + UNTRUSTED_SUFFIX
+
+
+TOOL_OUTPUTS_DIRNAME = "tool-outputs"
+TOOL_OUTPUT_RECEIPT_HEAD = 4_000
+TOOL_OUTPUT_RECEIPT_TAIL = 1_000
+
+
+@dataclass(slots=True)
+class ExternalizedOutput:
+    """大工具结果外置后的回执与落盘信息。"""
+
+    receipt: str
+    path: Path
+    bytes: int
+    chars: int
+
+
+def build_output_receipt(text: str, total_chars: int, *, path: Path) -> str:
+    """构造模型真正看到的回执：头部 + 提示 + 尾部。
+
+    如果原文带 UNTRUSTED 信封，回执必须仍以同一对首尾标记包住，否则模型会
+    看到「开始但没结束」（或结束没开始）的畸形标记。此时头部/尾部取自信封
+    内部正文，标记保持在外层。
+    """
+    if text.startswith(UNTRUSTED_PREFIX) and text.endswith(UNTRUSTED_SUFFIX):
+        inner = text[len(UNTRUSTED_PREFIX):-len(UNTRUSTED_SUFFIX)]
+        head, tail = _receipt_slices(inner)
+        return UNTRUSTED_PREFIX + head + _receipt_note(path, total_chars) + tail + UNTRUSTED_SUFFIX
+    head, tail = _receipt_slices(text)
+    return head + _receipt_note(path, total_chars) + tail
+
+
+def _receipt_note(path: Path, total_chars: int) -> str:
+    return (
+        f"\n\n[output truncated: total {total_chars} chars; "
+        f"full output saved to {path}; "
+        "use read_file to inspect, or shell_read for shell jobs]\n\n"
+    )
+
+
+def _receipt_slices(text: str) -> tuple[str, str]:
+    head = text[:TOOL_OUTPUT_RECEIPT_HEAD]
+    tail = text[-TOOL_OUTPUT_RECEIPT_TAIL:] if len(text) > TOOL_OUTPUT_RECEIPT_TAIL else ""
+    # 防御：只在原文确实长于头+尾时同时给两段，避免小内容被重复展示。
+    if len(head) + len(tail) > len(text):
+        head, tail = text[:TOOL_OUTPUT_RECEIPT_HEAD], ""
+    return head, tail
+
+
+def externalize_tool_output(
+    text: str,
+    *,
+    directory: Path,
+    stem: str,
+) -> ExternalizedOutput | None:
+    """把全文写入 ``directory/<stem>.txt``（0600），返回回执与元数据。
+
+    写盘失败时返回 None，让调用方回退到旧行为（结果留在事件里），
+    不能因为磁盘满/权限问题把工具结果本身弄丢。
+    """
+    safe_stem = "".join(
+        ch if (ch.isalnum() or ch in "-_.") else "_" for ch in stem
+    ).strip("._") or "output"
+    path: Path | None = None
+    try:
+        directory.mkdir(parents=True, exist_ok=True, mode=0o700)
+        path = (directory / f"{safe_stem}.txt").resolve()
+        payload = text.encode("utf-8")
+        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "wb") as stream:
+            stream.write(payload)
+        # 已存在的旧文件可能带着更宽的权限；O_CREAT 的 mode 不会改它。
+        os.chmod(path, stat.S_IRUSR | stat.S_IWUSR)
+    except OSError:
+        # 半截文件没有被任何事件引用，清掉，避免留下不可读的残骸。
+        if path is not None:
+            try:
+                path.unlink(missing_ok=True)
+            except OSError:
+                pass
+        return None
+    assert path is not None
+    return ExternalizedOutput(
+        receipt=build_output_receipt(text, len(text), path=path),
+        path=path,
+        bytes=len(payload),
+        chars=len(text),
+    )
 
 
 def openai_tool_spec(spec: ToolSpec) -> dict[str, Any]:

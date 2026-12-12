@@ -193,8 +193,8 @@ def test_read_history_pages_long_event(tmp_path: Path):
     assert len(chunks) >= 3
 
 
-def test_large_tool_output_is_stored_untruncated(tmp_path: Path):
-    """GAP-5：工具结果落库上限提高到 2M，30 万字符不再被截断。"""
+def test_large_tool_output_is_externalized_with_receipt(tmp_path: Path):
+    """GAP-5 演进：30 万字符全文落盘（0600），事件只保留回执，不再重复占空间。"""
     command = "python3 -c \"print('Z' * 300000)\""
     provider = ScriptedProvider([
         [_call("shell", {"command": command, "timeout": 30})],
@@ -208,11 +208,18 @@ def test_large_tool_output_is_stored_untruncated(tmp_path: Path):
         _wait(client, session["id"], "run.completed", timeout=30)
         events = _events(client, session["id"])
         result = next(e for e in events if e["type"] == "tool.result")
-        content = result["data"]["content"]
-        assert result["data"]["storage_truncated"] is False
-        assert result["data"]["content_chars"] >= 300_000
-        assert "Z" * 300_000 in content
+        data = result["data"]
+        content = data["content"]
+        assert data["storage_truncated"] is False
+        assert data["content_chars"] >= 300_000
+        assert "Z" * 300_000 not in content
         assert "[storage truncated" not in content
+        assert "total " in content and "chars" in content
+        externalized = data["externalized"]
+        path = Path(externalized["path"])
+        assert path.parent == tmp_path / "data" / "tool-outputs"
+        assert path.stat().st_mode & 0o777 == 0o600
+        assert "Z" * 300_000 in path.read_text(encoding="utf-8")
 
 
 def test_broadcast_wakes_idle_children(client):

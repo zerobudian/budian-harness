@@ -57,6 +57,12 @@ class Settings:
     tool_output_limit: int = field(default_factory=lambda: _env_int("BUDIAN_TOOL_OUTPUT_LIMIT", 50_000))
     # 工具结果落库上限：PRD 要求原始轨迹可完整回读，默认放宽到 2M 字符。
     max_stored_tool_chars: int = field(default_factory=lambda: _env_int("BUDIAN_STORED_TOOL_LIMIT", 2_000_000))
+    # 超过该字符数的工具结果不再整段塞进上下文/事件，而是落盘到
+    # <data_dir>/tool-outputs/<trace_id>.txt，模型只看到「头 + 回执 + 尾」。
+    # 0 表示关闭外置（回退到旧的整段保留行为）。
+    tool_output_externalize_threshold: int = field(default_factory=lambda: _env_int(
+        "BUDIAN_TOOL_OUTPUT_EXTERNALIZE", 32_768
+    ))
 
     # Handwritten PRD P2: 80% of the context window triggers deterministic compaction.
     compact_threshold: float = field(default_factory=lambda: float(os.getenv("BUDIAN_COMPACT_THRESHOLD", "0.85")))
@@ -72,6 +78,11 @@ class Settings:
     def db_path(self) -> Path:
         return self.data_dir / "harness.sqlite3"
 
+    @property
+    def tool_outputs_dir(self) -> Path:
+        return self.data_dir / "tool-outputs"
+
     def ensure_dirs(self) -> None:
         self.data_dir = self.data_dir.expanduser().resolve()
         self.data_dir.mkdir(parents=True, exist_ok=True)
+        self.tool_outputs_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
