@@ -2119,3 +2119,46 @@ body { font:14px/1.6 var(--font); letter-spacing:normal; }
 /* Brand blue, with a white glyph in light and dark appearances. */
 :root .composer .send, :root[data-theme="dark"] .composer .send { background:#2868d7 !important;color:#fff !important; }
 :root .composer .send:hover, :root[data-theme="dark"] .composer .send:hover { background:#2157b6 !important; }
+
+
+/* 流星光效（2026-12-12 重做）
+   旧实现只在最高档给一条 3.8s 的白色扫光和彩虹渐变，视觉上像故障灯。
+   现在每一档都有一条彗尾：档位越高，速度越快、亮度越高，但颜色始终是品牌蓝系，
+   不出现高饱和彩虹。速度曲线由 JS 写入 --meteor-duration / --meteor-strength /
+   --particle-strength，拖动时实时变化。 */
+.thinking-slider .thinking-track:after,
+.thinking-slider:not(.is-maximum) .thinking-track:after,
+.thinking-slider.is-maximum .thinking-track:after {
+ content:"";position:absolute;inset:0;width:24%;pointer-events:none;
+ background:linear-gradient(105deg,transparent 10%,rgba(255,255,255,.5) 52%,transparent 90%);
+ opacity:var(--meteor-strength,.28);
+ animation:thinking-comet var(--meteor-duration,5.4s) cubic-bezier(.45,.05,.55,.95) infinite;
+}
+@keyframes thinking-comet {
+ 0% { transform:translateX(-120%);opacity:0; }
+ 12% { opacity:var(--meteor-strength,.28); }
+ 78% { opacity:var(--meteor-strength,.28); }
+ 100% { transform:translateX(430%);opacity:0; }
+}
+.thinking-slider .thinking-particles i,
+.thinking-slider:not(.is-maximum) .thinking-particles i {
+ opacity:calc(var(--opacity) * var(--particle-strength,.35));
+ animation-duration:calc(var(--meteor-duration,5.4s) * .62);
+ animation-name:thinking-stream-soft;
+}
+.thinking-slider.is-maximum .thinking-particles i {
+ opacity:calc(var(--opacity) * var(--particle-strength,.85));
+ animation-name:thinking-stream;
+}
+.thinking-slider.is-maximum .thinking-fill {
+ background:linear-gradient(100deg,#3a6fd8,#6f8ff0);
+ animation:none;
+}
+.thinking-slider .thinking-thumb,
+.thinking-slider:not(.is-maximum) .thinking-thumb {
+ box-shadow:0 1px 4px #17263d26,0 0 calc(3px + 10px * var(--particle-strength,.3)) #3479e333;
+}
+@media (prefers-reduced-motion: reduce) {
+ .thinking-slider .thinking-track:after,
+ .thinking-slider .thinking-particles i { animation:none; }
+}

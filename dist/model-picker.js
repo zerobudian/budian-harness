@@ -198,6 +198,20 @@ function pickerNotice() {
   return '';
 }
 
+
+// 流星参数：低档慢而淡，高档快而亮，但都在"自然"范围内（不闪、不彩虹）。
+function meteorStyle(progress) {
+  const p = Math.max(0, Math.min(1, progress));
+  return {
+    '--meteor-duration': (7.2 - 5.0 * p).toFixed(2) + 's',
+    '--meteor-strength': (0.20 + 0.45 * p).toFixed(2),
+    '--particle-strength': (0.18 + 0.62 * p).toFixed(2),
+  };
+}
+function meteorVars(progress) {
+  return Object.entries(meteorStyle(progress)).map(([k, v]) => k + ':' + v).join(';');
+}
+
 function pickerContents(provider) {
   const notice=pickerNotice();
   const note=notice?'<p class="picker-status" role="status">'+escapeHTML(notice)+'</p>':'';
@@ -214,7 +228,7 @@ function pickerContents(provider) {
     '<div class="picker-models"><div class="picker-section-head"><div class="picker-section-label">'+t('模型')+'</div>'+button('picker-settings',t('前往设置'),undefined,'picker-settings-link')+'</div><div role="group" aria-label="'+t('可用模型')+'">'+
       (provider.models.length ? provider.models.map(({id,image})=>'<button type="button" class="picker-model" data-do="picker-model" data-value="'+escapeHTML(id)+'" title="'+escapeHTML(id)+'" aria-pressed="'+(model===id)+'"><span>'+escapeHTML(typeof shortModelName==='function'?shortModelName(id):id)+'</span>'+(image?'<span class="vision-badge">'+t('视觉')+'</span>':'')+(model===id?icon('check'):'')+'</button>').join('') : '<p class="picker-empty">'+t('还没有模型')+'</p>')+
     '</div></div>'+
-    (efforts.length?'<div class="picker-thinking'+(effort==='ultra'?' is-ultra':'')+'"><div class="thinking-heading"><label for="effortRange">'+t('思考强度')+'</label><output id="effortLabel" for="effortRange">'+escapeHTML(effortLabels[effort]||effort)+'</output></div><div class="thinking-slider '+sliderClass+'" style="--progress:'+progress+';--particle-duration:'+speed+';--nebula-hue:'+hue+'"><div class="thinking-track"><div class="thinking-fill"></div><div class="thinking-particles" aria-hidden="true">'+effortParticleMarkup()+'</div></div><div class="thinking-stops" data-tiers="'+efforts.length+'" aria-hidden="true">'+effortStopsMarkup(efforts,rangeIndex)+'</div><span class="thinking-thumb" aria-hidden="true"></span><input id="effortRange" type="range" min="0" max="'+(efforts.length-1)+'" step="any" value="'+rangeIndex+'" aria-label="'+t('思考强度')+'" aria-valuetext="'+escapeHTML(effortLabels[effort]||effort)+'" '+(efforts.length===1?'disabled':'')+'></div></div>':'<p class="picker-no-thinking">'+t('此模型未配置思考强度')+'</p>')+
+    (efforts.length?'<div class="picker-thinking'+(effort==='ultra'?' is-ultra':'')+'"><div class="thinking-heading"><label for="effortRange">'+t('思考强度')+'</label><output id="effortLabel" for="effortRange">'+escapeHTML(effortLabels[effort]||effort)+'</output></div><div class="thinking-slider '+sliderClass+'" style="--progress:'+progress+';--particle-duration:'+speed+';--nebula-hue:'+hue+';'+meteorVars(percent/100)+'"><div class="thinking-track"><div class="thinking-fill"></div><div class="thinking-particles" aria-hidden="true">'+effortParticleMarkup()+'</div></div><div class="thinking-stops" data-tiers="'+efforts.length+'" aria-hidden="true">'+effortStopsMarkup(efforts,rangeIndex)+'</div><span class="thinking-thumb" aria-hidden="true"></span><input id="effortRange" type="range" min="0" max="'+(efforts.length-1)+'" step="any" value="'+rangeIndex+'" aria-label="'+t('思考强度')+'" aria-valuetext="'+escapeHTML(effortLabels[effort]||effort)+'" '+(efforts.length===1?'disabled':'')+'></div></div>':'<p class="picker-no-thinking">'+t('此模型未配置思考强度')+'</p>')+
     (isGoProvider(provider)&&providerData.mode!=='preview'?'<section class="picker-quota" id="pickerQuota" aria-label="'+t('OpenCode Go 额度')+'" aria-live="polite">'+quotaMarkup()+'</section>':'')+'</section>';
 }
 
@@ -252,6 +266,7 @@ function updatePickerEffort(value,live=false) {
     slider.style.setProperty('--progress',effortPosition(progress*100,offset));
     slider.style.setProperty('--particle-duration',(6-4*progress).toFixed(2)+'s');
     slider.style.setProperty('--nebula-hue',(165+110*progress).toFixed(1));
+    for(const [name,value] of Object.entries(meteorStyle(progress))) slider.style.setProperty(name,value);
     const isUltra=effort==='ultra';
     slider.classList.toggle('is-ultra',isUltra);
     slider.setAttribute('data-effort',effort);
