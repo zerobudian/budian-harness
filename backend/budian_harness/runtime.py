@@ -562,34 +562,37 @@ class Runtime:
         # 自动压缩会用新投影替换摘要；但手动 /compact 写入的摘要必须保留：
         # 手动压缩不改变事件日志、通常达不到自动阈值，下一次请求仍应携带它。
         previous_summary = self._last_compaction_summaries.pop(session_id, None)
-        raw_events = self.store.all_events(session_id)
-        # 压缩元事件本身不是模型可见上下文：不参与估算，也不参与摘要生成。
-        events = [event for event in raw_events if event.get("type") != "context.compacted"]
         limit = self.model_contexts.get(model)
+        before_tokens: int | None = None
         if limit:
+            # 增量 Token：只取新事件的 data 做字符统计，不把整段历史重新 JSON 化。
+            from .context import char_stats, estimate_tokens_from_stats
+
             stats = self._token_stats.get(session_id)
-            if stats is None or stats[0] > len(events):
-                cached_count, wide, narrow = 0, 0, 0
-            else:
-                cached_count, wide, narrow = stats
-            if cached_count < len(events):
-                from .context import char_stats
-
-                for event in events[cached_count:]:
-                    event_wide, event_narrow = char_stats(
-                        json.dumps(event.get("data") or {}, ensure_ascii=False, sort_keys=True, default=str)
-                    )
-                    wide += event_wide
-                    narrow += event_narrow
-                narrow += max(0, len(events) - cached_count - 1)
-            self._token_stats[session_id] = (len(events), wide, narrow)
-            from .context import estimate_tokens_from_stats
-
+            cached_seq, wide, narrow = stats if stats else (0, 0, 0)
+            if cached_seq > latest_seq:
+                cached_seq, wide, narrow = 0, 0, 0
+            rows = self.store.event_data_since(session_id, cached_seq)
+            for _, data in rows:
+                event_wide, event_narrow = char_stats(data)
+                wide += event_wide
+                narrow += event_narrow
+            narrow += max(0, len(rows) - 1)
+            self._token_stats[session_id] = (latest_seq, wide, narrow)
+            before_tokens = estimate_tokens_from_stats(wide, narrow)
+            triggered = before_tokens >= self.settings.compact_threshold * limit
+        else:
+            triggered = False
+        raw_events: list[dict[str, Any]] = []
+        if triggered:
+            raw_events = self.store.all_events(session_id)
+            events = [event for event in raw_events if event.get("type") != "context.compacted"]
             result = compact_events(
                 events,
                 context_limit=limit,
                 threshold=self.settings.compact_threshold,
-                before_tokens=estimate_tokens_from_stats(wide, narrow),
+                before_tokens=before_tokens,
+                measure_after=True,
             )
             if result.triggered:
                 self._rebuild_pending.add(session_id)
@@ -619,11 +622,8 @@ class Runtime:
                         "summary": summary,
                     })
                 history = result.messages
-            else:
-                history = self.store.provider_messages(session_id)
-                if previous_summary:
-                    self._last_compaction_summaries[session_id] = previous_summary
         else:
+            # 未达阈值：直接投影，跳过整段 compact_events 的构建与估算。
             history = self.store.provider_messages(session_id)
             if previous_summary:
                 self._last_compaction_summaries[session_id] = previous_summary

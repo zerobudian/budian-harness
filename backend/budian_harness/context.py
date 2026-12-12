@@ -622,6 +622,7 @@ def compact_events(
     keep_recent_turns: int = 4,
     max_tool_chars: int = 800,
     before_tokens: int | None = None,
+    measure_after: bool = True,
 ) -> CompactionResult:
     """Project an append-only event list into the next model context.
 
@@ -675,7 +676,11 @@ def compact_events(
         ]
         compacted_event_ids = []
 
-    after_tokens = estimate_tokens(_generated_text(messages, summary))
+    # 未触发压缩时 after_tokens 只有压缩事件会用到；调用方给出 measure_after=False
+    # 时跳过整段文本重扫（237k 字符在本机约 50ms）。
+    after_tokens = (
+        estimate_tokens(_generated_text(messages, summary)) if measure_after else before_tokens
+    )
     permanent_ids = [
         _event_id(event, index)
         for index, event in enumerate(events)

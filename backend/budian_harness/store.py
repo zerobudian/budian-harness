@@ -147,6 +147,19 @@ class EventStore:
             result.append(item)
         return result
 
+    def event_data_since(self, session_id: str, after_seq: int) -> list[tuple[int, str]]:
+        """(seq, data) for events newer than ``after_seq``, excluding compaction markers."""
+        conn = connect(self.db_path)
+        try:
+            rows = conn.execute(
+                "SELECT seq, data FROM events WHERE session_id = ? AND seq > ? "
+                "AND type != 'context.compacted' ORDER BY seq ASC",
+                (session_id, int(after_seq)),
+            ).fetchall()
+        finally:
+            conn.close()
+        return [(int(row["seq"]), row["data"]) for row in rows]
+
     def last_event_seq(self, session_id: str) -> int:
         """Newest event seq for a session (0 when empty). Cheap: index-only."""
         conn = connect(self.db_path)
