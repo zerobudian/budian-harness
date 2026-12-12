@@ -1611,6 +1611,22 @@ class Runtime:
             self._append(session_id, "session.language", {"language": language})
             self._session_languages[session_id] = language
 
+    def _agent_limits(self) -> tuple[bool, int]:
+        """设置页写入的 Agents 开关与并发上限（按 mtime 缓存，避免每步读盘）。"""
+        try:
+            from .settings_store import basic_settings_path, load_basic_settings
+            path = basic_settings_path(self.settings.data_dir)
+            stamp = path.stat().st_mtime if path.exists() else 0.0
+        except OSError:
+            stamp = 0.0
+        cached = getattr(self, "_agent_limits_cache", None)
+        if cached and cached[0] == stamp:
+            return cached[1]
+        values = load_basic_settings(self.settings.data_dir)
+        result = (bool(values.get("agents_enabled", True)), int(values.get("max_subagents") or 8))
+        self._agent_limits_cache = (stamp, result)
+        return result
+
     def _custom_instructions(self) -> str:
         """读取设置页写入的自定义指令（按 mtime 缓存，避免每步都读盘）。"""
         try:
@@ -1925,8 +1941,12 @@ class Runtime:
             for child in children
         ):
             raise ValueError(f"已有运行中的子代理叫 {name}")
-        if self.store.count_active_children(parent_session_id) >= self.settings.max_subagents:
-            raise RuntimeError(f"最多同时运行 {self.settings.max_subagents} 个子代理")
+        agents_enabled, configured_limit = self._agent_limits()
+        if not agents_enabled:
+            raise RuntimeError("子代理已在设置中关闭；如需并行请先在设置里开启 Agents 团队。")
+        limit = min(self.settings.max_subagents, configured_limit)
+        if self.store.count_active_children(parent_session_id) >= limit:
+            raise RuntimeError(f"最多同时运行 {limit} 个子代理")
         child = self.store.create_session(
             title=name,
             workspace=parent.get("workspace"),

@@ -811,19 +811,35 @@ def basic_settings_path(data_dir: Path) -> Path:
     return Path(data_dir).expanduser() / "basic.json"
 
 
+def _basic_defaults() -> dict[str, Any]:
+    return {"custom_instructions": "", "agents_enabled": True, "max_subagents": 8}
+
+
+def _clean_max_subagents(value: Any) -> int | None:
+    if isinstance(value, bool) or not isinstance(value, int):
+        return None
+    if value < 1 or value > 8:
+        return None
+    return value
+
+
 def load_basic_settings(data_dir: Path) -> dict[str, Any]:
     path = basic_settings_path(data_dir)
     try:
         raw = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError):
-        return {"custom_instructions": ""}
+        return _basic_defaults()
     if not isinstance(raw, dict):
-        return {"custom_instructions": ""}
+        return _basic_defaults()
     instructions = raw.get("custom_instructions")
+    enabled = raw.get("agents_enabled")
+    limit = _clean_max_subagents(raw.get("max_subagents"))
     return {
         "custom_instructions": (
             instructions[:BASIC_SETTINGS_MAX] if isinstance(instructions, str) else ""
-        )
+        ),
+        "agents_enabled": enabled if isinstance(enabled, bool) else True,
+        "max_subagents": limit if limit is not None else 8,
     }
 
 
@@ -831,6 +847,12 @@ def save_basic_settings(data_dir: Path, values: dict[str, Any]) -> dict[str, Any
     instructions = values.get("custom_instructions")
     if instructions is not None and not isinstance(instructions, str):
         raise SettingsError("custom_instructions must be a string")
+    enabled = values.get("agents_enabled")
+    if enabled is not None and not isinstance(enabled, bool):
+        raise SettingsError("agents_enabled must be a boolean")
+    limit = values.get("max_subagents")
+    if limit is not None and _clean_max_subagents(limit) is None:
+        raise SettingsError("max_subagents must be an integer between 1 and 8")
     merged = load_basic_settings(data_dir)
     if isinstance(instructions, str):
         # 保存层先剔除控制/格式字符（渲染层 runtime 还会再剔一次，纵深防御）。
@@ -838,6 +860,10 @@ def save_basic_settings(data_dir: Path, values: dict[str, Any]) -> dict[str, Any
         merged["custom_instructions"] = sanitize_custom_instructions(
             instructions
         )[:BASIC_SETTINGS_MAX]
+    if isinstance(enabled, bool):
+        merged["agents_enabled"] = enabled
+    if limit is not None:
+        merged["max_subagents"] = limit
     path = basic_settings_path(data_dir)
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_suffix(".json.tmp")

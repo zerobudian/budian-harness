@@ -152,9 +152,11 @@ class ModelConfigBody(BaseModel):
 
 
 class BasicSettingsBody(BaseModel):
-    """设置页「基础 → 自定义指令」写入体。"""
+    """设置页「基础」写入体：自定义指令 + Agents 团队设置。"""
 
     custom_instructions: str = Field(default="", max_length=8000)
+    agents_enabled: bool | None = None
+    max_subagents: int | None = Field(default=None, ge=1, le=8)
 
 
 class ProviderBody(BaseModel):
