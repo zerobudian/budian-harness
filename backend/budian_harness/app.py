@@ -533,10 +533,16 @@ def create_app(
             return _with_security_headers(
                 JSONResponse({"detail": "host not allowed"}, status_code=403)
             )
-        if origin and not same_origin(origin, request.url.scheme, host_header):
+        # 桌面端 splash 需要在 tauri:// 源上探测就绪状态。只放行无数据的
+        # GET /api/health；其他跨源请求照旧 403，避免任意网页读取本机 API。
+        health_probe = (
+            request.method == "GET" and request.url.path == "/api/health"
+        )
+        if origin and not same_origin(origin, request.url.scheme, host_header) and not health_probe:
             return _with_security_headers(
                 JSONResponse({"detail": "cross-origin request blocked"}, status_code=403)
             )
+        allow_probe_origin = bool(health_probe and origin)
         # R2B-05：JSON 端点此前无 body 上限（30MB 也会先解析再 422，白耗内存）。
         # 文本上限 200k 字符 ≈ 600KB UTF-8，2MB 封顶足够宽裕；/api/uploads 走自己的
         # multipart 10MB 通道，豁免。
@@ -560,6 +566,10 @@ def create_app(
                     JSONResponse({"detail": "request body too large"}, status_code=413)
                 )
         response = await call_next(request)
+        if allow_probe_origin:
+            # 浏览器只认响应头：放行探测时必须回声 Origin，否则 fetch 仍读不到。
+            response.headers.setdefault("Access-Control-Allow-Origin", origin)
+            response.headers.setdefault("Vary", "Origin")
         if origin:
             response.headers["Access-Control-Allow-Origin"] = origin
             response.headers["Vary"] = "Origin"
