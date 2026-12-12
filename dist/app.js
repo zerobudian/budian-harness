@@ -460,7 +460,10 @@ function renderRunTrace(message,key,extraLive=false) {
     summary.push(detail.length?detail.join(t('，')):t('工具 {n} 次',{n:toolCount}));
   }
   const stats=count?'<span class="run-trace-stats"><span>'+t('修改 {n} 个文件',{n:count})+'</span><span class="run-trace-delta"><b>+'+added+'</b><b>−'+removed+'</b></span></span>':'';
-  return '<details class="trace run-trace" data-trace-key="'+escapeHTML(key)+'" data-trace-live="'+live+'" '+(view?.open?'open':'')+'><summary class="run-trace-heading"><span class="run-trace-mark"><span class="budian" aria-hidden="true"></span></span><strong>'+t('本轮进展')+'</strong><span class="run-trace-overview">'+summary.join(' · ')+'</span>'+stats+'<span class="run-trace-chevron">'+icon('chevron')+'</span></summary><div class="run-trace-steps">'+rows+'</div></details>';
+  // 运行中时不再重复渲染“本轮进展”标题和图标：上方 active-line 已经常驻
+  // “工作中 + 运行时间”，这里只保留步骤摘要，避免两块视觉重复。
+  const headingLive = live ? '' : '<span class="run-trace-mark"><span class="budian" aria-hidden="true"></span></span><strong>'+t('本轮进展')+'</strong>';
+  return '<details class="trace run-trace" data-trace-key="'+escapeHTML(key)+'" data-trace-live="'+live+'" '+(view?.open?'open':'')+'><summary class="run-trace-heading">'+headingLive+'<span class="run-trace-overview">'+summary.join(' · ')+'</span>'+stats+'<span class="run-trace-chevron">'+icon('chevron')+'</span></summary><div class="run-trace-steps">'+rows+'</div></details>';
 }
 function formatToolDuration(ms) {
   if(typeof budianLang==='function'&&budianLang()==='en') {

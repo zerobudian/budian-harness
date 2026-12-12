@@ -182,3 +182,31 @@ def test_base_behavior_engineering_disciplines():
     prompt = build_guidance(model="m", effort="low")
     for marker in ["定位根因", "做完怎么验证", "只在会改变方向", "连续失败两次"]:
         assert marker in prompt, marker
+
+
+def test_agent_contract_is_injected_in_every_mode():
+    from budian_harness.prompt_guidance import build_guidance
+
+    for effort in (None, "low", "medium", "high", "max", "ultra"):
+        text = build_guidance(effort=effort)
+        assert "身份与目标" in text
+        assert "目标与待办" in text
+        assert "收尾" in text
+
+
+def test_agent_contract_does_not_replace_ultra_verbatim_text():
+    from budian_harness.prompt_guidance import ULTRA_MODE_TUNING, build_guidance
+
+    ultra = build_guidance(ultra=True)
+    assert ULTRA_MODE_TUNING in ultra
+    assert "身份与目标" in ultra
+    # 非 Ultra 档不得注入 Ultra 原文
+    assert ULTRA_MODE_TUNING not in build_guidance(effort="high")
+
+
+def test_child_agents_also_get_the_contract():
+    from budian_harness.prompt_guidance import build_guidance
+
+    child = build_guidance(is_child=True, effort="medium")
+    assert "身份与目标" in child
+    assert "子代理职责" in child
