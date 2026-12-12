@@ -171,8 +171,9 @@ async def test_agent_roster_is_only_repeated_when_it_changes(tmp_path: Path):
         await drive("第二轮")
         first = runtime.provider.requests[0].messages[-1].content
         second = runtime.provider.requests[1].messages[-1].content
-        assert "代理团队" in first
-        assert "状态与上一条通知相同" in second
+        assert "代理团队：运行中 0，空闲 0" in first
+        # 无变化时 reminder 字节一致（前缀缓存契约），且不重发完整名册
+        assert second == first
         assert "当前子代理（最多 8 个并行）" not in second
     finally:
         await runtime.shutdown()

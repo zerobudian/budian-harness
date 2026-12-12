@@ -1038,19 +1038,21 @@ class Runtime:
                 roster_key = json.dumps(roster, sort_keys=True, ensure_ascii=False, default=str)
                 roster_changed = self._last_agent_roster.get(session_id) != roster_key
                 self._last_agent_roster[session_id] = roster_key
-                unchanged_line = None
-                if not roster_changed:
-                    running = sum(1 for agent in roster if agent.get("status") == "running")
-                    idle = sum(1 for agent in roster if agent.get("status") == "idle")
-                    unchanged_line = (
-                        f"代理团队状态与上一条通知相同（运行中 {running}，空闲 {idle}）；"
-                        "需要完整名册时调用 list_agents。"
-                    )
+                running = sum(1 for agent in roster if agent.get("status") == "running")
+                idle = sum(1 for agent in roster if agent.get("status") == "idle")
+                # 摘要行措辞必须与“第几次请求”无关，否则 reminder 字节会变，
+                # 破坏前缀缓存与“无变化时上下文不动”的契约。
+                unchanged_line = (
+                    f"代理团队：运行中 {running}，空闲 {idle}。"
+                    "需要完整名册（名字、描述、状态）时调用 list_agents。"
+                )
+                # 空名册或没有变化：只发这一句，不发完整列表。
+                send_full_roster = roster_changed and bool(roster)
                 reminder = build_context_reminder(
                     today=today,
                     # 名册只在有变化时重复；没变化时系统提示与上下文都不动。
-                    agents=roster if roster_changed else None,
-                    agents_unchanged=unchanged_line,
+                    agents=roster if send_full_roster else None,
+                    agents_unchanged=None if send_full_roster else unchanged_line,
                     is_child=bool(parent_session_id),
                     goal_text=goal_text,
                     plan_mode=plan_mode,
