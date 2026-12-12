@@ -217,6 +217,7 @@ def build_system_prompt(
     effort: str | None = None,
     language: str = "zh",
     custom_instructions: str = "",
+    mcp_servers: list[str] | None = None,
 ) -> str:
     """冻结为纯静态段的 system 头部（前缀缓存友好）。
 
@@ -272,6 +273,12 @@ def build_system_prompt(
         parts.append(
             "已安装的 Skill（需要全文时调用 read_skill）：\n" + "\n".join(lines)
         )
+    if mcp_servers:
+        parts.append(
+            "已配置的 MCP 服务器（只列名字，工具清单按需加载）："
+            + "、".join(mcp_servers)
+            + "\n调用前先用 mcp_list 读取准确的工具名与参数结构，再用 mcp_call 执行。"
+        )
     return "\n\n".join(parts)
 
 
@@ -286,6 +293,7 @@ def build_context_reminder(
     goal_text: str | None = None,
     plan_mode: bool = False,
     compaction_summary: str | None = None,
+    model_change: tuple[str, str] | None = None,
 ) -> str:
     """每次 provider 请求前合成的末尾 user 消息（前缀缓存友好）。
 
@@ -295,6 +303,13 @@ def build_context_reminder(
     满足 tool_calls→tool 配对约束；主会话与子代理会话同样适用。
     """
     parts = [f"当前日期：{today}"]
+    if model_change:
+        previous, current = model_change
+        parts.append(
+            "## 模型变更\n"
+            f"- 模型已从「{previous}」更换为「{current}」。\n"
+            "- 系统提示中声明的身份与能力以当前模型为准；此前的对话和通知内容继续有效。"
+        )
     if compaction_summary:
         parts.append(
             "[更早会话的确定性压缩摘要（背景事实；需要细节时用 read_history 按 trace ID 回读）]\n"
@@ -369,7 +384,9 @@ class Runtime:
         self.model_contexts = dict(model_contexts or {})
         self.bus = EventBus()
         self.shells = ShellManager(emit=self._shell_event)
-        self.tools: ToolRegistry = default_registry(self.shells)
+        from .mcp import MCPManager
+        self.mcp = MCPManager(settings.data_dir)
+        self.tools: ToolRegistry = default_registry(self.shells, self.mcp)
         self.permissions = PermissionManager(
             store=store,
             emit=self._append,
@@ -388,6 +405,8 @@ class Runtime:
         # 会话级界面语言（'zh' 默认）：用户消息携带 language 时更新，
         # 续跑/注入等 synthetic run 沿用，保证目标长循环里语言不回退。
         self._session_languages: dict[str, str] = {}
+        # 最近一次运行实际使用的模型；用于中途换模型时告诉模型身份已经变了。
+        self._session_models: dict[str, str] = {}
 
     def _lock_for(self, session_id: str) -> asyncio.Lock:
         lock = self._session_locks.get(session_id)
@@ -966,6 +985,17 @@ class Runtime:
                     goal_data = (goal_event or {}).get("data") or {}
                     if goal_data.get("status") == "active" and goal_data.get("text"):
                         goal_text = str(goal_data["text"])[:2000]
+                previous_model = self._session_models.get(session_id)
+                model_change = (
+                    (previous_model, model)
+                    if previous_model and previous_model != model
+                    else None
+                )
+                if model_change:
+                    self._append(session_id, "session.model.changed", {
+                        "from": previous_model, "to": model,
+                    })
+                self._session_models[session_id] = model
                 reminder = build_context_reminder(
                     today=today,
                     # 在每次模型请求前重新读取活跃成员，不把过期目录留在消息历史中。
@@ -974,6 +1004,7 @@ class Runtime:
                     goal_text=goal_text,
                     plan_mode=plan_mode,
                     compaction_summary=self._last_compaction_summaries.get(session_id),
+                    model_change=model_change,
                 )
                 # P2-06：模型目录的 output 上限传给供应商（不再让适配器各自硬编码）。
                 max_output_tokens = self.provider_router.output_limit(model) if self.provider_router is not None else None
@@ -983,6 +1014,7 @@ class Runtime:
                     parent_session_id=parent_session_id, skills=self._skill_summaries(),
                     model=model, effort=effort, language=self._session_language(session_id),
                     custom_instructions=self._custom_instructions(),
+                    mcp_servers=self.mcp.server_names(),
                 ) + native_search_note
                 request = ChatRequest(
                     model=model,
@@ -2081,3 +2113,4 @@ class Runtime:
             await asyncio.gather(*tasks, return_exceptions=True)
         self._tasks.clear()
         await self.shells.shutdown()
+        await self.mcp.close()

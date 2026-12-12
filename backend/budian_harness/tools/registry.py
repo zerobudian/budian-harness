@@ -56,8 +56,8 @@ class ToolRegistry:
         return tool.spec if tool else None
 
 
-def default_registry(shells: ShellManager) -> ToolRegistry:
-    return ToolRegistry([
+def default_registry(shells: ShellManager, mcp_manager=None) -> ToolRegistry:
+    tools = [
         ReadFileTool(),
         WriteFileTool(),
         EditFileTool(),
@@ -90,4 +90,8 @@ def default_registry(shells: ShellManager) -> ToolRegistry:
         WebSearchTool(),
         WebFetchTool(),
         BrowserTool(),
-    ])
+    ]
+    if mcp_manager is not None and mcp_manager.has_servers():
+        from .mcp import MCPCallTool, MCPListTool
+        tools.extend([MCPListTool(mcp_manager), MCPCallTool(mcp_manager)])
+    return ToolRegistry(tools)
