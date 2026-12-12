@@ -1,28 +1,28 @@
 {
-  "measured_at": "2026-12-12T20:08:37+0800",
+  "measured_at": "2026-12-12T20:15:05+0800",
   "platform": "linux-aarch64",
   "cold_import": {
-    "median_ms": 3740.26,
-    "min_ms": 3322.13,
-    "max_ms": 4158.39
+    "median_ms": 5973.46,
+    "min_ms": 5214.7,
+    "max_ms": 6732.23
   },
-  "cold_start_health": 4368.6,
+  "cold_start_health": 5673.1,
   "hot_health": {
-    "median_ms": 19.52,
-    "min_ms": 16.13,
-    "max_ms": 32.42
+    "median_ms": 18.9,
+    "min_ms": 17.21,
+    "max_ms": 20.18
   },
   "hot_models": {
-    "median_ms": 20.52,
-    "min_ms": 18.79,
-    "max_ms": 27.35
+    "median_ms": 20.24,
+    "min_ms": 18.21,
+    "max_ms": 25.61
   },
   "hot_session_create": {
-    "median_ms": 34.76,
-    "min_ms": 14.74,
-    "max_ms": 40.65
+    "median_ms": 34.09,
+    "min_ms": 28.52,
+    "max_ms": 47.4
   },
-  "rss_mb": 52.3,
+  "rss_mb": 53.9,
   "system_prompt_chars": 2873,
   "tool_schema_bytes": 16302,
   "tool_count": 33,
