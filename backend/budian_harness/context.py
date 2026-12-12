@@ -67,6 +67,23 @@ class CompactionResult:
     permanent_event_ids: list[str] = field(default_factory=list)
 
 
+import re as _re
+
+_WIDE_RANGES = ((0x2E80, 0x9FFF), (0xF900, 0xFAFF), (0xFF00, 0xFFEF))
+_WIDE_RE = _re.compile("[\u2E80-\u9FFF\uF900-\uFAFF\uFF00-\uFFEF]")
+
+
+def char_stats(text: str) -> tuple[int, int]:
+    """(wide, narrow) counts used by the estimator; compiled regex = C loop."""
+    wide = len(_WIDE_RE.findall(text))
+    return wide, len(text) - wide
+
+
+def estimate_tokens_from_stats(wide: int, narrow: int) -> int:
+    estimated = int(wide * 0.6 + narrow / 4)
+    return _TOKEN_OVERHEAD + max(1, estimated)
+
+
 def estimate_tokens(text: str) -> int:
     """Deterministic token estimate that is honest about CJK.
 
@@ -77,14 +94,8 @@ def estimate_tokens(text: str) -> int:
     """
     if not text:
         return _TOKEN_OVERHEAD
-    wide = 0
-    for char in text:
-        code = ord(char)
-        if 0x2E80 <= code <= 0x9FFF or 0xF900 <= code <= 0xFAFF or 0xFF00 <= code <= 0xFFEF:
-            wide += 1
-    narrow = len(text) - wide
-    estimated = int(wide * 0.6 + narrow / 4)
-    return _TOKEN_OVERHEAD + max(1, estimated)
+    wide, narrow = char_stats(text)
+    return estimate_tokens_from_stats(wide, narrow)
 
 
 # -- small helpers --------------------------------------------------------
@@ -610,6 +621,7 @@ def compact_events(
     threshold: float = 0.85,
     keep_recent_turns: int = 4,
     max_tool_chars: int = 800,
+    before_tokens: int | None = None,
 ) -> CompactionResult:
     """Project an append-only event list into the next model context.
 
@@ -621,9 +633,10 @@ def compact_events(
     max_tool_chars = max(0, int(max_tool_chars))
     keep_recent_turns = max(0, int(keep_recent_turns))
 
-    before_tokens = estimate_tokens(
-        "\n".join(_json_text(_data(event)) for event in events)
-    )
+    if before_tokens is None:
+        before_tokens = estimate_tokens(
+            "\n".join(_json_text(_data(event)) for event in events)
+        )
     cutoff = _recent_cutoff(events, keep_recent_turns)
     triggered = before_tokens >= threshold * context_limit
 

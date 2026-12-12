@@ -428,6 +428,9 @@ class Runtime:
         # 工具 schema / IR 渲染缓存：33 个工具每次请求重新投影约 2ms，内容只随
         # 工具表与允许集合变化。
         self._tool_render_cache: dict[Any, tuple[list[dict[str, Any]], list[Any]]] = {}
+        # 增量 Token 统计：事件只追加，按 (wide, narrow, count) 累加，
+        # 避免每次请求把所有事件重新 JSON 化（1000 事件约 62ms）。
+        self._token_stats: dict[str, tuple[int, int, int]] = {}
         # 上下文重建（压缩/换模型）后排队的会话：下一次系统提示并入最新指令。
         self._rebuild_pending: set[str] = set()
 
@@ -564,10 +567,29 @@ class Runtime:
         events = [event for event in raw_events if event.get("type") != "context.compacted"]
         limit = self.model_contexts.get(model)
         if limit:
+            stats = self._token_stats.get(session_id)
+            if stats is None or stats[0] > len(events):
+                cached_count, wide, narrow = 0, 0, 0
+            else:
+                cached_count, wide, narrow = stats
+            if cached_count < len(events):
+                from .context import char_stats
+
+                for event in events[cached_count:]:
+                    event_wide, event_narrow = char_stats(
+                        json.dumps(event.get("data") or {}, ensure_ascii=False, sort_keys=True, default=str)
+                    )
+                    wide += event_wide
+                    narrow += event_narrow
+                narrow += max(0, len(events) - cached_count - 1)
+            self._token_stats[session_id] = (len(events), wide, narrow)
+            from .context import estimate_tokens_from_stats
+
             result = compact_events(
                 events,
                 context_limit=limit,
                 threshold=self.settings.compact_threshold,
+                before_tokens=estimate_tokens_from_stats(wide, narrow),
             )
             if result.triggered:
                 self._rebuild_pending.add(session_id)
