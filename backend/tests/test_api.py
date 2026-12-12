@@ -142,3 +142,69 @@ def test_deepseek_provider_uses_its_own_catalog(tmp_path):
 def test_unknown_session_returns_404(client):
     assert client.get("/api/sessions/ses_missing/events").status_code == 404
     assert client.post("/api/sessions/ses_missing/messages", json={"text": "x"}).status_code == 404
+
+
+def test_economy_context_caps_effective_context_per_model(tmp_path):
+    settings = Settings(data_dir=tmp_path, provider="router", serve_ui=False)
+    app = create_app(settings)
+
+    def provider_body(economy: bool) -> dict:
+        return {
+            "name": "Economy",
+            "protocol": "openai-chat",
+            "base_url": "https://api.example.com",
+            "models": [
+                {
+                    "id": "eco-big",
+                    "name": "Big window",
+                    "context": 1_000_000,
+                    "output": 64_000,
+                    "efforts": ["high"],
+                    "default_effort": "high",
+                    "economy_context": economy,
+                },
+                {
+                    "id": "eco-small",
+                    "name": "Small window",
+                    "context": 300_000,
+                    "output": 32_000,
+                    "efforts": ["high"],
+                    "default_effort": "high",
+                    "economy_context": economy,
+                },
+            ],
+        }
+
+    with TestClient(app) as client:
+        saved = client.put("/api/providers/eco", json=provider_body(False))
+        assert saved.status_code == 200, saved.text
+        saved_models = {item["id"]: item for item in saved.json()["models"]}
+        assert saved_models["eco-big"]["economy_context"] is False
+        # 供应商接口保存原始上限，前端切换开关时不丢原值。
+        assert saved_models["eco-big"]["context"] == 1_000_000
+
+        models = {item["id"]: item for item in client.get("/api/models").json()["models"]}
+        assert models["eco-big"]["context"] == 1_000_000
+        assert models["eco-big"]["context_original"] == 1_000_000
+        assert models["eco-big"]["economy_context"] is False
+        assert models["eco-small"]["context"] == 300_000
+        assert app.state.runtime.model_contexts["eco-big"] == 1_000_000
+
+        assert client.put("/api/providers/eco", json=provider_body(True)).status_code == 200
+        saved_models = {
+            item["id"]: item
+            for item in client.get("/api/providers").json()["providers"][-1]["models"]
+        }
+        assert saved_models["eco-big"]["economy_context"] is True
+        assert saved_models["eco-big"]["context"] == 1_000_000
+
+        models = {item["id"]: item for item in client.get("/api/models").json()["models"]}
+        assert models["eco-big"]["context"] == 384_000
+        assert models["eco-big"]["context_original"] == 1_000_000
+        assert models["eco-big"]["economy_context"] is True
+        # 原本低于 384K 的模型不抬高。
+        assert models["eco-small"]["context"] == 300_000
+        assert models["eco-small"]["context_original"] == 300_000
+        assert models["eco-small"]["economy_context"] is True
+        assert app.state.runtime.model_contexts["eco-big"] == 384_000
+        assert app.state.runtime.model_contexts["eco-small"] == 300_000

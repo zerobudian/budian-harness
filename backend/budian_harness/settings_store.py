@@ -42,6 +42,8 @@ class ModelConfig:
     efforts: list[str] = field(default_factory=lambda: ["high"])
     default_effort: str = "high"
     protocol: str | None = None
+    # 节约模式：仅在模型原本 context > 384K 时把上下文上限压到 384K。
+    economy_context: bool = False
 
 
 @dataclass
@@ -304,6 +306,9 @@ def _validate_model(model: ModelConfig, index: int) -> ModelConfig:
     native_search = _require_bool(
         model.native_search, f"models[{index}].native_search"
     )
+    economy_context = _require_bool(
+        model.economy_context, f"models[{index}].economy_context"
+    )
 
     if isinstance(model.efforts, (str, bytes)) or not isinstance(
         model.efforts, Sequence
@@ -342,6 +347,7 @@ def _validate_model(model: ModelConfig, index: int) -> ModelConfig:
         efforts=efforts,
         default_effort=default_effort,
         protocol=protocol,
+        economy_context=economy_context,
     )
 
 
@@ -405,6 +411,7 @@ def _model_to_dict(model: ModelConfig) -> dict[str, Any]:
         "efforts": list(model.efforts),
         "default_effort": model.default_effort,
         "protocol": model.protocol,
+        "economy_context": model.economy_context,
     }
 
 
@@ -422,6 +429,7 @@ def _model_from_dict(data: Mapping[str, Any]) -> ModelConfig:
         efforts=data.get("efforts", []),
         default_effort=data.get("default_effort", ""),
         protocol=data.get("protocol"),
+        economy_context=data.get("economy_context", False),
     )
 
 

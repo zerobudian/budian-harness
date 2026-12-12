@@ -158,6 +158,27 @@ def test_crud_roundtrip_and_reload(store, settings_path, secrets):
     assert secrets.get("alpha") == "sk-rotated"
 
 
+def test_model_economy_context_roundtrip(store, settings_path, secrets):
+    store.upsert_provider(
+        make_provider("eco", models=[make_model("eco-model", economy_context=True)])
+    )
+    raw = json.loads(settings_path.read_text(encoding="utf-8"))
+    entry = next(p for p in raw["providers"] if p["id"] == "eco")
+    assert entry["models"][0]["economy_context"] is True
+
+    reloaded = SettingsStore(settings_path, secrets)
+    assert reloaded.get_provider("eco").models[0].economy_context is True
+
+    # 缺省与旧配置文件都按关闭处理，不抬高也不改写原 context。
+    store.upsert_provider(make_provider("plain"))
+    assert store.get_provider("plain").models[0].economy_context is False
+    legacy = SettingsStore(settings_path, secrets)
+    legacy_data = json.loads(settings_path.read_text(encoding="utf-8"))
+    del legacy_data["providers"][-1]["models"][0]["economy_context"]
+    settings_path.write_text(json.dumps(legacy_data), encoding="utf-8")
+    assert legacy.load()[-1].models[0].economy_context is False
+
+
 def test_rejects_more_than_five_models(store):
     five = [make_model(f"model-{index}") for index in range(5)]
     store.upsert_provider(make_provider("five", models=five))
@@ -231,6 +252,11 @@ def test_rejects_invalid_provider_fields(store):
     with pytest.raises(SettingsError, match="boolean"):
         store.upsert_provider(
             make_provider("bad-flag", models=[make_model(image=1)])
+        )
+
+    with pytest.raises(SettingsError, match="economy_context"):
+        store.upsert_provider(
+            make_provider("bad-economy", models=[make_model(economy_context=1)])
         )
 
 

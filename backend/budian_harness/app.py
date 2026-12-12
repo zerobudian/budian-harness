@@ -71,6 +71,23 @@ if TYPE_CHECKING:  # pragma: no cover - typing only
 
 VERSION = "0.1.0"
 
+# 「节约模式」的上下文上限。只压低、不抬高：原上限低于 384K 的模型保持原值。
+ECONOMY_CONTEXT_LIMIT = 384_000
+
+
+def effective_context(context: Any, economy_context: Any) -> Any:
+    """Return the context window actually used for a model.
+
+    ``economy_context`` is only meaningful for integer context windows; a model
+    whose published limit is below the cap keeps its original value.
+    """
+
+    if not isinstance(context, int) or isinstance(context, bool):
+        return context
+    if economy_context is not True:
+        return context
+    return min(context, ECONOMY_CONTEXT_LIMIT)
+
 
 def __getattr__(name: str) -> Any:
     # Provider adapters and the HTTP client are imported on demand so the mock
@@ -152,6 +169,7 @@ class ModelConfigBody(BaseModel):
     efforts: list[str] = Field(default_factory=lambda: ["high"])
     default_effort: str = "high"
     protocol: Literal["openai-chat", "openai-responses", "anthropic-messages"] | None = None
+    economy_context: bool = False
 
 
 class BasicSettingsBody(BaseModel):
@@ -208,7 +226,10 @@ def _provider_payload(
             {
                 "id": model.id,
                 "name": model.name,
+                # 供应商设置保存的是原始上限；生效上限见 /api/models。
                 "context": model.context,
+                "context_original": model.context,
+                "economy_context": model.economy_context,
                 "output": model.output,
                 "image": model.image,
                 "native_search": model.native_search,
@@ -320,7 +341,9 @@ def create_app(
                 {
                     "id": model.id,
                     "name": model.name,
-                    "context": model.context,
+                    "context": effective_context(model.context, model.economy_context),
+                    "context_original": model.context,
+                    "economy_context": model.economy_context,
                     "output": model.output,
                     "input_modalities": ["text"] + (["image"] if model.image else []),
                     "efforts": model.efforts,
@@ -378,7 +401,9 @@ def create_app(
             settings,
             default_model=settings.default_model or presets[0]["id"],
             model_contexts={
-                model["id"]: model["context"]
+                model["id"]: effective_context(
+                    model["context"], model.get("economy_context")
+                )
                 for model in presets
                 if model.get("context")
             },
@@ -739,7 +764,9 @@ def create_app(
                     "provider": provider.name,
                     "protocol": model.protocol or provider.protocol,
                     "base_url": provider.base_url,
-                    "context": model.context,
+                    "context": effective_context(model.context, model.economy_context),
+                    "context_original": model.context,
+                    "economy_context": model.economy_context,
                     "output": model.output,
                     "input_modalities": ["text"] + (["image"] if model.image else []),
                     "efforts": model.efforts,
@@ -758,8 +785,13 @@ def create_app(
         )
         runtime = app.state.runtime
         for item in items:
+            # 预设/实时目录没有用户级节约开关；这里补默认值，保持契约稳定。
+            item.setdefault("economy_context", False)
+            item.setdefault("context_original", item.get("context"))
             if isinstance(item.get("context"), int):
-                runtime.model_contexts[item["id"]] = item["context"]
+                runtime.model_contexts[item["id"]] = effective_context(
+                    item["context"], item.get("economy_context")
+                )
         return {"models": items, "source": source}
 
     @app.post("/api/sessions", dependencies=[Depends(auth)])
@@ -1192,6 +1224,16 @@ def create_app(
             stored = store.upsert_provider(config, api_key=body.api_key)
         except SettingsError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from None
+        runtime = getattr(app.state, "runtime", None)
+        if runtime is not None and getattr(app.state, "router_mode", False):
+            # 保存后立刻让节约开关影响实际请求，而不是等下次重启。
+            for configured in store.list_providers():
+                if not configured.enabled:
+                    continue
+                for model in configured.models:
+                    runtime.model_contexts[model.id] = effective_context(
+                        model.context, model.economy_context
+                    )
         payload = _provider_payload(stored, store.secrets)
         # Z-20（安全 F-05）：换了 base_url 却没重填 Key 时，已存 Key 会随请求发往新地址。
         # 不阻止（改地址换网关是合法操作），但必须显式告知，不能静默外发。
@@ -1258,6 +1300,7 @@ def create_app(
                     efforts=efforts,
                     default_effort=existing.default_effort if existing.default_effort in efforts else efforts[0],
                     protocol=protocol_map.get(live.get("protocol"), existing.protocol),
+                    economy_context=existing.economy_context,
                 )
             )
             updated_ids.append(existing.id)
@@ -1276,6 +1319,7 @@ def create_app(
                     efforts=list(live.get("efforts") or ["low", "high", "max"]),
                     default_effort=(live.get("efforts") or ["high"])[0],
                     protocol=protocol_map.get(live.get("protocol"), "openai-chat"),
+                    economy_context=False,
                 )
             )
             added_ids.append(model_id)

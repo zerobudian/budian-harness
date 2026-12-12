@@ -32,6 +32,10 @@ if (typeof i18nRegister === 'function') i18nRegister({
   '仅 DeepSeek 官方 API 主机支持原生搜索。':'Only the official DeepSeek API host supports native search.',
   '原生搜索使用 DeepSeek 官方 API。':'Native search uses the official DeepSeek API.',
   '模型设置':'Model settings','填写供应商公布的 Token 上限':"Enter the provider's published token limit",
+  '节约模式 · 384K':'Economy mode · 384K',
+  '开启后把上下文上限压到 384K；关闭后恢复原上限。':'Caps the context window at 384K; turn it off to restore the original limit.',
+  '该模型上限低于 384K，保持原值':'This model already has a limit below 384K; its original value is kept.',
+  '原 {size}':'was {size}',
   '模型协议':'Model protocol','图片理解':'Image understanding','原生搜索':'Native search','高级配置':'Advanced',
   '按供应商支持的顺序填写思考档位，至少保留一档。可拖动或用箭头调整顺序。':'List thinking tiers in the order the provider supports; keep at least one. Drag or use the arrows to reorder.',
   '思考档位':'Thinking tier','填写供应商支持的档位':'Enter a tier the provider supports','添加':'Add','保存模型':'Save model',
@@ -119,12 +123,41 @@ const settingsProtocols={'openai-chat':'OpenAI Chat','openai-responses':'OpenAI 
 function openProviderPresetMenu(anchor){
   menu(anchor,'<div class="provider-preset-menu"><div class="preset-caption">'+t('添加供应商')+'</div>'+[['deepseek','DeepSeek',t('预设')],['opencode-go','OpenCode Go',t('预设')],['custom',t('自定义供应商'),'']].map(([id,name,tag])=>button('choose-preset','<span>'+name+'</span><small>'+tag+'</small>',id,'preset-option')).join('')+'</div>');
 }
+const ECONOMY_CONTEXT_LIMIT=384_000;
+
+// 节约模式只压低、不抬高：原上限低于 384K 时仍是原值。
+function modelEffectiveContext(model){
+  const context=Number(model?.context);
+  if(!Number.isFinite(context)||context<=0)return context;
+  return model?.economy_context===true?Math.min(context,ECONOMY_CONTEXT_LIMIT):context;
+}
+
+function modelContextMarkup(model){
+  const original=Number(model?.context);
+  if(!Number.isFinite(original)||original<=0)return '';
+  const effective=modelEffectiveContext(model);
+  let text=t('{size} 上下文',{size:formatContextWindow(effective)});
+  if(model.economy_context===true&&effective!==original)text+=' · '+t('原 {size}',{size:formatContextWindow(original)});
+  return '<small class="model-context" title="'+t('上下文窗口')+'">'+text+'</small>';
+}
+
+function modelEconomyMarkup(model,index){
+  const on=model?.economy_context===true;
+  return '<button type="button" class="secondary model-economy-toggle" data-do="toggle-economy" data-value="'+index+'" aria-pressed="'+on+'" title="'+t('开启后把上下文上限压到 384K；关闭后恢复原上限。')+'">'+(on?icon('check'):'')+t('节约模式 · 384K')+'</button>';
+}
+
+function modelRowMarkup(model,index){
+  const below=Number(model.context)>0&&Number(model.context)<ECONOMY_CONTEXT_LIMIT;
+  const note=model.economy_context===true&&below?'<small class="model-economy-note">'+t('该模型上限低于 384K，保持原值')+'</small>':'';
+  return '<div class="model-settings-row"><strong>'+escapeHTML(model.id)+'</strong>'+modelContextMarkup(model)+modelEconomyMarkup(model,index)+button('edit-model',t('设置'),index,'secondary')+button('delete-model',icon('x'),index,'icon-btn')+note+'</div>';
+}
+
 function beginProviderPreset(kind){
   if(!Object.hasOwn(providerPresetDefinitions,kind)||!providerData.configured||settingsBusy)return;
   const preset=providerPresetDefinitions[kind],id='provider-'+crypto.randomUUID();
   settingsSelectedProviderId=id;
   settingsDraft={id,preset:kind,name:preset.name,base_url:preset.base_url,protocol:'openai-chat',enabled:true,
-    models:preset.models.map(id=>({id,name:id,...presetModelCapability(kind,id)}))};
+    models:preset.models.map(id=>({id,name:id,economy_context:false,...presetModelCapability(kind,id)}))};
   closeMenu();renderSettings();
   $('providerForm').elements[kind==='custom'?'name':'key'].focus();
 }
@@ -148,7 +181,8 @@ function stashProviderForm() {
 function formatContextWindow(value) {
   const v=Number(value);
   if(!Number.isFinite(v)||v<=0)return '';
-  if(v>=1_000_000){const m=v/1_000_000;return (Number.isInteger(m)?m.toFixed(0):m.toFixed(1))+'M';}
+  // 1,048,576 这类 1MiB 上限在界面上按供应商口径显示为 1M，不显示 1.0M。
+  if(v>=1_000_000){const m=v/1_000_000;return (Number.isInteger(m)?m.toFixed(0):m.toFixed(1).replace(/\.0$/,''))+'M';}
   if(v>=1_000)return Math.round(v/1_000)+'K';
   return String(v);
 }
@@ -205,7 +239,7 @@ function providerFormMarkup(p){
     '<button type="button" class="icon-btn" data-do="show-key" aria-label="'+t('显示输入的 API Key')+'" aria-pressed="false">'+icon('eye')+'</button></div>'+
     '<div class="provider-key-actions">'+(p.api_key_configured?button('settings-reveal-key',t('查看已保存 Key'),undefined,'text-btn'):'')+
     (keyUrl?'<a href="'+keyUrl+'" target="_blank" rel="noopener noreferrer">'+t('前往供应商获取 API Key ↗')+'</a>':'')+'</div></div>'+
-    '<div class="panel-title">'+t('模型 · {count}/5',{count:p.models.length})+'</div>'+p.models.map((m,i)=>'<div class="model-settings-row"><strong>'+escapeHTML(m.id)+'</strong>'+(m.context?'<small class="model-context" title="'+t('上下文窗口')+'">'+t('{size} 上下文',{size:formatContextWindow(m.context)})+'</small>':'')+button('edit-model',t('设置'),i,'secondary')+button('delete-model',icon('x'),i,'icon-btn')+'</div>').join('')+
+    '<div class="panel-title">'+t('模型 · {count}/5',{count:p.models.length})+'</div>'+p.models.map((m,i)=>modelRowMarkup(m,i)).join('')+
     button('add-model',icon('plus')+t('添加模型'),undefined,'text-btn')+'<div class="actions">'+button('close-settings',t('取消'),undefined,'secondary')+'<button type="submit" class="primary" '+(settingsBusy?'disabled':'')+'>'+t('保存')+'</button></div></form>';
 }
 
@@ -342,7 +376,10 @@ function modelDialog(index){
     '<label class="field">'+t('上下文窗口')+'<input name="context" type="number" min="1" required value="'+escapeHTML(String(config?.context||''))+'" placeholder="'+t('填写供应商公布的 Token 上限')+'"></label>'+
     '<label class="field">'+t('模型协议')+'<select name="protocol">'+protocolOptions(config?.protocol,true)+'</select></label>'+
     '<div class="checks"><label><input name="image" type="checkbox" '+(config?.image?'checked':'')+'>'+t('图片理解')+'</label>'+
-    '<label><input name="search" type="checkbox" '+(!searchAllowed?'disabled':config?.native_search?'checked':'')+'>'+t('原生搜索')+'</label></div><p class="quiet">'+searchNotice+'</p>'+
+    '<label><input name="search" type="checkbox" '+(!searchAllowed?'disabled':config?.native_search?'checked':'')+'>'+t('原生搜索')+'</label>'+
+    '<label><input name="economy" type="checkbox" '+(config?.economy_context?'checked':'')+'>'+t('节约模式 · 384K')+'</label></div><p class="quiet">'+searchNotice+'</p>'+
+    '<p class="quiet">'+t('开启后把上下文上限压到 384K；关闭后恢复原上限。')+'</p>'+
+    (config&&Number(config.context)>0&&Number(config.context)<ECONOMY_CONTEXT_LIMIT?'<p class="quiet">'+t('该模型上限低于 384K，保持原值')+'</p>':'')+
     '<details '+(!modelEditLevels.length?'open':'')+'><summary>'+t('高级配置')+'</summary><p class="quiet">'+t('按供应商支持的顺序填写思考档位，至少保留一档。可拖动或用箭头调整顺序。')+'</p><div id="efforts" class="efforts"></div>'+
     '<div class="effort-row"><input class="field-control" id="newEffort" aria-label="'+t('思考档位')+'" placeholder="'+t('填写供应商支持的档位')+'">'+button('add-effort',t('添加'),undefined,'secondary')+'</div></details>'+
     '<div class="actions">'+button('close-dialog',t('取消'),undefined,'secondary')+'<button class="primary">'+t('保存模型')+'</button></div></form>');
@@ -499,6 +536,11 @@ function handleSettingsPageAction(action,value,element) {
     if(!settingsBusy&&settingsDraft){stashProviderForm();settingsDraft.models.splice(Number(value),1);renderSettings();}
     return true;
   }
+  if(action==='toggle-economy'){
+    const index=Number(value),model=settingsDraft?.models[index];
+    if(!settingsBusy&&model){stashProviderForm();model.economy_context=model.economy_context!==true;renderSettings();}
+    return true;
+  }
   if(action==='add-provider'){
     if(!settingsBusy&&providerData.configured){stashProviderForm();openProviderPresetMenu(element);}
     return true;
@@ -521,7 +563,7 @@ function handleSettingsPageSubmit(form,data) {
       image:data.has('image'),native_search:nativeSearchAllowed(settingsDraft)&&data.has('search'),
       // ultra 是 UI 专属档（传输时降为 max），不能写进供应商配置。
       efforts:[...modelEditLevels].filter(level=>level!=='ultra'),default_effort:(()=>{const kept=modelEditLevels.filter(level=>level!=='ultra');return kept.includes(previous?.default_effort)?previous.default_effort:kept[0]||'high';})(),
-      protocol:data.get('protocol')||null};
+      protocol:data.get('protocol')||null,economy_context:data.has('economy')};
     if(index===-1)settingsDraft.models.push(config);else settingsDraft.models[index]=config;
     renderSettings();toast(t('模型已加入草稿，保存供应商后生效'));return true;
   }
