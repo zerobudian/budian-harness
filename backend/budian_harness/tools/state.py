@@ -19,21 +19,18 @@ GOAL_DELETED = "deleted"
 class UpdatePlanTool:
     spec = ToolSpec(
         name="update_plan",
-        description=(
-            "更新当前任务的计划清单。每次调用会整体替换计划，并推送 plan.updated 事件；"
-            "条目未提供 id 时自动生成 p1、p2……"
-        ),
+        description="整体替换计划并推送 plan.updated；id 缺省自动生成 p1、p2……",
         parameters={
             "type": "object",
             "properties": {
                 "items": {
                     "type": "array",
-                    "description": "按执行顺序排列的计划条目",
+                    "description": "按执行顺序排列的条目",
                     "items": {
                         "type": "object",
                         "properties": {
-                            "id": {"type": "string", "description": "可选条目 ID；未提供时自动生成"},
-                            "text": {"type": "string", "description": "计划条目的内容"},
+                            "id": {"type": "string", "description": "条目 ID；省略时自动生成"},
+                            "text": {"type": "string", "description": "条目内容"},
                             "status": {
                                 "type": "string",
                                 "enum": list(PLAN_STATUSES),
@@ -306,7 +303,7 @@ class _GoalTool:
 class SetGoalTool(_GoalTool):
     spec = ToolSpec(
         name="set_goal",
-        description="创建一个大目标（draft）。已有 active 目标时不允许创建。",
+        description="创建目标（draft）；已有 active 时不可创建。",
         parameters={
             "type": "object",
             "properties": {"text": {"type": "string", "description": "目标描述"}},
@@ -326,7 +323,7 @@ class SetGoalTool(_GoalTool):
 class EditGoalTool(_GoalTool):
     spec = ToolSpec(
         name="edit_goal",
-        description="修改当前 draft 或 active 目标的文本。",
+        description="修改当前 draft/active 目标的文本。",
         parameters={
             "type": "object",
             "properties": {"text": {"type": "string", "description": "修改后的目标描述"}},
@@ -346,7 +343,7 @@ class EditGoalTool(_GoalTool):
 class StartGoalTool(_GoalTool):
     spec = ToolSpec(
         name="start_goal",
-        description="开始当前 draft 目标：draft -> active，并记录 started_at。",
+        description="开始当前 draft 目标：draft -> active。",
         parameters={"type": "object", "properties": {}},
     )
 
@@ -362,10 +359,7 @@ class StartGoalTool(_GoalTool):
 class CompleteGoalTool(_GoalTool):
     spec = ToolSpec(
         name="complete_goal",
-        description=(
-            "完成当前 active 目标，需要二次确认：第一次调用只提示确认，"
-            "同一 run 内第二次调用才会写入 completed 事件。"
-        ),
+        description="完成 active 目标，需二次确认：同一 run 第二次调用才写入 completed。",
         parameters={"type": "object", "properties": {}},
     )
 
@@ -402,13 +396,12 @@ class BlockGoalTool(_GoalTool):
     spec = ToolSpec(
         name="block_goal",
         description=(
-            "标记当前 active 目标受阻，需要二次确认：第一次调用只提示确认，"
-            "同一 run 内第二次调用才会写入 blocked 事件。"
-            "只有存在无法绕开的具体阻塞时才使用；不确定时先继续推进或换路径。"
+            "标记 active 目标受阻，需二次确认：同一 run 第二次调用才写入 blocked。"
+            "仅限无法绕开的具体阻塞；不确定时先推进或换路径。"
         ),
         parameters={
             "type": "object",
-            "properties": {"reason": {"type": "string", "description": "具体阻塞条件（缺什么、卡在哪）"}},
+            "properties": {"reason": {"type": "string", "description": "具体阻塞（缺什么、卡在哪）"}},
             "required": ["reason"],
         },
     )
@@ -447,7 +440,7 @@ class BlockGoalTool(_GoalTool):
 class PauseGoalTool(_GoalTool):
     spec = ToolSpec(
         name="pause_goal",
-        description="暂停当前 active 目标：active -> paused，可稍后用 resume_goal 继续。",
+        description="暂停进行中的目标：active → paused。",
         parameters={"type": "object", "properties": {}},
     )
 
@@ -463,7 +456,7 @@ class PauseGoalTool(_GoalTool):
 class ResumeGoalTool(_GoalTool):
     spec = ToolSpec(
         name="resume_goal",
-        description="恢复已暂停的目标：paused -> active。",
+        description="恢复暂停目标：paused -> active。",
         parameters={"type": "object", "properties": {}},
     )
 
@@ -479,7 +472,7 @@ class ResumeGoalTool(_GoalTool):
 class DeleteGoalTool(_GoalTool):
     spec = ToolSpec(
         name="delete_goal",
-        description="删除当前目标（任何状态 -> deleted），不会删除历史事件。",
+        description="删除当前目标（任意状态），保留历史事件。",
         parameters={"type": "object", "properties": {}},
     )
 

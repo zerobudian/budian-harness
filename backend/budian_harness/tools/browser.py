@@ -110,15 +110,11 @@ class BrowserTool:
     spec = ToolSpec(
         name="browser",
         description=(
-            "驱动本机浏览器（agent-browser CLI）进行真实的网页操作。每次调用转发一条 CLI 命令，"
-            "返回 CLI 的完整输出，不做摘要或截断语义改写，因此能力与精度与 CLI 完全一致。\n"
-            "核心循环：browser(\"open https://example.com\") → browser(\"snapshot -i\") 拿到带 @e1 "
-            "引用的可交互元素 → browser(\"click @e1\") → 再看 snapshot 确认结果。\n"
-            "常用：open / snapshot / click / fill / type / press / hover / scroll / get url / find / wait / "
-            "back / forward / reload / screenshot / pdf / tab / console / network / close。"
-            "页面变化或跳转后，旧的 @eN 引用会失效，必须重新 snapshot 再操作。\n"
-            "首次使用前可运行 browser(\"skills get core\") 读取与当前 CLI 版本匹配的用法说明。"
-            "是否需要浏览器取决于任务：要读静态网页优先 web_fetch，要交互、登录、截图或看渲染结果时用本工具。"
+            "驱动本机浏览器（agent-browser CLI）做真实网页操作：每次转发一条 CLI 命令并原样返回输出。\n"
+            "核心循环：open URL → snapshot -i 取 @e1 引用 → click @e1 → 再 snapshot 确认。"
+            "页面变化或跳转后 @eN 失效，必须重新 snapshot。\n"
+            "首次使用可先 browser(\"skills get core\") 读匹配 CLI 版本的用法；"
+            "静态页优先 web_fetch，交互/登录/截图/渲染结果用本工具。"
         ),
         parameters={
             "type": "object",
@@ -126,14 +122,13 @@ class BrowserTool:
                 "command": {
                     "type": "string",
                     "description": (
-                        "要执行的 agent-browser 命令，例如 \"open https://example.com\"、"
-                        "\"snapshot -i\"、\"click @e1\"、\"get url\"、\"screenshot --path /tmp/a.png\"。"
-                        "按 shell 语法分词，但不会经过 shell。"
+                        "要执行的 agent-browser 命令，如 \"open https://example.com\"、"
+                        "\"snapshot -i\"、\"click @e1\"、\"get url\"；按 shell 语法分词，但不经过 shell。"
                     ),
                 },
                 "session": {
                     "type": "string",
-                    "description": "浏览器会话名，用于隔离不同任务的标签页/登录态；省略则用默认会话。",
+                    "description": "浏览器会话名，隔离不同任务的标签页/登录态；省略用默认会话。",
                 },
                 "timeout_ms": {
                     "type": "integer",

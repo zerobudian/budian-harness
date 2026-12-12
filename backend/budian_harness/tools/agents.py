@@ -16,11 +16,10 @@ class SpawnAgentTool:
     spec = ToolSpec(
         name="spawn_agent",
         description=(
-            "在后台启动一个子代理并立即返回（Ultra-Agents-Team 的核心工具）。子代理有名字、职责描述、"
-            "任务提示与权限；最多同时运行 8 个，完成后会通知你。"
-            "主动使用时机：可独立并行的工作（代码库探索、方案研究、独立模块实现、问题诊断、测试、代码审计、"
-            "资料检索与交叉验证）。每个子代理给全目标、上下文、边界与验收标准；权限按需选 read-only 或 full；"
-            "写范围不要重叠；派发后主代理继续推进，不要空等。简单单文件任务直接做，不要为派发而派发。"
+            "后台启动子代理并立即返回：子代理有名字、职责、任务与权限；最多同时 8 个，完成会通知。"
+            "适合可独立并行的工作（探索、实现、诊断、测试、审计、检索等）。"
+            "每个给全目标、上下文、边界与验收标准；权限按需 read-only/full；写范围不要重叠；"
+            "派发后主代理继续推进，不要空等。简单单文件任务直接做，不为派发而派发。"
         ),
         parameters={
             "type": "object",
@@ -63,7 +62,7 @@ class SpawnAgentTool:
 class SendAgentMessageTool:
     spec = ToolSpec(
         name="send_agent_message",
-        description="给指定子代理/父代理发送消息或提问。非阻塞：发送后继续干活，对方回复后会在后续轮次通知。",
+        description="给子代理或父代理发消息/提问；非阻塞，回复后续通知。",
         parameters={
             "type": "object",
             "properties": {
@@ -98,7 +97,7 @@ class SendAgentMessageTool:
 class BroadcastAgentMessageTool:
     spec = ToolSpec(
         name="broadcast_agent_message",
-        description="向所有运行中的子代理广播公共消息（@all）。",
+        description="向所有运行中子代理广播（@all）。",
         parameters={
             "type": "object",
             "properties": {"message": {"type": "string", "description": "广播内容"}},
@@ -117,7 +116,7 @@ class BroadcastAgentMessageTool:
 class ListAgentsTool:
     spec = ToolSpec(
         name="list_agents",
-        description="列出当前运行中的子代理及其状态。已完成的子代理不会出现在可唤醒列表中。",
+        description="列出运行中子代理及状态；已完成不可唤醒。",
         parameters={"type": "object", "properties": {}},
         read_only=True,
     )

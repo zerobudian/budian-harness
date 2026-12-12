@@ -1,0 +1,138 @@
+# Token 预算：工具 schema 精简与能力 A/B
+
+日期：2026-12-12
+范围：`backend/budian_harness/tools/` 下 `browser.py`、`directives.py`、`agents.py`、`ask.py`、
+`files.py`、`state.py`、`history.py`、`skill.py` 的工具/参数描述文本。
+
+## 1. 结论
+
+| 指标 | 精简前 | 精简后 | 变化 |
+|---|---:|---:|---:|
+| 33 个工具序列化 JSON 字节（含缩进分隔符） | 16,302 B | 14,667 B | **−1,635 B（−10.03%）** |
+| 工具描述字符 | 2,732 | 2,030 | **−702（−25.70%）** |
+| 工具描述字节（UTF-8） | 6,062 B | 4,584 B | **−1,478 B（−24.38%）** |
+| 描述估算 token | 1,388 | 1,073 | **−315（−22.70%）** |
+| 参数 schema 字节 | 7,685 B | 7,536 B | −149 B（−1.94%） |
+| 参数描述字符 | 1,033 | 964 | −69（−6.68%） |
+| 整包（33 工具）估算 token | 3,763 | 3,417 | **−346（−9.19%）** |
+
+每轮请求的固定成本因此下降约 **1.6 KB / 0.35k token**；描述文字本身下降了 25.7%，
+达到「描述总字符下降 ≥25%」的目标。参数 JSON 的 `required`、`enum`、`minimum`/`maximum`
+一律未动，保住了参数语义。
+
+### 口径
+
+- 字节：`openai_tool_spec(spec)` 后用 `json.dumps(..., ensure_ascii=False)`（默认分隔符，
+  即实际发给模型的形态）再编码 UTF-8；33 工具数组另算一份。
+- token：调用 `backend/budian_harness/context.py` 的 `estimate_tokens`（中文 0.6/字、
+  ASCII 1/4，另加 4 的固定开销），不是分词器实测值。
+- 测量脚本为一次性脚本，未提交；它直接实例化 `default_registry(ShellManager())`，
+  因此统计包含全部 33 个工具，不含按需挂载的 MCP 工具。
+
+## 2. 逐工具变化（仅列有改动的工具）
+
+| 工具 | 描述字符 前→后 | 描述字节 前→后 | spec 字节 前→后 |
+|---|---:|---:|---:|
+| browser | 541→234 | 909→434 | 1582→1050 |
+| spawn_agent | 227→157 | 607→435 | 1125→953 |
+| ask_user | 105→75 | 259→179 | 1015→899 |
+| update_directives | 214→180 | 484→392 | 984→879 |
+| update_plan | 66→40 | 152→78 | 691→593 |
+| read_history | 93→76 | 189→142 | 637→590 |
+| read_file | 48→37 | 116→83 | 519→483 |
+| write_file | 38→31 | 104→85 | 399→377 |
+| edit_file | 47→35 | 109→75 | 544→510 |
+| list_dir | 46→39 | 92→71 | 368→347 |
+| search_history | 52→48 | 122→110 | 420→408 |
+| install_skill | 64→36 | 148→80 | 424→341 |
+| send_agent_message | 44→26 | 130→76 | 523→469 |
+| broadcast_agent_message | 23→18 | 61→46 | 269→254 |
+| list_agents | 35→20 | 105→60 | 222→177 |
+| set_goal | 34→28 | 76→58 | 263→245 |
+| complete_goal | 64→45 | 144→89 | 263→208 |
+| block_goal | 96→69 | 244→165 | 470→385 |
+| pause_goal | 52→25 | 82→47 | 198→163 |
+| start_goal | 45→30 | 69→46 | 185→162 |
+| delete_goal | 33→20 | 77→60 | 194→177 |
+| edit_goal | 26→24 | 48→44 | 248→244 |
+| resume_goal | 26→24 | 46→40 | 163→157 |
+
+六个重点工具（browser / spawn_agent / ask_user / update_directives / update_plan /
+read_history）描述合计 1,246 → 762 字符，**−38.8%**。
+
+## 3. 能力 A/B（真实任务）
+
+环境：本机 `127.0.0.1:8793`，`BUDIAN_PROVIDER=router`，模型 `deepseek-v4.1-flash`，
+`--effort low`，每个任务在全新临时工作区运行并由脚本执行真实校验（pytest / 断言）。
+
+命令（在 `backend/` 下）：
+
+```bash
+python3 scripts/eval_suite.py --base http://127.0.0.1:8793 --effort low --out /tmp/cap-before.json
+# 重启后端加载新描述后
+python3 scripts/eval_suite.py --base http://127.0.0.1:8793 --effort low --out /tmp/cap-after.json
+```
+
+| 任务 | 改动前 verified / 工具调用 / prompt_tokens | 改动后 verified / 工具调用 / prompt_tokens |
+|---|---|---|
+| fix_add（定位并修 bug） | true / 6 / 32,051 | true / 3 / 23,694 |
+| implement_parse（实现 + 写测试） | true / 4 / 26,378 | true / 6 / 45,336 |
+| **合计** | **2/2** | **2/2** |
+
+判定：**两次都 2/2 通过，能力未退化**。没有需要回退的描述。
+
+诚实说明：`prompt_tokens` 是整个多轮任务累计的输入 token，受模型轮数、缓存命中影响很大。
+`implement_parse` 改动后轮数更多（6 vs 4），累计 prompt_tokens 反而更高；这不能用来否定
+schema 的固定节省。收益的可靠证据是第 1 节对同一组 spec 的确定性序列化度量
+（每轮少约 1.6 KB / 0.35k 估算 token），而不是单次任务的累计用量。
+
+## 4. 保留的关键约束
+
+精简只删重复表述、示例堆砌和客套话，以下规则逐条保留：
+
+- **browser**：一条 CLI 命令原样透传、原样返回；核心循环 open → snapshot -i → click @e1 →
+  再 snapshot 确认；**页面变化或跳转后 @eN 失效，必须重新 snapshot**；首次使用可用
+  `browser("skills get core")` 读与 CLI 版本匹配的用法；静态页优先 `web_fetch`，
+  交互/登录/截图/渲染结果才用 browser。
+- **spawn_agent**：后台启动立即返回；**最多同时 8 个**，完成会通知；适合独立并行工作；
+  每个子代理给全目标、上下文、边界与验收标准；**权限按需 read-only/full；写范围不要重叠**；
+  派发后主代理继续推进、不空等；简单单文件任务直接做，不为派发而派发。
+- **ask_user**：非阻塞；一次可提交多题；每题 0–6 个预设选项（A/B/C）；`allow_custom`
+  允许自定义补充；回答在下一轮注入。
+- **update_directives**：只维护两条会话记忆，不写入系统提示；**user_instruction ≤750 字、
+  session_rules ≤500 字**；`persist_rules=true` 追加到工作区 `AGENTS.md` 并由系统提示承载；
+  只在用户明确新要求或发现理解偏差时更新，**不记进度/笔记**。
+- **update_plan**：整体替换计划并推送 `plan.updated`；`id` 缺省自动生成 `p1`、`p2`……
+- **read_history**：按事件 ID 读原始消息、工具调用或轨迹全文；超长用 `offset/limit`
+  分页（`:limit` 默认 200000），返回 `next_offset`。
+- **goal 系列**：set 仅在无 active 时创建 draft；edit 限 draft/active；start 为 draft→active；
+  complete/block **需同一 run 内二次调用才写入**；block 仅限无法绕开的具体阻塞；
+  pause 为 active→paused；resume 为 paused→active；delete 任意状态→deleted 且保留历史事件。
+- **files**：read 带行号、支持 offset/limit、可读工作区外；write 已存在则整体覆盖并回
+  +/− 行数与实时 diff；edit 精确替换且 `old_string` 必须唯一；list_dir 默认一层并跳过
+  `.git`、`node_modules`、`.venv` 等大目录。
+- **skill**：只安装工作区内的本地 Skill（.md/.zip）；同名替换；**不联网下载、不执行包内脚本**。
+- **agent 消息类**：send 非阻塞、回复后续通知；broadcast 走 @all；list 只列运行中且已完成不可唤醒；
+  kill 结束子代理。
+
+## 5. 刻意不动的描述
+
+- **MCP（`mcp_list` / `mcp_call`）**：保持原样。它的索引策略是刻意的——系统提示只保留
+  MCP 服务器名字，完整工具清单通过 `mcp_list` 按需加载；调用前必须先取准确工具名与
+  参数结构、不要凭印象猜。这个策略本身就是省 token 的关键，描述也不能让人误以为
+  schema 已在提示里，因此不改。
+- **shell / web / image 工具**：本轮范围外（其它改动方在动 `tools/web.py` 等），且它们的
+  描述已较短；不动可避免与并行改动冲突。
+- 所有 JSON Schema 结构字段（`required`、`enum`、`minimum`、`maximum`、`maxItems`）
+  一律保留。
+
+## 6. 复现与回退
+
+复现统计：用一次性脚本实例化 `default_registry(ShellManager())`，对每个 spec 取
+`openai_tool_spec`，分别统计 `json.dumps` 字节、`description` 字符/字节、
+`json.dumps(parameters)` 字节，并用 `context.estimate_tokens` 估算 token。
+
+能力回归：按第 3 节命令各跑一次；两次都必须 2/2。若精简后任一任务失败，应回退对应
+工具的描述再重测，直到 2/2。本次未触发回退。
+
+回退方式：`git revert` 本次提交即可整体恢复描述文本；本次改动不涉及逻辑、schema 结构或测试。

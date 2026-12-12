@@ -11,14 +11,11 @@ from .base import ToolContext, ToolResult, ToolSpec
 class InstallSkillTool:
     spec = ToolSpec(
         name="install_skill",
-        description=(
-            "安装用户已放入当前工作区的本地 Skill（.md 或 .zip）。"
-            "同名 Skill 会被替换；不从网络下载，不执行包中的脚本。"
-        ),
+        description="安装工作区 Skill（.md/.zip）；同名替换，不下载不执行脚本。",
         parameters={
             "type": "object",
             "properties": {
-                "path": {"type": "string", "description": "工作区内已有的 Skill 文件路径（相对或绝对路径）"},
+                "path": {"type": "string", "description": "工作区内 Skill 文件路径（相对或绝对）"},
             },
             "required": ["path"],
             "additionalProperties": False,

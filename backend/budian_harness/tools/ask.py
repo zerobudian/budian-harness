@@ -20,16 +20,16 @@ class AskUserTool:
     spec = ToolSpec(
         name="ask_user",
         description=(
-            "向用户提问（非阻塞）。支持一次提交多个问题，每题可带 "
-            f"0-{MAX_OPTIONS} 个预设选项（UI 显示为 A/B/C），并可用 allow_custom "
-            "允许用户补充自定义选项。调用后立即返回，用户回答会在下一轮工具调用时注入。"
+            "向用户提问（非阻塞）：可一次提交多题，每题 "
+            f"0-{MAX_OPTIONS} 个预设选项（A/B/C），allow_custom 允许自定义补充。"
+            "调用立即返回，回答下一轮注入。"
         ),
         parameters={
             "type": "object",
             "properties": {
                 "questions": {
                     "type": "array",
-                    "description": "要询问用户的问题列表，至少 1 题",
+                    "description": "问题列表，至少 1 题",
                     "minItems": 1,
                     "items": {
                         "type": "object",
@@ -40,7 +40,7 @@ class AskUserTool:
                             },
                             "options": {
                                 "type": "array",
-                                "description": "预设选项，最多 6 个；可为空数组",
+                                "description": "预设选项，最多 6 个，可为空",
                                 "maxItems": MAX_OPTIONS,
                                 "items": {
                                     "type": "object",
@@ -51,7 +51,7 @@ class AskUserTool:
                                         },
                                         "description": {
                                             "type": "string",
-                                            "description": "选项补充说明",
+                                            "description": "选项说明",
                                         },
                                     },
                                     "required": ["label"],
@@ -59,7 +59,7 @@ class AskUserTool:
                             },
                             "allow_custom": {
                                 "type": "boolean",
-                                "description": "是否允许用户补充自定义选项，默认 false",
+                                "description": "允许用户补充自定义选项，默认 false",
                             },
                         },
                         "required": ["question"],

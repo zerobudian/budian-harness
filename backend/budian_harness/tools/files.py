@@ -51,11 +51,11 @@ def build_diff(old: str, new: str, path: str) -> tuple[int, int, str]:
 class ReadFileTool:
     spec = ToolSpec(
         name="read_file",
-        description="读取文本文件。返回带行号的内容；可用 offset/limit 分页。也可以读取工作区外的文件。",
+        description="读取文本文件，带行号并支持 offset/limit 分页，可读工作区外。",
         parameters={
             "type": "object",
             "properties": {
-                "path": {"type": "string", "description": "文件路径，相对工作区或绝对路径"},
+                "path": {"type": "string", "description": "文件路径（相对工作区或绝对）"},
                 "offset": {"type": "integer", "minimum": 1, "description": "起始行号，默认 1"},
                 "limit": {"type": "integer", "minimum": 1, "maximum": 2000, "description": "最多读取行数，默认 400"},
             },
@@ -108,11 +108,11 @@ class ReadFileTool:
 class WriteFileTool:
     spec = ToolSpec(
         name="write_file",
-        description="写入文件；文件已存在时整体覆盖。返回 +增加/-删除 行数，并推送实时差异。",
+        description="写入文件，已存在则整体覆盖；返回 +/− 行数并推送实时差异。",
         parameters={
             "type": "object",
             "properties": {
-                "path": {"type": "string", "description": "文件路径，相对工作区或绝对路径"},
+                "path": {"type": "string", "description": "文件路径（相对工作区或绝对）"},
                 "content": {"type": "string", "description": "完整文件内容"},
             },
             "required": ["path", "content"],
@@ -146,7 +146,7 @@ class WriteFileTool:
 class EditFileTool:
     spec = ToolSpec(
         name="edit_file",
-        description="按精确字符串替换修改文件。old_string 必须在文件中唯一；返回 +增加/-删除 行数。",
+        description="按精确字符串替换；old_string 必须唯一。返回 +/− 行数。",
         parameters={
             "type": "object",
             "properties": {
@@ -198,7 +198,7 @@ class EditFileTool:
 class ListDirTool:
     spec = ToolSpec(
         name="list_dir",
-        description="列出目录内容，默认递归一层；跳过 .git、node_modules、.venv 等大目录。",
+        description="列出目录，默认一层；跳过 .git、node_modules、.venv 等。",
         parameters={
             "type": "object",
             "properties": {

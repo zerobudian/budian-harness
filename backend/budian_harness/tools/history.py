@@ -9,7 +9,7 @@ from .base import ToolContext, ToolResult, ToolSpec
 class SearchHistoryTool:
     spec = ToolSpec(
         name="search_history",
-        description="在当前会话的完整原始历史中搜索关键词，返回事件 ID、类型与摘要；可用 read_history 回读。",
+        description="在当前会话完整历史中搜关键词，返回事件 ID、类型与摘要；可用 read_history 回读。",
         parameters={
             "type": "object",
             "properties": {
@@ -41,19 +41,19 @@ class ReadHistoryTool:
     spec = ToolSpec(
         name="read_history",
         description=(
-            "按事件 ID 读取原始消息、工具调用或执行轨迹的完整内容。"
-            "超长事件用 offset/limit 分页读取（limit 默认 200000 字符），返回 next_offset 继续翻页。"
+            "按事件 ID 读取原始消息、工具调用或轨迹全文；"
+            "超长用 offset/limit 分页（limit 默认 200000），返回 next_offset。"
         ),
         parameters={
             "type": "object",
             "properties": {
-                "event_id": {"type": "string", "description": "search_history 返回的事件 ID，可带 trace: 前缀"},
+                "event_id": {"type": "string", "description": "事件 ID（search_history 返回，可带 trace: 前缀）"},
                 "offset": {"type": "integer", "minimum": 0, "description": "起始字符偏移，默认 0"},
                 "limit": {
                     "type": "integer",
                     "minimum": 1,
                     "maximum": 500_000,
-                    "description": "本次最多返回的字符数，默认 200000",
+                    "description": "本次最多返回字符数，默认 200000",
                 },
             },
             "required": ["event_id"],

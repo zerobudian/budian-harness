@@ -20,26 +20,26 @@ class UpdateDirectivesTool:
     spec = ToolSpec(
         name="update_directives",
         description=(
-            "维护当前会话的两条小记忆（MIX 上下文），不写进冻结的系统提示：\n"
-            f"- user_instruction：用户此刻真正想要什么，≤{USER_INSTRUCTION_LIMIT} 字，随任务推进更新；\n"
-            f"- session_rules：本会话必须遵守的规定/要求，≤{SESSION_RULES_LIMIT} 字；\n"
-            "长期有效的规则设 persist_rules=true，会追加到工作区 AGENTS.md，之后由系统提示承载。\n"
-            "只在用户明确表达新要求、或你发现之前理解有偏差时更新；不要用它记录进度或笔记。"
+            "维护会话两条小记忆（不写入系统提示）：\n"
+            f"- user_instruction：用户此刻真正想要什么，≤{USER_INSTRUCTION_LIMIT} 字，随任务更新；\n"
+            f"- session_rules：本会话必须遵守的规定，≤{SESSION_RULES_LIMIT} 字；\n"
+            "长期规则设 persist_rules=true 追加到工作区 AGENTS.md，之后由系统提示承载。"
+            "只在用户明确新要求或发现理解偏差时更新；不要记进度或笔记。"
         ),
         parameters={
             "type": "object",
             "properties": {
                 "user_instruction": {
                     "type": "string",
-                    "description": f"用户当前目标的简短陈述（≤{USER_INSTRUCTION_LIMIT} 字）。省略表示不修改。",
+                    "description": f"用户当前目标简述（≤{USER_INSTRUCTION_LIMIT} 字）；省略表示不修改。",
                 },
                 "session_rules": {
                     "type": "string",
-                    "description": f"本会话的规则/约束（≤{SESSION_RULES_LIMIT} 字）。省略表示不修改。",
+                    "description": f"本会话规则/约束（≤{SESSION_RULES_LIMIT} 字）；省略表示不修改。",
                 },
                 "persist_rules": {
                     "type": "boolean",
-                    "description": "把 session_rules 同时写入工作区 AGENTS.md，作为长期约定。",
+                    "description": "同时把 session_rules 写入工作区 AGENTS.md，作为长期约定。",
                 },
             },
         },
