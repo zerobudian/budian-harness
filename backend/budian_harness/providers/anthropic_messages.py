@@ -137,7 +137,11 @@ class AnthropicMessagesProvider:
         if request.effort:
             body["output_config"] = {"effort": request.effort}
         if request.tools:
-            body["tools"] = [{"name": tool["function"]["name"], "description": tool["function"].get("description", ""), "input_schema": tool["function"].get("parameters", {"type": "object"})} for tool in request.tools if tool.get("type") == "function"]
+            if request.tool_ir:
+                from ..tool_ir import render_anthropic
+                body["tools"] = render_anthropic(request.tool_ir)
+            else:
+                body["tools"] = [{"name": tool["function"]["name"], "description": tool["function"].get("description", ""), "input_schema": tool["function"].get("parameters", {"type": "object"})} for tool in request.tools if tool.get("type") == "function"]
         if request.extra:
             body.update(request.extra)
         return body

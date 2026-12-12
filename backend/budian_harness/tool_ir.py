@@ -1,0 +1,94 @@
+"""Vendor-neutral tool IR and per-provider renderers.
+
+Tools are *defined* once as :class:`ToolIR` (name, description, JSON Schema,
+permission flags). Each provider adapter renders that IR into its own wire
+format, so adding a provider means adding a renderer instead of rewriting
+every tool definition:
+
+* ``render_openai``    — Chat Completions ``{"type": "function", ...}``
+* ``render_responses`` — Responses API flat function object
+* ``render_anthropic`` — Messages ``{"name", "description", "input_schema"}``
+* ``render_xml``       — model-native XML block, for endpoints that turn a
+  tool IR into their own native tool syntax (the endpoint, not the harness,
+  decides how the XML is interpreted)
+
+The IR is deliberately a plain dataclass with no provider imports.
+"""
+
+from __future__ import annotations
+
+import json
+import xml.sax.saxutils as saxutils
+from dataclasses import dataclass, field
+from typing import Any, Iterable
+
+
+@dataclass(slots=True)
+class ToolIR:
+    name: str
+    description: str
+    parameters: dict[str, Any] = field(default_factory=lambda: {"type": "object", "properties": {}})
+    read_only: bool = False
+    sensitive: bool = False
+
+    def as_openai(self) -> dict[str, Any]:
+        return {
+            "type": "function",
+            "function": {
+                "name": self.name,
+                "description": self.description,
+                "parameters": self.parameters,
+            },
+        }
+
+    def as_responses(self) -> dict[str, Any]:
+        return {"type": "function", "name": self.name,
+                "description": self.description, "parameters": self.parameters}
+
+    def as_anthropic(self) -> dict[str, Any]:
+        return {"name": self.name, "description": self.description,
+                "input_schema": self.parameters}
+
+    def as_xml(self) -> str:
+        return (
+            f'<tool name="{saxutils.escape(self.name)}"'
+            f' read_only="{str(self.read_only).lower()}"'
+            f' sensitive="{str(self.sensitive).lower()}">\n'
+            f"  <description>{saxutils.escape(self.description)}</description>\n"
+            f"  <parameters><![CDATA[{json.dumps(self.parameters, ensure_ascii=False)}]]></parameters>\n"
+            "</tool>"
+        )
+
+
+def from_spec(spec: Any) -> ToolIR:
+    """Build IR from a tool spec object (``ToolSpec``) or an OpenAI dict."""
+    if isinstance(spec, dict):
+        function = spec.get("function") or {}
+        return ToolIR(
+            name=str(function.get("name") or ""),
+            description=str(function.get("description") or ""),
+            parameters=function.get("parameters") or {"type": "object", "properties": {}},
+        )
+    return ToolIR(
+        name=str(spec.name),
+        description=str(spec.description),
+        parameters=dict(spec.parameters or {"type": "object", "properties": {}}),
+        read_only=bool(getattr(spec, "read_only", False)),
+        sensitive=bool(getattr(spec, "sensitive", False)),
+    )
+
+
+def render_openai(tools: Iterable[ToolIR]) -> list[dict[str, Any]]:
+    return [tool.as_openai() for tool in tools]
+
+
+def render_responses(tools: Iterable[ToolIR]) -> list[dict[str, Any]]:
+    return [tool.as_responses() for tool in tools]
+
+
+def render_anthropic(tools: Iterable[ToolIR]) -> list[dict[str, Any]]:
+    return [tool.as_anthropic() for tool in tools]
+
+
+def render_xml(tools: Iterable[ToolIR]) -> str:
+    return "<tools>\n" + "\n".join(tool.as_xml() for tool in tools) + "\n</tools>"

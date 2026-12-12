@@ -49,6 +49,9 @@ class ToolRegistry:
     def names(self) -> list[str]:
         return sorted(self._tools)
 
+    def tool_list(self) -> list[Tool]:
+        return list(self._tools.values())
+
     def specs(self) -> list[dict[str, Any]]:
         return [openai_tool_spec(tool.spec) for tool in self._tools.values()]
 

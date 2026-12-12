@@ -1063,6 +1063,7 @@ class Runtime:
                     effort=transport_effort,
                     max_tokens=max_output_tokens,
                     tools=self._tool_specs(allowed_tools),
+                    tool_ir=self._tool_ir(allowed_tools),
                     server_tools=self._server_tools(model),
                 )
                 async for chunk in provider.stream(request):
@@ -1828,6 +1829,13 @@ class Runtime:
                 })
                 continue
             return True
+
+    def _tool_ir(self, allowed_tools: set[str] | None) -> list[Any]:
+        from .tool_ir import from_spec
+        tools = self.tools.tool_list()
+        if allowed_tools is not None:
+            tools = [tool for tool in tools if tool.spec.name in allowed_tools]
+        return [from_spec(tool.spec) for tool in tools]
 
     def _tool_specs(self, allowed_tools: set[str] | None) -> list[dict[str, Any]]:
         specs = self.tools.specs()

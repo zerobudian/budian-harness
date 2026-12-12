@@ -124,7 +124,10 @@ class OpenAIResponsesProvider:
             body["reasoning"] = {"effort": request.effort}
         if request.max_tokens:
             body["max_output_tokens"] = request.max_tokens
-        if request.tools:
+        if request.tool_ir:
+            from ..tool_ir import render_responses
+            body["tools"] = render_responses(request.tool_ir)
+        elif request.tools:
             body["tools"] = [{"type": "function", **tool["function"]} for tool in request.tools if tool.get("type") == "function"]
             body["tool_choice"] = request.tool_choice or "auto"
         if request.extra:
