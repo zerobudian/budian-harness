@@ -212,7 +212,10 @@ class _GZipResponder:
 
     async def _on_pathsend(self, message: Message) -> None:
         """Optional ASGI ``pathsend`` extension used by some servers."""
-        if self.mode == "passthrough" or not self.compressible:
+        if self.is_api or self.mode == "passthrough" or not self.compressible:
+            # /api/files (and any other API file stream) stays byte-identical;
+            # only static UI files are candidates for compression.
+            self.mode = "passthrough"
             await self._send_start()
             await self.send(message)
             return
