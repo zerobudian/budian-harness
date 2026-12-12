@@ -1155,6 +1155,9 @@
       };
       const file = fileFromArgs(args);
       if (file) step.file = file;
+      const data = argsObject(args);
+      if (typeof data.command === "string" && data.command) step.command = data.command;
+      if (typeof call.run_id === "string" && call.run_id) step.runId = call.run_id;
       message.tools.push(step);
       record = { msg: message, step: step };
       meta.stepIndex.set(callId, record);
@@ -1165,6 +1168,9 @@
       step.label = toolLabel(name, args);
       const file = fileFromArgs(args);
       if (file) step.file = file;
+      const data = argsObject(args);
+      if (typeof data.command === "string" && data.command) step.command = data.command;
+      if (typeof call.run_id === "string" && call.run_id) step.runId = call.run_id;
       step.status = "running";
     }
     return record;
