@@ -1,6 +1,6 @@
 {
   "base": "http://127.0.0.1:8795",
-  "generated_at": "2026-12-12T16:21:37+00:00",
+  "generated_at": "2026-12-12T16:30:27+00:00",
   "shots": [
     {
       "file": "desktop-home.png",
@@ -130,15 +130,15 @@
   },
   "websockets": {
     "opened": [
-      "ws://127.0.0.1:8795/ws/sessions/ses_01m9ngkztmmfm44j3f6ztwpq6m?after=0",
-      "ws://127.0.0.1:8795/ws/sessions/ses_01m9ngyvqtcdr8m6cwmv7t34wa?after=0",
-      "ws://127.0.0.1:8795/ws/sessions/ses_01m9ngyvqtcdr8m6cwmv7t34wa?after=0",
-      "ws://127.0.0.1:8795/ws/sessions/ses_01m9ngyvqtcdr8m6cwmv7t34wa?after=0",
-      "ws://127.0.0.1:8795/ws/sessions/ses_01m9ngzagsvm1ztybt88pz5e9n?after=0"
+      "ws://127.0.0.1:8795/ws/sessions/ses_01m9ngzagsvm1ztybt88pz5e9n?after=0",
+      "ws://127.0.0.1:8795/ws/sessions/ses_01m9nhf1a421cfa1j3x0bcwt8b?after=0",
+      "ws://127.0.0.1:8795/ws/sessions/ses_01m9nhf1a421cfa1j3x0bcwt8b?after=0",
+      "ws://127.0.0.1:8795/ws/sessions/ses_01m9nhf1a421cfa1j3x0bcwt8b?after=0",
+      "ws://127.0.0.1:8795/ws/sessions/ses_01m9nhffndjvsg2qv6cvweffx5?after=0"
     ],
     "closed": [
-      "ws://127.0.0.1:8795/ws/sessions/ses_01m9ngkztmmfm44j3f6ztwpq6m?after=0",
-      "ws://127.0.0.1:8795/ws/sessions/ses_01m9ngyvqtcdr8m6cwmv7t34wa?after=0"
+      "ws://127.0.0.1:8795/ws/sessions/ses_01m9ngzagsvm1ztybt88pz5e9n?after=0",
+      "ws://127.0.0.1:8795/ws/sessions/ses_01m9nhf1a421cfa1j3x0bcwt8b?after=0"
     ]
   },
   "console_errors": [],

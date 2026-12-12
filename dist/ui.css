@@ -1844,3 +1844,10 @@ body:has(.app.home-mode) { background:var(--bg); }
   border-radius: 0 !important; box-shadow: none !important;
 }
 body:has(.app.home-mode), body:has(.app.chat-mode) { background: var(--bg); }
+
+
+/* 侧栏已展开时不再显示第二个开合按钮（首页模式曾在主区左上角重复出现）。 */
+.app.home-mode:not(.hide-left) .reveal-left { display: none; }
+@media (max-width: 640px) {
+  .app.home-mode:not(.hide-left) .reveal-left { display: inline-grid; }
+}
