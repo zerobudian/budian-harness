@@ -392,6 +392,20 @@ def main() -> int:
         )
         report["measurements"]["mobile"] = _measure(mp)
 
+
+        dark = browser.new_context(viewport={"width": 1280, "height": 800}, color_scheme="dark")
+        dp = dark.new_page()
+        _check_console(dp, "dark", errors, warnings)
+        dp.goto(args.base, wait_until="networkidle")
+        _dismiss_onboarding(dp)
+        dp.screenshot(path=str(args.out / "dark-home.png"))
+        report["shots"].append({"file": "dark-home.png", "viewport": "1280x800", "state": "dark theme home"})
+        dp.fill(".composer textarea", "深色测试")
+        dp.keyboard.press("Enter")
+        dp.wait_for_timeout(2200)
+        dp.screenshot(path=str(args.out / "dark-chat.png"))
+        report["shots"].append({"file": "dark-chat.png", "viewport": "1280x800", "state": "dark theme chat"})
+        report["styles"]["dark"] = _measure(dp)
         browser.close()
 
     report["checks"]["ws_connected"] = bool(wslog["opened"])

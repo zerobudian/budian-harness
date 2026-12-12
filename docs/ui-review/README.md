@@ -12,6 +12,8 @@
 - `desktop-settings.png` — 1280x800 · settings page (基础 tab)
 - `mobile-home.png` — 390x844@2x · mobile home
 
+- `dark-home.png` / `dark-chat.png` — 1280×800 · 暗色主题（首页/对话）
+
 ## 实测计算样式（桌面 1280×800）
 
 | 元素 | 字号 | 行高 | 高度 | 内边距 |
