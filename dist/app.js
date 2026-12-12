@@ -17,6 +17,15 @@ if (typeof i18nRegister === 'function') i18nRegister({
   '失败':'Failed','已停止':'Stopped','未完成':'Not finished','等待结果':'Awaiting result','完成':'Done','工具':'Tool','已中断':'Interrupted',
   '写入 {n} 个文件':'Wrote {n} file(s)','修改 {n} 个文件':'Edited {n} file(s)','Shell {n} 次':'Shell × {n}','工具 {n} 次':'Tools × {n}','，':', ',
   '命令':'Command','退出码 {n}':'Exit code {n}','输出':'Output','工具结果':'Tool result','没有输出':'No output',
+  '移至后台':'Move to background','正在转入后台…':'Moving to background…','已转入后台 · {id}':'Moved to background · {id}',
+  '展开本卡查看输出':'Expand this card to view output','重新尝试':'Try again',
+  '转入后台失败：{detail}':'Could not move to background: {detail}','找不到当前运行':'Could not find the active run',
+  '运行已结束或该命令不可转入后台':'The run ended or this command cannot move to the background',
+  '后端未确认转入后台':'The backend did not confirm the move to background',
+  '转入后台失败：无法连接后端':'Could not move to background: cannot reach the backend',
+  '命令已结束，无法转入后台':'The command already finished; it cannot move to the background',
+  '找不到该工具步骤':'Could not find that tool step','缺少工具调用 ID，无法转入后台':'Missing tool call id; cannot move to the background',
+  '后台任务':'background task',
   '等待工具结果':'Awaiting tool result','工具未完成':'Tool not finished','未收到工具详情':'No tool details received',
   '在右侧打开 {name} 差异':'Open {name} diff on the right','{name} 差异':'{name} diff','内容未发生变化':'No changes','未收到差异内容':'No diff received',
   '收起公开思考过程':'Collapse public reasoning','展开公开思考过程':'Expand public reasoning','公开思考过程':'public reasoning',
@@ -124,6 +133,37 @@ let renderedConversation=null,renderedTraceState=new Map(),selectedTraceDiff=nul
 // P16-1/P11：子代理卡片计时器、子代理详情缓存、文件文本预览缓存。
 let agentClock=null,agentDetail=null;
 const filePreviews=new Map();
+// 任务 B：只在前端记住「会话 -> 当前 run_id」。发送接口本来就在响应里返回
+// run.id / active_run_id，这里只读不回写；桥接层不需要为 UI 增加额外字段。
+const sessionRunContext=new Map();
+function captureRunContext(url,response){
+  try{
+    const match=String(url||'').match(/\/api\/sessions\/([^/?#]+)\/messages(?:[?#]|$)/);
+    if(!match||!response||!response.ok)return;
+    response.clone().json().then(payload=>{
+      if(!payload||typeof payload!=='object')return;
+      const run=payload.run&&typeof payload.run==='object'?payload.run:null;
+      const runId=typeof payload.active_run_id==='string'?payload.active_run_id:run&&typeof run.id==='string'?run.id:'';
+      if(!runId)return;
+      const afterSeq=Number(payload.event_seq);
+      const sid=decodeURIComponent(match[1]);
+      sessionRunContext.set(sid,{runId,afterSeq:Number.isFinite(afterSeq)?afterSeq:0});
+    }).catch(()=>{});
+  }catch{}
+}
+// 只观察 POST /messages 的回包，不改变请求/响应语义；拿不到时静默走事件回退。
+const nativeFetch=window.fetch.bind(window);
+window.fetch=function(input,init){
+  const request=nativeFetch(input,init);
+  try{
+    const method=String((init&&init.method)||(input&&input.method)||'GET').toUpperCase();
+    const url=typeof input==='string'?input:(input&&input.url)||'';
+    if(method==='POST'&&/\/api\/sessions\/[^/?#]+\/messages(?:[?#]|$)/.test(url)){
+      request.then(response=>captureRunContext(url,response)).catch(()=>{});
+    }
+  }catch{}
+  return request;
+};
 let tasks=[true,true,false,false];
 let goalText='完成工作区首页原型';
 let goalActive=true;
@@ -375,6 +415,163 @@ function toolTrace(key) {
   }
   return renderRunTrace({tools,demo:true},key);
 }
+// 任务 B：运行中 Shell 卡。tool_call_id 来自 bridge 的 step.callId；
+// run_id 优先取当前会话的发送回包，回退到按 tool.call 事件反查（刷新页面时）。
+function toolCallId(step) {
+  if(!step)return '';
+  const direct=step.callId||step.tool_call_id||step.toolCallId;
+  if(typeof direct==='string'&&direct)return direct;
+  const id=String(step.id||'');
+  return id.indexOf('step-')===0?id.slice(5):'';
+}
+function shellCommand(step) {
+  if(!step||step.kind!=='shell')return '';
+  if(typeof step.command==='string'&&step.command.trim())return step.command.trim();
+  // 真实 bridge 只把命令放在 label（Shell · <command>，最多 80 字符）里；
+  // shell_read / shell_stop / shell_start 的 label 不会命中这个前缀。
+  const match=String(step.label||'').match(/^Shell\s*·\s*([\s\S]+)$/);
+  if(!match)return '';
+  const command=match[1].trim();
+  return !command||command===t('命令')?'':command;
+}
+function findToolStep(stepId) {
+  const session=current();
+  for(const message of session&&Array.isArray(session.messages)?session.messages:[]){
+    if(!Array.isArray(message&&message.tools))continue;
+    const step=message.tools.find(item=>item&&item.id===stepId);
+    if(step)return {message,step};
+  }
+  return null;
+}
+function latestEventSeq(session) {
+  let seq=0;
+  for(const message of session&&Array.isArray(session.messages)?session.messages:[]){
+    const value=Number(message&&message.seq);
+    if(Number.isFinite(value)&&value>seq)seq=value;
+  }
+  return seq;
+}
+async function resolveRunIdForStep(session,step) {
+  if(step&&typeof step.runId==='string'&&step.runId)return step.runId;
+  const sid=session&&session.id;
+  if(!sid)return '';
+  const cached=sessionRunContext.get(sid);
+  const after=Math.max(0,latestEventSeq(session)-1);
+  try{
+    const res=await fetch('/api/sessions/'+encodeURIComponent(sid)+'/events?after='+after+'&limit=1000',{headers:{Accept:'application/json'}});
+    if(!res.ok)return cached&&cached.runId?cached.runId:'';
+    const payload=await res.json().catch(()=>({}));
+    const callId=toolCallId(step);
+    let activeRun='';
+    for(const event of Array.isArray(payload.events)?payload.events:[]){
+      const data=event&&event.data&&typeof event.data==='object'?event.data:{};
+      if(callId&&event.type==='tool.call'&&String(data.tool_call_id||'')===callId&&typeof data.run_id==='string'&&data.run_id)return data.run_id;
+      if(event.type==='run.started'&&typeof data.run_id==='string'&&data.run_id)activeRun=data.run_id;
+      else if(activeRun&&String(data.run_id||'')===activeRun&&/^run\.(completed|failed|cancelled|interrupted)$/.test(String(event.type||'')))activeRun='';
+    }
+    // 事件里找不到这次 tool.call（例如事件被截断）时，再退回发送回包记录的 run_id。
+    if(cached&&cached.runId)return cached.runId;
+    return activeRun;
+  }catch(error){return cached&&cached.runId?cached.runId:'';}
+}
+function renderShellBackground(step,{demo,live,running}) {
+  const background=step&&step.background;
+  if(background&&background.status==='pending'){
+    if(!live||!running)return '';
+    return '<div class="shell-background" role="status"><span class="shell-bg-note"><span class="spinner" aria-hidden="true"></span>'+t('正在转入后台…')+'</span></div>';
+  }
+  if(background&&background.status==='done'){
+    return '<div class="shell-background" role="status"><span class="shell-bg-note done">'+escapeHTML(t('已转入后台 · {id}',{id:background.shellId||t('后台任务')}))+'</span><span class="shell-bg-hint">'+t('展开本卡查看输出')+'</span></div>';
+  }
+  if(background&&background.status==='failed'){
+    return '<div class="shell-background"><span class="shell-bg-note failed">'+escapeHTML(t('转入后台失败：{detail}',{detail:background.error||''}))+'</span>'+(live&&running?'<button type="button" class="shell-bg-btn" data-do="background-shell" data-value="'+escapeHTML(step.id)+'">'+t('重新尝试')+'</button>':'')+'</div>';
+  }
+  if(demo||!live||!running)return '';
+  return '<div class="shell-background"><button type="button" class="shell-bg-btn" data-do="background-shell" data-value="'+escapeHTML(step.id)+'">'+t('移至后台')+'</button></div>';
+}
+async function fetchShellOutput(sid,step,callId) {
+  const context=sessionRunContext.get(sid);
+  const session=current();
+  const after=context&&Number.isFinite(context.afterSeq)&&context.afterSeq>0
+    ?Math.max(0,context.afterSeq-1)
+    :Math.max(0,latestEventSeq(session&&session.id===sid?session:{})-1);
+  try{
+    const res=await fetch('/api/sessions/'+encodeURIComponent(sid)+'/events?after='+after+'&limit=1000',{headers:{Accept:'application/json'}});
+    if(!res.ok)return '';
+    const payload=await res.json().catch(()=>({}));
+    for(const event of Array.isArray(payload.events)?payload.events:[]){
+      const data=event&&event.data&&typeof event.data==='object'?event.data:{};
+      if(String(data.tool_call_id||'')!==callId)continue;
+      if(event.type==='tool.result'&&typeof data.content==='string'&&data.content)return data.content;
+      if(event.type==='shell.completed'&&typeof data.output==='string'&&data.output)return data.output;
+    }
+  }catch(error){}
+  return '';
+}
+function refreshBackgroundOutput(sid,step,callId,attempt) {
+  const shellId=step.background&&step.background.status==='done'?step.background.shellId:'';
+  if(!shellId)return;
+  setTimeout(async()=>{
+    if(!step.background||step.background.status!=='done'||step.background.shellId!==shellId)return;
+    const session=current();
+    if(!session||session.id!==sid)return;
+    const output=await fetchShellOutput(sid,step,callId);
+    if(output){
+      step.output=output;
+      renderFeed();
+      return;
+    }
+    if(attempt<2)refreshBackgroundOutput(sid,step,callId,attempt+1);
+  },attempt===0?400:1200);
+}
+async function backgroundShell(stepId) {
+  const session=current();
+  const entry=findToolStep(stepId);
+  if(!session||!entry){toast(t('找不到该工具步骤'));return;}
+  const {message,step}=entry;
+  if(step.background&&step.background.status==='pending')return;
+  const runLive=busy&&(!message.runStatus||message.runStatus==='running');
+  if(!runLive||step.status!=='running'){toast(t('命令已结束，无法转入后台'));return;}
+  const callId=toolCallId(step);
+  if(!callId){toast(t('缺少工具调用 ID，无法转入后台'));return;}
+  // 只有点击路径会进入这里：渲染阶段绝不自动转换。
+  step.background={status:'pending'};
+  renderFeed();
+  const runId=await resolveRunIdForStep(session,step);
+  if(!runId){
+    step.background={status:'failed',error:t('找不到当前运行')};
+    renderFeed();
+    return;
+  }
+  try{
+    const res=await fetch('/api/runs/'+encodeURIComponent(runId)+'/shells/'+encodeURIComponent(callId)+'/background',{
+      method:'POST',headers:{'Content-Type':'application/json',Accept:'application/json'},body:'{}'
+    });
+    let payload={};
+    try{payload=await res.json();}catch{}
+    if(!res.ok){
+      const detail=payload&&typeof payload.detail==='string'&&payload.detail
+        ?payload.detail
+        :res.status===404
+          ?t('运行已结束或该命令不可转入后台')
+          :t('转入后台失败：{detail}',{detail:'HTTP '+res.status});
+      step.background={status:'failed',error:detail};
+      renderFeed();
+      return;
+    }
+    if(!payload||payload.backgrounded!==true||typeof payload.shell_id!=='string'||!payload.shell_id){
+      step.background={status:'failed',error:t('后端未确认转入后台')};
+      renderFeed();
+      return;
+    }
+    step.background={status:'done',shellId:payload.shell_id};
+    renderFeed();
+    refreshBackgroundOutput(session.id,step,callId,0);
+  }catch(error){
+    step.background={status:'failed',error:t('转入后台失败：无法连接后端')};
+    renderFeed();
+  }
+}
 const isFileChange=step=>step.type==='tool'&&step.diff&&typeof (step.file||step.diff.path)==='string';
 const lineCount=value=>Number.isFinite(value)?value:0;
 const deltaMarkup=diff=>'<span class="add">+'+lineCount(diff.plus)+'</span><span class="del">−'+lineCount(diff.minus)+'</span>';
@@ -437,7 +634,10 @@ function renderRunTrace(message,key,extraLive=false) {
     const count=isFileChange(step)?'<span class="diff-count">'+deltaMarkup(step.diff)+'</span>':'';
     const duration=Number.isFinite(step.durationMs)?'<span class="trace-duration">'+formatToolDuration(step.durationMs)+'</span>':'';
     const end='<span class="end trace-tool-status '+(running&&live?'tool-running':failed||stopped?'tool-stopped':'')+'">'+(running&&live?'<span class="spinner" aria-hidden="true"></span>':'')+t(status)+'</span>';
-    return '<details class="tool-detail run-tool" data-step-id="'+stepId+'" '+(view?.tools.has(step.id||('tool-'+index))?'open':'')+'><summary>'+icon('chevron')+icon(iconName)+label+count+'<span class="trace-tool-meta">'+duration+end+'</span></summary><div class="tool-info">'+renderToolDetails(step,status,message.demo)+'</div></details>';
+    // 仅当前运行中的前台 shell 卡片提供「移至后台」；历史卡、后台工具和 demo 不显示。
+    const shellAction=step.type==='tool'&&step.kind==='shell'&&step.callId&&shellCommand(step)
+      ?renderShellBackground(step,{demo:Boolean(message.demo),live,running}):'';
+    return '<details class="tool-detail run-tool" data-step-id="'+stepId+'" '+(view?.tools.has(step.id||('tool-'+index))?'open':'')+'><summary>'+icon('chevron')+icon(iconName)+label+count+'<span class="trace-tool-meta">'+duration+end+'</span></summary><div class="tool-info">'+renderToolDetails(step,status,message.demo,shellAction)+'</div></details>';
   }).join('');
   const {count,added,removed}=traceStats(steps);
   const thoughts=steps.filter(step=>step.type==='thinking');
@@ -487,16 +687,17 @@ function toolLabelParts(text) {
 function traceCode(text,label) {
   return '<pre class="code trace-scroll trace-output" data-trace-scroll="'+label+'" tabindex="0" aria-label="'+label+'">'+escapeHTML(text)+'</pre>';
 }
-function renderToolDetails(step,status,demo) {
+function renderToolDetails(step,status,demo,shellAction) {
   const change=isFileChange(step);
   const diff=change?renderFileDiff(step.file||step.diff.path,'conversation',step.diff,demo?'':step.id):'';
-  const command=typeof step.command==='string'&&step.command?'<div class="trace-field"><span>'+t('命令')+'</span>'+traceCode(step.command,t('命令'))+'</div>':'';
+  const commandText=shellCommand(step);
+  const command=commandText?'<div class="trace-field"><span>'+t('命令')+'</span>'+traceCode(commandText,t('命令'))+'</div>':'';
   const output=typeof step.shellOutput==='string'?step.shellOutput:step.output;
   const shellMeta=[step.shellStatus,Number.isInteger(step.exitCode)?t('退出码 {n}',{n:step.exitCode}):''].filter(Boolean).join(' · ');
   const metadata=shellMeta?'<div class="trace-field"><span>'+escapeHTML(shellMeta)+'</span></div>':'';
   const outputLabel=step.kind==='shell'?t('输出'):t('工具结果');
   const outputView=typeof output==='string'?(output?traceCode(output,outputLabel):'<p class="quiet">'+t('没有输出')+'</p>'):'';
-  return diff+command+metadata+(outputView?'<div class="trace-field"><span>'+outputLabel+'</span>'+outputView+'</div>':'')||
+  return diff+command+(shellAction||'')+metadata+(outputView?'<div class="trace-field"><span>'+outputLabel+'</span>'+outputView+'</div>':'')||
     '<p class="trace-no-detail">'+(status==='等待结果'?t('等待工具结果'):status==='未完成'?t('工具未完成'):t('未收到工具详情'))+'</p>';
 }
 function renderFileDiff(name,origin='conversation',file=files[name],stepId='') {
@@ -1530,6 +1731,7 @@ document.addEventListener('click', event=>{
     case 'pick-provider': providerIndex=Number(value);openMenu('model',$('modelControl'));break;
     case 'jump': if(matchMedia('(hover: none)').matches&&!el.classList.contains('preview-open')){document.querySelectorAll('.jump-mark.preview-open').forEach(mark=>{mark.classList.remove('preview-open');mark.setAttribute('aria-expanded','false');});el.classList.add('preview-open');el.setAttribute('aria-expanded','true');}else{el.classList.remove('preview-open');el.setAttribute('aria-expanded','false');$(value)?.scrollIntoView({block:'start',behavior:matchMedia('(prefers-reduced-motion: reduce)').matches?'auto':'smooth'});}break;
     case 'toggle-cot': cotExpandedStep=cotExpandedStep===value?null:value;renderFeed();break;
+    case 'background-shell': backgroundShell(value);break;
     case 'skip-question': questionAnswers[questionIndex]={skipped:true};advanceQuestion();break;
     case 'previous-question': saveQuestionAnswer();questionIndex=Math.max(0,questionIndex-1);question();break;
     case 'question-custom': {
@@ -1920,6 +2122,23 @@ for(const [id,property,min,max,reverse] of [['leftGrip','--left',180,360,false],
     $(id).addEventListener('pointerup',()=>$(id).removeEventListener('pointermove',move),{once:true});
   });
 }
+// 任务 B：展开已转入后台的卡片时按需补一次输出（tool.result.content），
+// 复用 renderToolDetails 里既有的 shell 输出块，不新增一套输出 UI。
+document.addEventListener('toggle',event=>{
+  const node=event.target;
+  if(!node||!node.classList||!node.classList.contains('run-tool')||!node.open)return;
+  const entry=findToolStep(node.dataset.stepId);
+  if(!entry||!entry.step.background||entry.step.background.status!=='done')return;
+  if(typeof entry.step.output==='string'&&entry.step.output)return;
+  if(entry.step.background.outputLoading)return;
+  const session=current();
+  if(!session||!session.id)return;
+  entry.step.background.outputLoading=true;
+  fetchShellOutput(session.id,entry.step,toolCallId(entry.step)).then(output=>{
+    entry.step.background.outputLoading=false;
+    if(output&&current()===session){entry.step.output=output;renderFeed();}
+  });
+},true);
 $('app').classList.add('hide-right');
 if(innerWidth<=650)$('app').classList.add('hide-left');
 window.addEventListener('resize',updateDrawers);

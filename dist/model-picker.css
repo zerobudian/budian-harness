@@ -2162,3 +2162,35 @@ body { font:14px/1.6 var(--font); letter-spacing:normal; }
  .thinking-slider .thinking-track:after,
  .thinking-slider .thinking-particles i { animation:none; }
 }
+
+/* ==========================================================================
+   2026-12-12 密度与字阶收敛（任务 A，配套 ui.css）
+   与主界面同一套原则：14px 基准、发丝边框用 10% 前景色、行高 1.5。
+   只收紧供应商/模型列表与配额行；滑杆高度、thumb 定位和动效保持原样，
+   避免影响拖动命中区域与既有视觉身份。整段可独立回退。
+   ========================================================================== */
+.popover.model-popover.model-popover {
+  --mp-hairline: color-mix(in srgb, var(--mp-ink) 10%, transparent);
+  line-height:1.45;
+}
+:root[data-theme="dark"] .popover.model-popover.model-popover {
+  --mp-hairline: color-mix(in srgb, var(--mp-ink) 12%, transparent);
+}
+.popover.model-popover .picker-provider { min-height:42px; padding:8px 14px; gap:8px; }
+.popover.model-popover .picker-provider > span:first-of-type { font-size:14px; font-weight:600; }
+.popover.model-popover .picker-models { padding:8px 10px 4px; }
+.popover.model-popover .picker-section-label { padding:2px 6px 5px; font-size:10.5px; letter-spacing:.05em; }
+.popover.model-popover .picker-model { min-height:38px; padding:7px 8px; gap:7px; }
+.popover.model-popover .picker-model > span:first-child { font-size:13.5px; line-height:1.45; }
+.popover.model-popover .picker-thinking { padding:7px 4px 7px; }
+.popover.model-popover .picker-quota { padding:8px 4px 9px; }
+.popover.model-popover .quota-row { min-height:34px; gap:7px; }
+.popover.model-popover .quota-name, .popover.model-popover .quota-percent { font-size:12px; }
+.popover.model-popover .quota-footer { min-height:32px; }
+.model-popover.provider-picker .picker-back { min-height:42px; padding:8px 14px; font-size:13.5px; }
+.model-popover.provider-picker .picker-provider-option { min-height:40px; padding:7px 9px; }
+@media (max-width:650px) {
+  .popover.model-popover .picker-provider { min-height:46px; padding:9px 14px; }
+  .popover.model-popover .picker-model { min-height:44px; padding:8px 9px; }
+  .model-popover.provider-picker .picker-provider-option { min-height:46px; }
+}

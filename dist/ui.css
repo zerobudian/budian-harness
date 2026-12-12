@@ -1668,3 +1668,134 @@ a:focus-visible { outline:2px solid color-mix(in srgb, var(--accent) 70%, var(--
 .agreement-full summary { cursor:pointer; color:var(--muted); font-size:12.5px; min-height:44px; display:flex; align-items:center; }
 .agreement-full summary:hover { color:var(--ink); }
 .agreement-full[open] summary { margin-bottom:6px; }
+
+/* ==========================================================================
+   2026-12-12 密度与字阶收敛（任务 A）
+   用户反馈：字号太大、太丑、间距太宽。
+   只借用 ZCode 的设计原则，不搬它的布局：
+   · 14px 单基准；正文/消息 13.5–14px，标题整体降一档
+   · 行高 1.5–1.6；消息、工具卡、侧栏条目之间的留白收紧
+   · 边框统一为 10% 前景色发丝线；去掉大面积的装饰渐变
+   实现方式：只覆盖 token 与尺寸，不删除任何旧选择器；整段删除即可回退。
+   ========================================================================== */
+:root, :root[data-theme="light"] {
+  --line: color-mix(in srgb, var(--ink) 10%, transparent);
+  --hairline: color-mix(in srgb, var(--ink) 10%, transparent);
+  --lh-body: 1.55;
+}
+:root[data-theme="dark"] {
+  --line: color-mix(in srgb, var(--ink) 12%, transparent);
+  --hairline: color-mix(in srgb, var(--ink) 12%, transparent);
+  --lh-body: 1.55;
+}
+
+/* 1. 字阶：单基准 13px，正文/消息最大 14px，标题降一档 */
+body { font-size:13px; line-height:1.55; }
+.answer, .conversation .answer, .agent-thread .answer { font-size:14px; line-height:1.6; }
+@media(min-width:911px) { .conversation .answer { font-size:14px; line-height:1.6; } }
+.user-message, .conversation .user-message { font-size:14px; line-height:1.55; }
+#prompt, .home-mode #prompt, .chat-mode #prompt, .composer textarea { font-size:14px !important; line-height:1.55; }
+h1 { font-size:clamp(19px,1.8vw,22px); line-height:1.3; }
+.home-intro h1, .home-mode .home-intro h1 { font-size:clamp(21px,2.1vw,25px); line-height:1.25; letter-spacing:-.025em; font-weight:600; }
+.welcome h2, #onboardingContent h2 { font-size:21px; line-height:1.3; }
+.dialog-head h2, .settings-content h3 { font-size:14px; }
+.settings-nav button { font-size:13px; }
+.brand, .home-brand .brand, .chat-mode .home-brand .brand { font-size:13px; }
+.crumb strong { font-size:13px; }
+.inspector-header strong, .inspector .inspector-header strong { font-size:13px; }
+.panel-title, .inspector .panel-title { font-size:12.5px; }
+.agent-meta, .conversation .agent-meta { font-size:13px; }
+
+/* 2. 消息与工具卡：收起过宽的垂直留白 */
+.conversation { max-width:800px; padding:20px 28px 18px; }
+.conversation .turn, .turn { margin-bottom:17px; scroll-margin-top:12px; }
+.conversation .turn.user-turn, .turn.user-turn { margin-bottom:19px; }
+.turn-meta, .conversation .turn-meta { margin-bottom:4px; font-size:11px; }
+.conversation .user-message, .user-message { padding:8px 12px; border-radius:12px 4px 12px 12px; }
+.agent-meta, .conversation .agent-meta { margin-bottom:7px; }
+.conversation .trace, .trace { margin:10px 0 12px; }
+.conversation .trace > summary, .trace > summary, .conversation .run-trace-heading { min-height:30px; padding:4px 2px; font-size:12px; }
+.conversation .run-tool summary, .tool-detail summary { min-height:30px; padding:4px 4px; font-size:12px; }
+.conversation .thinking-toggle { min-height:26px; font-size:12px; }
+.tool-detail .tool-info { padding:0 8px 8px 20px !important; }
+.tool-detail .code, .code { padding:8px 10px; font-size:11.5px; line-height:1.55; }
+.conversation .run-trace-steps { gap:0; }
+.agent-links, .conversation .agent-links { margin:10px 0 13px; }
+.agent-launch { min-height:30px; padding:4px 0; }
+.active-line { margin-top:2px; gap:6px; font-size:11.5px; }
+.active-line .budian { width:17px; height:17px; }
+
+/* 3. 桌面侧栏：条目更紧，但移动端 44px 触达保留 */
+@media(min-width:651px) {
+  .home-brand, .chat-mode .home-brand { min-height:46px; padding:0 12px; }
+  .side-main, .home-mode .side-main, .chat-mode .side-main { padding:8px 10px 12px; }
+  .nav-group, .workspace-group, .home-mode .nav-group, .chat-mode .nav-group { margin-top:14px; }
+  .new-chat, .home-mode .new-chat, .chat-mode .new-chat { min-height:34px; height:auto; padding:6px 10px; font-size:13px; }
+  .session, .home-mode .session, .chat-mode .session { min-height:30px; margin:1px 0; }
+  .session > button:first-child, .home-mode .session > button:first-child, .chat-mode .session > button:first-child { padding:5px 8px; font-size:13px; line-height:1.4; }
+  .side-footer, .home-mode .side-footer, .chat-mode .side-footer { padding:8px 12px 10px; }
+  .topbar { min-height:46px; }
+  .inspector .inspector-header { min-height:44px; }
+  .inspector .inspector-body { padding:10px 12px 14px; }
+  .inspector .panel-row { min-height:32px; font-size:12.5px; padding:6px 0; }
+  .panel-section + .panel-section { margin-top:14px; }
+}
+
+/* 4. 输入区：一个更矮的胶囊，工具行按 4pt 收紧 */
+@media(min-width:651px) {
+  .composer-area, .home-mode .composer-area, .chat-mode .composer-area { padding:0 20px 10px; }
+  .composer, .home-mode .composer, .chat-mode .composer { padding:9px 10px 8px; border-radius:16px; box-shadow:var(--shadow-hair); }
+  .composer-toolbar { gap:8px; }
+  #toolbarLeft { gap:4px; }
+  .composer-toolbar .tools:last-child { gap:6px; }
+  .composer-toolbar .tools > .icon-btn { width:30px; height:30px; min-width:30px; min-height:30px; }
+  #permission, .home-workspace, .composer-toolbar .text-btn { min-height:32px; padding:3px 6px; font-size:12px; }
+  .context-gauge { width:28px; height:32px; min-width:28px; }
+  .composer-foot { margin-top:6px; }
+  .home-mode .stage { padding-top:10vh; }
+  .home-mode .home-intro, .home-intro { margin-bottom:22px; }
+}
+
+/* 5. 发丝边框统一到 10% 前景色（覆盖少数硬编码浅灰） */
+.new-chat, .composer, .home-mode .composer, .chat-mode .composer,
+.dialog, .popover, .suggestions, .queue-item, .agent-composer,
+.interaction, .context-strip .chip, .file-open-chip, .top-task,
+.field input, .field select, .field textarea, .field-control {
+  border-color:var(--line);
+}
+.new-chat:hover { border-color:color-mix(in srgb, var(--ink) 22%, transparent); }
+.composer:focus-within, .home-mode .composer:focus-within, .chat-mode .composer:focus-within {
+  border-color:color-mix(in srgb, var(--accent) 42%, var(--line));
+}
+
+/* 6. 去掉首页大面积装饰渐变，回到单一平面底 */
+body:has(.app.home-mode) { background:var(--bg); }
+.app.home-mode { background:color-mix(in srgb, var(--panel) 55%, transparent); box-shadow:0 1px 3px color-mix(in srgb, var(--ink) 5%, transparent); }
+.home-mode .main { background:var(--panel); border-color:var(--line); box-shadow:none; }
+.home-mode .sidebar { background:var(--nav); }
+.home-mode .composer { background:var(--panel); box-shadow:var(--shadow-hair); }
+
+/* 7. 发送键保持 44px 圆形契约；这里只收掉外发光 */
+.send { border-radius:50%; box-shadow:none !important; }
+.home-mode .send { background:var(--ink); }
+
+/* 8. 运行中 Shell 工具卡：命令下方的「移至后台」小字按钮（任务 B） */
+.shell-background { display:flex; align-items:center; flex-wrap:wrap; gap:6px 8px; margin:4px 0 8px; }
+.shell-bg-btn {
+  display:inline-flex; align-items:center; gap:5px; min-height:24px; padding:2px 8px;
+  border:1px solid var(--line); border-radius:6px; background:transparent;
+  color:var(--muted); font-size:11.5px; line-height:1.4; font-weight:500;
+}
+.shell-bg-btn:hover { background:var(--soft); color:var(--ink); border-color:color-mix(in srgb, var(--ink) 18%, transparent); }
+.shell-bg-btn:focus-visible { outline:2px solid var(--accent); outline-offset:1px; }
+.shell-bg-btn:disabled { opacity:.55; cursor:default; }
+.shell-bg-note { display:inline-flex; align-items:center; gap:5px; font-size:11.5px; line-height:1.4; color:var(--muted); }
+.shell-bg-note.done { color:var(--accent); }
+.shell-bg-note.failed { color:var(--red); }
+.shell-bg-hint { font-size:11px; color:var(--hint); }
+.shell-bg-note .spinner { width:11px; height:11px; border-width:1.5px; }
+@media(max-width:650px) {
+  .conversation { padding:16px 14px 18px; }
+  .shell-bg-btn { min-height:30px; padding:4px 10px; font-size:12px; }
+  .shell-bg-note, .shell-bg-hint { font-size:12px; }
+}
