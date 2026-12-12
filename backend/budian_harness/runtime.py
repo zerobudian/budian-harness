@@ -27,7 +27,11 @@ from .questions import QuestionManager
 from .queue import QueueError, QueueRegistry
 from .store import EventStore, is_terminal_run_status, repair_tool_call_pairs, utc_now
 from .tools import ToolContext, ToolRegistry, ToolResult, default_registry, openai_tool_spec
-from .tools.base import clip_preserving_envelope
+from .tools.base import (
+    TOOL_OUTPUTS_DIRNAME,
+    clip_preserving_envelope,
+    externalize_tool_output,
+)
 from .tools.mentions import resolve_mentions
 from .tools.shell import ShellManager
 
@@ -305,6 +309,7 @@ def build_context_reminder(
     compaction_summary: str | None = None,
     model_change: tuple[str, str] | None = None,
     directives: str = "",
+    extras_changed: str | None = None,
 ) -> str:
     """每次 provider 请求前合成的末尾 user 消息（前缀缓存友好）。
 
@@ -341,6 +346,8 @@ def build_context_reminder(
         )
     if directives:
         parts.append(directives)
+    if extras_changed:
+        parts.append(extras_changed)
     if agents is not None:
         parts.append(_format_agent_roster(agents, is_child=is_child))
     if plan_mode:
@@ -437,6 +444,9 @@ class Runtime:
         self._token_stats: dict[str, tuple[int, int, int]] = {}
         # provider 消息的增量投影：事件只追加，新事件映射后拼到缓存尾部。
         self._provider_cache: dict[str, dict[str, Any]] = {}
+        # 系统提示里的技能/MCP 清单只在会话首次与上下文重建时更新；
+        # 中途安装技能或改 MCP 不重写 system（保住前缀缓存），只在尾部通知。
+        self._prompt_freeze: dict[str, dict[str, Any]] = {}
         # read_file 短路：文件自上次读取后 mtime/size 未变时直接复用上次结果。
         self._read_cache: dict[tuple[str, str, int, int], tuple[tuple[int, int], ToolResult]] = {}
         # 上下文重建（压缩/换模型）后排队的会话：下一次系统提示并入最新指令。
@@ -1092,6 +1102,30 @@ class Runtime:
                     directives, None if rebuild else previous_directives
                 )
                 self._last_directives[session_id] = directives
+                current_skills = self._skill_summaries()
+                current_mcp = self.mcp.server_names()
+                frozen = self._prompt_freeze.get(session_id)
+                extras_changed = None
+                if frozen is None or rebuild:
+                    self._prompt_freeze[session_id] = {
+                        "skills": list(current_skills),
+                        "mcp": list(current_mcp),
+                    }
+                else:
+                    old_skills = {item.get("name") for item in frozen["skills"]}
+                    new_skills = {item.get("name") for item in current_skills}
+                    old_mcp, new_mcp = set(frozen["mcp"]), set(current_mcp)
+                    added = sorted((new_skills - old_skills) | (new_mcp - old_mcp))
+                    removed = sorted((old_skills - new_skills) | (old_mcp - new_mcp))
+                    if added or removed:
+                        extras_changed = (
+                            "## 工具索引变化（未写入系统提示）\n"
+                            f"- 新增：{('、'.join(added)) or '无'}\n"
+                            f"- 移除：{('、'.join(removed)) or '无'}\n"
+                            "- 系统提示保持冻结；需要时直接调用新工具/读取新 Skill，"
+                            "重建上下文（压缩或换模型）时会正式并入。"
+                        )
+                frozen_block = self._prompt_freeze[session_id]
                 roster = self._agent_roster(session_id, agent_descriptions)
                 reminder = build_context_reminder(
                     today=today,
@@ -1103,16 +1137,17 @@ class Runtime:
                     compaction_summary=self._last_compaction_summaries.get(session_id),
                     model_change=model_change,
                     directives=directives_line,
+                    extras_changed=extras_changed,
                 )
                 # P2-06：模型目录的 output 上限传给供应商（不再让适配器各自硬编码）。
                 max_output_tokens = self.provider_router.output_limit(model) if self.provider_router is not None else None
                 base_system_prompt = build_system_prompt(
                     workspace, ultra=effort == "ultra",
                     agent_name=session.get("agent_name"), agent_permission=agent_permission,
-                    parent_session_id=parent_session_id, skills=self._skill_summaries(),
+                    parent_session_id=parent_session_id, skills=frozen_block["skills"],
                     model=model, effort=effort, language=self._session_language(session_id),
                     custom_instructions=self._custom_instructions(),
-                    mcp_servers=self.mcp.server_names(),
+                    mcp_servers=frozen_block["mcp"],
                     directives_block=directives_block,
                 ) + native_search_note
                 request = ChatRequest(
@@ -1572,8 +1607,30 @@ class Runtime:
                 self._append(session_id, shell_event["type"], shell_data)
 
         stored_content = result.content
+        original_chars = len(stored_content)
+        externalized: dict[str, Any] | None = None
+        threshold = int(self.settings.tool_output_externalize_threshold)
+        if isinstance(stored_content, str) and threshold > 0 and len(stored_content) > threshold:
+            saved = externalize_tool_output(
+                stored_content,
+                directory=self.settings.data_dir / TOOL_OUTPUTS_DIRNAME,
+                stem=trace_id,
+            )
+            if saved is not None:
+                # 外置成功：事件与模型都只拿回执，全文不再重复进事件库。
+                result = ToolResult(
+                    content=saved.receipt,
+                    is_error=result.is_error,
+                    data=result.data,
+                )
+                stored_content = saved.receipt
+                externalized = {
+                    "path": str(saved.path),
+                    "bytes": saved.bytes,
+                    "chars": saved.chars,
+                }
         store_limit = int(self.settings.max_stored_tool_chars)
-        storage_truncated = len(stored_content) > store_limit
+        storage_truncated = externalized is None and len(stored_content) > store_limit
         if storage_truncated:
             stored_content = (
                 stored_content[:store_limit]
@@ -1589,9 +1646,11 @@ class Runtime:
             "duration_ms": duration_ms,
             "step": step,
             "trace_id": trace_id,
-            "content_chars": len(result.content),
+            "content_chars": original_chars,
             "storage_truncated": storage_truncated,
         }
+        if externalized is not None:
+            tool_result["externalized"] = externalized
         if isinstance(image_path, str) and image_path:
             tool_result["images"] = [image_path]
         self._append(session_id, "tool.result", tool_result)
