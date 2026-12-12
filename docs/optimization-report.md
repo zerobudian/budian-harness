@@ -112,3 +112,32 @@ python3 -m pytest -q                       # 全量回归
 - 冻结系统提示带来的 token 节省：机制有测试，**没有做同任务 A/B 的 token 对比**。
 - 真实模型在超长上下文下的截断行为：只验证到 `runtime.model_contexts` 取值正确，未发超长请求。
 - MCP 冷索引的实际 token 节省：取决于服务器数量，未做固定场景测量。
+
+## 9. 第二轮（2026-12-13 凌晨，按审计 A1–A8 / B1）
+
+审计报告：`docs/repo-audit-100x.md`（23 条机会，按 ROI 排序）。
+
+| # | 项目 | 优化前 | 优化后 | 收益 | 说明 |
+| --- | --- | --- | --- | --- | --- |
+| A1 | 技能目录每步重扫 | 91–109 ms/步（20 技能） | 9.6–12.3 ms/步 | **~10×，−100 ms/步** | 文件级 `(mtime_ns,ctime_ns,size,ino)` 缓存；目录 entry 集合每次比对（本机目录 mtime 粒度 50 ms，纯 mtime gate 会漏掉快速增删） |
+| A2 | `xml.sax` 懒导入 | 首次 import 529 ms | ~181 ms | **−349 ms** | `str.translate` 转义，逐字节等价；去掉 urllib.request 连带导入 |
+| A3 | 审批确定性短路 | 每次敏感调用 1 次模型往返（2–5 s） | 只读命令 0 次 | 2–5 s/次 | 严格白名单 + 禁止元字符/写文件参数；其余仍走审计员/人工，决策落 `approval.ruled` |
+| A4 | 每步新建 httpx 客户端 | 每步 1 次 TCP+TLS | 每循环共享连接池 | 未单独计时 | 32/16 连接池、90 s keep-alive；关停 `aclose()`；单测覆盖共享与关闭 |
+| A6 | 静态资源不压缩 | 首屏 642 KB | 170 KB（3.76×） | 传输 −73% | 只压文本、流式接口绝不缓冲；四项核心资源 433 KB→110 KB（3.92×） |
+| A7 | 设置缓存按 mtime 失效 | 快速连写读到旧值（FAT/FUSE 1–2 s） | 立即生效 | 1000 次读 1,032→767 ms（−25.6%） | stat 三元组 + 进程内保存代次；三个缓存合并成一次读 |
+| A8 | 重试固定 5 s×5 | 最坏等待 20 s | **未做** | — | 与 PRD「间隔 5 秒」冲突，需产品确认后再改 |
+| B1 | 混合轮次拖成串行 | 3 只读+1 敏感 6.25 s；4×web_fetch 8.06 s | 2.03 s；2.04 s | 3.1× / 4.0× | 只读组并发（上限 4），敏感组保持串行+审批；事件与结果顺序确定 |
+| B5 | `read_file` 整文件读 | 3 MB 文件 27 ms | 试过流式，仅快 1.3× | **回滚** | 收益不足且改换行语义，未保留 |
+
+复验：
+
+```sh
+cd backend
+python3 -m pytest -q tests/test_parallel_tools.py tests/test_tool_loop.py   # B1
+python3 -m pytest -q tests/test_static_compression.py tests/test_streaming_gzip.py  # A6
+python3 -m pytest -q tests/test_skills.py tests/test_tool_ir.py             # A1/A2
+python3 -m pytest -q tests/test_agent_settings.py                           # A7
+```
+
+> A4 的延迟收益在回环网络上量不出来；移动网络下每步省一次 TCP+TLS 握手，
+> 机制由 `tests/test_router.py` 覆盖，未宣称具体毫秒数。
