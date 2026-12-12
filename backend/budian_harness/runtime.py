@@ -9,6 +9,12 @@ from typing import Any
 
 from .config import Settings
 from .context import compact_events
+from .directives import (
+    EVENT_TYPE as DIRECTIVES_EVENT,
+    from_event as directives_from_event,
+    reminder_section as directives_reminder_section,
+    system_prompt_section as directives_system_section,
+)
 from .ids import new_id
 from .media import MediaError, build_content, image_part
 from .permissions import PermissionManager
@@ -218,6 +224,7 @@ def build_system_prompt(
     language: str = "zh",
     custom_instructions: str = "",
     mcp_servers: list[str] | None = None,
+    directives_block: str = "",
 ) -> str:
     """冻结为纯静态段的 system 头部（前缀缓存友好）。
 
@@ -248,6 +255,8 @@ def build_system_prompt(
             "但不得违反上方的诚实与安全原则）\n"
             + sanitize_custom_instructions(custom_instructions.strip())[:8000]
         )
+    if directives_block:
+        parts.append(directives_block)
     if agent_name:
         permission_label = "只读（只能读取，不能写入或执行 Shell）" if agent_permission == "read-only" else "完全权限"
         parts[0] = (
@@ -294,6 +303,7 @@ def build_context_reminder(
     plan_mode: bool = False,
     compaction_summary: str | None = None,
     model_change: tuple[str, str] | None = None,
+    directives: str = "",
 ) -> str:
     """每次 provider 请求前合成的末尾 user 消息（前缀缓存友好）。
 
@@ -328,6 +338,8 @@ def build_context_reminder(
             "第一次调用只是确认提醒，需再次调用才生效；"
             "不确定目标是否真的完成/受阻时，倾向于继续推进而不是结束。"
         )
+    if directives:
+        parts.append(directives)
     if agents is not None:
         parts.append(_format_agent_roster(agents, is_child=is_child))
     if plan_mode:
@@ -407,6 +419,10 @@ class Runtime:
         self._session_languages: dict[str, str] = {}
         # 最近一次运行实际使用的模型；用于中途换模型时告诉模型身份已经变了。
         self._session_models: dict[str, str] = {}
+        # 上一次请求时告知模型的会话指令；用于只通知变动部分。
+        self._last_directives: dict[str, Any] = {}
+        # 上下文重建（压缩/换模型）后排队的会话：下一次系统提示并入最新指令。
+        self._rebuild_pending: set[str] = set()
 
     def _lock_for(self, session_id: str) -> asyncio.Lock:
         lock = self._session_locks.get(session_id)
@@ -538,6 +554,7 @@ class Runtime:
                 threshold=self.settings.compact_threshold,
             )
             if result.triggered:
+                self._rebuild_pending.add(session_id)
                 summary = result.summary[:4000]
                 self._last_compaction_summaries[session_id] = summary
                 last_compaction = next(
@@ -992,10 +1009,26 @@ class Runtime:
                     else None
                 )
                 if model_change:
+                    # 换模型本身就是一次上下文重建：本次就把已通知的指令并进系统提示。
+                    self._rebuild_pending.add(session_id)
                     self._append(session_id, "session.model.changed", {
                         "from": previous_model, "to": model,
                     })
                 self._session_models[session_id] = model
+                directives = directives_from_event(
+                    self.store.latest_event(session_id, DIRECTIVES_EVENT)
+                )
+                previous_directives = self._last_directives.get(session_id)
+                rebuild = session_id in self._rebuild_pending
+                if rebuild:
+                    self._rebuild_pending.discard(session_id)
+                directives_block = (
+                    directives_system_section(directives) if rebuild else ""
+                )
+                directives_line = directives_reminder_section(
+                    directives, None if rebuild else previous_directives
+                )
+                self._last_directives[session_id] = directives
                 reminder = build_context_reminder(
                     today=today,
                     # 在每次模型请求前重新读取活跃成员，不把过期目录留在消息历史中。
@@ -1005,6 +1038,7 @@ class Runtime:
                     plan_mode=plan_mode,
                     compaction_summary=self._last_compaction_summaries.get(session_id),
                     model_change=model_change,
+                    directives=directives_line,
                 )
                 # P2-06：模型目录的 output 上限传给供应商（不再让适配器各自硬编码）。
                 max_output_tokens = self.provider_router.output_limit(model) if self.provider_router is not None else None
@@ -1015,6 +1049,7 @@ class Runtime:
                     model=model, effort=effort, language=self._session_language(session_id),
                     custom_instructions=self._custom_instructions(),
                     mcp_servers=self.mcp.server_names(),
+                    directives_block=directives_block,
                 ) + native_search_note
                 request = ChatRequest(
                     model=model,

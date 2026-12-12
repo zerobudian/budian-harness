@@ -12,6 +12,7 @@ from .agents import (
 )
 from .ask import AskUserTool
 from .browser import BrowserTool
+from .directives import UpdateDirectivesTool
 from .files import EditFileTool, ListDirTool, ReadFileTool, WriteFileTool
 from .history import ReadHistoryTool, SearchHistoryTool
 from .image import ReadImageTool
@@ -90,6 +91,7 @@ def default_registry(shells: ShellManager, mcp_manager=None) -> ToolRegistry:
         WebSearchTool(),
         WebFetchTool(),
         BrowserTool(),
+        UpdateDirectivesTool(),
     ]
     if mcp_manager is not None and mcp_manager.has_servers():
         from .mcp import MCPCallTool, MCPListTool
