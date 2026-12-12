@@ -1,0 +1,30 @@
+{
+  "measured_at": "2026-12-12T20:08:37+0800",
+  "platform": "linux-aarch64",
+  "cold_import": {
+    "median_ms": 3740.26,
+    "min_ms": 3322.13,
+    "max_ms": 4158.39
+  },
+  "cold_start_health": 4368.6,
+  "hot_health": {
+    "median_ms": 19.52,
+    "min_ms": 16.13,
+    "max_ms": 32.42
+  },
+  "hot_models": {
+    "median_ms": 20.52,
+    "min_ms": 18.79,
+    "max_ms": 27.35
+  },
+  "hot_session_create": {
+    "median_ms": 34.76,
+    "min_ms": 14.74,
+    "max_ms": 40.65
+  },
+  "rss_mb": 52.3,
+  "system_prompt_chars": 2873,
+  "tool_schema_bytes": 16302,
+  "tool_count": 33,
+  "full_suite_seconds": null
+}

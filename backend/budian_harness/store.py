@@ -126,6 +126,17 @@ class EventStore:
         })
         return self.get_session(session_id)  # type: ignore[return-value]
 
+    def last_event_seq(self, session_id: str) -> int:
+        """Newest event seq for a session (0 when empty). Cheap: index-only."""
+        conn = connect(self.db_path)
+        try:
+            row = conn.execute(
+                "SELECT MAX(seq) AS seq FROM events WHERE session_id = ?", (session_id,)
+            ).fetchone()
+            return int(row["seq"] or 0)
+        finally:
+            conn.close()
+
     def get_session(self, session_id: str) -> dict[str, Any] | None:
         conn = connect(self.db_path)
         try:

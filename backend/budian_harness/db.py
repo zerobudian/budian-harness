@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import sqlite3
+import threading
 from pathlib import Path
 
 SCHEMA_VERSION = 4
@@ -87,13 +88,110 @@ CREATE TABLE IF NOT EXISTS auto_approvals (
 """
 
 
-def connect(db_path: Path) -> sqlite3.Connection:
+class _PooledConnection:
+    """A sqlite connection that returns to a per-thread pool on close().
+
+    Opening a connection on this device costs ~31ms (storage + WAL setup), and a
+    single request used to open three. The proxy keeps every existing call site
+    working unchanged: ``with connect(...) as conn`` still behaves atomically,
+    and ``conn.close()`` hands the socket back instead of destroying it.
+    """
+
+    __slots__ = ("_conn", "_key", "_pool", "_closed")
+
+    def __init__(self, conn: sqlite3.Connection, key: str, pool: dict):
+        self._conn = conn
+        self._key = key
+        self._pool = pool
+        self._closed = False
+
+    def __getattr__(self, name):
+        return getattr(self._conn, name)
+
+    def __enter__(self):
+        self._conn.__enter__()
+        return self
+
+    def __exit__(self, exc_type, exc, tb):
+        return self._conn.__exit__(exc_type, exc, tb)
+
+    def close(self) -> None:
+        if self._closed:
+            return
+        self._closed = True
+        try:
+            self._conn.rollback()
+        except sqlite3.Error:
+            pass
+        self._pool[self._key] = self._conn
+
+    # Iteration helpers that sqlite3 exposes on the connection itself.
+    def execute(self, *args, **kwargs):
+        return self._conn.execute(*args, **kwargs)
+
+    def executemany(self, *args, **kwargs):
+        return self._conn.executemany(*args, **kwargs)
+
+    def executescript(self, *args, **kwargs):
+        return self._conn.executescript(*args, **kwargs)
+
+    def commit(self):
+        return self._conn.commit()
+
+    def rollback(self):
+        return self._conn.rollback()
+
+    def cursor(self, *args, **kwargs):
+        return self._conn.cursor()
+
+
+_local = threading.local()
+
+
+def _pool() -> dict:
+    pool = getattr(_local, "connections", None)
+    if pool is None:
+        pool = {}
+        _local.connections = pool
+    return pool
+
+
+def _open(db_path: Path) -> sqlite3.Connection:
     db_path.parent.mkdir(parents=True, exist_ok=True)
     conn = sqlite3.connect(db_path, timeout=30)
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA foreign_keys=ON")
     conn.execute("PRAGMA busy_timeout=30000")
     return conn
+
+
+def connect(db_path: Path) -> sqlite3.Connection:
+    pool = _pool()
+    key = str(db_path)
+    conn = pool.pop(key, None)
+    if conn is not None:
+        try:
+            conn.execute("SELECT 1")
+        except sqlite3.Error:
+            try:
+                conn.close()
+            except sqlite3.Error:
+                pass
+            conn = None
+    if conn is None:
+        conn = _open(db_path)
+    return _PooledConnection(conn, key, pool)  # type: ignore[return-value]
+
+
+def close_pool() -> None:
+    """Close every pooled connection for the current thread (tests/shutdown)."""
+    pool = _pool()
+    for conn in pool.values():
+        try:
+            conn.close()
+        except sqlite3.Error:
+            pass
+    pool.clear()
 
 
 def init_db(db_path: Path) -> None:

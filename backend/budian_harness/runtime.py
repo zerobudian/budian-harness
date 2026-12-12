@@ -421,6 +421,10 @@ class Runtime:
         self._session_models: dict[str, str] = {}
         # 上一次请求时告知模型的会话指令；用于只通知变动部分。
         self._last_directives: dict[str, Any] = {}
+        # 历史投影缓存：events 只追加，序号不变时可复用上次的消息列表。
+        # 长对话每个工具轮都重建全量历史是 O(n²)；这里把稳态请求降为一次
+        # MAX(seq) 查询（走索引）。
+        self._history_cache: dict[str, dict[str, Any]] = {}
         # 上下文重建（压缩/换模型）后排队的会话：下一次系统提示并入最新指令。
         self._rebuild_pending: set[str] = set()
 
@@ -540,6 +544,15 @@ class Runtime:
             pass
 
     def _history_messages(self, session_id: str, model: str) -> list[Message]:
+        cached = self._history_cache.get(session_id)
+        latest_seq = self.store.last_event_seq(session_id)
+        if (
+            cached is not None
+            and cached["seq"] == latest_seq
+            and cached["model"] == model
+            and cached.get("summary") == self._last_compaction_summaries.get(session_id)
+        ):
+            return list(cached["messages"])
         # 自动压缩会用新投影替换摘要；但手动 /compact 写入的摘要必须保留：
         # 手动压缩不改变事件日志、通常达不到自动阈值，下一次请求仍应携带它。
         previous_summary = self._last_compaction_summaries.pop(session_id, None)
@@ -617,6 +630,12 @@ class Runtime:
             message = _message_from_history({**item, "content": content})
             if message is not None:
                 messages.append(message)
+        self._history_cache[session_id] = {
+            "seq": self.store.last_event_seq(session_id),
+            "model": model,
+            "summary": self._last_compaction_summaries.get(session_id),
+            "messages": list(messages),
+        }
         return messages
 
     def compact_session(self, session_id: str, model: str | None = None) -> dict[str, Any]:
