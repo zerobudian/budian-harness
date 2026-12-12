@@ -22,10 +22,10 @@ def test_incremental_token_stats_match_full_estimate(tmp_path: Path):
     for i in range(30):
         store.append_event(sid, "assistant.message", {"message_id": f"m{i}", "text": "中文" * 20, "run_id": "r"})
     runtime._history_messages(sid, "m")
-    _, wide, narrow = runtime._token_stats[sid]
-    assert estimate_tokens_from_stats(wide, narrow) == _full_tokens(store, sid)
+    _, wide, narrow, count = runtime._token_stats[sid]
+    assert estimate_tokens_from_stats(wide, narrow + max(0, count - 1)) == _full_tokens(store, sid)
 
     store.append_event(sid, "assistant.message", {"message_id": "x", "text": "新增内容", "run_id": "r"})
     runtime._history_messages(sid, "m")
-    _, wide2, narrow2 = runtime._token_stats[sid]
-    assert estimate_tokens_from_stats(wide2, narrow2) == _full_tokens(store, sid)
+    _, wide2, narrow2, count2 = runtime._token_stats[sid]
+    assert estimate_tokens_from_stats(wide2, narrow2 + max(0, count2 - 1)) == _full_tokens(store, sid)

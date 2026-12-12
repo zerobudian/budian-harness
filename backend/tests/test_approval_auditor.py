@@ -86,3 +86,32 @@ async def test_runtime_auditor_respects_the_setting(tmp_path: Path):
     save_basic_settings(tmp_path, {"approval_auditor": True})
     # 开启但 mock 无 router：仍返回 None（回退人工），且不抛异常
     assert await runtime._audit_approval(tool="write_file", arguments={}, session_id=sid) is None
+
+
+@pytest.mark.asyncio
+async def test_auditor_uses_router_adapter_not_the_mock_provider(tmp_path: Path):
+    """router 模式下 runtime.provider 是 mock 兜底；审计必须走真实路由，否则永远解析失败。"""
+    from types import SimpleNamespace
+
+    from budian_harness.providers.base import Chunk
+    from budian_harness.settings_store import save_basic_settings
+
+    store = EventStore(tmp_path / "h.sqlite3")
+    runtime = Runtime(store, MockProvider(), Settings(data_dir=tmp_path, provider="mock", serve_ui=False),
+                      default_model="m")
+    sid = store.create_session(title="s", mode="full")["id"]
+    runtime._session_models[sid] = "m"
+    save_basic_settings(tmp_path, {"approval_auditor": True})
+
+    seen: list[str] = []
+
+    class Adapter:
+        async def stream(self, request):
+            seen.append(request.messages[-1].content)
+            yield Chunk(type="text", text='{"allow": true, "reason": "ok"}')
+            yield Chunk(type="done")
+
+    runtime.provider_router = SimpleNamespace(resolve=lambda model: SimpleNamespace(adapter=Adapter()))
+    verdict = await runtime._audit_approval(tool="write_file", arguments={"path": "a"}, session_id=sid)
+    assert verdict == (True, "ok")
+    assert seen and "write_file" in seen[0]

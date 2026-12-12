@@ -336,7 +336,7 @@ def build_context_reminder(
             "本轮结束时系统会自动唤醒下一轮迭代。\n"
             "- 标记完成（complete_goal）或受阻（block_goal）都需要二次确认："
             "第一次调用只是提醒；再次调用前必须先做严格自查（证据、测试、已尝试的替代路径）。"
-            "确认后再次调用即结束；自查发现还有可做的工作，就不要再次调用，继续推进。"
+            "确认后再次调用即结束；自查发现还有可做的工作或不确定时，倾向于继续推进，而不是结束。"
         )
     if directives:
         parts.append(directives)
@@ -585,17 +585,17 @@ class Runtime:
             from .context import char_stats, estimate_tokens_from_stats
 
             stats = self._token_stats.get(session_id)
-            cached_seq, wide, narrow = stats if stats else (0, 0, 0)
+            cached_seq, wide, narrow, count = stats if stats else (0, 0, 0, 0)
             if cached_seq > latest_seq:
-                cached_seq, wide, narrow = 0, 0, 0
+                cached_seq, wide, narrow, count = 0, 0, 0, 0
             rows = self.store.event_data_since(session_id, cached_seq)
             for _, data in rows:
                 event_wide, event_narrow = char_stats(data)
                 wide += event_wide
                 narrow += event_narrow
-            narrow += max(0, len(rows) - 1)
-            self._token_stats[session_id] = (latest_seq, wide, narrow)
-            before_tokens = estimate_tokens_from_stats(wide, narrow)
+            count += len(rows)
+            self._token_stats[session_id] = (latest_seq, wide, narrow, count)
+            before_tokens = estimate_tokens_from_stats(wide, narrow + max(0, count - 1))
             triggered = before_tokens >= self.settings.compact_threshold * limit
         else:
             triggered = False
