@@ -1614,6 +1614,12 @@
           if (!record) break;
           record.step.status = data.is_error ? "stopped" : "done";
           if (typeof data.duration_ms === "number") record.step.durationMs = data.duration_ms;
+          if (typeof data.content === "string" && data.content) {
+            const cap = 20000;
+            record.step.output = data.content.length > cap
+              ? data.content.slice(0, cap) + "\n…[已截断]"
+              : data.content;
+          }
           if (isCurrent) scheduleRender(20);
           break;
         }

@@ -417,7 +417,7 @@ function updateDrawers() {
   }
 }
 function renderSessions() {
-  const row=session=>'<div class="session '+(session.id===active&&!isHome?'active':'')+'">'+button('session','<span>'+escapeHTML(session.name)+'</span>',session.id,'')+button('session-menu',icon('more'),session.id,'icon-btn')+'</div>';
+  const row=session=>'<div class="session '+(session.id===active&&!isHome?'active':'')+'">'+button('session','<span title="'+escapeHTML(session.name)+'">'+escapeHTML(session.name)+'</span>',session.id,'')+button('session-menu',icon('more'),session.id,'icon-btn')+'</div>';
   const workspaces=[...new Set([...workspaceNames,...sessions.map(session=>session.workspace)])];
   $('sessions').innerHTML='<div class="nav-group"><div class="nav-label">'+t('置顶')+'</div>'+sessions.filter(session=>session.pin&&!session.archived).map(row).join('')+'</div>'+
     workspaces.map(workspace=>'<details class="nav-group workspace-group" open><summary class="nav-label" title="'+escapeHTML(workspace)+'">'+icon('folder')+'<span class="workspace-name">'+escapeHTML(workspaceLabel(workspace))+'</span>'+icon('down')+'</summary>'+sessions.filter(session=>!session.pin&&!session.archived&&session.workspace===workspace).map(row).join('')+'</details>').join('');
@@ -1551,7 +1551,7 @@ function renderInspector() {
   const triggerLabel=statusTab==='task'?t('任务 {n}/{total}',{n:count,total:planItems.length}):statusTab==='goal'?goalStatusLabel():statusTab==='agents'?t('子代理 {n} 运行中',{n:runningAgents}):statusTab==='stats'?t('统计'):statusByTab[statusTab]?.label||t('当前工作');
   statusButton.querySelector('.top-task-label').textContent=triggerLabel;
   statusButton.classList.toggle('is-running',busy||runningAgents>0||(Boolean(current()?.demo)&&goalActive&&!goalPaused));
-  statusButton.classList.toggle('is-empty',statusTab==='task'&&!count&&!planItems.length);
+  statusButton.classList.toggle('is-empty',isHome&&statusTab==='task'&&!count&&!planItems.length);
   statusButton.setAttribute('aria-label',t('查看当前工作状态：{label}',{label:triggerLabel}));
   statusButton.setAttribute('aria-expanded',String(statusPreviewOpen));
   statusButton.title=t('查看当前工作状态');
@@ -1585,8 +1585,10 @@ function renderInspector() {
         +'<button type="button" class="chip-close" data-do="close-file" data-value="'+escapeHTML(name)+'" aria-label="'+t('关闭文件')+' '+escapeHTML(name)+'">'+icon('x')+'</button>'
         +'</div>';
     }).join('')+'</div>';
-    if(textPreview&&!selectedTraceDiff) html=openStrip+textPreviewHTML()+previewRows;
-    else html=openStrip+(entries.length?'<div class="files-diff-list">'+entries.map(([name,diff])=>renderFileDiff(name,'sidebar',diff)).join('')+'</div>':'')+previewRows;
+    const hasFiles = Boolean(entries.length || previewPaths.length);
+    const strip = hasFiles ? openStrip : '';
+    if(textPreview&&!selectedTraceDiff) html=strip+textPreviewHTML()+previewRows;
+    else html=strip+(entries.length?'<div class="files-diff-list">'+entries.map(([name,diff])=>renderFileDiff(name,'sidebar',diff)).join('')+'</div>':'')+previewRows+(hasFiles?'':'<div class="panel-empty">'+icon('file')+'<strong>'+t('还没有文件改动')+'</strong><span>'+t('代理读写文件后会出现在这里')+'</span></div>');
     if(!html)html='<div class="panel-empty">'+icon('file')+'<strong>'+t('还没有文件改动')+'</strong><span>'+t('文件差异会在任务执行后出现在这里。')+'</span></div>';
   }
   if(tab==='goal') html=goalContents();
@@ -1810,7 +1812,7 @@ function positionStatsFloat(){
   }
   const anchor=document.querySelector('[data-do="stats-open"]');
   const rect=anchor?anchor.getBoundingClientRect():null;
-  const width=Math.min(272,window.innerWidth-16);
+  const width=Math.min(300,window.innerWidth-16);
   card.style.width=width+'px';
   card.style.left='auto';card.style.bottom='auto';
   if(rect){card.style.top=Math.round(rect.bottom+8)+'px';card.style.right=Math.round(Math.max(8,window.innerWidth-rect.right))+'px';}
@@ -1973,7 +1975,8 @@ function showStartupLoading(onReady) {
   onboardingStep='loading';
   $('onboardingContent').innerHTML='<div class="startup-loading"><span class="budian startup-mascot" aria-hidden="true"></span><div class="startup-name">BUDIAN HARNESS</div><div class="startup-status" role="status"><span class="spinner" aria-hidden="true"></span><span>loading</span></div></div>';
   // OpenCode: keep the startup loading screen fixed at 1.5s for the launch ritual.
-  setTimeout(onReady,1500);
+  const firstRun=(()=>{try{return localStorage.getItem('budian-onboarded')!=='true';}catch(e){return true;}})();
+  setTimeout(onReady,firstRun?1500:180);
 }
 function showOnboardingWelcome() {
   onboardingStep='welcome';

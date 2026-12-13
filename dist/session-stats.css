@@ -270,10 +270,10 @@
 
 /* 紧凑浮窗：贴着「统计」按钮出现，不再是大块居中卡片。 */
 .session-stats-card.is-floating {
-  width: 272px;
-  padding: 10px 12px 9px;
+  width: 300px;
+  padding: 12px 14px 11px;
   border-radius: 12px;
-  gap: 6px;
+  gap: 7px;
   font-size: 11px;
 }
 .session-stats-card.is-floating .session-stats-head { min-height: 16px; gap: 6px; }
@@ -288,8 +288,8 @@
 .session-stats-main .session-stats-value { font-size: 17px; letter-spacing: -.03em; }
 .session-stats-main .session-stats-label { font-size: 10px; }
 .session-stats-detail {
-  display: flex; flex-wrap: wrap; gap: 2px 10px;
-  color: var(--session-stats-hint); font-size: 10px;
+  display: flex; flex-wrap: wrap; gap: 2px 12px;
+  color: var(--session-stats-hint); font-size: 11px;
 }
 .session-stats-detail strong {
   color: var(--session-stats-muted); font-family: var(--mono, ui-monospace, monospace);
@@ -297,10 +297,10 @@
 }
 .session-stats-cap { color: var(--session-stats-hint); font-size: 10px; }
 .session-stats-cap b { color: var(--session-stats-muted); font-weight: 600; }
-.session-stats-card.is-floating .session-stats-foot { gap: 8px; font-size: 10px; }
+.session-stats-card.is-floating .session-stats-foot { gap: 10px; font-size: 11px; }
 .session-stats-card.is-floating .session-stats-context { gap: 4px; padding-top: 7px; }
 
 /* 数字不省略：宽度不够时宁可紧凑排列，也不要把 42.13K 截成 42.… */
 .session-stats-card.is-floating .session-stats-main .session-stats-value {
-  overflow: visible; text-overflow: clip; font-size: 16px; letter-spacing: -.04em;
+  overflow: visible; text-overflow: clip; font-size: 20px; letter-spacing: -.03em;
 }

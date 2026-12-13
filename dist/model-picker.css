@@ -2685,3 +2685,79 @@ button.agent-runtime-row:hover { background:var(--hover); }
   flex: 1 1 auto; min-width: 0;
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 }
+
+/* ===== 2026-12-13 视觉审计修复（不含设置/引导/模型选择器） ===== */
+/* 侧栏：容器（工作区）安静，条目（会话）清晰，选中可见。 */
+.workspace-group > summary {
+  background: transparent; border: 0; min-height: 28px; height: auto;
+  padding: 2px 8px; font-size: 11px; font-weight: 600;
+  letter-spacing: .04em; color: var(--muted);
+}
+.workspace-group > summary:hover { background: var(--soft); }
+#sessions .session { position: relative; border: 0; border-radius: 8px; background: transparent; box-shadow: none; }
+#sessions .session .menu-row { font-size: 13px; min-height: 32px; }
+#sessions .session.active { background: color-mix(in srgb, var(--accent) 10%, var(--panel)); }
+#sessions .session.active .menu-row { font-weight: 600; color: var(--ink); }
+#sessions .session.active::before {
+  content: ""; position: absolute; left: 2px; top: 7px; bottom: 7px;
+  width: 2px; border-radius: 2px; background: var(--accent);
+}
+.session > .icon-btn { opacity: 0; width: 26px; height: 32px; transition: opacity .12s; }
+.session:hover > .icon-btn, .session.active > .icon-btn, .session > .icon-btn:focus-visible { opacity: 1; }
+@media (hover: none) { .session > .icon-btn { opacity: 1; } }
+.nav-label { color: var(--muted); }
+
+/* 对话段落节奏：消息间 10px，列表项不再被双换行撑开。 */
+.conversation .answer + .answer { margin-top: 10px; }
+.answer .md-li + br, .answer .md-h + br { display: none; }
+.answer .md-li { margin: 2px 0; }
+
+/* spinner 必须是圆环，而不是一条竖线。 */
+.spinner { display: inline-block; flex: none; width: 11px; height: 11px; border-width: 2px; border-radius: 50%; }
+
+/* 底部渐隐，避免 Goal 胶囊直接切掉最后一行。 */
+#feed {
+  -webkit-mask-image: linear-gradient(to bottom, #000 calc(100% - 16px), transparent);
+  mask-image: linear-gradient(to bottom, #000 calc(100% - 16px), transparent);
+}
+.conversation { padding-bottom: 28px; }
+
+/* 暗色右栏与主区同色相，不再单独发蓝。 */
+:root[data-theme="dark"] .inspector { background: var(--panel); border-left: 1px solid var(--line); box-shadow: none; }
+
+/* 右栏空态垂直居中。 */
+.inspector-body > .panel-empty { min-height: calc(100dvh - 230px); }
+
+/* 输入框：统一 16px 圆角与更轻的阴影，聚焦有明确反馈。 */
+.chat-mode .composer { border-radius: 16px; box-shadow: 0 2px 8px #14213d0f; }
+.chat-mode .composer:focus-within {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 12%, transparent);
+}
+
+/* 权限文案回到中性色，橙色只表达危险且加深到达标。 */
+.permission { color: var(--muted); }
+.permission.danger { color: #9a4a22; }
+:root[data-theme="dark"] .permission.danger { color: #e29a72; }
+
+@media (max-width: 650px) {
+  .session > .icon-btn { width: 40px; height: 40px; }
+  .top-stats { min-width: 40px; min-height: 34px; }
+  .home-mode .composer-area { margin-bottom: 56px; }
+}
+
+/* 覆盖 .chat-mode 下的高特异性旧规则（白卡片/13px）。 */
+.chat-mode .workspace-group > summary,
+.home-mode .workspace-group > summary {
+  background: transparent; border: 0; min-height: 28px; height: auto;
+  padding: 2px 8px; font-size: 11px; font-weight: 600;
+  letter-spacing: .04em; color: var(--muted);
+}
+.chat-mode .workspace-group > summary:hover,
+.home-mode .workspace-group > summary:hover { background: var(--soft); }
+.chat-mode .nav-label, .home-mode .nav-label { color: var(--muted); }
+
+/* 1280 下任务胶囊尾部状态点不再被裁。 */
+.top-task { min-width: 150px; }
+.top-task .top-task-label { white-space: nowrap; }
+@media (max-width: 650px) { .top-task { min-width: 0; } }
