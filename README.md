@@ -1,9 +1,6 @@
 # budian harness
 
 <p align="center">
-  <img src="dist/assets/xiaolan.svg" width="96" alt="budian harness" />
-</p>
-<p align="center">
   <strong>轻量、把 Agent 与底层一起优化到极致的本地运行时</strong><br/>
   Ultra Agent Team · 极致省 Token · 直连真实 API
 </p>
@@ -12,15 +9,8 @@
   <a href="#能力">能力</a> ·
   <a href="#性能">性能</a> ·
   <a href="#文档">文档</a> ·
-  <a href="#已知边界">已知边界</a>
-</p>
-<p align="center">
-  简体中文 | <a href="README.en.md">English</a>
-</p>
-<p align="center">
-  <img src="https://img.shields.io/badge/Python-3.12%2B-3776AB?logo=python&logoColor=white" alt="Python 3.12+"/>
-  <img src="https://img.shields.io/badge/FastAPI-0.115%2B-009688?logo=fastapi&logoColor=white" alt="FastAPI"/>
-  <img src="https://img.shields.io/badge/tests-739%20passed%20(2026--12--13)-2ea44f" alt="tests 739 passed on 2026-12-13"/>
+  <a href="#已知边界">已知边界</a> ·
+  <a href="README.en.md">English</a>
 </p>
 
 不是聊天框。模型要改文件、跑命令、开浏览器、连 MCP，由运行时真实执行并把结果喂回去；每一步都可审批、可回放、可中断。

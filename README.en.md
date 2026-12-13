@@ -1,9 +1,6 @@
 # budian harness
 
 <p align="center">
-  <img src="dist/assets/xiaolan.svg" width="96" alt="budian harness" />
-</p>
-<p align="center">
   <strong>A lightweight local runtime that optimizes the agent and the substrate together</strong><br/>
   Ultra Agent Team · aggressive token savings · direct real-API access
 </p>
@@ -12,15 +9,8 @@
   <a href="#capabilities">Capabilities</a> ·
   <a href="#performance">Performance</a> ·
   <a href="#documentation">Docs</a> ·
-  <a href="#known-limits">Known limits</a>
-</p>
-<p align="center">
-  <a href="README.md">简体中文</a> | English
-</p>
-<p align="center">
-  <img src="https://img.shields.io/badge/Python-3.12%2B-3776AB?logo=python&logoColor=white" alt="Python 3.12+"/>
-  <img src="https://img.shields.io/badge/FastAPI-0.115%2B-009688?logo=fastapi&logoColor=white" alt="FastAPI"/>
-  <img src="https://img.shields.io/badge/tests-739%20passed%20(2026--12--13)-2ea44f" alt="tests 739 passed on 2026-12-13"/>
+  <a href="#known-limits">Known limits</a> ·
+  <a href="README.md">简体中文</a>
 </p>
 
 Not a chat box. When the model edits a file, runs a command, drives a browser or talks to MCP, the runtime really does it and feeds the result back; every step can be approved, replayed or interrupted.
