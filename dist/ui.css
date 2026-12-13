@@ -2047,3 +2047,16 @@ body:has(.app.home-mode), body:has(.app.chat-mode) { background: var(--bg); }
   .composer-area { padding: 0 10px 8px; }
   .composer { border-radius: 14px; padding: 8px 10px 7px; }
 }
+
+/* 手机顶栏：统计只留图标，任务标签省略，避免被挤出屏幕。 */
+@media(max-width:650px) {
+  .top-actions { gap: 4px; min-width: 0; flex: none; }
+  .top-stats { min-height: 28px; padding: 0 9px; font-size: var(--fs-11); }
+  .top-stats > span:not(.top-stats-icon) { display: none; }
+  .top-stats-icon svg { width: 15px; height: 15px; }
+  .top-task { max-width: 34vw; }
+  .top-task .top-task-label {
+    display: block; max-width: calc(34vw - 26px);
+    overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  }
+}

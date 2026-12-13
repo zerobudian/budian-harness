@@ -2677,3 +2677,11 @@ button.agent-runtime-row:hover { background:var(--hover); }
 @media(max-width:650px) {
   #prompt::placeholder, .home-mode #prompt::placeholder, .chat-mode #prompt::placeholder { color: #5c6878; opacity: 1; }
 }
+
+/* 工作区分组：长名字省略，折叠箭头永远留在行内。 */
+.workspace-group > summary { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.workspace-group > summary svg { flex: none; }
+.workspace-name {
+  flex: 1 1 auto; min-width: 0;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}

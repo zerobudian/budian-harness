@@ -420,7 +420,7 @@ function renderSessions() {
   const row=session=>'<div class="session '+(session.id===active&&!isHome?'active':'')+'">'+button('session','<span>'+escapeHTML(session.name)+'</span>',session.id,'')+button('session-menu',icon('more'),session.id,'icon-btn')+'</div>';
   const workspaces=[...new Set([...workspaceNames,...sessions.map(session=>session.workspace)])];
   $('sessions').innerHTML='<div class="nav-group"><div class="nav-label">'+t('置顶')+'</div>'+sessions.filter(session=>session.pin&&!session.archived).map(row).join('')+'</div>'+
-    workspaces.map(workspace=>'<details class="nav-group workspace-group" open><summary class="nav-label" title="'+escapeHTML(workspace)+'">'+icon('folder')+escapeHTML(workspaceLabel(workspace))+icon('down')+'</summary>'+sessions.filter(session=>!session.pin&&!session.archived&&session.workspace===workspace).map(row).join('')+'</details>').join('');
+    workspaces.map(workspace=>'<details class="nav-group workspace-group" open><summary class="nav-label" title="'+escapeHTML(workspace)+'">'+icon('folder')+'<span class="workspace-name">'+escapeHTML(workspaceLabel(workspace))+'</span>'+icon('down')+'</summary>'+sessions.filter(session=>!session.pin&&!session.archived&&session.workspace===workspace).map(row).join('')+'</details>').join('');
 }
 
 const demoTools=[
@@ -1801,7 +1801,11 @@ function positionStatsFloat(){
   const card=statsFloat.element;
   if(window.innerWidth<=650){
     card.style.left='8px';card.style.right='8px';card.style.width='auto';
-    card.style.bottom='84px';card.style.top='auto';
+    card.style.top='auto';
+    // 浮窗始终停在输入框上方，输入区高度变化时也不遮挡。
+    const composer=document.querySelector('.composer');
+    const bottom=composer?Math.max(12,window.innerHeight-composer.getBoundingClientRect().top+10):84;
+    card.style.bottom=Math.round(bottom)+'px';
     return;
   }
   const anchor=document.querySelector('[data-do="stats-open"]');
