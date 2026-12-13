@@ -1,0 +1,92 @@
+from __future__ import annotations
+
+from budian_harness.session_stats import collect_session_stats, format_duration, format_tokens
+
+
+def _event(kind: str, data: dict, created: str = "2026-12-13T10:00:00.000Z", event_id: str = "evt") -> dict:
+    return {"id": event_id, "type": kind, "data": data, "created_at": created}
+
+
+def test_empty_session_stats():
+    stats = collect_session_stats([])
+    assert stats["input_tokens"] == 0
+    assert stats["output_tokens"] == 0
+    assert stats["cache_hit_rate"] == 0
+    assert stats["steps"] == 0
+    assert stats["files_changed"] == 0
+    assert stats["context"]["used_tokens"] == 0
+    assert stats["context"]["limit"] == 0
+
+
+def test_usage_prefers_run_total_and_ignores_step_double_count():
+    stats = collect_session_stats([
+        _event("run.started", {"run_id": "r1"}),
+        _event("assistant.message", {"run_id": "r1", "step": 1, "usage": {
+            "prompt_tokens": 100, "completion_tokens": 20,
+            "prompt_tokens_details": {"cached_tokens": 80},
+        }}),
+        _event("run.completed", {"run_id": "r1", "duration_ms": 2000, "usage": {
+            "prompt_tokens": 150, "completion_tokens": 30,
+            "prompt_tokens_details": {"cached_tokens": 120},
+            "completion_tokens_details": {"reasoning_tokens": 5},
+        }}),
+    ])
+    assert stats["input_tokens"] == 150
+    assert stats["output_tokens"] == 30
+    assert stats["total_tokens"] == 180
+    assert stats["reasoning_tokens"] == 5
+    assert stats["cache_hit_rate"] == 0.8
+    assert stats["tokens_per_second"] == 15.0
+
+
+def test_step_usage_is_summed_when_run_usage_missing():
+    stats = collect_session_stats([
+        _event("run.started", {"run_id": "r2"}),
+        _event("assistant.message", {"run_id": "r2", "step": 1, "usage": {"prompt_tokens": 10, "completion_tokens": 2}}),
+        _event("assistant.message", {"run_id": "r2", "step": 2, "usage": {"prompt_tokens": 20, "completion_tokens": 3}}),
+        _event("run.completed", {"run_id": "r2", "duration_ms": 1000}),
+    ])
+    assert stats["input_tokens"] == 30
+    assert stats["output_tokens"] == 5
+
+
+def test_steps_files_and_context():
+    stats = collect_session_stats([
+        _event("tool.call", {"tool_call_id": "c1"}),
+        _event("tool.call", {"tool_call_id": "c2"}),
+        _event("file.changed", {"path": "a.py"}),
+        _event("file.changed", {"path": "a.py"}),
+        _event("file.changed", {"path": "b.py"}),
+        _event("context.updated", {"used_tokens": 372_000, "context_limit": 1_000_000, "percent": 0.372}),
+    ])
+    assert stats["steps"] == 2
+    assert stats["files_changed"] == 2
+    context = stats["context"]
+    assert context["used_tokens"] == 372_000
+    assert context["limit"] == 1_000_000
+    assert context["percent"] == 0.372
+
+
+def test_cache_hit_rate_accepts_provider_shapes():
+    stats = collect_session_stats([
+        _event("assistant.message", {"usage": {"prompt_tokens": 100, "completion_tokens": 5,
+                                               "prompt_cache_hit_tokens": 60}}, event_id="e1"),
+        _event("assistant.message", {"usage": {"prompt_tokens": 100, "completion_tokens": 5,
+                                               "opencode": {"tokens": {"cache_read": 40}}}}, event_id="e2"),
+    ])
+    assert stats["cached_tokens"] == 100
+    assert stats["cache_hit_rate"] == 0.5
+
+
+def test_duration_falls_back_to_event_span():
+    stats = collect_session_stats([
+        _event("tool.call", {}, created="2026-12-13T10:00:00.000Z"),
+        _event("tool.call", {}, created="2026-12-13T10:00:03.000Z"),
+    ])
+    assert stats["duration_ms"] == 3000
+
+
+def test_formatters():
+    assert format_duration(48 * 60_000 + 21_000) == "48:21"
+    assert format_tokens(369_560_000) == "369.56M"
+    assert format_tokens(1_500) == "1.5K"

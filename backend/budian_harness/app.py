@@ -55,6 +55,7 @@ from .directives import (
     merge_update as merge_directives,
 )
 from .questions import QuestionError
+from .session_stats import collect_session_stats
 from .skills import SkillError, SkillManager
 from .store import EventStore, utc_now
 from .tools.state import (
@@ -917,6 +918,23 @@ def create_app(
             raise HTTPException(status_code=404, detail="session not found")
         return {"messages": store.provider_messages(session_id)}
 
+    @app.get("/api/sessions/{session_id}/stats", dependencies=[Depends(auth)])
+    async def session_stats(session_id: str) -> dict[str, Any]:
+        store: EventStore = app.state.store
+        session = store.get_session(session_id)
+        if session is None:
+            raise HTTPException(status_code=404, detail="session not found")
+        runtime: Runtime = app.state.runtime
+        stats = collect_session_stats(
+            store.all_events(session_id),
+            model_contexts=runtime.model_contexts,
+            compact_threshold=settings.compact_threshold,
+            session_model=session.get("model"),
+            default_model=runtime.default_model,
+        )
+        stats["session_id"] = session_id
+        return stats
+
     @app.post("/api/sessions/{session_id}/messages", dependencies=[Depends(auth)])
     async def send_message(
         session_id: str,
@@ -972,11 +990,17 @@ def create_app(
                 "message": asdict(queued),
                 "active_run_id": exc.run_id,
             }
-        return {
+        payload = {
             "run": result["run"],
             "message_id": result["message_id"],
             "event_seq": result["user_event"]["seq"],
         }
+        # Local slash commands (/model, /context) finish synchronously and return
+        # their visible system note so an HTTP-only client can render it too.
+        if result.get("command"):
+            payload["command"] = result["command"]
+            payload["text"] = result.get("text", "")
+        return payload
 
     @app.get("/api/sessions/{session_id}/queue", dependencies=[Depends(auth)])
     async def get_queue(session_id: str, status: str | None = None) -> dict[str, Any]:
@@ -1132,6 +1156,17 @@ def create_app(
                 "event_seq": event["seq"],
                 "active_run_id": active["id"] if active else None,
             }
+
+    @app.get("/api/sessions/{session_id}/agents", dependencies=[Depends(auth)])
+    async def list_session_agents(session_id: str) -> dict[str, Any]:
+        """Active sub-agents + background shells, with cumulative per-agent usage.
+
+        Additive endpoint: existing field names on the session/agent records are kept;
+        new keys (started_at, elapsed_ms, usage) are safe for old consumers.
+        """
+        if app.state.store.get_session(session_id) is None:
+            raise HTTPException(status_code=404, detail="session not found")
+        return app.state.runtime.agent_overview(session_id)
 
     @app.post("/api/sessions/{session_id}/agents/{agent_id}/message", dependencies=[Depends(auth)])
     async def send_agent_message(session_id: str, agent_id: str, body: dict[str, Any]) -> dict[str, Any]:

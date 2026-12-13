@@ -123,6 +123,12 @@ def _trace(event_id: str) -> str:
     return f"[trace:{event_id}]"
 
 
+def _is_command_result(event: dict[str, Any]) -> bool:
+    """Slash-command feedback is a system note, not a model-visible user turn."""
+
+    return bool(_data(event).get("command_result"))
+
+
 def _as_text(value: Any) -> str:
     if isinstance(value, str):
         return value
@@ -310,6 +316,8 @@ def _build_messages(
         old = triggered and index < cutoff
 
         if event_type == "user.message":
+            if _is_command_result(event):
+                continue
             text = data.get("text")
             if isinstance(text, str) and text:
                 images = data.get("images")
@@ -547,7 +555,7 @@ def _user_requirements(events: list[dict[str, Any]], max_chars: int = 2600) -> l
     rows: list[str] = []
     used = 0
     for index, event in enumerate(events):
-        if event.get("type") != "user.message":
+        if event.get("type") != "user.message" or _is_command_result(event):
             continue
         text = _data(event).get("text")
         if not isinstance(text, str) or not text.strip():
@@ -689,7 +697,7 @@ def _recent_cutoff(events: list[dict[str, Any]], keep_recent_turns: int) -> int:
         return len(events)
     user_indexes = [
         index for index, event in enumerate(events)
-        if event.get("type") == "user.message"
+        if event.get("type") == "user.message" and not _is_command_result(event)
     ]
     if not user_indexes:
         return len(events)

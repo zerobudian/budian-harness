@@ -78,6 +78,10 @@ def repair_tool_call_pairs(messages: list[dict[str, Any]]) -> list[dict[str, Any
 def _map_provider_event(event_type: str, data: dict[str, Any]) -> dict[str, Any] | None:
     """Map one persisted event to a provider-facing message (stateless)."""
     if event_type == "user.message":
+        # Slash-command feedback is rendered as a system note by the UI but is
+        # not a user turn: never send it back to the model.
+        if data.get("command_result"):
+            return None
         text = data.get("text")
         if not (isinstance(text, str) and text):
             return None
@@ -381,6 +385,18 @@ class EventStore:
                 rows = conn.execute(
                     "SELECT id FROM runs WHERE status=? ORDER BY created_at", (status,)
                 ).fetchall()
+        finally:
+            conn.close()
+        return [run for row in rows if (run := self.get_run(row["id"])) is not None]
+
+    def session_runs(self, session_id: str) -> list[dict[str, Any]]:
+        """Runs belonging to one session, oldest first (agent usage accounting)."""
+        conn = connect(self.db_path)
+        try:
+            rows = conn.execute(
+                "SELECT id FROM runs WHERE session_id=? ORDER BY created_at",
+                (session_id,),
+            ).fetchall()
         finally:
             conn.close()
         return [run for row in rows if (run := self.get_run(row["id"])) is not None]

@@ -4,7 +4,7 @@ import asyncio
 import contextvars
 import json
 import platform
-from datetime import datetime
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
@@ -27,6 +27,7 @@ from .providers.retry import RetryingProvider
 from .providers.router import ProviderRouter, RouterError
 from .questions import QuestionManager
 from .queue import QueueError, QueueRegistry
+from .session_stats import format_tokens
 from .store import EventStore, is_terminal_run_status, repair_tool_call_pairs, utc_now
 from .tools import ToolContext, ToolRegistry, ToolResult, default_registry, openai_tool_spec
 from .tools.base import (
@@ -182,6 +183,28 @@ def _read_agents_md(workspace: Path | None) -> str:
             except OSError:
                 return ""
     return ""
+
+
+def _iso_datetime(value: Any) -> datetime | None:
+    """Parse persisted ISO timestamps defensively; bad rows must not break the panel."""
+    if not value:
+        return None
+    text = str(value).strip()
+    if not text:
+        return None
+    try:
+        parsed = datetime.fromisoformat(text.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    return parsed if parsed.tzinfo is not None else parsed.replace(tzinfo=timezone.utc)
+
+
+def _elapsed_ms(started_at: Any, ended_at: Any = None) -> int:
+    started = _iso_datetime(started_at)
+    if started is None:
+        return 0
+    ended = _iso_datetime(ended_at) or datetime.now(timezone.utc)
+    return max(0, int((ended - started).total_seconds() * 1000))
 
 
 def _format_agent_roster(agents: list[dict[str, Any]], *, is_child: bool) -> str:
@@ -841,6 +864,7 @@ class Runtime:
             self._goal_continuations[session_id] = 0
 
         command: str | None = None
+        command_arg = ""
         plan_mode = False
         raw = text.strip()
         if raw.startswith("/plan"):
@@ -863,6 +887,25 @@ class Runtime:
             text = f"当前目标：{goal_text}\n请开始执行并在完成后结束目标。"
         elif raw in {"/compact", "/compress"}:
             command = "compact"
+        elif raw == "/model" or raw.startswith("/model "):
+            command = "model"
+            command_arg = raw[len("/model"):].strip()
+        elif raw == "/context" or raw.startswith("/context "):
+            command = "context"
+            command_arg = raw[len("/context"):].strip()
+
+        # /model and /context are local commands: they never call the provider,
+        # never write the raw command as a user turn, and finish synchronously.
+        if command in {"model", "context"}:
+            return self._run_slash_command_locked(
+                session_id,
+                session=session,
+                command=command,
+                argument=command_arg,
+                model=model,
+                effort=effort,
+                mode=mode,
+            )
 
         selected_model = (
             model
@@ -925,6 +968,240 @@ class Runtime:
                 except Exception:
                     pass
             raise
+
+    # -- local slash commands -------------------------------------------
+    def _command_models(self) -> list[dict[str, str]]:
+        """Models addressable by ``/model``: configured ones first, then the
+        runtime catalog.  Preserves configuration/catalog order so ``/model N``
+        is stable across requests."""
+
+        items: list[dict[str, str]] = []
+        seen: set[str] = set()
+
+        def add(model_id: Any, name: Any = None) -> None:
+            text = str(model_id or "").strip()
+            if not text or text in seen:
+                return
+            seen.add(text)
+            items.append({"id": text, "name": str(name or text)})
+
+        router = self.provider_router
+        if router is not None:
+            try:
+                for provider in router.store.list_providers():
+                    if not provider.enabled:
+                        continue
+                    for model in provider.models:
+                        add(getattr(model, "id", ""), getattr(model, "name", ""))
+            except Exception:
+                pass
+        for model_id in self.model_contexts:
+            add(model_id)
+        if not items:
+            for preset in PRESETS:
+                add(preset.get("id"), preset.get("name"))
+        return items
+
+    @staticmethod
+    def _model_listing(catalog: list[dict[str, str]]) -> str:
+        lines = ["可用模型（用序号或 id 指定）："]
+        for index, item in enumerate(catalog, 1):
+            label = item["id"]
+            if item["name"] and item["name"] != item["id"]:
+                label += f" · {item['name']}"
+            lines.append(f"{index}) {label}")
+        return "\n".join(lines)
+
+    def _resolve_model_choice(self, argument: str) -> str:
+        catalog = self._command_models()
+        raw = (argument or "").strip()
+        if not catalog:
+            raise ValueError("当前没有可用模型；请先在设置里添加并启用供应商。")
+        if not raw:
+            raise ValueError("用法：/model <名称或序号>\n" + self._model_listing(catalog))
+        if raw.isdigit():
+            index = int(raw)
+            if 1 <= index <= len(catalog):
+                return catalog[index - 1]["id"]
+            raise ValueError(
+                f"序号 {index} 超出范围（1-{len(catalog)}）。\n"
+                + self._model_listing(catalog)
+            )
+
+        lowered = raw.casefold()
+        exact = [
+            item for item in catalog
+            if item["id"].casefold() == lowered or item["name"].casefold() == lowered
+        ]
+        if len(exact) == 1:
+            return exact[0]["id"]
+        if "/" in raw:
+            tail = raw.rsplit("/", 1)[-1].strip().casefold()
+            exact = [item for item in catalog if item["id"].casefold() == tail]
+            if len(exact) == 1:
+                return exact[0]["id"]
+
+        prefixes = [
+            item for item in catalog
+            if item["id"].casefold().startswith(lowered)
+            or item["name"].casefold().startswith(lowered)
+        ]
+        if len(prefixes) == 1:
+            return prefixes[0]["id"]
+        if len(prefixes) > 1:
+            raise ValueError(
+                f"模型「{raw}」有多个匹配，请写完整 id。\n"
+                + self._model_listing(catalog)
+            )
+        raise ValueError(f"找不到模型「{raw}」。\n" + self._model_listing(catalog))
+
+    def _note_model_change(self, session_id: str, previous: str, current: str) -> None:
+        """Single source of truth for the model-switch notification.
+
+        Both the normal execute path and the ``/model`` command call this, so a
+        switch always persists ``session.model.changed`` and schedules the same
+        context rebuild instead of inventing a second mechanism.
+        """
+
+        self._rebuild_pending.add(session_id)
+        self._append(session_id, "session.model.changed", {
+            "from": previous, "to": current,
+        })
+
+    def _context_status_text(self, session_id: str, model: str) -> str:
+        event = self.store.latest_event(session_id, "context.updated")
+        data = (event or {}).get("data") or {}
+        current_model = str(data.get("model") or model or "未知")
+
+        def number(value: Any) -> int:
+            if isinstance(value, bool) or not isinstance(value, (int, float)):
+                return 0
+            return max(0, int(value))
+
+        used = number(data.get("used_tokens"))
+        limit = number(data.get("context_limit") or data.get("limit"))
+        if not limit:
+            limit = number(self.model_contexts.get(current_model))
+        percent = data.get("percent")
+        if isinstance(percent, bool) or not isinstance(percent, (int, float)):
+            percent = (used / limit) if limit else 0.0
+        percent = float(percent)
+        if percent > 1:  # tolerate a legacy percent stored as 0-100
+            percent /= 100
+        threshold = data.get("threshold")
+        if isinstance(threshold, bool) or not isinstance(threshold, (int, float)):
+            threshold = self.settings.compact_threshold
+        cache_rate = data.get("cache_hit_rate")
+        if isinstance(cache_rate, bool) or not isinstance(cache_rate, (int, float)):
+            prompt = number(data.get("prompt_tokens")) or used
+            cached = number(data.get("cached_tokens"))
+            cache_rate = (cached / prompt) if prompt else 0.0
+        limit_text = format_tokens(limit) if limit else "未知"
+        return "\n".join([
+            "上下文状态",
+            f"- 模型：{current_model}",
+            f"- 已用 / 上限：{format_tokens(used)} / {limit_text}（{percent * 100:.1f}%）",
+            f"- 压缩阈值：{float(threshold) * 100:.0f}%",
+            f"- 缓存命中：{float(cache_rate) * 100:.0f}%",
+        ])
+
+    def _run_slash_command_locked(
+        self,
+        session_id: str,
+        *,
+        session: dict[str, Any],
+        command: str,
+        argument: str,
+        model: str | None,
+        effort: str | None,
+        mode: str | None,
+    ) -> dict[str, Any]:
+        selected_model = (
+            model
+            or session.get("model")
+            or self.default_model
+            or PRESETS[0]["id"]
+        )
+        selected_effort = effort if effort is not None else session.get("effort")
+        selected_mode = mode or session.get("mode") or "approval"
+        previous_model: str | None = None
+
+        if command == "model":
+            # Resolve before writing anything: a bad model must not leave a run,
+            # a user turn, or a half-switched session behind.
+            target = self._resolve_model_choice(argument)
+            previous_model = (
+                self._session_models.get(session_id)
+                or session.get("model")
+                or self.default_model
+                or selected_model
+            )
+            selected_model = target
+            self.store.update_session(session_id, model=target)
+
+        run = self.store.create_run(
+            session_id, model=selected_model, effort=selected_effort
+        )
+        try:
+            self._append(session_id, "run.started", {
+                "run_id": run["id"],
+                "model": selected_model,
+                "effort": selected_effort,
+                "mode": selected_mode,
+                "user_message_id": None,
+                "command": command,
+                "plan_mode": False,
+            })
+            if command == "model":
+                if previous_model and previous_model != selected_model:
+                    self._note_model_change(session_id, previous_model, selected_model)
+                    text = (
+                        f"模型已切换：{previous_model} → {selected_model}。"
+                        "下一次请求起生效，并已安排上下文重建（系统提示与会话指令重新并入）。"
+                    )
+                else:
+                    text = f"当前会话模型已经是 {selected_model}，无需切换。"
+                # Keep the in-memory identity aligned so the next real run does
+                # not emit a duplicate change notice.
+                self._session_models[session_id] = selected_model
+            else:
+                text = self._context_status_text(session_id, selected_model)
+
+            note = self._append(session_id, "user.message", {
+                "message_id": new_id("msg"),
+                "text": text,
+                "synthetic": True,
+                "command_result": command,
+            })
+            self._append(session_id, "run.completed", {
+                "run_id": run["id"],
+                "message_id": None,
+                "user_message_id": None,
+                "command": command,
+                "steps": 0,
+                "duration_ms": 0,
+                "usage": {},
+            })
+            self.store.finish_run(run["id"], status="completed", usage={})
+        except Exception as exc:  # noqa: BLE001 - never leave a running shell run
+            if not is_terminal_run_status((self.store.get_run(run["id"]) or {}).get("status")):
+                self.store.finish_run(run["id"], status="failed", error=str(exc)[:2000])
+                try:
+                    self._append(session_id, "run.failed", {
+                        "run_id": run["id"],
+                        "error": str(exc)[:2000],
+                        "retryable": False,
+                    })
+                except Exception:
+                    pass
+            raise
+        return {
+            "run": self.store.get_run(run["id"]),
+            "user_event": note,
+            "message_id": note.get("data", {}).get("message_id"),
+            "command": command,
+            "text": text,
+        }
 
     def _launch_run_locked(
         self, session_id: str, *, session: dict[str, Any], run: dict[str, Any],
@@ -1129,10 +1406,7 @@ class Runtime:
                 )
                 if model_change:
                     # 换模型本身就是一次上下文重建：本次就把已通知的指令并进系统提示。
-                    self._rebuild_pending.add(session_id)
-                    self._append(session_id, "session.model.changed", {
-                        "from": previous_model, "to": model,
-                    })
+                    self._note_model_change(session_id, previous_model, model)
                 self._session_models[session_id] = model
                 directives = directives_from_event(
                     self.store.latest_event(session_id, DIRECTIVES_EVENT)
@@ -2688,12 +2962,57 @@ class Runtime:
         })
         return count
 
+    def _usage_totals(self, session_id: str) -> dict[str, Any]:
+        """Cumulative provider usage for one (child) session, across all of its runs.
+
+        The agents endpoint previously exposed no token detail. We derive it from the
+        run rows the runtime already persists; no schema change and no new source of
+        truth. Prompt details win over OpenCode's mirror field to avoid double count.
+        """
+        runs = self.store.session_runs(session_id)
+        input_tokens = output_tokens = cached_tokens = reasoning_tokens = 0
+        for run in runs:
+            usage = run.get("usage")
+            if not isinstance(usage, dict):
+                continue
+            input_tokens += int(usage.get("prompt_tokens") or 0)
+            output_tokens += int(usage.get("completion_tokens") or 0)
+            prompt_details = usage.get("prompt_tokens_details")
+            cached = 0
+            if isinstance(prompt_details, dict):
+                cached = int(prompt_details.get("cached_tokens") or 0)
+            if not cached:
+                opencode = usage.get("opencode")
+                tokens = opencode.get("tokens") if isinstance(opencode, dict) else None
+                if isinstance(tokens, dict):
+                    cached = int(tokens.get("cache_read") or 0)
+            cached_tokens += cached
+            completion_details = usage.get("completion_tokens_details")
+            if isinstance(completion_details, dict):
+                reasoning_tokens += int(completion_details.get("reasoning_tokens") or 0)
+        return {
+            "input_tokens": input_tokens,
+            "output_tokens": output_tokens,
+            "cached_tokens": cached_tokens,
+            "reasoning_tokens": reasoning_tokens,
+            "total_tokens": input_tokens + output_tokens,
+            "cache_hit_rate": (cached_tokens / input_tokens) if input_tokens > 0 else 0,
+            "runs": len(runs),
+        }
+
     def list_agents(self, session_id: str) -> list[dict[str, Any]]:
         root_id, _ = self._agents_root(session_id)
         agents = []
         for child in self.store.list_children(root_id):
             if child.get("agent_status") not in {"running", "idle"}:
                 continue
+            runs = self.store.session_runs(child["id"])
+            starts = [run.get("started_at") or run.get("created_at") for run in runs]
+            started_at = next((value for value in starts if value), child.get("created_at"))
+            ended_at = None
+            if child.get("agent_status") not in {"running", "idle"}:
+                ends = [run.get("ended_at") for run in runs if run.get("ended_at")]
+                ended_at = max(ends) if ends else child.get("updated_at")
             agents.append({
                 "agent_id": child["id"],
                 "name": child.get("agent_name") or child.get("title"),
@@ -2701,8 +3020,49 @@ class Runtime:
                 "permission": child.get("agent_permission"),
                 "status": child.get("agent_status"),
                 "created_at": child.get("created_at"),
+                # New additive fields (existing consumers keep working):
+                "started_at": started_at,
+                "elapsed_ms": _elapsed_ms(started_at, ended_at),
+                "usage": self._usage_totals(child["id"]),
             })
         return agents
+
+    def active_background_tasks(self, session_id: str) -> list[dict[str, Any]]:
+        """Live background shells for this session tree (parent + its sub-agents)."""
+        root_id, session = self._agents_root(session_id)
+        if session is None:
+            return []
+        allowed = {session_id, root_id}
+        try:
+            allowed.update(child["id"] for child in self.store.list_children(root_id))
+        except Exception:
+            pass
+        tasks = []
+        for job in list(self.shells.jobs.values()):
+            if getattr(job, "status", "") != "running":
+                continue
+            if getattr(job, "session_id", "") and job.session_id not in allowed:
+                continue
+            tasks.append({
+                "shell_id": job.id,
+                "session_id": job.session_id,
+                "command": job.command,
+                "label": job.label or job.command,
+                "cwd": job.cwd,
+                "status": job.status,
+                "started_at": job.started_at,
+                "elapsed_ms": _elapsed_ms(job.started_at),
+            })
+        tasks.sort(key=lambda item: item.get("started_at") or "")
+        return tasks
+
+    def agent_overview(self, session_id: str) -> dict[str, Any]:
+        """Additive read model for the Agents panel; existing session payloads are untouched."""
+        return {
+            "agents": self.list_agents(session_id),
+            "background": self.active_background_tasks(session_id),
+            "generated_at": utc_now(),
+        }
 
     async def kill_agent(self, session_id: str, target: str) -> dict[str, Any] | None:
         root_id, _ = self._agents_root(session_id)
