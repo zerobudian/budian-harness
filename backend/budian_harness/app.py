@@ -182,6 +182,7 @@ class BasicSettingsBody(BaseModel):
     agents_enabled: bool | None = None
     max_subagents: int | None = Field(default=None, ge=1, le=8)
     approval_auditor: bool | None = None
+    cache_prewarm: bool | None = None
 
 
 class ProviderBody(BaseModel):
@@ -419,17 +420,26 @@ def create_app(
         app.state.runtime = runtime
         # 全局缓存预热：后台按间隔重放最近请求的前缀，刷新供应商侧 KV 缓存 TTL。
         # 只影响延迟/费用，不影响对话内容；关闭后完全不发任何后台请求。
+        stored_prewarm = True
+        try:
+            from .settings_store import load_basic_settings
+            stored_prewarm = bool(
+                load_basic_settings(settings.data_dir).get("cache_prewarm", True)
+            )
+        except Exception:
+            stored_prewarm = True
+        prewarm_enabled = bool(settings.cache_prewarm and stored_prewarm)
         prewarmer = CachePrewarmer(
             runtime,
             interval=settings.cache_prewarm_interval,
             max_sessions=settings.cache_prewarm_max_sessions,
             max_tokens=settings.cache_prewarm_max_tokens,
-            enabled=settings.cache_prewarm,
+            enabled=prewarm_enabled,
         )
         runtime.prewarmer = prewarmer
         app.state.cache_prewarm = prewarmer
         prewarm_task: asyncio.Task[None] | None = None
-        if settings.cache_prewarm:
+        if prewarm_enabled:
             prewarm_task = asyncio.create_task(prewarmer.loop(), name="cache-prewarm")
         app.state.catalog = ModelCatalog(
             base_url=settings.opencode_base_url,
@@ -1433,7 +1443,12 @@ def create_app(
     @app.put("/api/settings/basic", dependencies=[Depends(auth)])
     def write_basic_settings(body: BasicSettingsBody) -> dict[str, Any]:
         from .settings_store import save_basic_settings
-        return save_basic_settings(settings.data_dir, body.model_dump())
+        result = save_basic_settings(settings.data_dir, body.model_dump())
+        # 开关即时生效：不需要重启后端。
+        prewarmer = getattr(app.state, "cache_prewarm", None)
+        if prewarmer is not None and "cache_prewarm" in body.model_dump(exclude_none=True):
+            prewarmer.enabled = bool(result.get("cache_prewarm", True))
+        return result
 
     @app.get("/api/settings/token-usage", dependencies=[Depends(auth)])
     def local_token_usage() -> dict[str, int]:

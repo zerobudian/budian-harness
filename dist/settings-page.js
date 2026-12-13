@@ -10,6 +10,10 @@ if (typeof i18nRegister === 'function') i18nRegister({
   '自定义指令':'Custom instructions','记录你的工作偏好…':'Capture your work preferences…',
   '保存后会写入本机设置，并注入系统提示。':'Kept as a draft only for this page session; never sent to the backend system prompt.',
   '重新查看首次引导':'Replay first-run guide',
+  // 全局缓存预热
+  '全局缓存预热':'Global cache prewarm',
+  '部分供应商会在数分钟内丢弃 KV 缓存；开启后每 5 分钟为最近使用过的对话发送一个很小的 OK 请求，在不破坏缓存的前提下让它保持活跃。会消耗少量 token。':'Some providers drop the KV cache within minutes. When on, a tiny OK request is sent every 5 minutes for recently used conversations to keep the cache warm without rewriting it. Uses a small amount of tokens.',
+  '已开启全局缓存预热':'Global cache prewarm enabled','已关闭全局缓存预热':'Global cache prewarm disabled',
   // 供应商与模型
   '供应商与模型':'Providers & models','共消耗 Tokens':'Total tokens used',
   '仅统计本地保留、具备用量数据的模型步骤；不含模拟运行，也不是供应商额度。':'Counts only locally kept model steps with usage data; excludes mock runs and is not your provider quota.',
@@ -206,8 +210,32 @@ async function refreshTokenUsage() {
   if($('settingsTokenUsage'))$('settingsTokenUsage').textContent=tokenUsageText();
 }
 
+const cachePrewarm={enabled:null};
+async function loadCachePrewarm(){
+  try{
+    const result=await providerApi('/api/cache-prewarm');
+    if(result.ok&&result.data)cachePrewarm.enabled=result.data.enabled===true;
+  }catch{}
+  if(!$('settingsPage').hidden&&settingsTab==='模型')renderSettings();
+}
+async function toggleCachePrewarm(){
+  if(cachePrewarm.enabled===null)return;
+  const next=!cachePrewarm.enabled;
+  try{
+    const result=await providerApi('/api/settings/basic',{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify({cache_prewarm:next})});
+    if(!result.ok)throw new Error('HTTP '+result.status);
+    cachePrewarm.enabled=next;
+    toast(next?t('已开启全局缓存预热'):t('已关闭全局缓存预热'));
+    renderSettings();
+  }catch(error){toast(t('保存失败：{detail}',{detail:error.message}));}
+}
+function cachePrewarmMarkup(){
+  if(cachePrewarm.enabled===null)loadCachePrewarm();
+  const on=cachePrewarm.enabled===true;
+  return '<section class="cache-prewarm-card" aria-labelledby="cachePrewarmTitle"><div class="cache-prewarm-copy"><strong id="cachePrewarmTitle">'+t('全局缓存预热')+'</strong><small>'+t('部分供应商会在数分钟内丢弃 KV 缓存；开启后每 5 分钟为最近使用过的对话发送一个很小的 OK 请求，在不破坏缓存的前提下让它保持活跃。会消耗少量 token。')+'</small></div><button type="button" role="switch" aria-checked="'+(on?'true':'false')+'" aria-labelledby="cachePrewarmTitle" class="cache-switch'+(on?' on':'')+'" data-do="toggle-cache-prewarm" '+(cachePrewarm.enabled===null?'disabled':'')+'><span aria-hidden="true"></span></button></section>';
+}
 function renderModelSettings(){
-  const intro='<h3>'+t('供应商与模型')+'</h3><section class="settings-usage"><span>'+t('共消耗 Tokens')+'</span><strong id="settingsTokenUsage" aria-live="polite">'+tokenUsageText()+'</strong><small>'+t('仅统计本地保留、具备用量数据的模型步骤；不含模拟运行，也不是供应商额度。')+'</small></section>';
+  const intro='<h3>'+t('供应商与模型')+'</h3>'+cachePrewarmMarkup()+'<section class="settings-usage"><span>'+t('共消耗 Tokens')+'</span><strong id="settingsTokenUsage" aria-live="polite">'+tokenUsageText()+'</strong><small>'+t('仅统计本地保留、具备用量数据的模型步骤；不含模拟运行，也不是供应商额度。')+'</small></section>';
   if(providerData.request||providerData.mode==='loading')return intro+'<p class="quiet" role="status">'+t('正在读取后端配置…')+'</p>';
   if(providerData.mode==='preview')return intro+'<p class="quiet">'+t('静态预览不连接供应商，也不会接收或保存 API Key。')+'</p>';
   if(!providerData.configured)return intro+'<p class="quiet" role="status">'+t('无法读取后端供应商配置。')+'</p>'+button('settings-retry-providers',t('重新读取'),undefined,'secondary');
@@ -480,6 +508,7 @@ async function saveSettingsProvider(form){
 }
 
 function handleSettingsPageAction(action,value,element) {
+  if(action==='toggle-cache-prewarm'){toggleCachePrewarm();return true;}
   if(action==='about-website'){openAboutWebsite();return true;}
   if(action==='install-skill'){const input=$('skillFile');if(input)input.click();return true;}
   if(action==='choose-preset'){beginProviderPreset(value);return true;}
