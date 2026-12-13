@@ -20,7 +20,7 @@ if [ ! -x "$VENV/bin/budian-harness" ]; then
 fi
 
 case "$MODE" in
-  mock) exec "$VENV/bin/budian-harness" --mock --data-dir "$DATA" ;;
-  real) exec env BUDIAN_PROVIDER=router "$VENV/bin/budian-harness" --data-dir "$DATA" ;;
+  mock) exec "$VENV/bin/budian-harness" --mock --open --data-dir "$DATA" ;;
+  real) exec env BUDIAN_PROVIDER=router "$VENV/bin/budian-harness" --open --data-dir "$DATA" ;;
   *) echo "usage: ./start.sh [mock|real]" >&2; exit 2 ;;
 esac

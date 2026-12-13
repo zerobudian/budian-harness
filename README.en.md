@@ -1,19 +1,12 @@
 # budian harness
 
-<p align="center">
-  <strong>A lightweight local runtime that optimizes the agent and the substrate together</strong><br/>
-  Ultra Agent Team · aggressive token savings · direct real-API access
-</p>
-<p align="center">
-  <a href="#quick-start">Quick start</a> ·
-  <a href="#capabilities">Capabilities</a> ·
-  <a href="#performance">Performance</a> ·
-  <a href="#documentation">Docs</a> ·
-  <a href="#known-limits">Known limits</a> ·
-  <a href="README.md">简体中文</a>
-</p>
+A lightweight local runtime that optimizes the agent and the substrate together.
 
-Not a chat box. When the model edits a file, runs a command, drives a browser or talks to MCP, the runtime really does it and feeds the result back; every step can be approved, replayed or interrupted.
+- **Model efficiency** — a frozen system prompt with delta-only updates, handoff compaction (the old trajectory is dropped), per-model economy mode at 384K: fewer tokens for the same work.
+- **Agent quality** — tools really run, every step can be approved and replayed, read-only commands are short-circuited by rules and grey areas go to an AI auditor. Capability and precision are not traded away.
+- **Ultra Agent Team** — sub-agents run as a team (up to 8 by default); the parent sees a roster every round and gets a summary plus an event id on completion, so large tasks really split.
+
+Quick start · Capabilities · Performance · Docs · Known limits · [简体中文](README.md)
 
 ## Quick start
 
@@ -23,25 +16,29 @@ cd budian-harness
 ./start.sh
 ```
 
-Open **`http://127.0.0.1:8787`**; the first-run onboarding walks you through connecting a model.
+One script installs on first run, starts the backend and opens the browser (default `http://127.0.0.1:8787`); connecting a model is handled by the in-page onboarding.
 
 ## Capabilities
 
-- **Ultra Agent Team** — sub-agents run as a team (up to 8 by default); the parent sees a roster every round and gets a summary plus an event id on completion, so large tasks really split.
-- **Agent and substrate together** — tools, shell, a built-in browser and MCP are all scheduled by the runtime; read-only calls run in parallel, sensitive ones ask every time, without weakening capability or precision.
-- **Token efficiency** — frozen system prompt with delta-only updates; compaction hands over (the old trajectory is dropped, requirements and conclusions keep trace ids); large outputs externalized; per-model economy mode at 384K.
-- **Direct real APIs** — DeepSeek, OpenCode Go, any OpenAI or Anthropic-compatible endpoint; keys stay in environment variables or local settings, never through a third-party relay.
-- **Controllable and replayable** — three-state approvals plus read-only rule short-circuits and an AI auditor; interrupt anytime, move a running command to the background with one click, every event persisted and replayable.
-- **Lightweight single process** — FastAPI plus a zero-build static frontend; no Node build chain, no system browser or sandbox dependency.
+- **Tools** — file edits with diffs, shell (foreground/background/interruptible), image understanding, web search/fetch, a vendored browser (`agent-browser`, Apache-2.0), an MCP client.
+- **Control** — three-state approvals, read-only rule short-circuits, an AI auditor, interrupt anytime, move a running command to the background; every event is persisted and replayable.
+- **Context** — automatic 85% compaction with handoff, the old trajectory is never replayed; large outputs externalized; untrusted-content envelope.
+- **Models** — DeepSeek, OpenCode Go, any OpenAI / Anthropic-compatible endpoint; keys stay local; a mid-run model switch rebuilds the context and says so.
+- **Teams** — sub-agent roster, concurrency cap, completion summaries and token stats; background jobs expose name, runtime and usage.
+- **Lightweight** — FastAPI plus a zero-build static frontend; no Node build chain, no system browser or sandbox dependency.
 
 ## Performance
 
-| Metric | Before | Now |
-| --- | --- | --- |
-| Session create | 115 ms | 4.3 ms |
-| Event append | 47 ms | 1.4 ms |
-| 1000-event context rebuild | 124 ms | 7.3 ms |
-| First-screen transfer | 642 KB | 170 KB |
+| Metric | Before | Now | Ratio |
+| --- | --- | --- | --- |
+| Session create | 115 ms | 4.3 ms | 27x |
+| Event append | 47 ms | 1.4 ms | 32x |
+| 1000-event context rebuild | 124 ms | 7.3 ms | 17x |
+| Tool schema render | 2.1 ms | 0.003 ms | ~700x |
+| Skill directory per step | 109 ms | ~10 ms | 10x |
+| First-screen transfer | 642 KB | 170 KB | 3.8x |
+| Mixed round (3 read-only + 1 sensitive) | 6.25 s | 2.03 s | 3.1x |
+| Full test suite | 16:14 | 3:28 | 4.7x |
 
 87% of end-to-end time is model generation plus network; zeroing all local work yields only 1.147x, so we do not promise 100x — we promise to push every local layer down to the floor. Details: [`docs/optimization-report.md`](docs/optimization-report.md).
 
