@@ -69,6 +69,19 @@ class Settings:
     # 上传附件回收：data_dir/uploads 里的文件以前永不删除，反复上传会占满磁盘。
     # 启动时清理超过保留期且未被排队消息引用的上传；默认 7 天，<=0 表示不清理。
     upload_retention_days: float = field(default_factory=lambda: float(os.getenv("BUDIAN_UPLOAD_RETENTION_DAYS", "7")))
+    # 全局缓存预热（prewarm.py）：部分供应商数分钟内就会丢弃前缀缓存。
+    # 开启后，后台按 interval 秒对「本进程最近请求过的会话」重放相同前缀 +
+    # 一个极小 "OK"，刷新供应商侧缓存 TTL。会消耗少量 token，可用环境变量关闭。
+    cache_prewarm: bool = field(default_factory=lambda: _env_bool("BUDIAN_CACHE_PREWARM", True))
+    cache_prewarm_interval: float = field(default_factory=lambda: float(
+        os.getenv("BUDIAN_CACHE_PREWARM_INTERVAL", "300")
+    ))
+    cache_prewarm_max_sessions: int = field(default_factory=lambda: _env_int(
+        "BUDIAN_CACHE_PREWARM_MAX_SESSIONS", 3
+    ))
+    cache_prewarm_max_tokens: int = field(default_factory=lambda: _env_int(
+        "BUDIAN_CACHE_PREWARM_MAX_TOKENS", 1
+    ))
     serve_ui: bool = field(default_factory=lambda: _env_bool("BUDIAN_SERVE_UI", True))
     ui_dir: Path | None = field(default_factory=lambda: Path(
         os.getenv("BUDIAN_UI_DIR", str(Path(__file__).resolve().parents[2] / "dist"))

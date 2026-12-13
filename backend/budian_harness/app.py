@@ -34,6 +34,7 @@ from pydantic import BaseModel, Field
 
 from .compression import TextGZipMiddleware
 from .config import Settings
+from .prewarm import CachePrewarmer
 from .queue import QueueError
 from .runtime import ActiveRunError, Runtime
 from .media import DEFAULT_MAX_IMAGE_BYTES, MediaError, normalize_image
@@ -416,6 +417,20 @@ def create_app(
         )
         app.state.store = store
         app.state.runtime = runtime
+        # 全局缓存预热：后台按间隔重放最近请求的前缀，刷新供应商侧 KV 缓存 TTL。
+        # 只影响延迟/费用，不影响对话内容；关闭后完全不发任何后台请求。
+        prewarmer = CachePrewarmer(
+            runtime,
+            interval=settings.cache_prewarm_interval,
+            max_sessions=settings.cache_prewarm_max_sessions,
+            max_tokens=settings.cache_prewarm_max_tokens,
+            enabled=settings.cache_prewarm,
+        )
+        runtime.prewarmer = prewarmer
+        app.state.cache_prewarm = prewarmer
+        prewarm_task: asyncio.Task[None] | None = None
+        if settings.cache_prewarm:
+            prewarm_task = asyncio.create_task(prewarmer.loop(), name="cache-prewarm")
         app.state.catalog = ModelCatalog(
             base_url=settings.opencode_base_url,
             user_agent=settings.user_agent,
@@ -475,6 +490,10 @@ def create_app(
         try:
             yield
         finally:
+            # 先停预热：它会在关闭过程中继续发请求，必须在 provider/连接池关闭前停。
+            if prewarm_task is not None:
+                prewarm_task.cancel()
+                await asyncio.gather(prewarm_task, return_exceptions=True)
             await runtime.shutdown()
             # 审计 A4：关闭共享连接池，避免解释器退出时留下未关闭的传输层。
             await router.aclose()
@@ -752,6 +771,14 @@ def create_app(
             "api_key_configured": bool(key_configured),
             "compact_threshold": settings.compact_threshold,
         }
+
+    @app.get("/api/cache-prewarm", dependencies=[Depends(auth)])
+    async def cache_prewarm_stats() -> dict[str, Any]:
+        # 只返回聚合计数，不暴露会话 ID / 内容。
+        prewarmer = getattr(app.state, "cache_prewarm", None)
+        if prewarmer is None:
+            return {"enabled": False, "tracked_sessions": 0}
+        return prewarmer.stats()
 
     @app.get("/api/remote", dependencies=[Depends(auth)])
     async def remote_control() -> dict[str, Any]:

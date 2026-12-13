@@ -489,6 +489,9 @@ class Runtime:
         self._basic_settings_cache: tuple[Any, dict[str, Any]] | None = None
         # 上下文重建（压缩/换模型）后排队的会话：下一次系统提示并入最新指令。
         self._rebuild_pending: set[str] = set()
+        # 全局缓存预热（prewarm.py）：由 app 启动时注入；这里只负责在每次真实
+        # 请求组装完成后把前缀快照交给它，运行时不直接依赖预热逻辑。
+        self.prewarmer: Any = None
 
     def _lock_for(self, session_id: str) -> asyncio.Lock:
         lock = self._session_locks.get(session_id)
@@ -1484,6 +1487,22 @@ class Runtime:
                     tool_ir=self._tool_ir(allowed_tools),
                     server_tools=self._server_tools(model),
                 )
+                # 缓存预热：只记录第 1 步（稳定的对话前缀）。后续步骤包含工具往返，
+                # 属于一次性内容，重放它们既贵又无益。
+                if step == 1 and self.prewarmer is not None:
+                    try:
+                        self.prewarmer.record(
+                            session_id=session_id,
+                            model=model,
+                            effort=transport_effort,
+                            messages=request.messages,
+                            tools=request.tools,
+                            tool_ir=request.tool_ir,
+                            server_tools=request.server_tools,
+                        )
+                    except Exception:
+                        # 预热只是优化，任何异常都不能影响真实请求。
+                        pass
                 reasoning_tokens_before = int(
                     (usage_total.get("completion_tokens_details") or {}).get(
                         "reasoning_tokens"
