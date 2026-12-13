@@ -358,3 +358,61 @@ async def test_runtime_feeds_compaction_summary_back_to_the_model(tmp_path):
     joined = "\n".join(str(message.content) for message in provider.requests[0].messages)
     assert "# Session handoff" in joined
     assert "目标：完成验收" in joined
+
+
+async def test_runtime_keeps_only_the_new_trajectory_after_compaction(tmp_path):
+    """压缩后：旧轨迹只在摘要里，新请求携带重建点之后的消息。"""
+    from budian_harness.providers.mock import MockProvider
+
+    store = EventStore(tmp_path / "harness.sqlite3")
+    session_id = store.create_session(
+        title="new-trajectory", workspace=str(tmp_path), mode="full",
+    )["id"]
+    for index in range(8):
+        store.append_event(session_id, "user.message", {"text": f"OLD-USER-{index}"})
+        store.append_event(session_id, "assistant.message", {"text": f"OLD-ASSISTANT-{index}"})
+        store.append_event(session_id, "tool.result", {
+            "tool_call_id": f"c{index}", "content": "R" * 20_000,
+        })
+
+    class Echo(MockProvider):
+        def __init__(self):
+            super().__init__()
+            self.requests = []
+
+        async def stream(self, request):
+            self.requests.append(request)
+            async for chunk in super().stream(request):
+                yield chunk
+
+    provider = Echo()
+    settings = Settings(
+        data_dir=tmp_path, provider="mock", serve_ui=False, goal_auto_continue=False,
+    )
+    runtime = Runtime(store, provider, settings, default_model="tiny",
+                      model_contexts={"tiny": 2_000})
+    queue = runtime.bus.subscribe(session_id)
+
+    async def run(text: str) -> None:
+        await runtime.start_run(session_id, text=text, model="tiny", mode="full")
+        while True:
+            event = await asyncio.wait_for(queue.get(), timeout=10)
+            if event["type"] in {"run.completed", "run.failed"}:
+                break
+
+    try:
+        await run("触发压缩")
+        await run("新轨迹问题")
+    finally:
+        runtime.bus.unsubscribe(session_id, queue)
+        await runtime.shutdown()
+
+    assert len(provider.requests) >= 2
+    messages = provider.requests[-1].messages
+    joined = "\n".join(str(message.content) for message in messages)
+    assert "# Session handoff" in joined
+    # 旧轨迹不再作为独立消息重放；旧内容只活在摘要文本里。
+    assert not any(m.role == "user" and m.content == "OLD-USER-0" for m in messages)
+    assert not any(m.role == "assistant" and m.content == "OLD-ASSISTANT-0" for m in messages)
+    # 新轨迹本身必须作为真实消息出现。
+    assert any(m.role == "user" and m.content == "新轨迹问题" for m in messages)
