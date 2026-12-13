@@ -1,3 +1,6 @@
 
 # benchmark scratch
 backend/.bench-runtime/
+
+# build metadata
+*.egg-info/
