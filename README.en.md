@@ -39,7 +39,7 @@ Open **`http://127.0.0.1:8787`**; the first-run onboarding walks you through con
 
 - **Ultra Agent Team** — sub-agents run as a team (up to 8 by default); the parent sees a roster every round and gets a summary plus an event id on completion, so large tasks really split.
 - **Agent and substrate together** — tools, shell, a built-in browser and MCP are all scheduled by the runtime; read-only calls run in parallel, sensitive ones ask every time, without weakening capability or precision.
-- **Token efficiency** — frozen system prompt with delta-only updates, compaction at 85%, large outputs externalized to files, per-model economy mode at 384K. What you save is money.
+- **Token efficiency** — frozen system prompt with delta-only updates; compaction hands over (the old trajectory is dropped, requirements and conclusions keep trace ids); large outputs externalized; per-model economy mode at 384K.
 - **Direct real APIs** — DeepSeek, OpenCode Go, any OpenAI or Anthropic-compatible endpoint; keys stay in environment variables or local settings, never through a third-party relay.
 - **Controllable and replayable** — three-state approvals plus read-only rule short-circuits and an AI auditor; interrupt anytime, move a running command to the background with one click, every event persisted and replayable.
 - **Lightweight single process** — FastAPI plus a zero-build static frontend; no Node build chain, no system browser or sandbox dependency.
