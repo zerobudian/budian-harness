@@ -1,10 +1,7 @@
 from __future__ import annotations
 
 import asyncio
-from typing import TYPE_CHECKING, AsyncIterator
-
-if TYPE_CHECKING:  # pragma: no cover - typing only
-    import httpx
+from typing import AsyncIterator
 
 from .base import ChatRequest, Chunk, Provider, ProviderError
 

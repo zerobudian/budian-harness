@@ -335,7 +335,7 @@ def model_effort_guidance(model: str | None, effort: str | None) -> str:
     """
     if not model:
         return ""
-    lines = [f"## 当前模型与思考档位", f"- 当前模型：{model}"]
+    lines = ["## 当前模型与思考档位", f"- 当前模型：{model}"]
     if effort:
         shown = effort
         transport = "max" if effort == "ultra" else effort

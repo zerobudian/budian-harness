@@ -104,6 +104,10 @@ class ShellManager:
         # that session, so the OS process (and its children) would leak forever.
         # Track them here so cancellation and shutdown can kill the process group.
         self._foreground: dict[int, asyncio.subprocess.Process] = {}
+        # create_subprocess_shell() 返回前，子进程可能已经跑起来了（测试里
+        # `echo $$ > pid` 甚至早于父任务恢复执行）。shutdown() 若在这个窗口里
+        # 发生，就会看不到任何待杀进程而漏杀。计数器让 shutdown 先等登记完成。
+        self._spawning = 0
         # Frontend can ask to move one running foreground command into the
         # background. Calls are keyed by tool_call_id (globally unique); the
         # recorded session/run ids let the API reject another run's call.
@@ -313,6 +317,7 @@ class ShellManager:
     ) -> dict[str, Any]:
         started = time.monotonic()
         started_at = _now()
+        self._spawning += 1
         try:
             process = await asyncio.create_subprocess_shell(
                 command,
@@ -321,6 +326,8 @@ class ShellManager:
                 stderr=asyncio.subprocess.STDOUT,
                 start_new_session=True,
             )
+            # 先登记再让出：shutdown() 依赖 _foreground 才能杀掉进程组。
+            self._foreground[process.pid] = process
         except OSError as exc:
             return {
                 "command": command,
@@ -331,12 +338,13 @@ class ShellManager:
                 "started_at": started_at,
                 "ended_at": _now(),
             }
+        finally:
+            self._spawning -= 1
 
         timed_out = False
         reader_timed_out = False
         detached = False
         detached_result: dict[str, Any] | None = None
-        self._foreground[process.pid] = process
         buffer = bytearray()
         dropped_bytes = 0
         reader_stats = {"dropped": 0}
@@ -622,6 +630,11 @@ class ShellManager:
     async def shutdown(self) -> None:
         # Foreground runs are owned by run tasks the caller is cancelling; kill
         # their process groups here so a shutdown never leaves OS processes.
+        # 先等正在 spawn 的调用完成登记（最多 2s），否则可能漏杀“刚起还没登记”的进程。
+        for _ in range(200):
+            if not self._spawning:
+                break
+            await asyncio.sleep(0.01)
         for process in list(self._foreground.values()):
             await self._terminate_foreground(process)
         for job in list(self.jobs.values()):

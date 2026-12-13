@@ -197,6 +197,40 @@ async def test_shutdown_reaps_live_foreground_process(tmp_path):
 
 
 @pytest.mark.asyncio
+async def test_shutdown_waits_for_in_flight_spawn(tmp_path, monkeypatch):
+    """竞态回归：子进程已起、父任务还没登记进 _foreground 时 shutdown 不能漏杀。
+
+    真实负载下（4 核跑满）这个窗口能稳定复现：`echo $$ > pid` 早于父任务恢复执行，
+    shutdown() 看到的是空表，进程被孤儿化。
+    """
+    import asyncio as aio
+
+    manager = ShellManager()
+    pid_file = tmp_path / "child.pid"
+    original = aio.create_subprocess_shell
+
+    async def slow_spawn(*args, **kwargs):
+        process = await original(*args, **kwargs)
+        # 进程已经跑起来，但“登记”被拖住 —— 正是原来的泄漏窗口。
+        await aio.sleep(0.2)
+        return process
+
+    monkeypatch.setattr(aio, "create_subprocess_shell", slow_spawn)
+    task = asyncio.create_task(
+        manager.run_foreground(f"echo $$ > {pid_file}; sleep 120", cwd=tmp_path, timeout=120)
+    )
+    pid = await _wait_for_pid_file(pid_file)
+    assert _pid_alive(pid)
+
+    await manager.shutdown()
+
+    assert await _wait_pid_gone(pid), f"foreground shell process {pid} leaked while spawning"
+    result = await asyncio.wait_for(task, timeout=5)
+    assert result["status"] == "failed"
+    assert not manager._foreground
+
+
+@pytest.mark.asyncio
 async def test_wait_tool_clamps(tmp_path):
     result = await WaitTool().run({"seconds": 0.01, "reason": "test"}, _ctx(tmp_path))
     assert "已等待" in result.content

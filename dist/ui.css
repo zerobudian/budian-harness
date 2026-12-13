@@ -1110,10 +1110,10 @@ body:has(.app.home-mode) {
 .agent-card:hover { background:var(--soft); border-color:var(--line); }
 .agent-card .agent-card-mark { width:16px; height:16px; border-radius:5px; }
 .agent-kind { font-size:var(--fs-11); color:var(--muted); flex:none; letter-spacing:.01em; }
-.agent-card-copy { display:flex; flex-direction:column; gap:2px; min-width:0; flex:1; }
-.agent-card-name { font-size:var(--fs-13); font-weight:600; flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
-.agent-card-copy small { color:var(--hint); font-size:var(--fs-11); overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
-.agent-card-state { display:inline-flex; align-items:center; gap:6px; font-size:var(--fs-11); color:var(--muted); white-space:nowrap; flex:none; }
+.agent-card-copy { display:flex; flex-direction:column; gap:1px; min-width:0; flex:1 1 auto; }
+.agent-card-name { font-size:var(--fs-13); font-weight:600; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.agent-card-copy small { color:var(--hint); font-size:var(--fs-11); line-height:1.45; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.agent-card-state { display:inline-flex; align-items:center; gap:6px; margin-left:auto; font-size:var(--fs-11); color:var(--muted); white-space:nowrap; flex:none; }
 .agent-card-state.running { color:var(--accent); }
 .agent-card-state.failed { color:#d85f28; }
 .agent-card-state .spinner { width:11px; height:11px; border-width:2px; }
@@ -1155,6 +1155,13 @@ body:has(.app.home-mode) {
 .answer a:hover { opacity:.8; }
 .answer .md-code-inline { font-family:var(--mono);font-size:.92em;background:var(--soft);border:1px solid var(--line);border-radius:5px;padding:0 4px; }
 .answer pre.md-code { margin:6px 0;max-height:none;white-space:pre; }
+/* Markdown 表格：窄屏横向滚动，单元格不折行到第二行才是表格的样子。 */
+.answer .md-table-wrap { display:block; margin:8px 0; overflow-x:auto; white-space:normal; -webkit-overflow-scrolling:touch; }
+.answer table { width:100%; border-collapse:collapse; font-size:13px; line-height:1.55; font-variant-numeric:tabular-nums; }
+.answer th, .answer td { padding:6px 9px; border:1px solid var(--line); text-align:left; vertical-align:top; }
+.answer th { background:var(--soft); font-weight:600; }
+.answer tbody tr:nth-child(even) td { background:color-mix(in srgb, var(--soft) 55%, transparent); }
+.answer td .md-code-inline, .answer th .md-code-inline { white-space:nowrap; }
 
 /* budian-harness-VisualUI 可视化回答卡片 */
 .vui-root { display:flex;flex-direction:column;gap:8px;margin:8px 0;padding:10px 12px;border:1px solid var(--line);border-radius:12px;background:var(--soft); }
@@ -2059,4 +2066,31 @@ body:has(.app.home-mode), body:has(.app.chat-mode) { background: var(--bg); }
     display: block; max-width: calc(34vw - 26px);
     overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
   }
+}
+
+/* ---------- 代码块：语言标签 + 复制（对话正文里的围栏代码） ---------- */
+.answer .md-code-wrap {
+  margin: 8px 0; border: 1px solid var(--line); border-radius: 10px;
+  background: var(--soft); overflow: hidden;
+}
+.answer .md-code-wrap pre.md-code {
+  margin: 0; padding: 11px 12px; border: 0; border-radius: 0; background: transparent;
+  font-size: 12.5px; line-height: 1.6; max-height: none; overflow-x: auto;
+}
+.answer .md-code-head {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  padding: 3px 6px 3px 11px; border-bottom: 1px solid var(--line);
+  background: color-mix(in srgb, var(--line) 20%, transparent);
+  color: var(--hint); font: 500 11px/1.8 var(--mono);
+}
+.answer .md-code-lang { letter-spacing: .02em; }
+.answer .md-code-copy {
+  flex: none; min-height: 24px; padding: 2px 8px; border: 0; border-radius: 6px;
+  background: transparent; color: var(--hint); font: 500 11px/1.8 var(--font); cursor: pointer;
+}
+.answer .md-code-copy:hover { background: var(--hover); color: var(--ink); }
+.answer .md-code-copy.done { color: var(--green); }
+@media (max-width: 650px) {
+  .answer .md-code-wrap pre.md-code { font-size: 12px; padding: 10px; }
+  .answer .md-code-copy { min-height: 32px; padding: 4px 10px; }
 }

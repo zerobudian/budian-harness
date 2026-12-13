@@ -4,7 +4,7 @@
 每条给出**代码位置 / 测试证据 / 文档**，不写"应该可以"。
 
 仓库状态：`main` = `be03ae7`，与 `origin/main` 一致，工作区干净；
-全量后端测试 **779 passed / 3:34**；真实模型 E2E 功能矩阵 **14/14 PASS**。
+全量后端测试 **782 passed / 3:57**；真实模型 E2E 功能矩阵 **14/14 PASS**。
 
 ## 一、原始 7 条要求
 
@@ -56,7 +56,7 @@
 
 ```sh
 cd backend
-python3 -m pytest -q                       # 779 passed
+python3 -m pytest -q                       # 782 passed
 python3 scripts/bench.py --runs 3
 python3 scripts/tool_bench.py --runs 15
 python3 scripts/e2e_bench.py --runs 10

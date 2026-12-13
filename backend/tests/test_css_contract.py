@@ -174,3 +174,48 @@ def test_stats_panel_and_slash_receipt_contract():
     assert "['stats','clock'" in app
     assert "BudianSessionStats.mount" in app
     assert "syncSessionStats" in app and "setInterval" in app
+
+
+def test_markdown_table_and_dark_focus_contract():
+    """Markdown 表格渲染与暗色聚焦边框的接线守卫。
+
+    真实回归：模型输出管道表格时前端原样漏出 `| --- |`；暗色下聚焦边框被
+    `ui.css` 的 `border-color: var(--line) !important` 压回灰色，只剩 3px ring。
+    """
+    app = (DIST / "app.js").read_text(encoding="utf-8")
+    css = _css("ui.css")
+    picker = _css("model-picker.css")
+
+    # 表格：分隔行判定 + 表头/表体拼装 + 块级容器（不放 <br>）。
+    for symbol in ("mdTableCells", "mdTableSeparator", "mdTableMarkup", "md-table-wrap"):
+        assert symbol in app, f"table renderer missing: {symbol}"
+    assert "class=\"md-table-wrap\"" in app
+    assert "block:true" in app
+
+    # 样式：折叠边框、表头底色、窄屏可横向滚动。
+    for selector in (".answer .md-table-wrap", ".answer table", ".answer th", ".answer td"):
+        assert selector in css, f"table stylesheet missing {selector}"
+    assert "border-collapse:collapse" in css
+    assert "overflow-x:auto" in css
+
+    # 暗色聚焦：必须用 !important 且特异性高于 ui.css 的 .chat-mode .composer 规则。
+    assert ':root[data-theme="dark"] .chat-mode .composer:focus-within' in picker
+    assert ':root[data-theme="dark"] .home-mode .composer:focus-within' in picker
+    focus_rule = picker.split(':root[data-theme="dark"] .chat-mode .composer:focus-within', 1)[1]
+    assert "border-color: var(--accent) !important" in focus_rule.split("}")[0]
+
+
+def test_code_block_copy_contract():
+    """对话正文代码块：语言标签 + 复制按钮 + 12.5px 正文。"""
+    app = (DIST / "app.js").read_text(encoding="utf-8")
+    css = _css("ui.css")
+
+    for symbol in ("codeBlockMarkup", "md-code-wrap", "md-code-head", "md-code-lang", "md-code-copy"):
+        assert symbol in app, f"code block markup missing: {symbol}"
+    assert "case 'copy-code'" in app
+    assert "navigator.clipboard.writeText" in app
+    assert "execCommand('copy')" in app, "复制需要在非安全上下文里也有兜底"
+
+    for selector in (".md-code-wrap", ".md-code-head", ".md-code-copy", ".md-code-lang"):
+        assert selector in css, f"code block stylesheet missing {selector}"
+    assert "font-size: 12.5px" in css

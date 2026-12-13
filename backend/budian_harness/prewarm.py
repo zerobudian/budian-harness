@@ -24,7 +24,7 @@ prompt cache TTL 是 5 分钟，每次命中会刷新）。会话闲置超过这
 from __future__ import annotations
 
 import asyncio
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Any
 

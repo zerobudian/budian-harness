@@ -27,7 +27,6 @@ from fastapi import (
     WebSocketDisconnect,
 )
 from fastapi.exceptions import RequestValidationError
-from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
@@ -40,7 +39,6 @@ from .runtime import ActiveRunError, Runtime
 from .media import DEFAULT_MAX_IMAGE_BYTES, MediaError, normalize_image
 from .settings_store import (
     default_secret_store,
-    KeychainSecretStore,
     ModelConfig,
     ProviderConfig,
     SecretStore,

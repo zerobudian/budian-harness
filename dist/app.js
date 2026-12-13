@@ -80,7 +80,7 @@ if (typeof i18nRegister === 'function') i18nRegister({
   '添加工作区':'Add workspace','新建文件夹':'New folder','新建工作区文件夹':'New workspace folder','目录绝对路径':'Absolute directory path',
   '目录不存在时会自动创建（含父目录）；已存在则直接使用。':'The directory is created if missing (including parents); an existing one is used as-is.','创建并使用':'Create & use',
   '会话操作':'Session actions','重命名':'Rename','置顶 / 取消置顶':'Pin / Unpin','归档':'Archive','重命名会话':'Rename session','会话名称':'Session name','会话已归档':'Session archived',
-  '开启':'Enable','关闭':'Disable','关闭文件':'Close file','已运行 {d}':'Running {d}','输入 {n}':'In {n}','输出 {n}':'Out {n}','缓存 {n}':'Cache {n}','后台命令':'background command','已 {d}':'{d} elapsed','Goal 待开始':'Goal pending','Goal 已暂停':'Goal paused','Goal 已阻塞':'Goal blocked','删除':'Delete','远程控制 · 实验性':'Remote control · experimental','此功能开发中。':'Under development.','知道了':'Got it',
+  '开启':'Enable','复制':'Copy','复制代码':'Copy code','已复制':'Copied','复制失败':'Copy failed','关闭':'Disable','关闭文件':'Close file','已运行 {d}':'Running {d}','输入 {n}':'In {n}','输出 {n}':'Out {n}','缓存 {n}':'Cache {n}','后台命令':'background command','已 {d}':'{d} elapsed','Goal 待开始':'Goal pending','Goal 已暂停':'Goal paused','Goal 已阻塞':'Goal blocked','删除':'Delete','远程控制 · 实验性':'Remote control · experimental','此功能开发中。':'Under development.','知道了':'Got it',
   '允许执行 Shell？':'Allow Shell?','python3 check_layout.py · 检查工作区布局':'python3 check_layout.py · checks workspace layout','拒绝':'Deny','允许本次':'Allow once',
   '工具已获准':'Tool approved','工具请求已拒绝':'Tool request denied','已提交选择，代理继续工作':'Choice submitted; the agent continues',
   '工作区绝对路径':'Absolute workspace path','会话将在该目录下运行；路径需已存在。':'Sessions run in this directory; the path must already exist.','使用此工作区':'Use this workspace',
@@ -267,12 +267,15 @@ function turnAgentCards(agents) {
     if(!id)return '';
     const status=normalizeAgentStatus(record.status);
     const description=String(record.description||'').trim();
-    const title=description||String(record.name||t('子代理'));
+    const label=String(record.name||t('子代理'));
+    const title=description||label;
+    // 第二行放 description（只占一行，超出省略），避免名字和状态之间留出大片空白。
+    const sub=description&&description!==label?'<small>'+escapeHTML(description)+'</small>':'';
     // P16 原稿：主对话里逐行显示「子智能体 + 主代理起的名字 + 状态/时长」，多个子代理并列。
     return '<button type="button" class="agent-card" data-do="agent" data-value="'+escapeHTML(id)+'" role="listitem" title="'+escapeHTML(title)+'">'+
       '<span class="budian agent-card-mark" aria-hidden="true"></span>'+
       '<span class="agent-kind">'+t('子智能体')+'</span>'+
-      '<span class="agent-card-name">'+escapeHTML(String(record.name||t('子代理')))+'</span>'+
+      '<span class="agent-card-copy"><span class="agent-card-name">'+escapeHTML(label)+'</span>'+sub+'</span>'+
       '<span class="agent-card-state '+status+'">'+agentStateMarkup(record)+'</span></button>';
   }).join('');
   return cards?'<div class="turn-agents" role="list" aria-label="'+t('本轮子代理')+'">'+cards+'</div>':'';
@@ -914,16 +917,64 @@ function mdInline(escaped){
   out=out.replace(/\u0000(\d+)\u0000/g,(m,i)=>'<code class="md-code-inline">'+codes[Number(i)]+'</code>');
   return out;
 }
+// 表格：GFM 管道表。分隔行（| --- | :--: |）决定是不是表格，避免把普通竖线文字误判。
+function mdTableCells(line){
+  const body=String(line).trim().replace(/^\|/,'').replace(/\|$/,'');
+  return body.split('|').map(cell=>cell.trim());
+}
+function mdTableSeparator(line){
+  if(!String(line).includes('-'))return false;
+  const cells=mdTableCells(line);
+  return cells.length>0&&cells.every(cell=>/^:?-{2,}:?$/.test(cell));
+}
+function mdTableMarkup(header,rows){
+  // .answer 是 pre-wrap：标签之间不能留空白或换行，否则表格里会冒出空隙。
+  const head='<thead><tr>'+header.map(cell=>'<th>'+mdInline(cell)+'</th>').join('')+'</tr></thead>';
+  const body=rows.length?'<tbody>'+rows.map(row=>'<tr>'+header.map((_,i)=>'<td>'+mdInline(row[i]===undefined?'':row[i])+'</td>').join('')+'</tr>').join('')+'</tbody>':'';
+  return '<div class="md-table-wrap"><table>'+head+body+'</table></div>';
+}
 function mdBlockLines(escaped){
-  return escaped.split('\n').map(line=>{
+  const lines=escaped.split('\n');
+  const chunks=[];
+  const push=chunk=>chunks.push({html:chunk,block:false});
+  for(let i=0;i<lines.length;i+=1){
+    const line=lines[i];
+    if(/^\s*\|/.test(line)&&i+1<lines.length&&mdTableSeparator(lines[i+1])){
+      const header=mdTableCells(line);
+      const rows=[];
+      let j=i+2;
+      for(;j<lines.length;j+=1){
+        if(!/^\s*\|/.test(lines[j]))break;
+        rows.push(mdTableCells(lines[j]));
+      }
+      chunks.push({html:mdTableMarkup(header,rows),block:true});
+      i=j-1;
+      continue;
+    }
     const heading=line.match(/^(#{1,4})\s+(.*)$/);
-    if(heading)return '<span class="md-h md-h'+heading[1].length+'">'+mdInline(heading[2])+'</span>';
+    if(heading){push('<span class="md-h md-h'+heading[1].length+'">'+mdInline(heading[2])+'</span>');continue;}
     const bullet=line.match(/^\s*[-*•]\s+(.*)$/);
-    if(bullet)return '<span class="md-li">'+mdInline(bullet[1])+'</span>';
+    if(bullet){push('<span class="md-li">'+mdInline(bullet[1])+'</span>');continue;}
     const ordered=line.match(/^\s*(\d+)[.、)]\s+(.*)$/);
-    if(ordered)return '<span class="md-li md-ol"><small>'+ordered[1]+'</small>'+mdInline(ordered[2])+'</span>';
-    return mdInline(line);
-  }).join('<br>');
+    if(ordered){push('<span class="md-li md-ol"><small>'+ordered[1]+'</small>'+mdInline(ordered[2])+'</span>');continue;}
+    push(mdInline(line));
+  }
+  return chunks.map((chunk,index)=>{
+    if(index===0)return chunk.html;
+    const prev=chunks[index-1];
+    // 表格是块级元素，紧贴前后文字用 margin 分隔，不再插 <br>。
+    if(chunk.block||prev.block)return chunk.html;
+    return '<br>'+chunk.html;
+  }).join('');
+}
+// 代码块：语言标签 + 一键复制。语言未知时左侧显示 text，不假装是某种语言。
+function codeBlockMarkup(lang, code){
+  const raw=String(lang||'').toLowerCase();
+  const label=raw?escapeHTML(raw):'text';
+  return '<div class="md-code-wrap">'+
+    '<div class="md-code-head"><span class="md-code-lang">'+label+'</span>'+
+    '<button type="button" class="md-code-copy" data-do="copy-code" aria-label="复制代码">'+escapeHTML(t('复制'))+'</button></div>'+
+    '<pre class="code md-code'+(raw?' lang-'+escapeHTML(raw):'')+'">'+escapeHTML(code)+'</pre></div>';
 }
 function answerInnerHTML(text){
   const raw=String(text??'');
@@ -938,7 +989,7 @@ function answerInnerHTML(text){
         const card=vuiUiBlock(blocks[i+1]||'');
         if(card){html+=card;i+=1;continue;}
       }
-      html+='<pre class="code md-code'+(blocks[i]?' lang-'+escapeHTML(blocks[i]):'')+'">'+escapeHTML(blocks[i+1]||'')+'</pre>';i+=1;continue;
+      html+=codeBlockMarkup(blocks[i], blocks[i+1]||'');i+=1;continue;
     }
     const parts=blocks[i].split(/\n{2,}/);
     html+=parts.map(part=>{
@@ -991,7 +1042,9 @@ function renderMessageTurns(){
     if(turn.user){
       if(turn.user.commandResult){
         const commandIcon=turn.user.commandResult==='model'?'spark':turn.user.commandResult==='context'?'clock':'terminal';
-        html+='<div class="turn command-note-turn" id="msg'+turn.userIndex+'"><div class="command-note" role="status" data-command-result="'+escapeHTML(turn.user.commandResult)+'">'+icon(commandIcon)+'<span>'+escapeHTML(turn.user.text)+'</span></div></div>';
+        // 命令回显（/model、/context 这类只有命令本身的）收成胶囊，回执正文才用系统行卡片。
+        const echo=/^\s*\/[a-z][\w-]*\s*$/i.test(String(turn.user.text||''));
+        html+='<div class="turn command-note-turn'+(echo?' command-note-echo':'')+'" id="msg'+turn.userIndex+'"><div class="command-note'+(echo?' command-note-label':'')+'" role="status" data-command-result="'+escapeHTML(turn.user.commandResult)+'">'+icon(commandIcon)+'<span>'+escapeHTML(turn.user.text)+'</span></div></div>';
       }else if(turn.user.synthetic||turn.user.injection){
         html+='<div class="turn note-turn" id="msg'+turn.userIndex+'"><div class="system-note">'+escapeHTML(turn.user.text)+'</div></div>';
       }else{
@@ -1812,7 +1865,7 @@ function positionStatsFloat(){
   }
   const anchor=document.querySelector('[data-do="stats-open"]');
   const rect=anchor?anchor.getBoundingClientRect():null;
-  const width=Math.min(300,window.innerWidth-16);
+  const width=Math.min(320,window.innerWidth-16);
   card.style.width=width+'px';
   card.style.left='auto';card.style.bottom='auto';
   if(rect){card.style.top=Math.round(rect.bottom+8)+'px';card.style.right=Math.round(Math.max(8,window.innerWidth-rect.right))+'px';}
@@ -2126,6 +2179,23 @@ document.addEventListener('click', event=>{
     case 'status-preview': statusPreviewOpen=event.pointerType==='touch'?!statusPreviewOpen:true;renderStatusPreview(tab);el.setAttribute('aria-expanded',String(statusPreviewOpen));break;
     case 'status-open': closeStatusPreview();openInspector(value||tab);break;
     case 'inspector': openInspector(value||tab);break;
+    case 'copy-code': {
+      const wrap=el.closest('.md-code-wrap'), pre=wrap&&wrap.querySelector('pre'), label=wrap&&wrap.querySelector('.md-code-copy');
+      if(!pre||!label)break;
+      const code=pre.textContent||'';
+      const done=()=>{label.textContent=t('已复制');label.classList.add('done');setTimeout(()=>{label.textContent=t('复制');label.classList.remove('done');},1200);};
+      const fail=()=>{label.textContent=t('复制失败');setTimeout(()=>{label.textContent=t('复制');},1200);};
+      if(navigator.clipboard&&navigator.clipboard.writeText){
+        navigator.clipboard.writeText(code).then(done,fail);
+      }else{
+        const area=document.createElement('textarea');
+        area.value=code;area.style.position='fixed';area.style.opacity='0';
+        document.body.appendChild(area);area.select();
+        try{document.execCommand('copy')?done():fail();}catch(_){fail();}
+        area.remove();
+      }
+      break;
+    }
     case 'inspector-tab': if(value==='stats'){openStatsFloat();break;} tab=value;renderInspector();break;
     case 'stats-open': openStatsFloat();break;
     case 'file': if(files[value]||isImageFilePath(value))openSideDiff(value);else openTextPreview(value);break;

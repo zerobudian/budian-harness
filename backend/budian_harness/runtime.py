@@ -2985,6 +2985,8 @@ class Runtime:
             "from_agent": from_session.get("agent_name") or "main",
             "message": message,
             "count": count,
+            # 父代理是否也被唤醒：count 只统计子代理，排障时需要区分。
+            "parent_woken": delivered_to_parent,
         })
         return count
 

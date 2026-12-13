@@ -2602,14 +2602,14 @@ button.agent-runtime-row:hover { background:var(--hover); }
 .agent-runtime-state.completed { color:var(--green); }
 .agent-runtime-state.killed { color:var(--muted); }
 .agent-runtime-meta {
-  display:flex; flex-wrap:wrap; align-items:center; gap:2px 6px;
+  display:flex; flex-wrap:wrap; align-items:center; gap:2px 9px;
   min-width:0; margin-left:23px; color:var(--hint);
   font-size:var(--fs-11); line-height:1.45;
 }
 .agent-runtime-row.background .agent-runtime-meta { margin-left:0; }
 .agent-runtime-clock { font-variant-numeric:tabular-nums; white-space:nowrap; }
 .agent-runtime-stat { color:var(--muted); font-variant-numeric:tabular-nums; white-space:nowrap; }
-.agent-runtime-stat + .agent-runtime-stat::before { content:"·"; margin-right:6px; color:var(--hint); }
+.agent-runtime-stat + .agent-runtime-stat { margin-left:3px; }
 .agent-runtime-cwd {
   min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;
   color:var(--hint); font-family:var(--mono); font-size:var(--fs-11);
@@ -2635,17 +2635,34 @@ button.agent-runtime-row:hover { background:var(--hover); }
    /model、/context 的回执来自 user.message + command_result，但它不是用户
    输入：用低对比度、小号、带图标的居中行呈现，与 ZCode 的系统消息一致。
    ========================================================================== */
-.command-note-turn { display:flex; justify-content:center; margin:10px 0; }
+.command-note-turn { display:flex; justify-content:center; margin:9px 0; }
+/* 系统行：统一左对齐 + 左边线，短回执和换行的长回执文本起点一致，不再忽中忽左。 */
 .command-note {
-  display:inline-flex; align-items:flex-start; gap:7px;
-  max-width:min(100%, 640px); padding:2px 6px;
-  border:0; border-radius:0; background:transparent;
-  color:var(--muted); font-size:var(--fs-12); line-height:1.55;
+  display:flex; align-items:flex-start; gap:8px;
+  width:100%; max-width:min(100%, 640px);
+  padding:8px 12px 8px 11px;
+  border:1px solid var(--line);
+  border-left:2px solid color-mix(in srgb, var(--accent) 55%, var(--line));
+  border-radius:9px; background:var(--soft);
+  color:var(--muted); font-size:var(--fs-12); line-height:1.6;
 }
-.command-note svg { width:14px; height:14px; flex:none; margin-top:2px; color:var(--hint); }
-.command-note span { min-width:0; overflow-wrap:anywhere; white-space:pre-wrap; text-align:left; }
+.command-note svg { width:14px; height:14px; flex:none; margin-top:3px; color:var(--accent); opacity:.85; }
+.command-note span { flex:1; min-width:0; overflow-wrap:anywhere; white-space:pre-wrap; text-align:left; }
 @media(max-width:650px) {
-  .command-note { font-size:var(--fs-11); }
+  .command-note { gap:7px; padding:7px 10px; font-size:var(--fs-11); border-radius:8px; }
+  .command-note svg { margin-top:2px; }
+}
+/* 纯命令回显（/model）：胶囊标签，不占一整张卡片。 */
+.command-note-echo { margin:7px 0 5px; }
+.command-note-label {
+  display:inline-flex; width:auto; max-width:none; align-items:center; gap:6px;
+  padding:3px 10px 3px 8px; border:1px solid var(--line); border-left:1px solid var(--line);
+  border-radius:999px; background:var(--soft); color:var(--muted);
+  font-family:var(--mono, ui-monospace, monospace); font-size:var(--fs-11);
+}
+.command-note-label svg { width:12px; height:12px; margin-top:0; color:var(--hint); opacity:1; }
+@media(max-width:650px) {
+  .command-note-label { padding:4px 10px 4px 9px; }
 }
 
 /* 右栏第 5 个 tab 加入后，5 个标签在 278–336px 宽度内必须等宽可点，不横向裁切。 */
@@ -2734,6 +2751,9 @@ button.agent-runtime-row:hover { background:var(--hover); }
   border-color: var(--accent);
   box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 12%, transparent);
 }
+/* 暗色下 ui.css 用 !important 把边框压回 --line，这里以更高特异性还原聚焦色。 */
+:root[data-theme="dark"] .chat-mode .composer:focus-within,
+:root[data-theme="dark"] .home-mode .composer:focus-within { border-color: var(--accent) !important; }
 
 /* 权限文案回到中性色，橙色只表达危险且加深到达标。 */
 .permission { color: var(--muted); }
@@ -2774,3 +2794,26 @@ button.agent-runtime-row:hover { background:var(--hover); }
 .cache-switch:focus-visible { outline:2px solid #3479e3;outline-offset:3px; }
 .cache-switch:disabled { opacity:.5;cursor:default; }
 @media(max-width:650px) { .cache-prewarm-card { padding:14px;gap:12px;border-radius:12px; } .cache-prewarm-copy small { font-size:11.5px; } }
+
+/* 触屏命中区：ui.css 末尾的 `.composer .text-btn{min-height:30px}` 与移动端
+   `.top-stats{min-height:28px}` 把更早的 44px 可及性规则压掉了，这里在最后加载的
+   样式表里重新断言。输入行本来就由 44px 发送键撑高，加高不改变布局。 */
+@media (max-width: 650px) {
+  .composer-toolbar .model-control,
+  .composer-toolbar .text-btn,
+  .composer-toolbar .icon-btn { min-height: 44px; }
+  .reveal-left { min-width: 44px; min-height: 44px; }
+  .top-stats { min-height: 44px; }
+}
+
+/* 首页：标题 + 输入框作为一个整体靠近底部（留 14vh / 手机 8vh），
+   不再垂直居中把输入框悬在屏幕中部、下方空出一大片。 */
+.home-mode .stage { justify-content: flex-end; padding-top: 0; }
+.home-mode .composer-area { margin-bottom: 14vh; }
+@media (max-width: 650px) {
+  .home-mode .composer-area { margin-bottom: 8vh; }
+}
+
+/* 右栏只有 336px：5 个 tab 各 63px，徽标会把「子代理」挤成「子…」，
+   数量改由顶栏胶囊与右栏内容承担。 */
+.inspector .inspector-tab small { display: none; }
