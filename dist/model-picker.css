@@ -881,9 +881,6 @@ dialog:has(.goal-edit-dialog) { width:min(720px,calc(100vw - 24px));border-radiu
 .change-del { color:#8e6b67; }
 .goal-chip { gap:8px; }
 /* 思考 token 计数 chip：与文件/Goal chip 同形，图标用低饱和紫色区分。 */
-.reasoning-chip { gap:7px; }
-.reasoning-chip svg { color:#7b6fc4; }
-:root[data-theme="dark"] .context-chip.reasoning-chip svg { color:#aa9fe8; }
 :root[data-theme="dark"] .context-chip { border-color:#394456;background:#232c39;box-shadow:0 1px 3px #0002;color:#e6edf6; }
 :root[data-theme="dark"] .context-chip:hover { border-color:#536176;background:#293444; }
 :root[data-theme="dark"] .context-chip svg { color:#aab8ca; }
@@ -2254,4 +2251,305 @@ body { font:14px/1.6 var(--font); letter-spacing:normal; }
   .run-trace-chevron { grid-column:2;grid-row:1;margin-left:0;align-self:center; }
   .run-trace-overview { grid-column:1/-1;grid-row:2; }
   .run-trace-stats { grid-column:1/-1;grid-row:3;margin-left:0; }
+}
+
+/* ==========================================================================
+   2026-12-13 运行区一致性收口（对照 ZCode DESIGN.md）
+   --------------------------------------------------------------------------
+   目标：单行「状态 + 用时 + 步骤摘要」在两套主题、三种宽度下都成立；
+   失败/停止用各自语义色；运行区不再出现 12.5/11.5 这类碎字号；
+   窄屏点击目标全部 ≥32px；长路径/长命令只省略，不裁切、不撑宽。
+   只覆盖会话/运行区，不动设置页、引导、模型选择器。
+   ========================================================================== */
+
+/* ---------- 1. 状态行：状态 13/600 · 用时 11 tabular · 摘要/统计 12 ---------- */
+.run-trace-heading {
+  min-height:32px; margin-bottom:8px; gap:8px;
+  font-size:var(--fs-12); color:var(--muted);
+}
+.run-trace-state { gap:6px; color:var(--ink); }
+.run-trace-state strong,
+.run-trace-heading strong { font-size:var(--fs-13); font-weight:600; color:var(--ink); }
+.run-trace-elapsed {
+  flex:none; color:var(--hint); font-size:var(--fs-11);
+  font-variant-numeric:tabular-nums;
+}
+.run-trace-overview { color:var(--muted); font-size:var(--fs-12); }
+.run-trace-stats { color:var(--muted); font-size:var(--fs-12); }
+.run-trace-delta { border-left-color:var(--line); }
+.run-trace-delta b { font-size:var(--fs-11); font-weight:600; }
+/* 旧 #648b70/#90736f 在浅色下只有 3.84/4.31:1，改用语义令牌 */
+.run-trace-delta b:first-child,
+.run-trace .diff-count .add,
+.diff-total .add { color:var(--green); }
+.run-trace-delta b:last-child,
+.run-trace .diff-count .del,
+.diff-total .del { color:var(--red); }
+.run-trace-chevron { color:var(--hint); }
+.run-trace-heading:hover .run-trace-chevron,
+.run-trace[open] > .run-trace-heading .run-trace-chevron { color:var(--ink); }
+.run-trace-heading:active { background:var(--soft); }
+.run-trace-dot { background:var(--hint); }
+.run-trace[data-status="completed"] .run-trace-dot { background:var(--green); }
+.run-trace[data-status="failed"] .run-trace-dot { background:var(--red); }
+.run-trace[data-status="failed"] .run-trace-state strong { color:var(--red); }
+.run-trace[data-status="cancelled"] .run-trace-state strong,
+.run-trace[data-status="interrupted"] .run-trace-state strong { color:var(--muted); }
+.run-trace[data-status="cancelled"] .run-trace-dot,
+.run-trace[data-status="interrupted"] .run-trace-dot { background:var(--hint); }
+/* 运行中：品牌小图轻微呼吸，作为“仍在工作”的状态提示 */
+.run-trace[data-trace-live="true"] .run-trace-state .budian { animation:run-state-live 1.8s ease-in-out infinite; }
+@keyframes run-state-live { 0%,100% { opacity:1; } 50% { opacity:.55; } }
+@media(prefers-reduced-motion:reduce) {
+  .run-trace[data-trace-live="true"] .run-trace-state .budian { animation:none; }
+}
+
+/* ---------- 2. 步骤行：思考与工具同一字阶，元信息统一 11 ---------- */
+.thinking-step { margin:0; }
+.thinking-toggle,.thinking-time {
+  gap:8px; min-height:32px; padding:4px 2px; border-radius:6px;
+  font-size:var(--fs-13); line-height:1.5; color:var(--muted);
+}
+.thinking-toggle:hover,.thinking-toggle:focus-visible { background:var(--hover); color:var(--ink); }
+.thinking-toggle:active { background:var(--soft); }
+.thinking-orb {
+  width:14px; height:14px;
+  border-color:var(--line);
+  border-top-color:var(--accent);
+  border-right-color:color-mix(in srgb, var(--accent) 58%, var(--line));
+}
+.thinking-step:not(.is-active) .thinking-orb { border-color:var(--line); }
+.thinking-seconds { font-size:var(--fs-12); font-weight:500; color:var(--ink); }
+.thinking-chevron { color:var(--hint); width:14px; height:14px; margin-left:4px; }
+.thinking-toggle:hover .thinking-chevron,.thinking-toggle:focus-visible .thinking-chevron { color:var(--ink); }
+
+.run-tool { margin:0; padding-left:0; border-left:0; min-width:0; }
+.run-tool summary {
+  flex-wrap:nowrap; align-items:center; gap:8px;
+  min-height:32px; padding:5px 2px; border-radius:6px;
+  overflow:visible; font-size:var(--fs-13); color:var(--muted);
+}
+.run-tool summary:hover { background:var(--hover); }
+.run-tool summary:active { background:var(--soft); }
+.run-tool summary > svg:first-child { flex:none; color:var(--hint); }
+.run-tool summary > svg:nth-child(2) { flex:none; color:var(--muted); }
+.trace-tool-label { font-size:var(--fs-13); color:var(--muted); }
+.run-tool summary:hover .trace-tool-label,
+.run-tool[open] > summary .trace-tool-label { color:var(--ink); }
+.trace-tool-meta { gap:8px; }
+.trace-duration { width:5.2em; font-size:var(--fs-11); color:var(--hint); }
+.trace-tool-status { width:5.4em; font-size:var(--fs-11); color:var(--hint); }
+.trace-tool-status.tool-running { color:var(--muted); }
+.trace-tool-status.tool-failed { color:var(--red); }
+.trace-tool-status.tool-stopped { color:var(--muted); }
+.tool-running .spinner { width:12px; height:12px; border-width:1.5px; }
+.tool-detail .code,.trace-output { font-size:var(--fs-12); line-height:1.6; }
+
+/* ---------- 3. 展开体：一层竖向导引线，正文与思考文字对齐 ---------- */
+.run-trace-steps {
+  gap:0; margin:4px 0 2px 10px; padding:4px 0 4px 11px;
+  border-left:1px solid var(--line); min-width:0;
+}
+.public-reasoning,.thinking-step .cot-placeholder {
+  margin:2px 0 8px 24px; max-width:calc(100% - 24px); max-height:calc(5 * 1.6em);
+  padding-right:4px; overflow:auto; overscroll-behavior:contain; scrollbar-width:thin;
+  font-size:var(--fs-12); line-height:1.6; color:var(--muted);
+}
+.run-tool .tool-info { padding:4px 0 8px 22px !important; min-width:0; }
+.trace-field { gap:4px; margin:0 0 8px; }
+.trace-field > span:first-child { font-size:var(--fs-11); line-height:1.4; color:var(--hint); }
+.trace-no-detail { font-size:var(--fs-12); color:var(--muted); }
+.shell-background { gap:6px 8px; margin:4px 0 8px; }
+.shell-bg-btn {
+  min-height:28px; padding:3px 8px; border-radius:6px;
+  font-size:var(--fs-12); line-height:1.4;
+}
+.shell-bg-note,.shell-bg-hint { font-size:var(--fs-12); line-height:1.4; color:var(--muted); }
+
+/* ---------- 4. 差异面板：长路径省略，暗色回到中性令牌 ---------- */
+.diff-panel { border-color:var(--line); background:var(--panel); }
+.diff-toolbar { min-width:0; gap:8px; }
+.diff-file-title { flex:1 1 auto; min-width:0; gap:7px; }
+.diff-file-title button,.diff-file-title strong { font-size:var(--fs-13); font-weight:600; }
+.diff-file-title button {
+  display:block; max-width:100%; min-width:0;
+  overflow:hidden; text-overflow:ellipsis; white-space:nowrap;
+}
+.diff-file-title small {
+  overflow:hidden; text-overflow:ellipsis; white-space:nowrap;
+  font:var(--fs-11)/1.45 var(--mono); color:var(--muted);
+}
+.diff-total { flex:none; font-size:var(--fs-11); }
+.diff-caption,.diff-hunk,.diff-row { font-size:var(--fs-11); }
+.diff-code { border-top-color:var(--line); font-size:var(--fs-11); }
+.diff-preview { border-color:var(--line); background:var(--soft); }
+:root[data-theme="dark"] .run-trace-state strong,
+:root[data-theme="dark"] .run-trace-heading strong,
+:root[data-theme="dark"] .thinking-seconds { color:var(--ink); }
+:root[data-theme="dark"] .run-trace-elapsed,
+:root[data-theme="dark"] .trace-duration,
+:root[data-theme="dark"] .trace-tool-status,
+:root[data-theme="dark"] .run-trace-chevron,
+:root[data-theme="dark"] .thinking-chevron { color:var(--hint); }
+:root[data-theme="dark"] .trace-tool-status.tool-failed { color:var(--red); }
+:root[data-theme="dark"] .thinking-toggle,
+:root[data-theme="dark"] .thinking-time,
+:root[data-theme="dark"] .trace-tool-label,
+:root[data-theme="dark"] .public-reasoning { color:var(--muted); }
+:root[data-theme="dark"] .thinking-toggle:hover,
+:root[data-theme="dark"] .thinking-toggle:focus-visible,
+:root[data-theme="dark"] .run-tool summary:hover,
+:root[data-theme="dark"] .run-trace-heading:active,
+:root[data-theme="dark"] .run-tool summary:active { background:var(--hover); color:var(--ink); }
+:root[data-theme="dark"] .run-tool summary:hover .trace-tool-label { color:var(--ink); }
+:root[data-theme="dark"] .diff-panel,
+:root[data-theme="dark"] .sidebar-diff { border-color:var(--line); background:var(--panel); }
+:root[data-theme="dark"] .diff-code { border-top-color:var(--line); background:transparent; }
+:root[data-theme="dark"] .diff-hunk { background:var(--soft); color:var(--muted); }
+:root[data-theme="dark"] .diff-line-number { color:var(--hint); }
+:root[data-theme="dark"] .diff-row { color:var(--ink); }
+:root[data-theme="dark"] .diff-preview { background:var(--soft); border-color:var(--line); }
+
+/* ---------- 5. 焦点：环画在行内，避免被导引线或滚动容器裁切 ---------- */
+.run-trace-heading:focus-visible,
+.run-tool > summary:focus-visible,
+.thinking-toggle:focus-visible { outline-offset:-2px; }
+
+/* ---------- 6. 窄屏：点击目标 ≥32px；状态/摘要在两行内收住 ---------- */
+@media(max-width:650px) {
+  .run-trace-heading {
+    display:grid;
+    grid-template-columns:minmax(0,1fr) auto;
+    column-gap:8px; row-gap:2px; align-items:center;
+    min-height:0; margin-bottom:8px;
+  }
+  .run-trace-state { grid-column:1; grid-row:1; min-width:0; }
+  .run-trace-chevron { grid-column:2; grid-row:1; margin-left:0; justify-self:end; align-self:center; }
+  .run-trace-overview { grid-column:1; grid-row:2; min-width:0; }
+  .run-trace-stats { grid-column:2; grid-row:2; margin-left:0; justify-self:end; }
+  .run-trace-heading:not(:has(.run-trace-stats)) .run-trace-overview { grid-column:1/-1; }
+  /* 没有 runStatus 的历史轨迹（演示/旧数据）没有状态词：摘要直接占第一行，避免空行。 */
+  .run-trace-heading:not(:has(.run-trace-state)) .run-trace-overview { grid-column:1; grid-row:1; }
+  .run-trace-heading:not(:has(.run-trace-state)) .run-trace-stats { grid-column:1/-1; grid-row:2; }
+  .run-tool summary { min-height:36px; padding-top:6px; padding-bottom:6px; }
+  .thinking-toggle { min-height:32px; }
+  .diff-file-title button { display:inline-flex; align-items:center; min-height:32px; }
+  .diff-toolbar { gap:6px; }
+  .shell-bg-btn { min-height:32px; padding:4px 10px; }
+}
+
+/* 特异性护栏：ui.css 里更早的高特异性规则（.conversation .trace > summary /
+   .conversation .run-tool summary / .conversation .thinking-toggle）会压过
+   上面的裸选择器，这里用同级或更高特异性只补回“字号 + 触达高度”。 */
+.conversation .trace.run-trace > .run-trace-heading { min-height:32px; }
+.conversation .trace.run-trace .run-tool > summary {
+  min-height:32px; padding:5px 2px; font-size:var(--fs-13);
+}
+.conversation .trace.run-trace .thinking-toggle {
+  min-height:32px; padding:4px 2px; font-size:var(--fs-13);
+}
+.conversation .trace.run-trace .run-tool .code { font-size:var(--fs-12); line-height:1.6; }
+@media(max-width:650px) {
+  .conversation .trace.run-trace .run-tool > summary { min-height:36px; padding-top:6px; padding-bottom:6px; }
+  /* ui.css 的 .trace > summary { display:flex } 特异性高于 .run-trace-heading，
+     这里用完整轨道选择器把窄屏的两行网格真正启用。 */
+  .conversation .trace.run-trace > .run-trace-heading {
+    display:grid;
+    grid-template-columns:minmax(0,1fr) auto;
+    column-gap:8px; row-gap:2px; align-items:center;
+  }
+}
+
+
+/* ==========================================================================
+   2026-12-13 输入框上方状态胶囊：照抄 ZCode ComposerStatusRow / StatusCapsule
+   --------------------------------------------------------------------------
+   来源：zcode ui/src/v4/ConversationStatusPanel.tsx（Apache-2.0，见
+   THIRD-PARTY-NOTICES 中的 ZCode 条目）。按钮成果：h-8、rounded-full、
+   0.5px input-border、bg-input、pl-2 pr-2.5、gap-1.5、text-ui-base、
+   secondary text-ui-sm text-foreground-subtle、shadow-composer-soft。
+   我们保留：数据分组（文件变更 / Goal）与现有点击行为；模型、权限、
+   上下文仍在工具行，不搬到上方（避免改信息架构）。
+   ========================================================================== */
+:root {
+  --composer-chip-bg:#ffffff;
+  --composer-chip-border:rgba(13,13,13,.10);
+  --composer-chip-border-hover:rgba(13,13,13,.15);
+  --composer-chip-ink:#20242d;
+  --composer-chip-subtle:#6b7385;
+  --composer-chip-shadow:0 1px 3px rgba(0,0,0,.04),0 6px 18px rgba(0,0,0,.04);
+  --composer-chip-add:#1e8a3e;
+  --composer-chip-del:#e03131;
+}
+:root[data-theme="dark"] {
+  --composer-chip-bg:#2b2b2b;
+  --composer-chip-border:rgba(255,255,255,.10);
+  --composer-chip-border-hover:rgba(255,255,255,.15);
+  --composer-chip-ink:#eceef2;
+  --composer-chip-subtle:#a4a8b2;
+  --composer-chip-shadow:0 1px 3px rgba(0,0,0,.34),0 6px 18px rgba(0,0,0,.24);
+  --composer-chip-add:#46bf72;
+  --composer-chip-del:#ff5c5c;
+}
+.context-strip:not(:empty) {
+  display:flex; align-items:center; justify-content:center;
+  flex-wrap:wrap; gap:8px; margin:0 0 12px;
+}
+.context-strip .context-chip {
+  display:inline-flex; align-items:center; min-width:0; max-width:min(100%,16rem);
+  min-height:32px; padding:0 10px 0 8px; gap:6px;
+  border:0.5px solid var(--composer-chip-border); border-radius:999px;
+  background:var(--composer-chip-bg); color:var(--composer-chip-ink);
+  box-shadow:var(--composer-chip-shadow);
+  font-size:var(--fs-14); font-weight:400; line-height:1.4;
+  white-space:nowrap; transition:background-color var(--motion-fast) var(--motion-enter),
+    border-color var(--motion-fast) var(--motion-enter), color var(--motion-fast) var(--motion-enter);
+}
+.context-strip .context-chip:hover {
+  border-color:var(--composer-chip-border-hover);
+  background:color-mix(in srgb, var(--composer-chip-bg) 82%, var(--composer-chip-ink) 4%);
+  color:var(--composer-chip-ink);
+  transform:none;
+}
+.context-strip .context-chip:focus-visible { outline:2px solid var(--accent); outline-offset:2px; }
+.context-strip .context-chip svg { width:16px; height:16px; flex:none; color:currentColor; stroke-width:1.7; }
+.context-strip .context-chip small {
+  color:var(--composer-chip-subtle); font-size:var(--fs-12);
+  font-weight:400; font-variant-numeric:tabular-nums;
+}
+.context-strip .context-chip .change-add { color:var(--composer-chip-add); font-size:var(--fs-12); }
+.context-strip .context-chip .change-del { color:var(--composer-chip-del); font-size:var(--fs-12); }
+.context-strip .change-chip { gap:8px; }
+:root[data-theme="dark"] .context-strip .context-chip { border-color:var(--composer-chip-border); }
+@media(max-width:650px) {
+  .context-strip:not(:empty) { gap:6px; margin:0 0 10px; }
+  .context-strip .context-chip {
+    min-height:32px; padding:0 9px 0 7px; gap:5px; font-size:var(--fs-13);
+  }
+  .context-strip .context-chip small,
+  .context-strip .context-chip .change-add,
+  .context-strip .context-chip .change-del { font-size:var(--fs-11); }
+}
+
+/* 深色胶囊：旧规则 :root[data-theme="dark"] .context-chip 的特异性更高，
+   这里用同等作用域把它拉回 ZCode bg-input（#2b2b2b）与当前文字色。 */
+:root[data-theme="dark"] .context-strip .context-chip {
+  background:var(--composer-chip-bg);
+  border-color:var(--composer-chip-border);
+  color:var(--composer-chip-ink);
+  box-shadow:var(--composer-chip-shadow);
+}
+:root[data-theme="dark"] .context-strip .context-chip:hover {
+  border-color:var(--composer-chip-border-hover);
+  background:color-mix(in srgb, var(--composer-chip-bg) 88%, #ffffff 4%);
+  color:var(--composer-chip-ink);
+}
+:root[data-theme="dark"] .context-strip .context-chip svg { color:currentColor; }
+:root[data-theme="dark"] .context-strip .context-chip small { color:var(--composer-chip-subtle); }
+@media(max-width:650px) {
+  /* ZCode 的状态胶囊在窄屏仍用 text-ui-base；只有多个胶囊之间的 gap 收紧。 */
+  .context-strip .context-chip { font-size:var(--fs-14); }
+  .context-strip .context-chip small,
+  .context-strip .context-chip .change-add,
+  .context-strip .context-chip .change-del { font-size:var(--fs-12); }
 }

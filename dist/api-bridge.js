@@ -913,7 +913,7 @@
       }
     }
 
-    const msg = { role: "user", text: bodyText, local: true };
+    const msg = { role: "user", text: bodyText, local: true, ts: Date.now() };
     session.messages.push(msg);
     bridge.pendingUsers.push({ sid, text: bodyText, msg: msg });
     if (!backgroundCreation && isVisibleSession(sid)) {
@@ -1428,6 +1428,8 @@
             text: text,
             id: messageId || undefined,
             seq: event.seq,
+            // 事件信封带 created_at；本地刚发出时已有 ts，回放时用它显示同一套时间戳。
+            ts: data.created_at || event.created_at || Date.now(),
             synthetic: Boolean(data.synthetic),
             injection: Boolean(data.injection),
             goalContinuation: Boolean(data.goal_continuation)

@@ -15,7 +15,7 @@ if (typeof i18nRegister === 'function') i18nRegister({
   '子智能体':'Sub-agent','子代理':'Sub-agents','本轮子代理':'Sub-agents this round','全部子代理':'All sub-agents','向子代理发送消息':'Message the sub-agent','发送给子代理':'Send to sub-agent',
   '本轮进展':'This round','思考中':'Thinking','思考了':'Thought for','思考':'Thought','秒':'s',
   '失败':'Failed','已停止':'Stopped','未完成':'Not finished','等待结果':'Awaiting result','完成':'Done','工具':'Tool','已中断':'Interrupted',
-  '写入 {n} 个文件':'Wrote {n} file(s)','修改 {n} 个文件':'Edited {n} file(s)','Shell {n} 次':'Shell × {n}','工具 {n} 次':'Tools × {n}','，':', ',
+  '写入 {n} 个文件':'Wrote {n} file(s)','修改 {n} 个文件':'Edited {n} file(s)','写入 {n} 次':'Edits × {n}','读取 {n} 次':'Reads × {n}','搜索 {n} 次':'Searches × {n}','Shell {n} 次':'Shell × {n}','工具 {n} 次':'Tools × {n}','，':', ',
   '命令':'Command','退出码 {n}':'Exit code {n}','输出':'Output','工具结果':'Tool result','没有输出':'No output',
   '移至后台':'Move to background','正在转入后台…':'Moving to background…','已转入后台 · {id}':'Moved to background · {id}',
   '展开本卡查看输出':'Expand this card to view output','重新尝试':'Try again',
@@ -29,7 +29,8 @@ if (typeof i18nRegister === 'function') i18nRegister({
   '等待工具结果':'Awaiting tool result','工具未完成':'Tool not finished','未收到工具详情':'No tool details received',
   '在右侧打开 {name} 差异':'Open {name} diff on the right','{name} 差异':'{name} diff','内容未发生变化':'No changes','未收到差异内容':'No diff received',
   '收起公开思考过程':'Collapse public reasoning','展开公开思考过程':'Expand public reasoning','公开思考过程':'public reasoning',
-  '你':'You','模型':'Model','等待回复':'Awaiting reply','定位第 {n} 轮对话':'Jump to turn {n}',
+  '你':'You','今天':'Today','模型':'Model','等待回复':'Awaiting reply','定位第 {n} 轮对话':'Jump to turn {n}',
+  '还没有消息':'No messages yet','从下方输入提示，开始这段对话。':'Type a prompt below to start this conversation.',
   '输入提示… / 命令 · @ 引用':'Type a prompt… / commands · @ refs','输入提示…':'Type a prompt…',
   '下一步时发出':'Sends with next turn','立即发送':'Send now','撤回':'Remove','引用':'Quote',
   '追加消息':'Queue message','停止运行':'Stop run','发送消息':'Send message','完全权限':'Full permissions','替我审批':'Ask me first',
@@ -51,7 +52,7 @@ if (typeof i18nRegister === 'function') i18nRegister({
   '正在读取子代理记录…':'Reading sub-agent records…','无法读取子代理记录（{error}）。':'Cannot read sub-agent records ({error}).','无法读取子代理记录。':'Cannot read sub-agent records.','子代理还没有消息。':'The sub-agent has no messages yet.',
   '目标':'Goal','文件':'Files','工作区面板':'Workspace panel','读取过的文件':'Files read',
   '还没有文件改动':'No file changes yet','文件差异会在任务执行后出现在这里。':'File diffs will appear here after the run.',
-  '没有运行中的子代理':'No running sub-agents','子代理启动后会出现在这里；已结束的子代理仍在主对话的启动行里可点开查看。':'Sub-agents appear here once started; finished ones remain clickable in the main conversation launch row.',
+  '没有运行中的子代理':'No running sub-agents','没有运行中的子代理或后台任务':'No running sub-agents or background tasks','子代理与后台任务会显示在这里。':'Sub-agents and background shells appear here while they run.','子代理启动后会出现在这里；已结束的子代理仍在主对话的启动行里可点开查看。':'Sub-agents appear here once started; finished ones remain clickable in the main conversation launch row.',
   '停止':'Stop','正在推进':'In progress','设定目标后，代理会围绕目标持续推进':'Set a goal and the agent will keep working toward it',
   'To Do 计划':'To Do plan','暂无计划':'No plan yet','所有计划项已完成':'All plan items completed','{done} / {total} 项完成':'{done} / {total} completed',
   '输入 /plan 描述步骤，即可建立本轮任务清单':'Type /plan with steps to build this turn’s checklist','输入 /plan 描述步骤，即可建立本轮任务清单。':'Type /plan with steps to build this turn’s checklist.',
@@ -79,7 +80,7 @@ if (typeof i18nRegister === 'function') i18nRegister({
   '添加工作区':'Add workspace','新建文件夹':'New folder','新建工作区文件夹':'New workspace folder','目录绝对路径':'Absolute directory path',
   '目录不存在时会自动创建（含父目录）；已存在则直接使用。':'The directory is created if missing (including parents); an existing one is used as-is.','创建并使用':'Create & use',
   '会话操作':'Session actions','重命名':'Rename','置顶 / 取消置顶':'Pin / Unpin','归档':'Archive','重命名会话':'Rename session','会话名称':'Session name','会话已归档':'Session archived',
-  '开启':'Enable','关闭':'Disable','关闭文件':'Close file','已运行 {d}':'Running {d}','已 {d}':'{d} elapsed','Goal 待开始':'Goal pending','Goal 已暂停':'Goal paused','Goal 已阻塞':'Goal blocked','删除':'Delete','远程控制 · 实验性':'Remote control · experimental','此功能开发中。':'Under development.','知道了':'Got it',
+  '开启':'Enable','关闭':'Disable','关闭文件':'Close file','已运行 {d}':'Running {d}','输入 {n}':'In {n}','输出 {n}':'Out {n}','缓存 {n}':'Cache {n}','后台命令':'background command','已 {d}':'{d} elapsed','Goal 待开始':'Goal pending','Goal 已暂停':'Goal paused','Goal 已阻塞':'Goal blocked','删除':'Delete','远程控制 · 实验性':'Remote control · experimental','此功能开发中。':'Under development.','知道了':'Got it',
   '允许执行 Shell？':'Allow Shell?','python3 check_layout.py · 检查工作区布局':'python3 check_layout.py · checks workspace layout','拒绝':'Deny','允许本次':'Allow once',
   '工具已获准':'Tool approved','工具请求已拒绝':'Tool request denied','已提交选择，代理继续工作':'Choice submitted; the agent continues',
   '工作区绝对路径':'Absolute workspace path','会话将在该目录下运行；路径需已存在。':'Sessions run in this directory; the path must already exist.','使用此工作区':'Use this workspace',
@@ -135,7 +136,8 @@ let runStartedAt=null,runClock=null,thinkingTimer=null,toolTimer=null,streamTime
 let cotCollapsedSteps=new Set();
 let renderedConversation=null,renderedTraceState=new Map(),selectedTraceDiff=null,shellAutoShown=new Set();
 // P16-1/P11：子代理卡片计时器、子代理详情缓存、文件文本预览缓存。
-let agentClock=null,agentDetail=null;
+let agentClock=null,agentDetail=null,agentOverviewTimer=null;
+let agentOverview={agents:[],background:[],at:0};
 const filePreviews=new Map();
 // 任务 B：只在前端记住「会话 -> 当前 run_id」。发送接口本来就在响应里返回
 // run.id / active_run_id，这里只读不回写；桥接层不需要为 UI 增加额外字段。
@@ -639,7 +641,9 @@ function renderRunTrace(message,key,extraLive=false) {
     const label='<span class="trace-tool-label" title="'+escapeHTML(rawLabel)+'">'+toolLabelParts(rawLabel)+'</span>';
     const count=isFileChange(step)?'<span class="diff-count">'+deltaMarkup(step.diff)+'</span>':'';
     const duration=Number.isFinite(step.durationMs)?'<span class="trace-duration">'+formatToolDuration(step.durationMs)+'</span>':'';
-    const end='<span class="end trace-tool-status '+(running&&live?'tool-running':failed||stopped?'tool-stopped':'')+'">'+(running&&live?'<span class="spinner" aria-hidden="true"></span>':'')+t(status)+'</span>';
+    // 失败与停止是两种语义：失败用危险色，停止保持中性弱化，不再共用一种棕色。
+    const statusClass=running&&live?'tool-running':failed?'tool-failed':stopped?'tool-stopped':'';
+    const end='<span class="end trace-tool-status '+statusClass+'">'+(running&&live?'<span class="spinner" aria-hidden="true"></span>':'')+t(status)+'</span>';
     // 仅当前运行中的前台 shell 卡片提供「移至后台」；历史卡、后台工具和 demo 不显示。
     const shellAction=step.type==='tool'&&step.kind==='shell'&&step.callId&&shellCommand(step)
       ?renderShellBackground(step,{demo:Boolean(message.demo),live,running}):'';
@@ -652,31 +656,44 @@ function renderRunTrace(message,key,extraLive=false) {
   }).join('');
   const {count,added,removed}=traceStats(steps);
   const thoughts=steps.filter(step=>step.type==='thinking');
+  const reasoningTokens=Math.max(0,Number(message.reasoningTokens)||0);
   const summary=[];
   if(thoughts.length){
     const thought=thoughts.find(step=>step.active);
     const seconds=thought?'<span class="thinking-seconds" data-step="'+escapeHTML(thought.id)+'">'+lineCount(thought.seconds)+'</span>':String(thoughts.reduce((sum,step)=>sum+lineCount(step.seconds),0));
-    summary.push((thought?t('思考中'):t('思考'))+' '+seconds+' '+t('秒'));
+    if(live&&thought){
+      // 运行中仍显示思考秒数（流式进度）；完成后改为本轮的思考 token。
+      summary.push(t('思考中')+' '+seconds+' '+t('秒'));
+    }else if(reasoningTokens>0){
+      summary.push(t('思考 {n} tokens',{n:formatThoughtTokens(reasoningTokens)}));
+    }else{
+      summary.push(t('思考')+' '+seconds+' '+t('秒'));
+    }
   }
-  const toolCount=steps.length-thoughts.length;
-  if(toolCount){
-    // PRD:196-200：按类型拆分「写入/修改/Shell」次数，而不是笼统的「工具 N 次」。
-    // 文件数量与 +/− 由右侧 stats 统一展示，这里只补充 Shell 次数，避免重复。
-    const shells=steps.filter(step=>step.type==='tool'&&step.kind==='shell').length;
-    const detail=[];
-    if(shells)detail.push(t('Shell {n} 次',{n:shells}));
-    // 有文件变更时右侧 stats 已经显示“修改/写入 N 个文件”，不再叠加笼统的工具次数。
-    if(detail.length)summary.push(detail.join(t('，')));
-    else if(!count)summary.push(t('工具 {n} 次',{n:toolCount}));
+  // 工具调用按类型聚合：写入/编辑、Shell、读取、搜索、其他。文件数与 +/− 只在右侧 stats 出现。
+  const toolCounts={write:0,shell:0,read:0,search:0,tool:0};
+  for(const step of steps){
+    if(step.type!=='tool')continue;
+    const raw=String(step.label||step.name||'');
+    const kind=String(step.kind||'');
+    if(kind==='modify'||kind==='write'||kind==='edit'||isFileChange(step))toolCounts.write++;
+    else if(kind==='shell')toolCounts.shell++;
+    else if(/搜索|检索|查找|search|grep|glob/i.test(raw))toolCounts.search++;
+    else if(kind==='read')toolCounts.read++;
+    else toolCounts.tool++;
   }
+  if(toolCounts.write)summary.push(t('写入 {n} 次',{n:toolCounts.write}));
+  if(toolCounts.shell)summary.push(t('Shell {n} 次',{n:toolCounts.shell}));
+  if(toolCounts.read)summary.push(t('读取 {n} 次',{n:toolCounts.read}));
+  if(toolCounts.search)summary.push(t('搜索 {n} 次',{n:toolCounts.search}));
+  if(toolCounts.tool)summary.push(t('工具 {n} 次',{n:toolCounts.tool}));
   const stats=count?'<span class="run-trace-stats"><span>'+t('修改 {n} 个文件',{n:count})+'</span><span class="run-trace-delta"><b>+'+added+'</b><b>−'+removed+'</b></span></span>':'';
   // 与 ZCode 一致的单一状态行：状态 + 用时 + 步骤摘要，不再有独立的
   // “本轮进展”标题和下方 active-line 两块重复信息。
   const statusText=live?t('工作中'):({completed:'已完成',cancelled:'已停止',failed:'运行失败',interrupted:'已中断'}[message.runStatus]||'');
-  // 有活跃思考时，“思考 N 秒”已经表达了当前进度，不再重复显示运行秒数。
+  // 运行中只在没有活跃思考时显示已用时；完成后不显示时长，用时留给统计面板。
   const hasActiveThinking=thoughts.some(step=>step.active);
-  const elapsed=live&&runStartedAt&&!hasActiveThinking?formatRunDuration(Date.now()-runStartedAt):
-    (!live&&Number.isFinite(message.runDurationMs)?formatRunDuration(message.runDurationMs):'');
+  const elapsed=live&&runStartedAt&&!hasActiveThinking?formatRunDuration(Date.now()-runStartedAt):'';
   const headingLive=statusText?'<span class="run-trace-state">'+(live?'<span class="budian" aria-hidden="true"></span>':'<span class="run-trace-dot" aria-hidden="true"></span>')+'<strong>'+statusText+'</strong>'+(elapsed?'<span class="run-trace-elapsed"'+(live?' id="runElapsed"':'')+'>'+elapsed+'</span>':'')+'</span>':'';
   // 运行中默认展开“本轮进展”，否则自动展开的思考块仍被外层 <details> 藏住；
   // 若用户中途手动收起（previous.open=false），后续渲染继续尊重该选择。
@@ -697,7 +714,10 @@ function formatToolDuration(ms) {
 function toolLabelParts(text) {
   const value=String(text||'').trim();
   const slash=Math.max(value.lastIndexOf('/'),value.lastIndexOf('\\'));
-  if(slash>0&&slash<value.length-1){
+  const tail=slash>0?value.slice(slash+1):'';
+  // 只有“最后一段确实是文件名”时才做中段省略；长命令（tail 里还有空格/参数）
+  // 保持从命令开头截断，否则窄屏只剩参数尾部，读不出跑的是什么。
+  if(slash>0&&tail&&!/\s/.test(tail)){
     return '<span class="trace-label-lead">'+escapeHTML(value.slice(0,slash+1))+'</span><span class="trace-label-tail">'+escapeHTML(value.slice(slash+1))+'</span>';
   }
   return '<span class="trace-label-lead">'+escapeHTML(value)+'</span>';
@@ -912,10 +932,33 @@ function answerInnerHTML(text){
   }
   return html||'<span class="answer-p"></span>';
 }
+// 单轮思考 token：优先消息自身字段，其次 usage（老事件/中断）。
+function messageReasoningTokens(message){
+  const direct=Number(message&&message.reasoning_tokens);
+  if(Number.isFinite(direct)&&direct>0)return direct;
+  const usage=message&&message.usage;
+  if(!usage||typeof usage!=='object')return 0;
+  const nested=usage.completion_tokens_details;
+  const value=Number((nested&&nested.reasoning_tokens)??usage.reasoning_tokens);
+  return Number.isFinite(value)&&value>0?value:0;
+}
 function answerMarkup(text,streaming){
   return '<p class="answer '+(streaming?'streaming-answer':'')+'" '+(streaming?'data-stream-answer="true"':'')+'>'+answerInnerHTML(text)+'</p>';
 }
 window.answerInnerHTML=answerInnerHTML;
+// 用户消息时间戳：今天只显示时分，跨天补日期，跨年补年份；无效时间返回空串。
+// 服务端事件没有 ts 时优雅退化为只显示“你”，不伪造时间。
+function formatTurnTime(value){
+  if(value===undefined||value===null||value==='')return '';
+  const date=value instanceof Date?value:new Date(value);
+  if(!Number.isFinite(date.getTime()))return '';
+  const now=new Date(),pad=n=>String(n).padStart(2,'0');
+  const hm=pad(date.getHours())+':'+pad(date.getMinutes());
+  if(date.toDateString()===now.toDateString())return t('今天')+' '+hm;
+  const monthDay=pad(date.getMonth()+1)+'-'+pad(date.getDate());
+  if(date.getFullYear()===now.getFullYear())return monthDay+' '+hm;
+  return date.getFullYear()+'-'+monthDay+' '+hm;
+}
 function renderMessageTurns(){
   const messages=current().messages||[];
   const turns=[];
@@ -929,7 +972,7 @@ function renderMessageTurns(){
       if(turn.user.synthetic||turn.user.injection){
         html+='<div class="turn note-turn" id="msg'+turn.userIndex+'"><div class="system-note">'+escapeHTML(turn.user.text)+'</div></div>';
       }else{
-        html+='<div class="turn user-turn" id="msg'+turn.userIndex+'"><div class="turn-meta">'+t('你')+'</div><div class="user-message">'+escapeHTML(turn.user.text)+'</div></div>';
+        html+='<div class="turn user-turn" id="msg'+turn.userIndex+'"><div class="turn-meta">'+t('你')+(formatTurnTime(turn.user.ts)?' <span>'+escapeHTML(formatTurnTime(turn.user.ts))+'</span>':'')+'</div><div class="user-message">'+escapeHTML(turn.user.text)+'</div></div>';
       }
     }
     if(!turn.assistants.length)return html;
@@ -937,7 +980,7 @@ function renderMessageTurns(){
     const anyLive=turn.assistants.some(entry=>isLiveTrace(entry.message));
     const first=turn.assistants[0],last=turn.assistants.at(-1);
     const traceKey=first.message.id||('msg'+first.index);
-    const trace=tools.length?renderRunTrace({tools,demo:false,runId:last.message.runId,runStatus:anyLive?'running':last.message.runStatus},traceKey,anyLive):'';
+    const trace=tools.length?renderRunTrace({tools,demo:false,runId:last.message.runId,runStatus:anyLive?'running':last.message.runStatus,runDurationMs:last.message.runDurationMs,reasoningTokens:turn.assistants.reduce((sum,entry)=>sum+messageReasoningTokens(entry.message),0)},traceKey,anyLive):'';
     const answers=turn.assistants.map(entry=>{
       const text=String(entry.message.text??'');
       if(!text&&!entry.message.streaming)return '';
@@ -956,7 +999,7 @@ function renderFeed() {
   const sameView=viewId===renderedConversation;
   const follow=!sameView||isNearScrollEnd(feed,48);
   const scrollTop=feed.scrollTop;
-  if(!sameView){cotExpandedStep=null;cotCollapsedSteps.clear();selectedTraceDiff=null;}
+  if(!sameView){cotExpandedStep=null;cotCollapsedSteps.clear();selectedTraceDiff=null;agentOverview={agents:[],background:[],at:0};}
   renderedTraceState=sameView?readTraceView(conversation):new Map();
   const focusKey=sameView?traceFocusKey(document.activeElement):'';
   renderedConversation=viewId;
@@ -969,11 +1012,13 @@ function renderFeed() {
 
   let html='';
   if(current().demo) html=
-    '<div class="turn user-turn" id="turn0"><div class="turn-meta">'+t('你')+' <span>今天 09:41</span></div><div class="user-message">按手写 PRD 整理工作区首页。保持界面简洁，任务、文件和子代理都可以随时查看。</div></div>'+
+    '<div class="turn user-turn" id="turn0"><div class="turn-meta">'+t('你')+' <span>'+t('今天')+' 09:41</span></div><div class="user-message">按手写 PRD 整理工作区首页。保持界面简洁，任务、文件和子代理都可以随时查看。</div></div>'+
     '<div class="turn" id="turn1">'+toolTrace('demo')+'<p class="answer">好的。我先读取工作区约定，再整理三栏布局和输入框交互。</p>'+
     '<p class="answer">首页结构已搭好，当前的改动在 <button class="inline-file" data-do="file" data-value="App.py">App.py</button> 和 <span class="file-reference"><button class="inline-file" data-do="file" data-value="ui.css">ui.css</button>。</span>\n我会按任务需要安排子代理，接着完成任务面板和文件差异预览。</p>'+
     '<div class="agent-links">'+agentLaunches(current().agents||[])+'</div></div>';
   html+=renderMessageTurns();
+  // 空会话（例如刚建立、还没有任何消息的会话）给一个安静的起点，而不是纯空白。
+  if(!html.trim())html='<div class="conversation-empty"><span class="budian" aria-hidden="true"></span><p>'+t('还没有消息')+'</p><small>'+t('从下方输入提示，开始这段对话。')+'</small></div>';
   conversation.innerHTML=html;
   restoreTraceView(conversation);
   syncAgentClock();
@@ -1196,13 +1241,10 @@ function renderStrip() {
   }
   // 2026-12-05 用户口径：开新对话时隐藏上下文条（没有上下文可显示）；
   // 工作区选择改为左对齐、常驻底部工具行，真正开始任务后才按需显示上下文/进度 chip。
-  const reasoningTokens=sessionReasoningTokens(current());
-  const reasoningChip=!isHome&&reasoningTokens>0
-    ?button('menu',icon('spark')+'<span>'+t('思考 {n} tokens',{n:formatThoughtTokens(reasoningTokens)})+'</span>','context','context-chip reasoning-chip')
-    :'';
+  // 用户裁定：思考 token 不再占用输入框上方；它归入运行状态行（状态 · 用时 · 思考 tokens · 工具次数）。
   renderHomeWorkspaceControl();
   $('contextStrip').innerHTML=isHome?''
-    : (stats.count?button('file','<span>'+t('{n} 个文件',{n:stats.count})+'</span><span class="change-add">+'+stats.added+'</span><span class="change-del">−'+stats.removed+'</span>',stats.names[0],'context-chip change-chip'):'')+goalChip+reasoningChip;
+    : (stats.count?button('file','<span>'+t('{n} 个文件',{n:stats.count})+'</span><span class="change-add">+'+stats.added+'</span><span class="change-del">−'+stats.removed+'</span>',stats.names[0],'context-chip change-chip'):'')+goalChip;
 }
 
 // 首页工作区选择：放在输入框底部工具行最左侧（左对齐），不占用上下文条。
@@ -1524,12 +1566,12 @@ function renderInspector() {
     if(!html)html='<div class="panel-empty">'+icon('file')+'<strong>'+t('还没有文件改动')+'</strong><span>'+t('文件差异会在任务执行后出现在这里。')+'</span></div>';
   }
   if(tab==='goal') html=goalContents();
-  const runningAgentsCount=runningAgentCount();
-  if(tab==='agents') html=runningAgentsCount?'<div class="inspector-agent-list">'+agentRows()+'</div>':'<div class="panel-empty">'+icon('robot')+'<strong>'+t('没有运行中的子代理')+'</strong><span>'+t('子代理启动后会出现在这里；已结束的子代理仍在主对话的启动行里可点开查看。')+'</span></div>';
+  if(tab==='agents') html=agentsContents();
   if(tab==='agent') html='<div class="agent-thread"><button type="button" class="agent-back" data-do="inspector-tab" data-value="agents">'+icon('chevron')+t('全部子代理')+'</button>'+
     (session.demo?toolTrace('demo-agent')+'<p class="answer">好的，我来解决。</p>':agentThreadHTML(agent))+'</div>'+(session.demo?'<form id="agentForm" '+(agent.status==='running'?'':'hidden')+' class="agent-composer"><textarea name="message" aria-label="'+t('向子代理发送消息')+'" placeholder="'+t('输入提示…')+'" required></textarea><div class="composer-toolbar">'+button('kill-agent',t('停止'),undefined,'text-btn')+'<button class="send" aria-label="'+t('发送给子代理')+'">'+icon('send')+'</button></div></form>':agent.status==='running'?'<form id="agentForm" class="agent-composer"><textarea name="message" aria-label="'+t('向子代理发送消息')+'" placeholder="'+t('输入提示…')+'" required></textarea><div class="composer-toolbar">'+button('kill-agent',t('停止'),undefined,'text-btn')+'<button class="send" aria-label="'+t('发送给子代理')+'">'+icon('send')+'</button></div></form>':'');
   $('inspectorBody').innerHTML=html;
   syncAgentClock();
+  syncAgentOverviewPolling();
 }
 function renderStatusPreview(selected='task'){
   const panel=$('statusPreview');if(!panel)return;
@@ -1572,13 +1614,94 @@ function taskContents() {
 }
 
 function fileRow(name) { const f=files[name];return button('file',icon('file')+'<span class="panel-name">'+escapeHTML(name)+'</span><span class="diff-count"><span class="add">+'+f.plus+'</span><span class="del">−'+f.minus+'</span></span>',name,'panel-row'); }
-function agentRows() {
-  // P04/§7：右栏列表只显示运行中的子代理；已完成的仍保留在主对话的启动行里可点开查看。
-  const running=collectCurrentAgents().filter(agent=>normalizeAgentStatus(agent.status)==='running');
-  return agentLaunches(running);
+// 活跃子代理与后台 shell 的运行时快照。数据来自新增的
+// GET /api/sessions/{id}/agents（runtime 从既有 runs/usage 与 ShellManager 汇总）。
+async function loadAgentOverview(force=false){
+  const session=current();
+  if(!session||session.demo||!session.id)return;
+  if(!force&&Date.now()-agentOverview.at<1800)return;
+  try{
+    const res=await fetch('/api/sessions/'+encodeURIComponent(session.id)+'/agents',{headers:{Accept:'application/json'}});
+    if(!res.ok)return;
+    const data=await res.json();
+    if(current()!==session)return;
+    agentOverview={
+      agents:Array.isArray(data.agents)?data.agents:[],
+      background:Array.isArray(data.background)?data.background:[],
+      at:Date.now(),
+    };
+    if(tab==='agents')renderInspector();
+  }catch{}
+}
+function syncAgentOverviewPolling(){
+  const session=current();
+  const active=tab==='agents'&&session&&!session.demo&&Boolean(session.id);
+  if(active&&!agentOverviewTimer)agentOverviewTimer=setInterval(()=>loadAgentOverview(true),2500);
+  if(!active&&agentOverviewTimer){clearInterval(agentOverviewTimer);agentOverviewTimer=null;}
+  if(active)loadAgentOverview(false);
+}
+function agentClockMarkup(startedAt,elapsedMs){
+  const parsed=Date.parse(String(startedAt||''));
+  const fallback=Number.isFinite(elapsedMs)?formatRunDuration(Math.max(0,elapsedMs)):'';
+  if(!Number.isFinite(parsed))return escapeHTML(fallback);
+  return '<span data-agent-clock="'+parsed+'">'+escapeHTML(formatRunDuration(Math.max(0,Date.now()-parsed)))+'</span>';
+}
+function runtimeTokenBits(usage){
+  const value=usage&&typeof usage==='object'?usage:{};
+  const input=Number(value.input_tokens)||0,output=Number(value.output_tokens)||0,cached=Number(value.cached_tokens)||0;
+  const rate=Number(value.cache_hit_rate)||0;
+  return [
+    '<span class="agent-runtime-stat">'+t('输入 {n}',{n:formatTokenCount(input)})+'</span>',
+    '<span class="agent-runtime-stat">'+t('输出 {n}',{n:formatTokenCount(output)})+'</span>',
+    '<span class="agent-runtime-stat">'+t('缓存 {n}',{n:formatTokenCount(cached)})+(rate>0?' · '+Math.round(rate*100)+'%':'')+'</span>'
+  ].join('');
+}
+function runtimeAgentRow(agent){
+  const status=normalizeAgentStatus(agent.status)||'running';
+  const label={running:'运行中',idle:'空闲',completed:'已完成',failed:'已失败',killed:'已终止'}[status]||status;
+  const id=agent.agent_id||agent.id||agent.name;
+  const elapsed=Number(agent.elapsed_ms);
+  return '<button type="button" class="agent-runtime-row" data-do="agent" data-value="'+escapeHTML(id)+'" title="'+escapeHTML(agent.description||agent.name||'')+'">'
+    +'<span class="agent-runtime-head"><span class="budian" aria-hidden="true"></span><span class="agent-runtime-name">'+escapeHTML(agent.name||agent.description||id)+'</span><span class="agent-runtime-state '+status+'">'+escapeHTML(t(label))+'</span></span>'
+    +'<span class="agent-runtime-meta"><span class="agent-runtime-clock">'+t('已运行 {d}',{d:agentClockMarkup(agent.started_at,elapsed)})+'</span>'+runtimeTokenBits(agent.usage)+'</span>'
+    +'</button>';
+}
+function runtimeBackgroundRow(task){
+  const command=String(task.command||task.label||'');
+  const cwd=String(task.cwd||'');
+  return '<div class="agent-runtime-row background" title="'+escapeHTML(command+(cwd?'\n'+cwd:''))+'">'
+    +'<span class="agent-runtime-head"><span class="agent-runtime-cmd">'+escapeHTML(command||t('后台命令'))+'</span><span class="agent-runtime-state running">'+escapeHTML(t('运行中'))+'</span></span>'
+    +'<span class="agent-runtime-meta"><span class="agent-runtime-clock">'+t('已运行 {d}',{d:agentClockMarkup(task.started_at,task.elapsed_ms)})+'</span>'+(cwd?'<span class="agent-runtime-cwd">'+escapeHTML(cwd)+'</span>':'')+'</span>'
+    +'</div>';
+}
+function agentsContents(){
+  const session=current();
+  const fallback=collectCurrentAgents().filter(agent=>normalizeAgentStatus(agent.status)==='running');
+  if(session&&session.demo){
+    // Demo has no backend; keep the existing event roster so the tab still demonstrates the layout.
+    if(!fallback.length)return '<div class="panel-empty">'+icon('robot')+'<strong>'+t('没有运行中的子代理')+'</strong><span>'+t('子代理启动后会出现在这里；已结束的子代理仍在主对话的启动行里可点开查看。')+'</span></div>';
+    return '<div class="inspector-agent-list">'+agentLaunches(fallback)+'</div>';
+  }
+  const agents=Array.isArray(agentOverview.agents)?agentOverview.agents:[];
+  const background=Array.isArray(agentOverview.background)?agentOverview.background:[];
+  // Endpoint not reached yet / older host: fall back to the event roster rather than an empty panel.
+  const rows=agents.length?agents.map(runtimeAgentRow).join(''):agentLaunches(fallback);
+  const running=agents.filter(agent=>normalizeAgentStatus(agent.status)==='running').length||fallback.length;
+  const backgroundRows=background.map(runtimeBackgroundRow).join('');
+  if(!rows&&!backgroundRows)return '<div class="panel-empty">'+icon('robot')+'<strong>'+t('没有运行中的子代理或后台任务')+'</strong><span>'+t('子代理与后台任务会显示在这里。')+'</span></div>';
+  const agentSection=rows?'<section class="runtime-section" aria-label="'+escapeHTML(t('子代理'))+'"><div class="runtime-section-title"><span>'+t('子代理')+'</span><small>'+(agents.length||running)+'</small></div><div class="agent-runtime-list">'+rows+'</div></section>':'';
+  const bgSection=backgroundRows?'<section class="runtime-section" aria-label="'+escapeHTML(t('后台任务'))+'"><div class="runtime-section-title"><span>'+t('后台任务')+'</span><small>'+background.length+'</small></div><div class="agent-runtime-list">'+backgroundRows+'</div></section>':'';
+  return agentSection+bgSection;
 }
 function runningAgentCount() {
-  return collectCurrentAgents().filter(agent=>normalizeAgentStatus(agent.status)==='running').length;
+  const ids=new Set();
+  for(const agent of collectCurrentAgents()){
+    if(normalizeAgentStatus(agent.status)==='running')ids.add(String(agent.id||agent.agent_id||agent.name));
+  }
+  for(const agent of agentOverview.agents||[]){
+    if(normalizeAgentStatus(agent.status)==='running')ids.add(String(agent.agent_id||agent.id||agent.name));
+  }
+  return ids.size;
 }
 function openInspector(which) { tab=which||tab; $('app').classList.remove('hide-right'); renderInspector();updateDrawers(); }
 function menu(anchor, html) {
@@ -1762,7 +1885,7 @@ function send(queuedText) {
   if(text.startsWith('/压缩')||text.startsWith('/compact')) { $('prompt').value='';compressContext();return; }
   if(isHome) newSession(true);
   if(current().name===t('新建对话'))current().name=text.slice(0,18);
-  current().messages.push({role:'user',text:text+(refs.length?'\n'+refs.map(r=>'@'+r).join(' '):'')});refs=[];$('references').hidden=true;
+  current().messages.push({role:'user',text:text+(refs.length?'\n'+refs.map(r=>'@'+r).join(' '):''),ts:Date.now()});refs=[];$('references').hidden=true;
   isHome=false;busy=true;startRunClock();if(queuedText===undefined)$('prompt').value='';renderFeed();$('feed').scrollTop=$('feed').scrollHeight;
   const session=current();
   pendingRun=()=>runMockToolSequence(session,text);

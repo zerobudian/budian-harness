@@ -1903,3 +1903,112 @@ body:has(.app.home-mode), body:has(.app.chat-mode) { background: var(--bg); }
     font-size: 10.5px;
   }
 }
+
+/* ==========================================================================
+   2026-12-13 会话区一致性收口（对照 ZCode DESIGN.md，不改信息架构）
+   --------------------------------------------------------------------------
+   1) 阅读栏与输入框同宽同轴：此前 1280 下回答文字 x=386、输入文字 x≈344，
+      两条文字轨道差 42px；现在外壳同为 820px，文字轨道差收敛到 5px 内。
+   2) 题级回到 18/16/14 三档，不再用 1.06em 造出 14.8px 的“伪 h3”。
+   3) 回答内代码块横向滚动，长 URL/长命令不再把会话撑宽。
+   4) 块间距回到 4/8 栅格；空会话补一个安静的空态，而不是纯白。
+   ========================================================================== */
+:root {
+  --fs-17:17px; --fs-18:18px;
+  --chat-column:820px; --chat-gutter:20px;
+  --warn-ink:#8a5a12; /* 浅色下 6.1:1；旧 #c98a2b 只有 2.94:1 */
+}
+:root[data-theme="dark"] { --warn-ink:#e0b062; }
+
+/* 1. 阅读栏与输入框 */
+.conversation {
+  max-width:var(--chat-column);
+  padding-left:var(--chat-gutter);
+  padding-right:var(--chat-gutter);
+}
+.chat-mode .composer-inner { max-width:var(--chat-column); }
+@media (min-width:651px) {
+  .chat-mode .composer-area {
+    padding-left:var(--chat-gutter);
+    padding-right:var(--chat-gutter);
+  }
+}
+
+/* 2. 时间戳与正文行高 */
+.turn-meta span { font-variant-numeric:tabular-nums; }
+.conversation .user-message { line-height:1.6; }
+
+/* 3. 回答内 Markdown 字阶：h1 18 / h2 16 / h3-h6 14，只靠字重区分 */
+.answer .md-h { font-size:var(--fs-14); line-height:1.4; font-weight:600; margin:10px 0 4px; }
+.answer .md-h:first-child { margin-top:0; }
+.answer .md-h1 { font-size:var(--fs-18); line-height:1.3; margin-top:14px; }
+.answer .md-h2 { font-size:var(--fs-16); line-height:1.35; }
+.answer .md-h3,.answer .md-h4 { font-weight:600; }
+.answer .md-h5 { font-weight:500; }
+.answer .md-h6 { font-weight:400; }
+.answer .md-code-inline { font-size:var(--fs-12); }
+/* 链接在 14px 正文里要过 4.5:1；旧 accent #3479e3 只有 4.21:1 */
+.answer a { color:color-mix(in srgb, var(--accent) 76%, var(--ink)); text-underline-offset:2px; }
+.answer a:hover { opacity:1; text-decoration-thickness:2px; }
+.answer pre.md-code { max-width:100%; overflow-x:auto; overscroll-behavior-x:contain; }
+
+/* 4. 块间距回到 4/8 栅格 */
+.conversation .turn { margin-bottom:16px; }
+.conversation .turn.user-turn { margin-bottom:20px; }
+.conversation .trace.run-trace { margin:12px 0; }
+.conversation .agent-meta { margin-bottom:8px; }
+.conversation .agent-links { margin:12px 0 16px; }
+
+/* 5. 回答内可视化卡片：去掉 10/10.5/11.5/12.5 这类碎字号 */
+.system-note { font-size:var(--fs-13); line-height:1.6; }
+.vui-title,.vui-text,.vui-callout,.vui-step,.vui-compare-head { font-size:var(--fs-13); }
+.vui-metric .vui-label,.vui-metric small,.vui-badge,.vui-bar-col,.vui-caption,.vui-axis { font-size:var(--fs-11); }
+.vui-compare-row,.vui-legend { font-size:var(--fs-12); }
+.vui-metric .vui-value { font-size:var(--fs-17); }
+.vui-metric.tone-warn .vui-value { color:var(--warn-ink); }
+.vui-callout.tone-warn { border-color:var(--warn-ink); }
+
+/* 6. 空会话 */
+.conversation-empty {
+  display:flex; flex-direction:column; align-items:center; justify-content:center;
+  gap:8px; min-height:38vh; text-align:center;
+}
+.conversation-empty .budian { width:32px; height:32px; opacity:.55; }
+.conversation-empty p { font-size:var(--fs-14); font-weight:500; color:var(--muted); }
+.conversation-empty small { font-size:var(--fs-12); color:var(--hint); line-height:1.5; }
+
+@media(max-width:650px) {
+  :root { --chat-column:100%; --chat-gutter:16px; }
+  .conversation { max-width:none; padding-left:16px; padding-right:16px; }
+  .chat-mode .composer-area { padding-left:16px; padding-right:16px; }
+}
+
+/* ==========================================================================
+   2026-12-13 消息气泡：照抄 ZCode ConversationUserInputBubble
+   --------------------------------------------------------------------------
+   来源：zcode ui/src/v4/ConversationUserInputBubble.tsx（Apache-2.0）：
+   rounded-xl rounded-tr-xs border border-border bg-surface px-4 py-3
+   text-ui-base text-foreground；>=624px 时 max-w-xl（36rem）。
+   我们保留：role/时间戳行（ZCode 的 user 行没有“你”标签）、现有的纯文本
+   渲染与文件引用按钮；不新增附件/编辑/复制操作栏。
+   ========================================================================== */
+.conversation .user-message {
+  max-width:min(100%, 576px);
+  padding:12px 16px;
+  border:1px solid var(--line);
+  border-radius:12px 2px 12px 12px;
+  background:color-mix(in srgb, var(--ink) 3%, transparent);
+  color:var(--ink);
+  font-size:var(--fs-14);
+  line-height:1.6;
+  overflow-wrap:anywhere;
+}
+:root[data-theme="dark"] .conversation .user-message {
+  background:color-mix(in srgb, var(--ink) 8%, transparent);
+  border-color:var(--line);
+}
+.conversation .user-turn .turn-meta { margin-bottom:4px; }
+/* 助手正文按 ZCode MessageResponse / DESIGN.md 的阅读行高 */
+.conversation .answer { line-height:1.72; }
+/* 长行内代码/长路径必须在正文内换行，不能把整条会话撑出横向滚动 */
+.answer .md-code-inline { max-width:100%; overflow-wrap:anywhere; word-break:break-word; white-space:pre-wrap; }
