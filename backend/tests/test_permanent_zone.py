@@ -28,11 +28,11 @@ def test_messages_are_permanent_and_stay_verbatim():
     assert result.triggered is True
     permanent = set(result.permanent_event_ids)
     assert {"u1", "a1"} <= permanent
-    # 压缩区里没有消息类事件被丢掉
-    user_texts = [m["content"] for m in result.messages if m["role"] == "user"]
-    assistant_texts = [m["content"] for m in result.messages if m["role"] == "assistant"]
-    assert "第一问" in user_texts
-    assert "第一答" in assistant_texts
+    # 新上下文机制：原消息不再作为消息重放，但用户需求逐字进摘要、结论进经验区，
+    # 原始事件也永不删除（permanent_event_ids 仍完整）。
+    assert result.messages == []
+    assert "第一问" in result.summary
+    assert "第一答" in result.summary
 
 
 def test_summary_declares_zone_sizes():

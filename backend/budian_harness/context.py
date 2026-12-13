@@ -524,6 +524,93 @@ def _describe_truncated_results(
     return lines
 
 
+def _boundary_index(events: list[dict[str, Any]], rebuild_after_seq: int | None) -> int:
+    """Index of the first event that belongs to the new trajectory.
+
+    The handoff summary covers everything before this point; only events after it
+    are replayed as messages. ``None`` means "summarize everything" (a fresh
+    rebuild), which is what the first compaction does.
+    """
+
+    if rebuild_after_seq is None:
+        return len(events)
+    for index, event in enumerate(events):
+        seq = event.get("seq")
+        if isinstance(seq, int) and seq > rebuild_after_seq:
+            return index
+    return len(events)
+
+
+def _user_requirements(events: list[dict[str, Any]], max_chars: int = 2600) -> list[str]:
+    """Verbatim user requirements, newest last, bounded by a character budget."""
+
+    rows: list[str] = []
+    used = 0
+    for index, event in enumerate(events):
+        if event.get("type") != "user.message":
+            continue
+        text = _data(event).get("text")
+        if not isinstance(text, str) or not text.strip():
+            continue
+        row = f"- {_trace(_event_id(event, index))} {text.strip()}"
+        images = _data(event).get("images")
+        if isinstance(images, list):
+            for path in images:
+                if isinstance(path, str) and path:
+                    row += f"\n  [Image reference] {json.dumps(path, ensure_ascii=True)}"
+        rows.append(row)
+        used += len(row)
+    if used <= max_chars:
+        return rows
+    kept: list[str] = []
+    budget = max_chars
+    for row in reversed(rows):
+        if len(row) > budget:
+            if not kept:
+                kept.append(row[:budget] + " …")
+            break
+        kept.append(row)
+        budget -= len(row)
+    return list(reversed(kept))
+
+
+def _assistant_conclusions(
+    events: list[dict[str, Any]], max_rows: int = 12, snippet: int = 200
+) -> list[str]:
+    """Conclusions the assistant already committed to, newest last."""
+
+    rows: list[str] = []
+    for index, event in enumerate(events):
+        if event.get("type") != "assistant.message":
+            continue
+        text = _data(event).get("text")
+        if not isinstance(text, str) or not text.strip():
+            continue
+        rows.append(
+            f"- {_trace(_event_id(event, index))} " + " ".join(text.split())[:snippet]
+        )
+    return rows[-max_rows:]
+
+
+def _experience(events: list[dict[str, Any]], max_rows: int = 20, snippet: int = 140) -> list[str]:
+    """What was actually learned/done: tool outcomes with their trace pointers."""
+
+    rows: list[str] = []
+    for index, event in enumerate(events):
+        if event.get("type") != "tool.result":
+            continue
+        data = _data(event)
+        name = _extract_tool_name(data) or "unknown"
+        content = data.get("content")
+        if not isinstance(content, str):
+            content = _json_text(content)
+        text = " ".join(content.split())[:snippet]
+        if data.get("is_error"):
+            text = "ERROR: " + text
+        rows.append(f"- {_trace(_event_id(event, index))} {name}: {text}")
+    return rows[-max_rows:]
+
+
 def _build_summary(
     events: list[dict[str, Any]],
     *,
@@ -572,7 +659,7 @@ def _build_summary(
         return [f"## {title}", *(rows or ["- (none)"]), ""]
 
     lines = [
-        "# Deterministic context compaction",
+        "# Session handoff (requirements / experience / state)",
         f"events={len(events)} compacted_region={max(0, min(cutoff, len(events)))} "
         f"before_tokens={before_tokens} threshold_applied={triggered}",
         f"permanent_zone={len([e for e in events if e.get('type') in PERMANENT_EVENT_TYPES])} "
@@ -580,6 +667,9 @@ def _build_summary(
         f"pinned_in_summary={len([e for e in events if e.get('type') in PINNED_IN_SUMMARY_TYPES])} "
         f"(goal/plan/file-change fields)",
         "",
+        *section("User requirements", _user_requirements(events)),
+        *section("Assistant conclusions", _assistant_conclusions(events)),
+        *section("Experience (tool outcomes)", _experience(events)),
         *section("Current goal", _describe_goal(_latest_event(events, "goal.updated"))),
         *section("Current plan", _describe_plan(_latest_event(events, "plan.updated"))),
         *section("File changes", file_changes),
@@ -623,6 +713,7 @@ def compact_events(
     max_tool_chars: int = 800,
     before_tokens: int | None = None,
     measure_after: bool = True,
+    rebuild_after_seq: int | None = None,
 ) -> CompactionResult:
     """Project an append-only event list into the next model context.
 
@@ -642,10 +733,13 @@ def compact_events(
     triggered = before_tokens >= threshold * context_limit
 
     if triggered:
+        # 新上下文机制：原轨迹不保留。摘要覆盖全部事件，消息只保留重建点之后
+        # 的新轨迹；重建点之前的用户/助手/工具消息不再进入模型上下文。
+        boundary = _boundary_index(events, rebuild_after_seq)
         messages = _build_messages(
-            events,
-            triggered=True,
-            cutoff=cutoff,
+            events[boundary:],
+            triggered=False,
+            cutoff=len(events) - boundary,
             max_tool_chars=max_tool_chars,
         )
         summary = _build_summary(
@@ -659,7 +753,7 @@ def compact_events(
         compacted_event_ids: list[str] = []
         for index, event in enumerate(events):
             event_id = _event_id(event, index)
-            if index >= cutoff or event.get("type") in _MESSAGE_EVENT_TYPES:
+            if index >= boundary:
                 kept_event_ids.append(event_id)
             else:
                 compacted_event_ids.append(event_id)

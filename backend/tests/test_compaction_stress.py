@@ -63,12 +63,14 @@ def test_compaction_reduces_long_trajectory_without_mutating_history():
     assert result.after_tokens < result.before_tokens
     assert events == original
 
-    joined = "\n".join(str(message.get("content", "")) for message in result.messages)
-    assert "USER-0-" in joined
-    assert "ASSISTANT-0-" in joined
-    assert "[trace:" in joined
-    assert "最终目标：完成交付" in result.summary
-    assert "压缩长跑" in result.summary
+    # 新上下文机制：原轨迹不重放，最新需求与结论进交接摘要。
+    assert result.messages == []
+    summary = result.summary
+    assert "USER-29-" in summary
+    assert "ASSISTANT-29-" in summary
+    assert "[trace:" in summary
+    assert "最终目标：完成交付" in summary
+    assert "压缩长跑" in summary
     assert result.compacted_event_ids
 
 
@@ -80,9 +82,9 @@ def test_repeated_compaction_is_stable_and_keeps_new_turns():
     events.extend(copy.deepcopy(_trajectory(turns=3)))
     second = compact_events(events, context_limit=60_000)
     assert second.triggered
-    joined = "\n".join(str(message.get("content", "")) for message in second.messages)
-    assert "USER-19-" in joined
-    assert "ASSISTANT-19-" in joined
+    assert second.messages == []
+    assert "USER-19-" in second.summary
+    assert "ASSISTANT-19-" in second.summary
     assert second.after_tokens < second.before_tokens
 
 
@@ -113,7 +115,7 @@ async def test_runtime_auto_compacts_at_threshold(tmp_path):
     )
     try:
         messages = runtime._history_messages(session["id"], "tiny")
-        assert messages
+        assert messages == []  # 原轨迹折叠进摘要，新轨迹从重建点之后开始
         events = store.all_events(session["id"])
         assert len(events) == before + 1
         assert events[-1]["type"] == "context.compacted"

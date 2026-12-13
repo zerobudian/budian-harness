@@ -11,7 +11,7 @@
 | # | 要求 | 实现 | 测试 |
 | --- | --- | --- | --- |
 | 1 | 工具定义走 IR，推理侧按供应商渲染 | `tool_ir.py`：`ToolIR` + `render_openai` / `render_responses` / `render_anthropic` / `render_xml` 四种渲染器 | `test_tool_ir.py`、`test_tool_schema.py`、`test_acceptance_provider_contract.py` |
-| 2 | Mix 上下文：≤750 字用户指示 + ~500 字会话规则；系统提示冻结、只在重建时更新；冷工具只留索引；压缩摘要即新上下文 | `directives.py`（`USER_INSTRUCTION_LIMIT=750`、`SESSION_RULES_LIMIT=500`）；`runtime.py` `_prompt_freeze` 与尾部 `<context-reminder>` 差量；MCP 冷索引；`context.py` 0.85 压缩阈值，压缩/换模型才重建 | `test_directives.py`、`test_directives_api.py`、`test_prompt_freeze.py`、`test_acceptance_compaction.py`、`test_midrun_compaction.py` |
+| 2 | Mix 上下文：≤750 字用户指示 + ~500 字会话规则；系统提示冻结、只在重建时更新；冷工具只留索引；压缩即交接（原轨迹不保留，见 `docs/token-budget.md`） | `directives.py`（`USER_INSTRUCTION_LIMIT=750`、`SESSION_RULES_LIMIT=500`）；`runtime.py` `_prompt_freeze` 与尾部 `<context-reminder>` 差量；MCP 冷索引；`context.py` 0.85 压缩阈值，压缩/换模型才重建 | `test_directives.py`、`test_directives_api.py`、`test_prompt_freeze.py`、`test_acceptance_compaction.py`、`test_midrun_compaction.py` |
 | 3 | MCP 支持 + 第三方 Skill 兼容 | `mcp.py`（stdio 客户端、崩溃重连、32MiB 行上限）、`tools/mcp.py`（`mcp_list`/`mcp_call`）；agent-browser 技能兼容 | `test_mcp.py`、`test_mcp_robustness.py`、`test_skills_compat.py`、`docs/mcp-real-server.md`（真实 filesystem 服务器 16 工具） |
 | 4 | 主代理可见 Agent 名册；完成是通知 + 回传内容，不改系统提示 | `runtime.py` 名册每轮注入；`_notify_parent` 4,000 字符摘要 + 事件 ID；`list_agents` 工具 | `test_agents_runtime.py`、`test_child_summary.py`、`test_agent_user_api.py` |
 | 5 | UI 参考 ZCode 但不照抄；保留小蓝视觉；设置/引导/错误页冻结；模型选择器冻结 | `dist/`（全幅、品牌蓝、字号令牌、手机工具栏）；视觉复核存图 | `test_css_contract.py`、`docs/ui-review/`（9 张截图 + report.json） |

@@ -164,49 +164,32 @@ def test_default_threshold_is_085_and_boundary_is_exact():
     assert triggered_80.threshold == 0.80
 
 
-def test_retention_window_keeps_recent_turns_and_truncates_old_results():
+def test_handoff_summary_replaces_the_old_trajectory():
     events = _trajectory()
     limit, _ = _triggering_limit(events)
+
     result = compact_events(events, context_limit=limit)
 
     assert result.triggered is True
-    user_texts = [m["content"] for m in result.messages if m["role"] == "user"]
-    assert user_texts == [
-        "第一问：读大日志",
-        "第二问：小结果",
-        "第3问",
-        "第4问",
-        "第5问",
-        "第六问：大结果",
-    ]
-    assistant_texts = [
-        m["content"] for m in result.messages
-        if m["role"] == "assistant" and m.get("content")
-    ]
-    for expected in ("我来读取。", "读取小文件。", "第3答", "第4答", "第5答", "读取大文件。"):
-        assert expected in assistant_texts
+    # 新上下文机制：原轨迹不进入模型消息，只保留交接摘要 + 之后的新轨迹。
+    assert result.messages == []
 
-    tool_messages = {
-        m["tool_call_id"]: m["content"]
-        for m in result.messages
-        if m["role"] == "tool"
-    }
-    old_big = tool_messages["call_old"]
-    assert old_big.startswith(("日志行\n" + "X" * 12_000)[:800])
-    assert "[trace:evt_old_big]" in old_big
-    assert len(old_big) < 12_000
-    # Old but short result needs no truncation.
-    assert tool_messages["call_mid"] == "small result"
-    # Recent zone keeps the whole result even though it exceeds max_tool_chars.
-    assert tool_messages["call_recent"] == "Y" * 5_000
+    summary = result.summary
+    # 用户需求逐字保留（含旧问），并带 trace 可回读。
+    for text in ("第一问：读大日志", "第二问：小结果", "第3问", "第4问", "第5问", "第六问：大结果"):
+        assert text in summary, text
+    # 经验区保留工具产出片段与 trace，而不是整段结果。
+    assert "[trace:evt_old_big]" in summary
+    assert "日志行" in summary
+    assert "LONG-TOKEN-END" not in summary
+    # 文件变更、运行状态照旧钉在摘要里。
+    assert "[trace:evt_old_file]" in summary
+    assert "src/app.py" in summary
+    assert "P" * 100 not in summary
 
     assert "evt_old_big" in result.compacted_event_ids
     assert "evt_old_file" in result.compacted_event_ids
-    assert "evt_recent_big" in result.kept_event_ids
-    assert "[trace:evt_old_big]" in result.summary
-    assert "[trace:evt_old_file]" in result.summary
-    assert "src/app.py" in result.summary
-    assert "P" * 100 not in result.summary
+    assert result.kept_event_ids == []
 
 
 async def test_compaction_trace_ids_read_back_original_events(tmp_path):
@@ -249,13 +232,13 @@ async def test_compaction_trace_ids_read_back_original_events(tmp_path):
     result = compact_events(events, context_limit=limit)
     assert result.triggered is True
 
-    tool_message = next(
-        m for m in result.messages if m.get("tool_call_id") == "call_1"
-    )
-    marker = re.search(r"\[trace:([A-Za-z0-9_]+)\]", tool_message["content"])
-    assert marker is not None
-    assert marker.group(1) == tool_event["id"]
+    # 原轨迹不重放；摘要里的 [trace:id] 必须能回读到完整原始事件。
+    assert result.messages == []
+    assert f"[trace:{tool_event['id']}]" in result.summary
     assert f"[trace:{file_event['id']}]" in result.summary
+    marker = re.search(r"\[trace:" + re.escape(tool_event["id"]) + r"\]", result.summary)
+    assert marker is not None
+    marker = re.search(r"\[trace:(" + re.escape(tool_event["id"]) + r")\]", result.summary)
 
     ctx = ToolContext(
         session_id=session_id,
@@ -373,5 +356,5 @@ async def test_runtime_feeds_compaction_summary_back_to_the_model(tmp_path):
         await runtime.shutdown()
 
     joined = "\n".join(str(message.content) for message in provider.requests[0].messages)
-    assert "Deterministic context compaction" in joined
+    assert "# Session handoff" in joined
     assert "目标：完成验收" in joined

@@ -40,17 +40,17 @@ def _history() -> list[dict]:
     return events
 
 
-def test_compaction_keeps_image_paths_and_recent_images():
+def test_compaction_keeps_image_paths_in_the_handoff():
     events = [
         {"id": f"u{i}", "type": "user.message", "data": {"text": f"turn {i}", "images": [f"/tmp/image-{i}.png"]}}
         for i in range(8)
     ]
-    result = compact_events(events, context_limit=1, threshold=0.0, keep_recent_turns=2)
+    result = compact_events(events, context_limit=1, threshold=0.0)
     assert result.triggered
-    users = [m for m in result.messages if m["role"] == "user"]
-    assert '[Image reference] "/tmp/image-0.png"' in users[0]["content"]
-    assert "images" not in users[0]
-    assert users[-1]["images"] == ["/tmp/image-7.png"]
+    assert result.messages == []
+    # 旧图不再作为图片消息重放，但路径留在需求里，模型需要时可以 read_image。
+    assert '[Image reference] "/tmp/image-7.png"' in result.summary
+    assert '[Image reference] "/tmp/image-0.png"' in result.summary
 
 
 def test_compaction_ratio_and_recovery_accuracy():
@@ -62,11 +62,12 @@ def test_compaction_ratio_and_recovery_accuracy():
     print(f"before={result.before_tokens} after={result.after_tokens} ratio={ratio:.3f}")
     assert ratio < 0.6, f"压缩率不足：ratio={ratio:.3f}"
 
-    # --- 2) 恢复准确率：永久保留区逐字完整 ---
-    projected = " ".join(str(m.get("content", "")) for m in result.messages)
+    # --- 2) 恢复准确率：需求逐字保留，结论保留最近一轮 ---
+    projected = result.summary
     for index in range(TURNS):
         assert f"MARK-U-{index:02d}" in projected, f"用户第 {index} 轮句子丢失"
-        assert f"MARK-A-{index:02d}" in projected, f"助手第 {index} 轮句子丢失"
+    for index in range(TURNS - 12, TURNS):
+        assert f"MARK-A-{index:02d}" in projected, f"助手第 {index} 轮结论丢失"
 
     # --- 3) 摘要可回读关键事实 ---
     summary = result.summary
@@ -75,20 +76,18 @@ def test_compaction_ratio_and_recovery_accuracy():
     assert "app.py" in summary and "15" in summary and "3" in summary, "文件 +15/−3 未进摘要"
     assert "1200" in summary, "思考时长未进摘要"
 
-    # --- 4) 截断结果带 trace 标记 ---
-    truncated_outputs = [
-        m for m in result.messages
-        if m.get("role") == "tool" and "[trace:" in str(m.get("content", ""))
-    ]
-    assert truncated_outputs, "被截断的工具结果缺少 [trace:] 回读标记"
+    # --- 4) 工具产出以摘要形式保留，并带 trace 回读标记 ---
+    assert "[trace:" in result.summary, "工具产出缺少 [trace:] 回读标记"
 
 
-def test_compaction_keeps_recent_tool_results_full():
-    """近 4 轮的工具结果不截断（保留窗口语义），只有更早的被压缩。"""
+def test_compaction_summarizes_large_tool_results_with_trace():
+    """30KB 工具结果不再整段重放，只保留可回读的片段与 trace。"""
     events = _history()
     result = compact_events(events, context_limit=40_000, threshold=0.85)
-    full_recent = [
-        m for m in result.messages
-        if m.get("role") == "tool" and "X" * 100 in str(m.get("content", ""))
-    ]
-    assert full_recent, "近窗口内的工具结果不应被截断"
+
+    assert result.messages == []
+    # 只保留片段，不整段重放 30KB。
+    assert "X" * 1000 not in result.summary
+    assert len(result.summary) < 20_000
+    assert "[trace:t0]" in result.summary
+    assert "[trace:t19]" in result.summary

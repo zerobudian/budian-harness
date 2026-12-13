@@ -293,7 +293,7 @@ async def test_manual_compact_summary_is_injected_into_next_request(tmp_path):
         if m.role == "user" and "<context-reminder>" in str(m.content)
     )
     assert "更早会话的确定性压缩摘要" in reminder.content
-    assert "# Deterministic context compaction" in reminder.content
+    assert "# Session handoff" in reminder.content
     # 压缩摘要属于动态内容：system（前缀缓存静态段）不得再携带它。
     system = next(m for m in provider.requests[0].messages if m.role == "system")
     assert "更早会话的确定性压缩摘要" not in system.content

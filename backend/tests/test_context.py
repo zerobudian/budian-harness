@@ -105,24 +105,21 @@ def test_large_tool_result_triggers_compaction_and_preserves_messages() -> None:
     assert result.after_tokens < result.before_tokens
     assert result.before_tokens >= 0.80 * 1_000
 
-    user_texts = [
-        message["content"] for message in result.messages
-        if message["role"] == "user"
-    ]
-    assistant_texts = [
-        message["content"] for message in result.messages
-        if message["role"] == "assistant" and message.get("content")
-    ]
-    assert user_texts == ["第一问：读取大日志", "第2问", "第3问", "第4问", "第5问"]
-    assert assistant_texts == ["我来读取大日志。", "第2答", "第3答", "第4答", "第5答"]
+    # 新上下文机制：原轨迹不保留，全部折进交接摘要。
+    assert result.messages == []
+    assert result.kept_event_ids == []
 
-    tool_messages = [
-        message for message in result.messages if message["role"] == "tool"
-    ]
-    assert len(tool_messages) == 1
-    assert tool_messages[0]["content"].startswith("日志行\n" + "X" * 700)
-    assert "[trace:evt_004]" in tool_messages[0]["content"]
-    assert len(tool_messages[0]["content"]) < 12_000
+    # 用户需求逐字保留在摘要里，带 trace 以便 read_history 回读。
+    assert "# Session handoff" in result.summary
+    assert "## User requirements" in result.summary
+    for text in ("第一问：读取大日志", "第2问", "第5问"):
+        assert text in result.summary
+    assert "[trace:evt_001]" in result.summary
+
+    # 经验区记录工具产出，方便模型知道"已经做过什么、结果如何"。
+    assert "## Experience (tool outcomes)" in result.summary
+    assert "日志行" in result.summary
+    assert "[trace:evt_004]" in result.summary
 
     assert "## File changes" in result.summary
     assert "src/app.py" in result.summary
@@ -133,8 +130,6 @@ def test_large_tool_result_triggers_compaction_and_preserves_messages() -> None:
 
     assert "evt_004" in result.compacted_event_ids
     assert "evt_005" in result.compacted_event_ids
-    assert "evt_001" in result.kept_event_ids
-    assert "evt_002" in result.kept_event_ids
     assert events == original
 
 
@@ -198,7 +193,10 @@ def test_tool_calls_stay_paired_with_tool_results() -> None:
         add("user.message", {"text": f"第{turn}问"})
         add("assistant.message", {"text": f"第{turn}答"})
 
-    result = compact_events(events, context_limit=1_000, threshold=0.80)
+    # rebuild_after_seq=0 表示整段都当作"新轨迹"重放，用来验证配对不变量。
+    result = compact_events(
+        events, context_limit=1_000, threshold=0.80, rebuild_after_seq=0,
+    )
     assert result.triggered is True
 
     declared: set[str] = set()
@@ -241,3 +239,23 @@ def test_tool_call_event_can_synthesize_missing_assistant_call() -> None:
     assert synthesized["tool_calls"][0]["id"] == "call_read"
     assert synthesized["tool_calls"][0]["function"]["name"] == "read_file"
     assert result.messages[3]["tool_call_id"] == "call_read"
+
+
+def test_rebuild_boundary_keeps_only_the_new_trajectory() -> None:
+    events = [
+        _event("evt_u1", "user.message", {"text": "旧需求：先看日志"}, 1),
+        _event("evt_a1", "assistant.message", {"text": "旧回答：已看完"}, 2),
+        _event("evt_u2", "user.message", {"text": "新需求：改代码"}, 3),
+        _event("evt_a2", "assistant.message", {"text": "新回答：改好了"}, 4),
+    ]
+
+    result = compact_events(
+        events, context_limit=1_000, threshold=0.0, rebuild_after_seq=2,
+    )
+
+    assert result.triggered is True
+    assert [m["content"] for m in result.messages] == ["新需求：改代码", "新回答：改好了"]
+    assert "旧需求：先看日志" in result.summary
+    assert "[trace:evt_u1]" in result.summary
+    assert result.kept_event_ids == ["evt_u2", "evt_a2"]
+    assert "evt_u1" in result.compacted_event_ids

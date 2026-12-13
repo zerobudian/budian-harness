@@ -10,7 +10,7 @@ from typing import Any
 
 from .approval_rules import classify as classify_by_rule
 from .config import Settings
-from .context import compact_events
+from .context import compact_events, estimate_tokens
 from .directives import (
     EVENT_TYPE as DIRECTIVES_EVENT,
     from_event as directives_from_event,
@@ -618,12 +618,22 @@ class Runtime:
             return list(cached["messages"])
         # 自动压缩会用新投影替换摘要；但手动 /compact 写入的摘要必须保留：
         # 手动压缩不改变事件日志、通常达不到自动阈值，下一次请求仍应携带它。
-        previous_summary = self._last_compaction_summaries.pop(session_id, None)
         limit = self.model_contexts.get(model)
+        latest_compaction = self.store.latest_event(session_id, "context.compacted") or {}
+        compaction_data = latest_compaction.get("data") or {}
+        compaction_seq = int(latest_compaction.get("seq") or 0)
+        compaction_summary = str(compaction_data.get("summary") or "")
+        if compaction_summary:
+            self._last_compaction_summaries[session_id] = compaction_summary
         before_tokens: int | None = None
+        triggered = False
         if limit:
             # 增量 Token：只取新事件的 data 做字符统计，不把整段历史重新 JSON 化。
-            from .context import char_stats, estimate_tokens_from_stats
+            from .context import (
+                char_stats,
+                estimate_tokens,
+                estimate_tokens_from_stats,
+            )
 
             stats = self._token_stats.get(session_id)
             cached_seq, wide, narrow, count = stats if stats else (0, 0, 0, 0)
@@ -637,53 +647,54 @@ class Runtime:
             count += len(rows)
             self._token_stats[session_id] = (latest_seq, wide, narrow, count)
             before_tokens = estimate_tokens_from_stats(wide, narrow + max(0, count - 1))
-            triggered = before_tokens >= self.settings.compact_threshold * limit
-        else:
-            triggered = False
-        raw_events: list[dict[str, Any]] = []
+            if compaction_summary and compaction_seq:
+                # 新上下文机制：阈值看「交接摘要 + 新轨迹」，而不是被压缩掉的原轨迹。
+                items, _ = self.store.provider_messages_since(session_id, compaction_seq)
+                projected = estimate_tokens(
+                    compaction_summary + "\n" + "\n".join(
+                        str(item.get("content") or "") for item in items
+                    )
+                )
+                triggered = projected >= self.settings.compact_threshold * limit
+            else:
+                triggered = before_tokens >= self.settings.compact_threshold * limit
         if triggered:
             raw_events = self.store.all_events(session_id)
             events = [event for event in raw_events if event.get("type") != "context.compacted"]
+            # 首次重建：原轨迹全部折进交接摘要；再次重建：只重放上次重建点之后的新轨迹。
             result = compact_events(
                 events,
                 context_limit=limit,
-                threshold=self.settings.compact_threshold,
-                before_tokens=before_tokens,
+                threshold=0.0,
+                rebuild_after_seq=compaction_seq or None,
                 measure_after=True,
             )
             if result.triggered:
                 self._rebuild_pending.add(session_id)
-                summary = result.summary[:4000]
+                summary = result.summary[:6000]
                 self._last_compaction_summaries[session_id] = summary
-                last_compaction = next(
-                    (
-                        event
-                        for event in reversed(raw_events)
-                        if event.get("type") == "context.compacted"
-                    ),
-                    None,
-                )
                 same_projection = bool(
-                    last_compaction
-                    and last_compaction.get("data", {}).get("summary") == summary
-                    and last_compaction.get("data", {}).get("after_tokens") == result.after_tokens
+                    compaction_summary == summary
+                    and compaction_data.get("after_tokens") == result.after_tokens
                 )
                 if not same_projection:
                     self._append(session_id, "context.compacted", {
                         "model": model,
                         "before_tokens": result.before_tokens,
                         "after_tokens": result.after_tokens,
-                        "threshold": result.threshold,
+                        "threshold": self.settings.compact_threshold,
                         "kept_events": len(result.kept_event_ids),
                         "compacted_events": len(result.compacted_event_ids),
                         "summary": summary,
                     })
                 history = result.messages
+            else:
+                history = self._provider_history(session_id)
         else:
-            # 未达阈值：直接投影，跳过整段 compact_events 的构建与估算。
-            history = self._provider_history(session_id)
-            if previous_summary:
-                self._last_compaction_summaries[session_id] = previous_summary
+            if compaction_summary and compaction_seq:
+                history, _ = self.store.provider_messages_since(session_id, compaction_seq)
+            else:
+                history = self._provider_history(session_id)
         # 压缩投影是直接从事件重建的，会绕过 provider_messages 的配对修复；
         # 这里统一再补一次，确保任何历史都满足 tool_calls→tool 结果的约束。
         history = repair_tool_call_pairs(history)
@@ -721,17 +732,24 @@ class Runtime:
         return messages
 
     def compact_session(self, session_id: str, model: str | None = None) -> dict[str, Any]:
-        events = self.store.all_events(session_id)
         selected_model = model or self.default_model or PRESETS[0]["id"]
         limit = self.model_contexts.get(selected_model)
         if not limit:
             raise ValueError(f"unknown context limit for model: {selected_model}")
+        latest_compaction = self.store.latest_event(session_id, "context.compacted") or {}
+        compaction_seq = int(latest_compaction.get("seq") or 0)
+        events = [
+            event
+            for event in self.store.all_events(session_id)
+            if event.get("type") != "context.compacted"
+        ]
         # 手动 /compact 必须真的压缩：以前这里沿用 0.85 阈值，未达阈值时什么都不做，
         # 用户点「压缩上下文」实际是个 no-op（验收审计 P0）。手动路径强制触发。
         result = compact_events(
             events,
             context_limit=limit,
             threshold=0.0,
+            rebuild_after_seq=compaction_seq or None,
         )
         # 压缩不能反而变大：若投影后 token 更多（大结果、CJK 低估、摘要过长），
         # 就不注入这份摘要，如实标记未压缩，避免"压缩成功"却把上下文顶爆。
@@ -763,13 +781,13 @@ class Runtime:
             "threshold": result.threshold,
             "kept_events": len(result.kept_event_ids),
             "compacted_events": len(result.compacted_event_ids),
-            "summary": result.summary[:4000],
+            "summary": result.summary[:6000],
             "triggered": result.triggered,
         })
         # 手动压缩只改变模型可见投影、不改事件日志；把摘要放进内存态，下一次
         # _execute 会把它注入 system prompt（F-08：否则按钮只写事件不生效）。
         if result.summary:
-            self._last_compaction_summaries[session_id] = result.summary[:4000]
+            self._last_compaction_summaries[session_id] = result.summary[:6000]
         return {
             "event_id": event["id"],
             "triggered": result.triggered,
@@ -1192,6 +1210,11 @@ class Runtime:
                     tool_ir=self._tool_ir(allowed_tools),
                     server_tools=self._server_tools(model),
                 )
+                reasoning_tokens_before = int(
+                    (usage_total.get("completion_tokens_details") or {}).get(
+                        "reasoning_tokens"
+                    ) or 0
+                )
                 async for chunk in provider.stream(request):
                     if chunk.type == "text" and chunk.text:
                         current_text += chunk.text
@@ -1232,10 +1255,42 @@ class Runtime:
                         # 到账即并入：流中途抛错时已上报的 usage 不再丢失
                         # （旧实现只在循环后合并，失败 run 的 usage 恒为空 → 统计漏计）。
                         self._merge_usage(usage_total, step_usage)
+                # 国模（DeepSeek/GLM/Kimi/MiniMax 等）常返回 CoT 却不上报
+                # completion_tokens_details.reasoning_tokens。流结束后用同一套
+                # CJK 加权估算补进 step_usage，再并进总用量，保证统计/日志不为 0。
+                reasoning_summary = "".join(reasoning_parts).strip()
+                reported_reasoning_tokens = int(
+                    (usage_total.get("completion_tokens_details") or {}).get(
+                        "reasoning_tokens"
+                    ) or 0
+                ) - reasoning_tokens_before
+                if reported_reasoning_tokens > 0:
+                    # 供应商已上报：确保本步日志里也带着这个计数（有些流把
+                    # usage 拆成多块，最后一块可能不带 details）。
+                    details = step_usage.get("completion_tokens_details")
+                    if not isinstance(details, dict):
+                        details = {}
+                    if not details.get("reasoning_tokens"):
+                        details["reasoning_tokens"] = reported_reasoning_tokens
+                        step_usage["completion_tokens_details"] = details
+                else:
+                    estimated_reasoning_tokens = self._ensure_reasoning_usage(
+                        step_usage, reasoning_summary,
+                    )
+                    if estimated_reasoning_tokens:
+                        self._merge_usage(usage_total, {
+                            "completion_tokens_details": {
+                                "reasoning_tokens": estimated_reasoning_tokens,
+                            },
+                        })
+                step_reasoning_tokens = int(
+                    (step_usage.get("completion_tokens_details") or {}).get(
+                        "reasoning_tokens"
+                    ) or 0
+                )
                 tool_calls = self._finalize_tool_calls(tool_states)
 
                 if not tool_calls:
-                    reasoning_summary = "".join(reasoning_parts).strip()
                     if not current_text and not reasoning_summary:
                         # 供应商矩阵 P2：空流曾被伪装成正常完成——UI 空白、无解释、
                         # 不重试。现在如实失败并标记可重试（5xx 路径同款）。
@@ -1254,13 +1309,13 @@ class Runtime:
                         "thinking_ms": int((asyncio.get_running_loop().time() - step_started) * 1000),
                         # DeepSeek 官方：带 tools 的请求必须完整回传历史 reasoning_content（截断会 400）。
                         "reasoning": reasoning_summary or None,
+                        "reasoning_tokens": step_reasoning_tokens,
                     })
                     current_persisted = True
                     last_assistant_id = current_assistant_id
                     final_text = current_text
                     break
 
-                reasoning_summary = "".join(reasoning_parts).strip()
                 self._append(session_id, "assistant.message", {
                     "message_id": current_assistant_id,
                     "run_id": run_id,
@@ -1272,6 +1327,7 @@ class Runtime:
                     "usage": step_usage,
                     "thinking_ms": int((asyncio.get_running_loop().time() - step_started) * 1000),
                     "reasoning": reasoning_summary or None,
+                    "reasoning_tokens": step_reasoning_tokens,
                 })
                 current_persisted = True
                 messages.append(Message(
@@ -1924,6 +1980,30 @@ class Runtime:
             state["id"] = state["id"] or new_id("call")
             calls.append(state)
         return calls
+
+    @staticmethod
+    def _ensure_reasoning_usage(step_usage: dict[str, Any], reasoning_text: str) -> int:
+        """供应商未上报 reasoning_tokens 时按 CJK 加权估算并写回 step_usage。
+
+        返回本次新增的估算值（0 表示供应商已上报，或确实没有推理文本）。
+        这个值只补 ``completion_tokens_details.reasoning_tokens``，不改
+        completion_tokens，避免供应商已把推理计入 completion 时重复计数。
+        """
+
+        if not isinstance(reasoning_text, str) or not reasoning_text.strip():
+            return 0
+        details = step_usage.get("completion_tokens_details")
+        if not isinstance(details, dict):
+            details = {}
+        reported = details.get("reasoning_tokens")
+        if isinstance(reported, (int, float)) and reported > 0:
+            return 0
+        estimated = max(1, estimate_tokens(reasoning_text))
+        details["reasoning_tokens"] = estimated
+        step_usage["completion_tokens_details"] = details
+        # 日志里保留来源，便于区分「供应商上报」与「本地估算」。
+        step_usage["reasoning_tokens_estimated"] = True
+        return estimated
 
     @staticmethod
     def _merge_usage(total: dict[str, Any], step: dict[str, Any]) -> None:
