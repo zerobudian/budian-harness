@@ -252,6 +252,11 @@ def sanitize_custom_instructions(text: str) -> str:
     return "".join(kept)
 
 
+DEEPSEEK_RECENCY_NOTE = """## 知识时效（DeepSeek）
+- 由于 DeepSeek 模型的知识截止时间较早，涉及版本、价格、API、新闻等时效性信息时不要凭记忆下结论：优先使用搜索/抓取工具核对最新信息。
+- 当用户描述足够具体，或搜索工具不可用时，以用户的描述为准；不要用旧知识否定用户的现况。"""
+
+
 def build_system_prompt(
     workspace: Path | None,
     *,
@@ -288,6 +293,8 @@ def build_system_prompt(
         f"当前系统：{platform.system()} {platform.release()}",
         language_line,
     ]
+    if model and "deepseek" in str(model).casefold():
+        parts.append(DEEPSEEK_RECENCY_NOTE)
     if custom_instructions.strip():
         # R2B-03：放在身份与诚实原则之后、明确标注用户数据；控制/格式字符已在保存层
         # 与此处双重剔除。不得出现在 parts[0]，避免被子代理身份覆写误伤。

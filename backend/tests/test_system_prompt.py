@@ -67,3 +67,26 @@ def test_system_prompt_is_frozen_static_segment(tmp_path: Path):
     assert first == second, "同状态两次构建 system 必须字节一致"
     assert "当前日期" not in first, "日期必须移出 system"
     assert "当前子代理" not in first, "roster 必须移出 system"
+
+
+def test_deepseek_models_get_the_recency_note(tmp_path):
+    prompt = build_system_prompt(tmp_path, model="deepseek-v4.1-flash")
+    assert "知识时效（DeepSeek）" in prompt
+    assert "优先使用搜索/抓取工具" in prompt
+    assert "以用户的描述为准" in prompt
+
+
+def test_other_models_do_not_get_the_deepseek_note(tmp_path):
+    for model in ("glm-5.3", "kimi-k3.1-pro", "claude-haiku-5-5", None):
+        prompt = build_system_prompt(tmp_path, model=model)
+        assert "知识时效（DeepSeek）" not in prompt, model
+
+
+def test_deepseek_note_survives_ultra_and_child_prompts(tmp_path):
+    ultra = build_system_prompt(tmp_path, model="DeepSeek-V4", ultra=True)
+    child = build_system_prompt(
+        tmp_path, model="deepseek-v4.1-flash",
+        agent_name="审计员", parent_session_id="ses_parent",
+    )
+    assert "知识时效（DeepSeek）" in ultra
+    assert "知识时效（DeepSeek）" in child
