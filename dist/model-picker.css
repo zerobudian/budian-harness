@@ -733,6 +733,13 @@ a.about-row:hover strong { color:#3479e3; }
 .run-trace-heading strong { color:#53637a;font-weight:600; }
 .run-trace-mark { display:grid;place-items:center;width:19px;height:19px;border-radius:6px;background:#edf3fd;color:#3479e3; }
 .run-trace-mark svg { width:13px;height:13px; }
+.run-trace-state { display:flex;align-items:center;gap:7px;flex:none;color:#53637a; }
+.run-trace-state .budian { width:16px;height:16px;flex:none; }
+.run-trace-state strong { font-size:12px;font-weight:600; }
+.run-trace-elapsed { color:#93a0b3;font-size:11px;font-variant-numeric:tabular-nums; }
+.run-trace-dot { width:7px;height:7px;border-radius:50%;background:#9fb0c6;flex:none; }
+.run-trace[data-status="failed"] .run-trace-dot { background:#d9544e; }
+.run-trace[data-status="completed"] .run-trace-dot { background:#2f9e6b; }
 .thinking-step { margin:3px 0 4px 3px; }
 .thinking-toggle { display:flex;align-items:center;gap:8px;min-height:30px;padding:3px 7px;border-radius:8px;color:#64748a;font-size:12px;text-align:left; }
 .thinking-toggle:hover,.thinking-toggle:focus-visible { background:#f3f6fb;color:#40516a; }
@@ -791,6 +798,8 @@ a.about-row:hover strong { color:#3479e3; }
 .diff-row.add .diff-sign { color:#37a46b; }
 :root[data-theme="dark"] .run-trace { border-left-color:#354253; }
 :root[data-theme="dark"] .run-trace-heading strong,:root[data-theme="dark"] .thinking-seconds { color:#d1dced; }
+:root[data-theme="dark"] .run-trace-state strong { color:#d1dced; }
+:root[data-theme="dark"] .run-trace-elapsed { color:#8695ab; }
 :root[data-theme="dark"] .run-trace-mark,:root[data-theme="dark"] .thinking-toggle:hover,:root[data-theme="dark"] .thinking-toggle:focus-visible { background:#29384a;color:#b9d2f3; }
 :root[data-theme="dark"] .run-tool { border-left-color:#3b4859; }
 :root[data-theme="dark"] .run-tool summary:hover,:root[data-theme="dark"] .diff-preview,:root[data-theme="dark"] .diff-code { background:#202a37; }
@@ -865,6 +874,10 @@ dialog:has(.goal-edit-dialog) { width:min(720px,calc(100vw - 24px));border-radiu
 .change-add { color:#4b835f; }
 .change-del { color:#8e6b67; }
 .goal-chip { gap:8px; }
+/* 思考 token 计数 chip：与文件/Goal chip 同形，图标用低饱和紫色区分。 */
+.reasoning-chip { gap:7px; }
+.reasoning-chip svg { color:#7b6fc4; }
+:root[data-theme="dark"] .context-chip.reasoning-chip svg { color:#aa9fe8; }
 :root[data-theme="dark"] .context-chip { border-color:#394456;background:#232c39;box-shadow:0 1px 3px #0002;color:#e6edf6; }
 :root[data-theme="dark"] .context-chip:hover { border-color:#536176;background:#293444; }
 :root[data-theme="dark"] .context-chip svg { color:#aab8ca; }

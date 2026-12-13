@@ -21,7 +21,65 @@ def _normalize_usage(usage: dict[str, Any]) -> dict[str, Any]:
         normalized["completion_tokens"] = output_tokens
     if "total_tokens" not in normalized and isinstance(input_tokens, int) and isinstance(output_tokens, int):
         normalized["total_tokens"] = input_tokens + output_tokens
+    # Responses 把推理计数放在 output_tokens_details 下；runtime 的
+    # _merge_usage/_publish_context 统一读 completion_tokens_details，这里对齐。
+    output_details = usage.get("output_tokens_details")
+    if isinstance(output_details, dict):
+        reasoning = output_details.get("reasoning_tokens")
+        completion_details = normalized.get("completion_tokens_details")
+        completion_details = dict(completion_details) if isinstance(completion_details, dict) else {}
+        if isinstance(reasoning, (int, float)) and "reasoning_tokens" not in completion_details:
+            completion_details["reasoning_tokens"] = reasoning
+        if completion_details:
+            normalized["completion_tokens_details"] = completion_details
     return normalized
+
+
+def _reasoning_keys(event: dict[str, Any]) -> list[str]:
+    """Stable keys for de-duplicating reasoning deltas vs. the final item.
+
+    Providers may address the same reasoning item by ``item_id`` or only by
+    ``output_index``; track both so a terminal event never repeats text that
+    already streamed as a delta.
+    """
+
+    keys: list[str] = []
+    item_id = event.get("item_id")
+    if isinstance(item_id, str) and item_id:
+        keys.append("item:" + item_id)
+    output_index = event.get("output_index")
+    if isinstance(output_index, int):
+        keys.append("index:" + str(output_index))
+    return keys
+
+
+def _reasoning_text_from_item(item: dict[str, Any]) -> tuple[str, str]:
+    """Return (summary_text, reasoning_text) carried by a reasoning item."""
+
+    summary_parts: list[str] = []
+    text_parts: list[str] = []
+
+    summary = item.get("summary")
+    if isinstance(summary, list):
+        for part in summary:
+            if not isinstance(part, dict):
+                continue
+            text = part.get("text")
+            if isinstance(text, str) and text:
+                summary_parts.append(text)
+
+    content = item.get("content")
+    if isinstance(content, list):
+        for part in content:
+            if not isinstance(part, dict):
+                continue
+            if part.get("type") != "reasoning_text":
+                continue
+            text = part.get("text")
+            if isinstance(text, str) and text:
+                text_parts.append(text)
+
+    return "".join(summary_parts), "".join(text_parts)
 
 
 def _input_items(request: ChatRequest) -> tuple[list[dict[str, Any]], str | None]:
@@ -160,6 +218,18 @@ class OpenAIResponsesProvider:
                     )
 
                 completed = False
+                # 推理去重：summary 与 reasoning_text 是两条独立文本流，分别记账。
+                reasoning_seen: dict[str, set[str]] = {"summary": set(), "text": set()}
+
+                def emit_reasoning(kind: str, text: Any, keys: list[str], *, terminal: bool = False) -> Chunk | None:
+                    if not isinstance(text, str) or not text:
+                        return None
+                    seen = reasoning_seen[kind]
+                    if terminal and any(key in seen for key in keys):
+                        return None
+                    seen.update(keys)
+                    return Chunk(type="reasoning", text=text)
+
                 async for line in response.aiter_lines():
                     if not line:
                         continue
@@ -183,7 +253,43 @@ class OpenAIResponsesProvider:
                         continue
 
                     event_type = event.get("type")
-                    if event_type == "response.output_text.delta":
+                    if event_type in (
+                        "response.reasoning_summary_text.delta",
+                        "response.reasoning_text.delta",
+                    ):
+                        kind = "summary" if "summary" in event_type else "text"
+                        chunk = emit_reasoning(kind, event.get("delta"), _reasoning_keys(event))
+                        if chunk is not None:
+                            yield chunk
+                    elif event_type in (
+                        "response.reasoning_summary_text.done",
+                        "response.reasoning_text.done",
+                    ):
+                        # 有些兼容实现只发 done 不发 delta：终态文本兜底，
+                        # 已流式发过则跳过，避免重复。
+                        kind = "summary" if "summary" in event_type else "text"
+                        chunk = emit_reasoning(
+                            kind,
+                            event.get("text") or event.get("delta"),
+                            _reasoning_keys(event),
+                            terminal=True,
+                        )
+                        if chunk is not None:
+                            yield chunk
+                    elif event_type == "response.content_part.done":
+                        part = event.get("part") or {}
+                        part_type = part.get("type")
+                        if part_type in ("summary_text", "reasoning_summary_text", "reasoning_text"):
+                            kind = "summary" if part_type != "reasoning_text" else "text"
+                            chunk = emit_reasoning(
+                                kind,
+                                part.get("text"),
+                                _reasoning_keys(event),
+                                terminal=True,
+                            )
+                            if chunk is not None:
+                                yield chunk
+                    elif event_type == "response.output_text.delta":
                         text = event.get("delta")
                         if not isinstance(text, str):
                             text = event.get("text")
@@ -191,7 +297,18 @@ class OpenAIResponsesProvider:
                             yield Chunk(type="text", text=text)
                     elif event_type == "response.output_item.done":
                         item = event.get("item") or {}
-                        if item.get("type") == "function_call":
+                        if item.get("type") == "reasoning":
+                            summary_text, reasoning_text = _reasoning_text_from_item(item)
+                            keys = _reasoning_keys(event)
+                            item_id = item.get("id")
+                            if isinstance(item_id, str) and item_id:
+                                keys.append("item:" + item_id)
+                            # 只有该 item 没有对应的增量事件时才补发终态文本。
+                            for kind, text in (("summary", summary_text), ("text", reasoning_text)):
+                                chunk = emit_reasoning(kind, text, keys, terminal=True)
+                                if chunk is not None:
+                                    yield chunk
+                        elif item.get("type") == "function_call":
                             yield Chunk(type="tool_call", tool_call={"index": event.get("output_index", 0), "id": item.get("call_id"), "type": "function", "function": {"name": item.get("name", ""), "arguments": item.get("arguments", "{}")}})
                     elif event_type == "response.completed":
                         raw = event.get("response")

@@ -11,6 +11,7 @@ from fastapi.testclient import TestClient
 
 from budian_harness.app import create_app
 from budian_harness.config import Settings
+from budian_harness.context import estimate_tokens
 from budian_harness.providers.base import ChatRequest, Chunk
 from budian_harness.providers.mock import MockProvider
 from budian_harness.runtime import Runtime
@@ -167,6 +168,87 @@ def test_context_updated_has_cache_and_speed(tmp_path):
         assert "tokens_per_second" in data
         assert data["duration_ms"] >= 0
         assert data["completion_tokens"] > 0
+
+
+class ReasoningProvider:
+    """先吐 CoT 再吐正文；usage 由测试决定是否带 reasoning_tokens。"""
+
+    name = "reasoning"
+
+    def __init__(self, *, mode: str, text: str, reasoning: str):
+        self.mode = mode
+        self.text = text
+        self.reasoning = reasoning
+
+    async def stream(self, request: ChatRequest):
+        for index in range(0, len(self.reasoning), 4):
+            yield Chunk(type="reasoning", text=self.reasoning[index:index + 4])
+        if self.text:
+            yield Chunk(type="text", text=self.text)
+        usage = {"prompt_tokens": 10, "completion_tokens": 5}
+        if self.mode == "reported":
+            usage["completion_tokens_details"] = {"reasoning_tokens": 3}
+        yield Chunk(type="usage", usage=usage)
+        yield Chunk(type="done")
+
+
+def _run_reasoning_provider(tmp_path, provider: ReasoningProvider):
+    settings = Settings(
+        data_dir=tmp_path / "data", provider="mock", serve_ui=False,
+        retry_attempts=0,
+    )
+    with TestClient(create_app(settings, provider=provider, secrets=MemorySecretStore())) as client:
+        session = client.post("/api/sessions", json={"title": "cot"}).json()
+        client.post(f"/api/sessions/{session['id']}/messages", json={"text": "请思考后回答"})
+        events = _wait(client, session["id"], "context.updated")
+    return events
+
+
+def test_reasoning_without_provider_reported_tokens_is_estimated(tmp_path):
+    reasoning = "我要先认真想一下这个问题，再给出答案。"
+    events = _run_reasoning_provider(
+        tmp_path,
+        ReasoningProvider(mode="estimated", text="答案。", reasoning=reasoning),
+    )
+    assistant = next(event for event in events if event["type"] == "assistant.message")
+    data = assistant["data"]
+    assert data["reasoning"] == reasoning
+    assert data["text"] == "答案。"
+    expected = max(1, estimate_tokens(reasoning))
+    assert data["reasoning_tokens"] == expected
+    assert data["usage"]["completion_tokens_details"]["reasoning_tokens"] == expected
+    # 只补 reasoning 明细，不把估算值加进 completion_tokens。
+    assert data["usage"]["completion_tokens"] == 5
+    assert data["usage"].get("reasoning_tokens_estimated") is True
+
+    context = next(event for event in events if event["type"] == "context.updated")
+    assert context["data"]["reasoning_tokens"] == expected
+
+
+def test_provider_reported_reasoning_tokens_win_over_estimate(tmp_path):
+    events = _run_reasoning_provider(
+        tmp_path,
+        ReasoningProvider(mode="reported", text="答案。", reasoning="短思考。"),
+    )
+    assistant = next(event for event in events if event["type"] == "assistant.message")
+    assert assistant["data"]["reasoning_tokens"] == 3
+    assert assistant["data"]["usage"]["completion_tokens_details"]["reasoning_tokens"] == 3
+    assert "reasoning_tokens_estimated" not in assistant["data"]["usage"]
+    context = next(event for event in events if event["type"] == "context.updated")
+    assert context["data"]["reasoning_tokens"] == 3
+
+
+def test_reasoning_is_kept_when_assistant_text_is_empty(tmp_path):
+    reasoning = "只思考，不输出正文。"
+    events = _run_reasoning_provider(
+        tmp_path,
+        ReasoningProvider(mode="estimated", text="", reasoning=reasoning),
+    )
+    assistant = next(event for event in events if event["type"] == "assistant.message")
+    assert assistant["data"]["text"] == ""
+    assert assistant["data"]["reasoning"] == reasoning
+    assert assistant["data"]["reasoning_tokens"] == max(1, estimate_tokens(reasoning))
+    assert any(event["type"] == "run.completed" for event in events)
 
 
 TERMINAL_EVENTS = {"run.completed", "run.failed", "run.cancelled", "run.interrupted"}

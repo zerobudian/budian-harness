@@ -1492,11 +1492,13 @@
           meta.lastThinkingMessage = message;
           if (isCurrent) {
             A.activeRunMessage = message;
-            const expanded = (() => {
-              try { return typeof cotExpandedStep !== "undefined" && cotExpandedStep === stepId; } catch (_) { return false; }
-            })();
-            const node = document.querySelector("[data-cot-placeholder]");
-            if (expanded && node && step) {
+            // 运行中思考块可能由 app.js 自动展开（不一定写进 cotExpandedStep），
+            // 因此按实际 DOM 节点判断：已展开就原地追加并滚到底，避免每个 delta
+            // 都整段重渲染；用户手动收起后节点不存在，走 scheduleRender 且
+            // app.js 不会再自动展开。
+            const node = [...document.querySelectorAll("[data-reasoning-step]")]
+              .find(el => el.dataset.reasoningStep === stepId);
+            if (node && step) {
               node.textContent = step.reasoning;
               node.scrollTop = node.scrollHeight;
             } else {
@@ -1551,6 +1553,19 @@
           finishThinking(message);
           if (data.model) message.model = data.model;
           if (data.usage) message.usage = data.usage;
+          if (typeof data.reasoning === "string" && data.reasoning) {
+            // 历史回放/刷新时没有 reasoning.delta，assistant.message 里的完整
+            // reasoning 是唯一来源；挂回本步的思考块，展开时仍能看到。
+            const stepId = "think-" + messageId + "-" + (data.step == null ? 0 : data.step);
+            const thought = Array.isArray(message.tools)
+              ? message.tools.find(item => item && item.id === stepId)
+              : null;
+            if (thought) thought.reasoning = thought.reasoning || data.reasoning;
+            message.reasoning = data.reasoning;
+          }
+          if (Number.isFinite(Number(data.reasoning_tokens))) {
+            message.reasoning_tokens = Number(data.reasoning_tokens);
+          }
           if (!Array.isArray(message.tools)) message.tools = [];
           meta.stream.delete(messageId);
           if (Array.isArray(data.tool_calls)) {

@@ -59,6 +59,7 @@ if (typeof i18nRegister === 'function') i18nRegister({
   '本轮状态':'Turn status','正在处理当前请求':'Processing your request','点击状态项打开右侧工作区':'Click a status row to open the right panel','行':'lines','打开右侧栏':'Open right panel',
   '当前没有 To Do 计划':'No to-do plan','创建计划':'Create plan','本轮计划':'This turn’s plan','计划完成度':'Plan progress','未命名计划项':'Untitled plan item','打开 plan.md':'Open plan.md',
   '上下文详情':'Context details','已使用':'Used','暂无数据':'No data yet','上下文已使用':'Context used','平均缓存命中率':'Avg cache hit rate','平均生成速度':'Avg generation speed','累计成本':'Total cost',
+  '思考 {n} tokens':'Reasoning {n} tokens',
   '执行权限':'Tool permissions','仅在部分敏感工具时审批':'Approve only for some sensitive tools','允许代理执行工具并联网，无需逐次确认':'Let the agent run tools and go online without per-use confirmation',
   '调整目标内容':'Adjust the goal','保存后目标立即生效；暂停只停自动续跑，不影响正在进行的回复。':'The goal takes effect immediately after saving; pausing only stops auto-continue, not the reply in progress.','保存':'Save',
   '需要你的选择':'Your choice needed','补充说明':'Additional note','输入你的补充…':'Type your note…','提交补充':'Submit note','用户补充':'Add your own','忽略':'Skip','提交':'Submit','下一个':'Next','已提交':'Submitted',
@@ -129,6 +130,9 @@ let homeWorkspace=workspaceNames[0];
 let active='demo', isHome=true, tab='task', selectedFile='App.py', openFiles=['App.py'], busy=false, timer, queue=[], refs=[], statusPreviewOpen=false, statusHoverTimer;
 let permission='full', model='deepseek-flash', effort='max', goalPaused=false;
 let runStartedAt=null,runClock=null,thinkingTimer=null,toolTimer=null,streamTimer=null,activeRunMessage=null,cotExpandedStep=null,runToken=0;
+// 用户手动收起的思考块（按 step id）。运行中自动展开当前思考块，但一旦用户
+// 主动收起，就尊重选择，不再自动展开；id 每轮唯一，不需要复杂的失效逻辑。
+let cotCollapsedSteps=new Set();
 let renderedConversation=null,renderedTraceState=new Map(),selectedTraceDiff=null,shellAutoShown=new Set();
 // P16-1/P11：子代理卡片计时器、子代理详情缓存、文件文本预览缓存。
 let agentClock=null,agentDetail=null;
@@ -614,7 +618,9 @@ function renderRunTrace(message,key,extraLive=false) {
   const rows=steps.map((step,index)=>{
     if(step.type==='thinking'){
       const canExpand=hasPublicReasoning(step);
-      const expanded=canExpand&&cotExpandedStep===step.id;
+      // 运行中自动展开当前思考块，让 CoT 流式可见；用户手动收起后不再强行展开。
+      const autoExpanded=Boolean(live&&step.active&&canExpand&&!cotCollapsedSteps.has(step.id));
+      const expanded=canExpand&&(cotExpandedStep===step.id||autoExpanded);
       const id=escapeHTML(step.id);
       const time='<span class="thinking-orb" aria-hidden="true"></span><span>'+t(step.active?'思考中':'思考了')+' <span class="thinking-seconds" data-step="'+id+'">'+lineCount(step.seconds)+'</span> '+t('秒')+'</span>';
       return '<div class="thinking-step '+(step.active?'is-active':'')+'">'+(canExpand?
@@ -655,20 +661,27 @@ function renderRunTrace(message,key,extraLive=false) {
   const toolCount=steps.length-thoughts.length;
   if(toolCount){
     // PRD:196-200：按类型拆分「写入/修改/Shell」次数，而不是笼统的「工具 N 次」。
-    const writes=new Set(steps.filter(step=>step.type==='tool'&&step.kind==='modify'&&/写入/.test(String(step.label||''))).map(step=>step.file||'')).size;
-    const edits=new Set(steps.filter(step=>step.type==='tool'&&step.kind==='modify'&&!/写入/.test(String(step.label||''))).map(step=>step.file||'')).size;
+    // 文件数量与 +/− 由右侧 stats 统一展示，这里只补充 Shell 次数，避免重复。
     const shells=steps.filter(step=>step.type==='tool'&&step.kind==='shell').length;
     const detail=[];
-    if(writes)detail.push(t('写入 {n} 个文件',{n:writes}));
-    if(edits)detail.push(t('修改 {n} 个文件',{n:edits}));
     if(shells)detail.push(t('Shell {n} 次',{n:shells}));
-    summary.push(detail.length?detail.join(t('，')):t('工具 {n} 次',{n:toolCount}));
+    // 有文件变更时右侧 stats 已经显示“修改/写入 N 个文件”，不再叠加笼统的工具次数。
+    if(detail.length)summary.push(detail.join(t('，')));
+    else if(!count)summary.push(t('工具 {n} 次',{n:toolCount}));
   }
   const stats=count?'<span class="run-trace-stats"><span>'+t('修改 {n} 个文件',{n:count})+'</span><span class="run-trace-delta"><b>+'+added+'</b><b>−'+removed+'</b></span></span>':'';
-  // 运行中时不再重复渲染“本轮进展”标题和图标：上方 active-line 已经常驻
-  // “工作中 + 运行时间”，这里只保留步骤摘要，避免两块视觉重复。
-  const headingLive = live ? '' : '<span class="run-trace-mark"><span class="budian" aria-hidden="true"></span></span><strong>'+t('本轮进展')+'</strong>';
-  return '<details class="trace run-trace" data-trace-key="'+escapeHTML(key)+'" data-trace-live="'+live+'" '+(view?.open?'open':'')+'><summary class="run-trace-heading">'+headingLive+'<span class="run-trace-overview">'+summary.join(' · ')+'</span>'+stats+'<span class="run-trace-chevron">'+icon('chevron')+'</span></summary><div class="run-trace-steps">'+rows+'</div></details>';
+  // 与 ZCode 一致的单一状态行：状态 + 用时 + 步骤摘要，不再有独立的
+  // “本轮进展”标题和下方 active-line 两块重复信息。
+  const statusText=live?t('工作中'):({completed:'已完成',cancelled:'已停止',failed:'运行失败',interrupted:'已中断'}[message.runStatus]||'');
+  // 有活跃思考时，“思考 N 秒”已经表达了当前进度，不再重复显示运行秒数。
+  const hasActiveThinking=thoughts.some(step=>step.active);
+  const elapsed=live&&runStartedAt&&!hasActiveThinking?formatRunDuration(Date.now()-runStartedAt):
+    (!live&&Number.isFinite(message.runDurationMs)?formatRunDuration(message.runDurationMs):'');
+  const headingLive=statusText?'<span class="run-trace-state">'+(live?'<span class="budian" aria-hidden="true"></span>':'<span class="run-trace-dot" aria-hidden="true"></span>')+'<strong>'+statusText+'</strong>'+(elapsed?'<span class="run-trace-elapsed"'+(live?' id="runElapsed"':'')+'>'+elapsed+'</span>':'')+'</span>':'';
+  // 运行中默认展开“本轮进展”，否则自动展开的思考块仍被外层 <details> 藏住；
+  // 若用户中途手动收起（previous.open=false），后续渲染继续尊重该选择。
+  const traceOpen=Boolean(live?(previous?previous.open:true):view?.open);
+  return '<details class="trace run-trace" data-trace-key="'+escapeHTML(key)+'" data-trace-live="'+live+'" data-status="'+escapeHTML(message.runStatus||'')+'" '+(traceOpen?'open':'')+'><summary class="run-trace-heading">'+headingLive+'<span class="run-trace-overview">'+summary.join(' · ')+'</span>'+stats+'<span class="run-trace-chevron">'+icon('chevron')+'</span></summary><div class="run-trace-steps">'+rows+'</div></details>';
 }
 function formatToolDuration(ms) {
   if(typeof budianLang==='function'&&budianLang()==='en') {
@@ -933,7 +946,8 @@ function renderMessageTurns(){
     // P16-1 父回合子代理卡片：合并本回合各消息 msg.agents；无真实 agents 不渲染空块。
     const turnAgents=mergeTurnAgents(turn.assistants);
     const agentCards=turnAgents.length?turnAgentCards(turnAgents):'';
-    return html+'<div class="turn" id="msg'+first.index+'">'+trace+answers+renderRunStatus(last.message)+agentCards+'</div>';
+    // 有轨迹时状态已并入轨迹头，不再额外渲染一条 active-line（视觉重复）。
+    return html+'<div class="turn" id="msg'+first.index+'">'+trace+answers+(trace?'':renderRunStatus(last.message))+agentCards+'</div>';
   }).join('');
 }
 function renderFeed() {
@@ -942,7 +956,7 @@ function renderFeed() {
   const sameView=viewId===renderedConversation;
   const follow=!sameView||isNearScrollEnd(feed,48);
   const scrollTop=feed.scrollTop;
-  if(!sameView){cotExpandedStep=null;selectedTraceDiff=null;}
+  if(!sameView){cotExpandedStep=null;cotCollapsedSteps.clear();selectedTraceDiff=null;}
   renderedTraceState=sameView?readTraceView(conversation):new Map();
   const focusKey=sameView?traceFocusKey(document.activeElement):'';
   renderedConversation=viewId;
@@ -1039,7 +1053,7 @@ function finishMockRun(message,text,token){
     if(answer)answer.textContent=message.text;
     if(cursor<characters.length){streamTimer=setTimeout(stream,44);return;}
     message.streaming=false;message.runStatus='completed';message.runDurationMs=Date.now()-runStartedAt;
-    busy=false;activeRunMessage=null;cotExpandedStep=null;stopRunClock();renderFeed();
+    busy=false;activeRunMessage=null;cotExpandedStep=null;cotCollapsedSteps.clear();stopRunClock();renderFeed();
     if(/提问|选择|选项/.test(text)){questionIndex=0;questionAnswers=[];question();}
     if(queue.length){const next=queue.shift();renderQueue();send(next);}
   };
@@ -1182,9 +1196,13 @@ function renderStrip() {
   }
   // 2026-12-05 用户口径：开新对话时隐藏上下文条（没有上下文可显示）；
   // 工作区选择改为左对齐、常驻底部工具行，真正开始任务后才按需显示上下文/进度 chip。
+  const reasoningTokens=sessionReasoningTokens(current());
+  const reasoningChip=!isHome&&reasoningTokens>0
+    ?button('menu',icon('spark')+'<span>'+t('思考 {n} tokens',{n:formatThoughtTokens(reasoningTokens)})+'</span>','context','context-chip reasoning-chip')
+    :'';
   renderHomeWorkspaceControl();
   $('contextStrip').innerHTML=isHome?''
-    : (stats.count?button('file','<span>'+t('{n} 个文件',{n:stats.count})+'</span><span class="change-add">+'+stats.added+'</span><span class="change-del">−'+stats.removed+'</span>',stats.names[0],'context-chip change-chip'):'')+goalChip;
+    : (stats.count?button('file','<span>'+t('{n} 个文件',{n:stats.count})+'</span><span class="change-add">+'+stats.added+'</span><span class="change-del">−'+stats.removed+'</span>',stats.names[0],'context-chip change-chip'):'')+goalChip+reasoningChip;
 }
 
 // 首页工作区选择：放在输入框底部工具行最左侧（左对齐），不占用上下文条。
@@ -1616,6 +1634,33 @@ function formatTokenCount(value){
   if(value>=1e3)return Math.round(value/1e3)+'K';
   return String(Math.round(value));
 }
+// 思考 token 用 1.2k 这样的紧凑写法（需求示例），不用 formatTokenCount 的整数 K。
+function formatThoughtTokens(value){
+  if(!Number.isFinite(value)||value<=0)return '';
+  if(value>=1e6)return (Math.round(value/1e5)/10)+'M';
+  if(value>=1e3)return (Math.round(value/1e2)/10)+'k';
+  return String(Math.round(value));
+}
+// 思考 token 来源：优先 context.updated.reasoning_tokens；老事件/中断时回退到
+// 最后一条带 usage 的助手消息（completion_tokens_details 或顶层字段）。
+function sessionReasoningTokens(session){
+  if(!session||session.demo)return 0;
+  const details=session.contextDetails;
+  const fromContext=Number(details&&details.reasoning_tokens);
+  if(Number.isFinite(fromContext)&&fromContext>0)return fromContext;
+  const messages=Array.isArray(session.messages)?session.messages:[];
+  for(let index=messages.length-1;index>=0;index--){
+    const message=messages[index];
+    const direct=Number(message&&message.reasoning_tokens);
+    if(Number.isFinite(direct)&&direct>0)return direct;
+    const usage=message&&message.usage;
+    if(!usage||typeof usage!=='object')continue;
+    const nested=usage.completion_tokens_details;
+    const value=Number((nested&&nested.reasoning_tokens)??usage.reasoning_tokens);
+    if(Number.isFinite(value)&&value>0)return value;
+  }
+  return 0;
+}
 // 上下文弹窗：demo 会话保留演示值；真实会话防御性读 bridge 写入的 session.contextDetails，无数据显示“暂无数据”。
 function contextMetricBox(){
   const session=current();
@@ -1628,7 +1673,9 @@ function contextMetricBox(){
   const cache=Number(raw?raw.cache_hit_rate:NaN);
   const speed=Number(raw?raw.tokens_per_second:NaN);
   const cost=Number(raw?raw.cost:NaN);
-  if(!raw||(!Number.isFinite(used)&&!Number.isFinite(percent)&&!Number.isFinite(cache)&&!Number.isFinite(speed)&&!Number.isFinite(cost)))
+  // 思考 token：context.updated 优先；缺失时回退到助手消息 usage（中断/旧事件）。
+  const reasoning=Number(raw?(raw.reasoning_tokens??sessionReasoningTokens(session)):NaN);
+  if(!raw||(!Number.isFinite(used)&&!Number.isFinite(percent)&&!Number.isFinite(cache)&&!Number.isFinite(speed)&&!Number.isFinite(cost)&&!Number.isFinite(reasoning)))
     return '<div class="metric-box"><strong>'+t('上下文详情')+'</strong><p class="quiet">'+t('暂无数据')+'</p></div>';
   let html='<div class="metric-box"><strong>'+t('上下文详情')+'</strong>';
   if(Number.isFinite(used)||Number.isFinite(percent)){
@@ -1637,6 +1684,7 @@ function contextMetricBox(){
       '<div class="progress-bar" role="progressbar" aria-label="'+t('上下文已使用')+'" aria-valuemin="0" aria-valuemax="100" aria-valuenow="'+Math.round(width)+'"><span style="width:'+width+'%"></span></div>';
   }
   html+='<dl>';
+  if(Number.isFinite(reasoning)&&reasoning>0)html+='<dt>'+t('思考')+'</dt><dd>'+formatThoughtTokens(reasoning)+' tokens</dd>';
   if(Number.isFinite(cache))html+='<dt>'+t('平均缓存命中率')+'</dt><dd>'+(Math.round(cache*1000)/10)+'%</dd>';
   if(Number.isFinite(speed))html+='<dt>'+t('平均生成速度')+'</dt><dd>'+(Math.round(speed*10)/10)+' tok/s</dd>';
   if(Number.isFinite(cost))html+='<dt>'+t('累计成本')+'</dt><dd>$'+(Math.round(cost*10000)/10000)+'</dd>';
@@ -1738,7 +1786,13 @@ document.addEventListener('click', event=>{
     case 'provider-menu': menu(el,providers.map((provider,index)=>provider.disabled?'':button('pick-provider',escapeHTML(provider.name),index)).join(''));break;
     case 'pick-provider': providerIndex=Number(value);openMenu('model',$('modelControl'));break;
     case 'jump': if(matchMedia('(hover: none)').matches&&!el.classList.contains('preview-open')){document.querySelectorAll('.jump-mark.preview-open').forEach(mark=>{mark.classList.remove('preview-open');mark.setAttribute('aria-expanded','false');});el.classList.add('preview-open');el.setAttribute('aria-expanded','true');}else{el.classList.remove('preview-open');el.setAttribute('aria-expanded','false');$(value)?.scrollIntoView({block:'start',behavior:matchMedia('(prefers-reduced-motion: reduce)').matches?'auto':'smooth'});}break;
-    case 'toggle-cot': cotExpandedStep=cotExpandedStep===value?null:value;renderFeed();break;
+    case 'toggle-cot': {
+      const open=[...document.querySelectorAll('[data-reasoning-step]')].some(node=>node.dataset.reasoningStep===value);
+      if(open){cotCollapsedSteps.add(value);if(cotExpandedStep===value)cotExpandedStep=null;}
+      else{cotCollapsedSteps.delete(value);cotExpandedStep=value;}
+      renderFeed();
+      break;
+    }
     case 'background-shell': backgroundShell(value);break;
     case 'skip-question': questionAnswers[questionIndex]={skipped:true};advanceQuestion();break;
     case 'previous-question': saveQuestionAnswer();questionIndex=Math.max(0,questionIndex-1);question();break;

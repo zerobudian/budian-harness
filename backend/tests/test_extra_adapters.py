@@ -101,6 +101,31 @@ async def test_anthropic_messages_contract_and_sse_parsing():
 
 
 @pytest.mark.asyncio
+async def test_anthropic_thinking_deltas_are_not_duplicated_into_text():
+    sse = (
+        'data: {"type":"content_block_delta","index":0,"delta":'
+        '{"type":"thinking_delta","thinking":"甲"}}\n\n'
+        'data: {"type":"content_block_delta","index":0,"delta":'
+        '{"type":"thinking_delta","thinking":"乙"}}\n\n'
+        'data: {"type":"content_block_delta","index":0,"delta":'
+        '{"type":"text_delta","text":"答"}}\n\n'
+        'data: {"type":"message_stop"}\n\n'
+    )
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, content=sse.encode())
+
+    client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+    provider = AnthropicMessagesProvider(api_key="test-key", client=client)
+    request = ChatRequest(model="claude-haiku-5-5", messages=[], session_id="ses_think")
+
+    chunks = [chunk async for chunk in provider.stream(request)]
+
+    assert [c.text for c in chunks if c.type == "reasoning"] == ["甲", "乙"]
+    assert [c.text for c in chunks if c.type == "text"] == ["答"]
+
+
+@pytest.mark.asyncio
 async def test_anthropic_uses_request_max_tokens():
     captured: dict = {}
 
@@ -193,6 +218,67 @@ async def test_openai_responses_contract_and_sse_parsing():
     assert usage["completion_tokens"] == 2
 
     assert chunks[-1].type == "done"
+
+
+@pytest.mark.asyncio
+async def test_openai_responses_reasoning_deltas_and_usage():
+    """Responses 的 summary/reasoning_text 增量要转发，且终态 item 不能重复。"""
+
+    sse = (
+        'data: {"type":"response.reasoning_summary_text.delta","item_id":"rs_1",'
+        '"output_index":0,"summary_index":0,"delta":"先想"}\n\n'
+        'data: {"type":"response.reasoning_text.delta","item_id":"rs_1",'
+        '"output_index":0,"content_index":0,"delta":"细节"}\n\n'
+        'data: {"type":"response.output_text.delta","item_id":"msg_1","delta":"答案"}\n\n'
+        'data: {"type":"response.output_item.done","output_index":0,"item":'
+        '{"type":"reasoning","id":"rs_1","summary":[{"type":"summary_text","text":"先想"}],'
+        '"content":[{"type":"reasoning_text","text":"细节"}]}}\n\n'
+        'data: {"type":"response.completed","response":{"usage":{"input_tokens":3,'
+        '"output_tokens":4,"total_tokens":7,"output_tokens_details":{"reasoning_tokens":2}}}}\n\n'
+    )
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, content=sse.encode())
+
+    client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+    provider = OpenAIResponsesProvider(api_key="test-key", client=client)
+    request = ChatRequest(
+        model="gpt-6-luna",
+        messages=[Message(role="user", content="你好")],
+        session_id="ses_reasoning",
+    )
+
+    chunks = [chunk async for chunk in provider.stream(request)]
+
+    assert [c.text for c in chunks if c.type == "reasoning"] == ["先想", "细节"]
+    assert "".join(c.text or "" for c in chunks if c.type == "text") == "答案"
+    usage = next(c.usage for c in chunks if c.type == "usage")
+    # Responses 原生字段 output_tokens_details.reasoning_tokens 需归一到
+    # runtime 读取的 completion_tokens_details。
+    assert usage["completion_tokens_details"]["reasoning_tokens"] == 2
+
+
+@pytest.mark.asyncio
+async def test_openai_responses_reasoning_item_without_deltas():
+    """只发 output_item.done 的兼容实现：终态 reasoning summary 仍要产出 chunk。"""
+
+    sse = (
+        'data: {"type":"response.output_item.done","output_index":0,"item":'
+        '{"type":"reasoning","id":"rs_2","summary":['
+        '{"type":"summary_text","text":"只想一次"}]}}\n\n'
+        'data: {"type":"response.completed","response":{}}\n\n'
+    )
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, content=sse.encode())
+
+    client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+    provider = OpenAIResponsesProvider(api_key="test-key", client=client)
+    request = ChatRequest(model="gpt-6-luna", messages=[], session_id="ses_item")
+
+    chunks = [chunk async for chunk in provider.stream(request)]
+
+    assert [c.text for c in chunks if c.type == "reasoning"] == ["只想一次"]
 
 
 @pytest.mark.asyncio

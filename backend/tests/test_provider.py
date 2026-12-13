@@ -70,6 +70,38 @@ async def test_openai_chat_contract_and_sse_parsing():
 
 
 @pytest.mark.asyncio
+async def test_openai_chat_reasoning_deltas_are_forwarded():
+    """DeepSeek/GLM/Kimi 等会发 reasoning_content，部分兼容层只发 reasoning。"""
+
+    sse = (
+        'data: {"choices":[{"delta":{"reasoning_content":"先想"}}]}\n\n'
+        'data: {"choices":[{"delta":{"reasoning":"一想"}}]}\n\n'
+        'data: {"choices":[{"delta":{"content":"答案"}}]}\n\n'
+        'data: {"choices":[],"usage":{"prompt_tokens":2,"completion_tokens":3,'
+        '"completion_tokens_details":{"reasoning_tokens":2}}}\n\n'
+        'data: [DONE]\n\n'
+    )
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, content=sse.encode())
+
+    client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+    provider = OpenAIChatProvider(api_key="test-key", client=client)
+    request = ChatRequest(
+        model="deepseek-v4.1-flash",
+        messages=[Message(role="user", content="hi")],
+        session_id="ses_r",
+    )
+
+    chunks = [chunk async for chunk in provider.stream(request)]
+
+    assert "".join(c.text or "" for c in chunks if c.type == "reasoning") == "先想一想"
+    assert "".join(c.text or "" for c in chunks if c.type == "text") == "答案"
+    usage = next(c.usage for c in chunks if c.type == "usage")
+    assert usage["completion_tokens_details"]["reasoning_tokens"] == 2
+
+
+@pytest.mark.asyncio
 async def test_explicit_effort_field_is_forwarded():
     captured: dict = {}
 
