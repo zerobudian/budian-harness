@@ -855,7 +855,13 @@ dialog:has(.goal-edit-dialog) { width:min(720px,calc(100vw - 24px));border-radiu
 .goal-send:hover { background:#2469d1; }
 .goal-send svg { width:15px;height:15px; }
 @media(max-width:650px) {
- .run-trace-heading { flex-wrap:wrap; }
+ /* 窄屏：状态在左、展开箭头固定在右上，摘要与统计各占一行，避免箭头掉到第三行。 */
+ .run-trace-heading { display:grid;grid-template-columns:minmax(0,1fr) auto;column-gap:8px;row-gap:2px;align-items:center; }
+ .run-trace-state { grid-column:1; }
+ .run-trace-chevron { grid-column:2;grid-row:1;margin-left:0; }
+ .run-trace-overview { grid-column:1/-1; }
+ .run-trace-stats { grid-column:1/-1; }
+ .run-trace-stats+.run-trace-chevron { grid-row:1; }
  .goal-edit-dialog { padding:5px 12px 14px; }
  .goal-edit-foot { align-items:flex-end; }
  .goal-edit-foot>span { max-width:68%; }
@@ -2239,4 +2245,13 @@ body { font:14px/1.6 var(--font); letter-spacing:normal; }
   .settings-page .model-settings-row button[data-do="delete-model"] { order:3; }
   .settings-page .model-settings-row .model-economy-toggle { order:4;margin-left:auto; }
   .settings-page .model-settings-row .model-economy-note { order:5;flex-basis:100%; }
+}
+
+/* 窄屏轨迹头：状态在左、箭头固定右上，摘要与统计各占一行（覆盖前面的 flex 规则）。 */
+@media(max-width:650px) {
+  .run-trace-heading { display:grid;grid-template-columns:minmax(0,1fr) auto;column-gap:8px;row-gap:2px;align-items:center; }
+  .run-trace-state { grid-column:1;grid-row:1; }
+  .run-trace-chevron { grid-column:2;grid-row:1;margin-left:0;align-self:center; }
+  .run-trace-overview { grid-column:1/-1;grid-row:2; }
+  .run-trace-stats { grid-column:1/-1;grid-row:3;margin-left:0; }
 }
