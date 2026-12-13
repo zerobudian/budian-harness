@@ -90,6 +90,8 @@ if (typeof i18nRegister === 'function') i18nRegister({
   '消息已排队，子代理下一轮收到':'Message queued; the sub-agent gets it next turn','子代理已被唤醒':'Sub-agent woken up','发送失败：{message}':'Send failed: {message}',
   '添加本地文件':'Add local file','代理':'Agents','没有找到匹配项':'No matches','快捷命令':'Commands','没有找到匹配命令':'No matching command',
   '先整理任务与实施步骤，确认后再开始执行':'Outline tasks and steps first; execute after confirmation','设定持续目标，让代理围绕目标推进任务':'Set a persistent goal for the agent to work toward','整理当前上下文，保留可回查的历史记录':'Compact the current context, keeping history for review',
+  '切换本会话模型，可写 id 或序号':'Switch this session\'s model by id or index','查看当前上下文用量':'Show current context usage',
+  '暂时只能查看真实会话的统计':'Stats are available for real sessions only','发送消息后，这里会显示用时、上下文和 token 用量。':'Send a message to see duration, context and token usage here.',
   '已引用 {n} 个文件':'Referenced {n} file(s)','收起':'Collapse','展开':'Expand'
 });
 const paths = {
@@ -130,6 +132,19 @@ try{const saved=JSON.parse(localStorage.getItem('budian-workspaces')||'[]');if(A
 let homeWorkspace=workspaceNames[0];
 let active='demo', isHome=true, tab='task', selectedFile='App.py', openFiles=['App.py'], busy=false, timer, queue=[], refs=[], statusPreviewOpen=false, statusHoverTimer;
 let permission='full', model='deepseek-flash', effort='max', goalPaused=false;
+// 斜杠命令清单：优先读 slash-commands.js 暴露的 window.BudianSlashCommands，
+// 脚本缺失时用同一份 5 条兜底，保证建议面板不空。
+const FALLBACK_SLASH_COMMANDS=[
+  {name:'/plan',hint:'先整理任务与实施步骤，确认后再开始执行'},
+  {name:'/goal',hint:'设定持续目标，让代理围绕目标推进任务'},
+  {name:'/compact',hint:'整理当前上下文，保留可回查的历史记录'},
+  {name:'/model',hint:'切换本会话模型，可写 id 或序号'},
+  {name:'/context',hint:'查看当前上下文用量'}
+];
+function slashCommandEntries(){
+  const catalog=Array.isArray(window.BudianSlashCommands)&&window.BudianSlashCommands.length?window.BudianSlashCommands:FALLBACK_SLASH_COMMANDS;
+  return catalog.filter(item=>item&&item.name).map(item=>[String(item.name),t(String(item.hint||item.hintEn||''))]);
+}
 let runStartedAt=null,runClock=null,thinkingTimer=null,toolTimer=null,streamTimer=null,activeRunMessage=null,cotExpandedStep=null,runToken=0;
 // 用户手动收起的思考块（按 step id）。运行中自动展开当前思考块，但一旦用户
 // 主动收起，就尊重选择，不再自动展开；id 每轮唯一，不需要复杂的失效逻辑。
@@ -138,6 +153,8 @@ let renderedConversation=null,renderedTraceState=new Map(),selectedTraceDiff=nul
 // P16-1/P11：子代理卡片计时器、子代理详情缓存、文件文本预览缓存。
 let agentClock=null,agentDetail=null,agentOverviewTimer=null;
 let agentOverview={agents:[],background:[],at:0};
+// 右栏「统计」：卡片由 session-stats.js 挂载；整栏重绘时复用它，避免轮询/滚动被打断。
+let sessionStatsView=null,sessionStatsSession=null,sessionStatsTimer=null;
 const filePreviews=new Map();
 // 任务 B：只在前端记住「会话 -> 当前 run_id」。发送接口本来就在响应里返回
 // run.id / active_run_id，这里只读不回写；桥接层不需要为 UI 增加额外字段。
@@ -658,15 +675,16 @@ function renderRunTrace(message,key,extraLive=false) {
   const thoughts=steps.filter(step=>step.type==='thinking');
   const reasoningTokens=Math.max(0,Number(message.reasoningTokens)||0);
   const summary=[];
-  if(thoughts.length){
+  {
     const thought=thoughts.find(step=>step.active);
     const seconds=thought?'<span class="thinking-seconds" data-step="'+escapeHTML(thought.id)+'">'+lineCount(thought.seconds)+'</span>':String(thoughts.reduce((sum,step)=>sum+lineCount(step.seconds),0));
     if(live&&thought){
       // 运行中仍显示思考秒数（流式进度）；完成后改为本轮的思考 token。
       summary.push(t('思考中')+' '+seconds+' '+t('秒'));
     }else if(reasoningTokens>0){
+      // 推理 token 来自 usage/消息，不依赖是否存在 thinking step。
       summary.push(t('思考 {n} tokens',{n:formatThoughtTokens(reasoningTokens)}));
-    }else{
+    }else if(thoughts.length){
       summary.push(t('思考')+' '+seconds+' '+t('秒'));
     }
   }
@@ -943,7 +961,9 @@ function messageReasoningTokens(message){
   return Number.isFinite(value)&&value>0?value:0;
 }
 function answerMarkup(text,streaming){
-  return '<p class="answer '+(streaming?'streaming-answer':'')+'" '+(streaming?'data-stream-answer="true"':'')+'>'+answerInnerHTML(text)+'</p>';
+  // 必须是 div：回答里会出现 <pre> / VisualUI <div> 等块级内容；用 <p> 会被 HTML
+  // 解析器提前闭合，后续 Markdown 与行内代码落到 .answer 之外，既丢样式又横向溢出。
+  return '<div class="answer '+(streaming?'streaming-answer':'')+'" '+(streaming?'data-stream-answer="true"':'')+'>'+answerInnerHTML(text)+'</div>';
 }
 window.answerInnerHTML=answerInnerHTML;
 // 用户消息时间戳：今天只显示时分，跨天补日期，跨年补年份；无效时间返回空串。
@@ -969,7 +989,10 @@ function renderMessageTurns(){
   return turns.map(turn=>{
     let html='';
     if(turn.user){
-      if(turn.user.synthetic||turn.user.injection){
+      if(turn.user.commandResult){
+        const commandIcon=turn.user.commandResult==='model'?'spark':turn.user.commandResult==='context'?'clock':'terminal';
+        html+='<div class="turn command-note-turn" id="msg'+turn.userIndex+'"><div class="command-note" role="status" data-command-result="'+escapeHTML(turn.user.commandResult)+'">'+icon(commandIcon)+'<span>'+escapeHTML(turn.user.text)+'</span></div></div>';
+      }else if(turn.user.synthetic||turn.user.injection){
         html+='<div class="turn note-turn" id="msg'+turn.userIndex+'"><div class="system-note">'+escapeHTML(turn.user.text)+'</div></div>';
       }else{
         html+='<div class="turn user-turn" id="msg'+turn.userIndex+'"><div class="turn-meta">'+t('你')+(formatTurnTime(turn.user.ts)?' <span>'+escapeHTML(formatTurnTime(turn.user.ts))+'</span>':'')+'</div><div class="user-message">'+escapeHTML(turn.user.text)+'</div></div>';
@@ -1244,7 +1267,7 @@ function renderStrip() {
   // 用户裁定：思考 token 不再占用输入框上方；它归入运行状态行（状态 · 用时 · 思考 tokens · 工具次数）。
   renderHomeWorkspaceControl();
   $('contextStrip').innerHTML=isHome?''
-    : (stats.count?button('file','<span>'+t('{n} 个文件',{n:stats.count})+'</span><span class="change-add">+'+stats.added+'</span><span class="change-del">−'+stats.removed+'</span>',stats.names[0],'context-chip change-chip'):'')+goalChip;
+    : (stats.count?button('file',icon('file')+'<span>'+t('{n} 个文件',{n:stats.count})+'</span><span class="change-add">+'+stats.added+'</span><span class="change-del">−'+stats.removed+'</span>',stats.names[0],'context-chip change-chip'):'')+goalChip;
 }
 
 // 首页工作区选择：放在输入框底部工具行最左侧（左对齐），不占用上下文条。
@@ -1514,17 +1537,18 @@ function agentThreadHTML(agent){
 }
 function renderInspector() {
   const planItems=sessionPlanItems(),count=planItems.filter(item=>item.status==='completed').length;
-  const session=current(),agents=collectCurrentAgents(),runningAgents=agents.filter(agent=>agent.status==='running').length;
+  const session=current(),agents=collectCurrentAgents(),runningAgents=runningAgentCount();
   const statusTab=tab==='agent'?'agents':tab;
   const statusByTab={
     task:{icon:'list',label:'To Do '+count+'/'+planItems.length},
     goal:{icon:'target',label:goalStatusLabel()},
     agents:{icon:'robot',label:runningAgents?t('子代理 {n} 运行中',{n:runningAgents}):t('子代理 {n}',{n:agents.length})},
-    files:{icon:'file',label:changedFileStats().count?t('修改 {n} 个文件',{n:changedFileStats().count}):t('文件')}
+    files:{icon:'file',label:changedFileStats().count?t('修改 {n} 个文件',{n:changedFileStats().count}):t('文件')},
+    stats:{icon:'clock',label:t('统计')}
   };
   const statusButton=document.querySelector('.top-task');
   statusButton.dataset.value=statusTab;
-  const triggerLabel=statusTab==='task'?t('任务 {n}/{total}',{n:count,total:planItems.length}):statusTab==='goal'?goalStatusLabel():statusTab==='agents'?t('子代理 {n} 运行中',{n:runningAgents}):statusByTab[statusTab]?.label||t('当前工作');
+  const triggerLabel=statusTab==='task'?t('任务 {n}/{total}',{n:count,total:planItems.length}):statusTab==='goal'?goalStatusLabel():statusTab==='agents'?t('子代理 {n} 运行中',{n:runningAgents}):statusTab==='stats'?t('统计'):statusByTab[statusTab]?.label||t('当前工作');
   statusButton.querySelector('.top-task-label').textContent=triggerLabel;
   statusButton.classList.toggle('is-running',busy||runningAgents>0||(Boolean(current()?.demo)&&goalActive&&!goalPaused));
   statusButton.classList.toggle('is-empty',statusTab==='task'&&!count&&!planItems.length);
@@ -1536,7 +1560,7 @@ function renderInspector() {
   const agent=selectedAgentRecord();
   if(tab==='agent'&&!agent)tab='agents';
   $('rightTitle').textContent=t('工作区');
-  const tabNames=[['task','list','To Do'],['goal','target',t('目标')],['agents','robot',t('子代理')],['files','file',t('文件')]];
+  const tabNames=[['task','list','To Do'],['goal','target',t('目标')],['agents','robot',t('子代理')],['files','file',t('文件')],['stats','clock',t('统计')]];
   $('inspectorTabs').hidden=false;
   $('inspectorTabs').setAttribute('role','tablist');
   $('inspectorTabs').setAttribute('aria-label',t('工作区面板'));
@@ -1567,11 +1591,19 @@ function renderInspector() {
   }
   if(tab==='goal') html=goalContents();
   if(tab==='agents') html=agentsContents();
+  if(tab==='stats') {
+    const usable=Boolean(session&&!session.demo&&session.id);
+    html=usable?'<div class="session-stats-host" data-session-stats-host></div>'
+      :'<div class="panel-empty">'+icon('clock')+'<strong>'+t('暂时只能查看真实会话的统计')+'</strong><span>'+t('发送消息后，这里会显示用时、上下文和 token 用量。')+'</span></div>';
+  }
   if(tab==='agent') html='<div class="agent-thread"><button type="button" class="agent-back" data-do="inspector-tab" data-value="agents">'+icon('chevron')+t('全部子代理')+'</button>'+
     (session.demo?toolTrace('demo-agent')+'<p class="answer">好的，我来解决。</p>':agentThreadHTML(agent))+'</div>'+(session.demo?'<form id="agentForm" '+(agent.status==='running'?'':'hidden')+' class="agent-composer"><textarea name="message" aria-label="'+t('向子代理发送消息')+'" placeholder="'+t('输入提示…')+'" required></textarea><div class="composer-toolbar">'+button('kill-agent',t('停止'),undefined,'text-btn')+'<button class="send" aria-label="'+t('发送给子代理')+'">'+icon('send')+'</button></div></form>':agent.status==='running'?'<form id="agentForm" class="agent-composer"><textarea name="message" aria-label="'+t('向子代理发送消息')+'" placeholder="'+t('输入提示…')+'" required></textarea><div class="composer-toolbar">'+button('kill-agent',t('停止'),undefined,'text-btn')+'<button class="send" aria-label="'+t('发送给子代理')+'">'+icon('send')+'</button></div></form>':'');
-  $('inspectorBody').innerHTML=html;
+  // 统计卡片自己维护 DOM 与 3s 轮询：整栏重绘时保留它，切走时才销毁。
+  const keepStats=tab==='stats'&&sessionStatsView&&sessionStatsSession===String(session?.id)&&$('inspectorBody').contains(sessionStatsView.element);
+  if(!keepStats)$('inspectorBody').innerHTML=html;
   syncAgentClock();
   syncAgentOverviewPolling();
+  syncSessionStats();
 }
 function renderStatusPreview(selected='task'){
   const panel=$('statusPreview');if(!panel)return;
@@ -1635,7 +1667,8 @@ async function loadAgentOverview(force=false){
 }
 function syncAgentOverviewPolling(){
   const session=current();
-  const active=tab==='agents'&&session&&!session.demo&&Boolean(session.id);
+  // tab 可见 = 当前选中 agents + 右栏未收起 + 页面在前台。
+  const active=tab==='agents'&&!$('app').classList.contains('hide-right')&&document.visibilityState!=='hidden'&&session&&!session.demo&&Boolean(session.id);
   if(active&&!agentOverviewTimer)agentOverviewTimer=setInterval(()=>loadAgentOverview(true),2500);
   if(!active&&agentOverviewTimer){clearInterval(agentOverviewTimer);agentOverviewTimer=null;}
   if(active)loadAgentOverview(false);
@@ -1703,7 +1736,94 @@ function runningAgentCount() {
   }
   return ids.size;
 }
-function openInspector(which) { tab=which||tab; $('app').classList.remove('hide-right'); renderInspector();updateDrawers(); }
+function sessionStatsVisible(){
+  return tab==='stats'&&document.visibilityState!=='hidden'&&!$('app').classList.contains('hide-right')&&Boolean(sessionStatsView&&sessionStatsView.element&&sessionStatsView.element.isConnected);
+}
+function stopSessionStatsPolling(){
+  if(sessionStatsTimer){clearInterval(sessionStatsTimer);sessionStatsTimer=null;}
+}
+function destroySessionStats(){
+  stopSessionStatsPolling();
+  if(sessionStatsView&&typeof sessionStatsView.destroy==='function')sessionStatsView.destroy();
+  sessionStatsView=null;sessionStatsSession=null;
+}
+function startSessionStatsPolling(){
+  if(sessionStatsTimer)return;
+  sessionStatsTimer=setInterval(()=>{
+    if(!sessionStatsVisible()){stopSessionStatsPolling();return;}
+    sessionStatsView.refresh();
+  },3000);
+}
+// 切到统计 tab 时挂载并拉一次；整栏重绘不重复挂载，只有会话/容器变化才重建。
+function syncSessionStats(forceRefresh=false){
+  const host=$('inspectorBody')?.querySelector('[data-session-stats-host]');
+  const session=current();
+  const usable=tab==='stats'&&host&&session&&!session.demo&&session.id;
+  if(!usable){destroySessionStats();return;}
+  if(typeof window.BudianSessionStats?.mount!=='function'){
+    host.innerHTML='<div class="panel-empty"><strong>'+t('统计组件未加载')+'</strong><span>session-stats.js</span></div>';
+    return;
+  }
+  const id=String(session.id);
+  if(!sessionStatsView||sessionStatsSession!==id||sessionStatsView.element.parentNode!==host){
+    if(sessionStatsView&&typeof sessionStatsView.destroy==='function')sessionStatsView.destroy();
+    sessionStatsView=window.BudianSessionStats.mount(host,id);
+    sessionStatsSession=id;
+  }else if(forceRefresh){
+    sessionStatsView.refresh();
+  }
+  startSessionStatsPolling();
+}
+function refreshSessionStats(){if(tab==='stats')syncSessionStats(true);}
+
+// 统计浮窗：不占右栏、不切 tab，点顶部「统计」或 /context 即出现。
+let statsFloat=null,statsFloatSession=null;
+function closeStatsFloat(){
+  if(statsFloat&&typeof statsFloat.destroy==='function')statsFloat.destroy();
+  statsFloat=null;statsFloatSession=null;
+  document.querySelector('.stats-float-host')?.remove();
+}
+function openStatsFloat(){
+  const session=current();
+  if(!session||!session.id||session.demo){toast(t('暂时只能查看真实会话的统计'));return;}
+  try{if(typeof closeStatusPreview==='function')closeStatusPreview();}catch(e){}
+  const id=String(session.id);
+  if(statsFloat&&statsFloatSession===id){closeStatsFloat();return;}
+  closeStatsFloat();
+  const host=document.createElement('div');host.className='stats-float-host';
+  document.body.appendChild(host);
+  statsFloat=window.BudianSessionStats.mount(host,id,undefined,{variant:'floating'});
+  statsFloatSession=id;
+  positionStatsFloat();
+}
+function positionStatsFloat(){
+  if(!statsFloat||!statsFloat.element)return;
+  const card=statsFloat.element;
+  if(window.innerWidth<=650){
+    card.style.left='8px';card.style.right='8px';card.style.width='auto';
+    card.style.bottom='84px';card.style.top='auto';
+    return;
+  }
+  const anchor=document.querySelector('[data-do="stats-open"]');
+  const rect=anchor?anchor.getBoundingClientRect():null;
+  const width=Math.min(272,window.innerWidth-16);
+  card.style.width=width+'px';
+  card.style.left='auto';card.style.bottom='auto';
+  if(rect){card.style.top=Math.round(rect.bottom+8)+'px';card.style.right=Math.round(Math.max(8,window.innerWidth-rect.right))+'px';}
+  else{card.style.top='56px';card.style.right='16px';}
+}
+window.addEventListener('resize',positionStatsFloat);
+window.openStatsFloat=openStatsFloat;
+document.addEventListener('pointerdown',event=>{
+  if(!statsFloat)return;
+  if(event.target.closest('.stats-float-host')||event.target.closest('[data-do="stats-open"]'))return;
+  closeStatsFloat();
+});
+document.addEventListener('keydown',event=>{if(event.key==='Escape')closeStatsFloat();});
+// api-bridge 的 /context 回执通过 window 打开统计页并刷新。
+window.openInspector=openInspector;
+window.refreshSessionStats=refreshSessionStats;
+function openInspector(which) { if(which==='stats'){openStatsFloat();return;} tab=which||tab; $('app').classList.remove('hide-right'); renderInspector();updateDrawers(); }
 function menu(anchor, html) {
   document.querySelectorAll('.popover-exit').forEach(node=>node.remove());
   const composerHost=anchor.closest('.composer');
@@ -1865,11 +1985,72 @@ function startApplication() {
     else { $('onboarding').hidden=true; onboardingStep=''; }
   });
 }
+// 斜杠命令的本地/真实共用：按 id、名称前缀或 1-based 序号解析模型。
+function resolveSlashModelArgument(argument){
+  const raw=String(argument||'').trim();
+  const entries=[];
+  providers.forEach((provider,index)=>{
+    for(const id of Array.isArray(provider.models)?provider.models:[])entries.push({id:String(id),providerIndex:index});
+  });
+  if(!entries.length)return null;
+  if(/^\d+$/.test(raw))return entries[Number(raw)-1]||null;
+  const lowered=raw.toLowerCase();
+  let hit=entries.find(item=>item.id.toLowerCase()===lowered);
+  if(!hit)hit=entries.find(item=>item.id.toLowerCase().startsWith(lowered));
+  return hit||null;
+}
+// /model 的实际状态同步：providerIndex/model/efforts/effort 一起改，再重绘模型条。
+// 后端 run.started 与本地 demo 都走这里，避免下一条消息继续发旧模型。
+function applyModelSelection(modelId,effortId){
+  const id=String(modelId||'').trim();
+  if(!id)return false;
+  const index=providers.findIndex(provider=>Array.isArray(provider.models)&&provider.models.includes(id));
+  if(index>=0)providerIndex=index;
+  const changed=String(model)!==id;
+  model=id;
+  const config=configFor(id);
+  efforts=[...(Array.isArray(config.efforts)?config.efforts:efforts)];
+  const wanted=String(effortId||'');
+  if(wanted&&efforts.includes(wanted))effort=wanted;
+  else if(!efforts.includes(effort))effort=efforts.at(-1)||effort;
+  renderStrip();
+  try{if(typeof renderSettings==='function'&&!$('settingsPage').hidden)renderSettings();}catch{}
+  return changed;
+}
+window.applyModelSelection=applyModelSelection;
+function appendLocalCommandReceipt(text,command){
+  if(!current().messages)current().messages=[];
+  current().messages.push({role:'user',text:String(text),synthetic:true,commandResult:String(command),ts:Date.now()});
+}
 function send(queuedText) {
   if(busy&&$('prompt').value.trim()){queue.push($('prompt').value.trim());$('prompt').value='';renderQueue();updateSendControl();return;}
   if(busy) { stopMockRun();$('interaction').innerHTML='';renderFeed();toast(t('已停止运行，输入框中的草稿已保留'));return; }
   const text=queuedText??$('prompt').value.trim();if(!text)return;
   $('suggestions').hidden=true;
+  // 斜杠命令 /model：demo/本地路径直接同步选择器并给出回执；真实会话由
+  // bridge 在 run.started 回传最终 model 后调用同一个 applyModelSelection。
+  if(text.startsWith('/model')){
+    const target=resolveSlashModelArgument(text.slice(6));
+    if(current().demo){
+      $('prompt').value='';
+      if(!target){toast(t('用法：/model <id 或序号>'));return;}
+      const previous=model;
+      const changed=applyModelSelection(target.id);
+      appendLocalCommandReceipt(changed?t('模型已切换：{from} → {to}。',{from:previous,to:target.id}):t('当前会话模型已经是 {model}，无需切换。',{model:target.id}),'model');
+      renderFeed();
+      return;
+    }
+  }
+  // /context：先打开统计 tab，回执到达后再刷新一次；demo 没有接口时显示空态。
+  if(text.startsWith('/context')){
+    openInspector('stats');
+    if(current().demo){
+      $('prompt').value='';
+      appendLocalCommandReceipt(t('暂时只能查看真实会话的统计'),'context');
+      renderFeed();
+      return;
+    }
+  }
   if(text.startsWith('/goal')) { const proposed=text.slice(5).trim();$('prompt').value='';if(proposed)goalDialog(proposed);else openInspector('goal');return; }
   if(text.startsWith('/plan')) {
     if(isHome){newSession(true);isHome=false;}
@@ -1933,12 +2114,13 @@ document.addEventListener('click', event=>{
     }
     case 'session': if(busy){toast(t('请先停止当前运行，再切换会话'));break;}switchReferenceDraft(value);active=value;isHome=false;$('app').classList.add('hide-right');if(innerWidth<=650)$('app').classList.add('hide-left');renderFeed();updateDrawers();break;
     case 'sidebar': $('app').classList.toggle('hide-left');updateDrawers();break;
-        case 'close-inspector': $('app').classList.add('hide-right');updateDrawers();break;
-    case 'close-drawers': $('app').classList.add('hide-right');if(innerWidth<=650)$('app').classList.add('hide-left');updateDrawers();break;
+        case 'close-inspector': $('app').classList.add('hide-right');stopSessionStatsPolling();syncAgentOverviewPolling();updateDrawers();break;
+    case 'close-drawers': $('app').classList.add('hide-right');if(innerWidth<=650)$('app').classList.add('hide-left');stopSessionStatsPolling();syncAgentOverviewPolling();updateDrawers();break;
     case 'status-preview': statusPreviewOpen=event.pointerType==='touch'?!statusPreviewOpen:true;renderStatusPreview(tab);el.setAttribute('aria-expanded',String(statusPreviewOpen));break;
     case 'status-open': closeStatusPreview();openInspector(value||tab);break;
     case 'inspector': openInspector(value||tab);break;
-    case 'inspector-tab': tab=value;renderInspector();break;
+    case 'inspector-tab': if(value==='stats'){openStatsFloat();break;} tab=value;renderInspector();break;
+    case 'stats-open': openStatsFloat();break;
     case 'file': if(files[value]||isImageFilePath(value))openSideDiff(value);else openTextPreview(value);break;
     case 'open-side-diff': openSideDiff(value);break;
     case 'open-trace-diff': {
@@ -2223,7 +2405,7 @@ $('prompt').addEventListener('input',()=>{
   $('suggestions').hidden=!(slashMatch||mentionMatch);
   if(slashMatch){
     const term=slashMatch[1].toLowerCase();
-    const commands=[['/plan',t('先整理任务与实施步骤，确认后再开始执行')],['/goal',t('设定持续目标，让代理围绕目标推进任务')],['/compact',t('整理当前上下文，保留可回查的历史记录')]].filter(([command])=>command.slice(1).toLowerCase().includes(term));
+    const commands=slashCommandEntries().filter(([command])=>command.slice(1).toLowerCase().includes(term));
     $('suggestions').classList.add('reference-suggestions');$('suggestions').dataset.mode='slash';
     $('suggestions').innerHTML='<div class="reference-group-label">'+t('快捷命令')+'</div>'+(commands.length?commands.map(([command,description])=>button('slash','<span class="command-copy"><span class="reference-command">'+command+'</span><span class="reference-description">'+description+'</span></span>',command,'reference-option command-option')).join(''):'<div class="reference-empty">'+t('没有找到匹配命令')+'</div>');
   } else if(mentionMatch){ $('suggestions').dataset.mode='mention';renderReferenceSuggestions(mentionMatch[1],true); }
@@ -2328,6 +2510,18 @@ $('app').classList.add('hide-right');
 if(innerWidth<=650)$('app').classList.add('hide-left');
 window.addEventListener('resize',updateDrawers);
 window.addEventListener('resize',positionQuestionOverlay);
+// 统计轮询只在页面与右栏都可见时进行；切回前台立即补一次。
+document.addEventListener('visibilitychange',()=>{
+  syncAgentOverviewPolling();
+  if(tab!=='stats')return;
+  if(document.visibilityState==='visible'){syncSessionStats(true);}
+  else stopSessionStatsPolling();
+});
+// 卡片自带的关闭按钮：收起统计并回到 To Do，避免整栏重绘又把它挂回来。
+document.addEventListener('budian:session-stats-close',()=>{
+  destroySessionStats();
+  if(tab==='stats'){tab='task';renderInspector();}
+});
 icons();renderFeed();updateDrawers();
 document.documentElement.dataset.motionReady="true";
 

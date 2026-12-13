@@ -6,11 +6,14 @@
   <meta name="description" content="budian harness · AI 编程工作台原型" data-i18n-content="budian harness · AI coding workbench prototype">
   <title>BUDIAN HARNESS</title>
   <link rel="icon" href="assets/xiaolan.svg?v=1.2" type="image/svg+xml">
-  <link rel="stylesheet" href="ui.css?v=20261213a">
-  <link rel="stylesheet" href="model-picker.css?v=20261213a">
+  <link rel="stylesheet" href="ui.css?v=20261213j">
+  <link rel="stylesheet" href="model-picker.css?v=20261213j">
+  <link rel="stylesheet" href="session-stats.css?v=20261213j">
   <script defer src="i18n.js?v=20261205a"></script>
-  <script defer src="app.js?v=20261213a"></script>
-  <script defer src="api-bridge.js?v=20261213a"></script>
+  <script defer src="slash-commands.js?v=20261213j"></script>
+  <script defer src="session-stats.js?v=20261213j"></script>
+  <script defer src="app.js?v=20261213j"></script>
+  <script defer src="api-bridge.js?v=20261213j"></script>
   <script defer src="model-picker.js?v=20261206e"></script>
   <script defer src="greeting.js?v=20261127c"></script>
   <script defer src="settings-page.js?v=20261206c"></script>
@@ -38,6 +41,7 @@
         <strong id="crumbTitle" hidden data-i18n="New chat">对话1</strong>
       </div>
       <div class="top-actions">
+        <button class="top-stats" data-do="stats-open" aria-label="对话统计" title="对话统计"><span class="top-stats-icon" data-icon="clock"></span><span>统计</span></button>
         <button class="top-task" data-do="status-preview" data-value="task" aria-controls="statusPreview" aria-expanded="false"><span class="budian top-task-brand" aria-hidden="true"></span><span class="top-task-label">任务 2/4</span></button>
         <section class="status-preview" id="statusPreview" aria-label="当前工作状态" data-i18n-aria="Current status" hidden></section>
       </div>

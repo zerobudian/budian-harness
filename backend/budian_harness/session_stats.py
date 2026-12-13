@@ -147,6 +147,7 @@ def collect_session_stats(
         "reasoning_tokens": 0,
     }
     tool_calls = 0
+    compactions = 0
     files: set[str] = set()
     first_time: datetime | None = None
     last_time: datetime | None = None
@@ -204,6 +205,8 @@ def collect_session_stats(
                     _merge_counts(orphan_counts, _usage_numbers(usage))
         elif event_type == "tool.call":
             tool_calls += 1
+        elif event_type == "context.compacted":
+            compactions += 1
         elif event_type == "file.changed":
             path = data.get("path") or data.get("file")
             if isinstance(path, str) and path.strip():
@@ -288,6 +291,8 @@ def collect_session_stats(
         "files": sorted(files),
         "tokens_per_second": tokens_per_second,
         "runs": len(runs),
+        "compactions": compactions,
+        "compact_threshold": float(compact_threshold),
         "context": context,
     }
 

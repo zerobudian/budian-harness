@@ -70,3 +70,107 @@ def test_scripts_referenced_by_index_exist():
         assert (DIST / src).is_file(), f"index.html references missing script: {src}"
     for href in re.findall(r'href="([^"?]+\.css)', html):
         assert (DIST / href).is_file(), f"index.html references missing stylesheet: {href}"
+
+
+def test_zcode_conversation_and_composer_contract():
+    """ZCode parity for bubbles, composer chips and the run status line.
+
+    Guards the 2026-12-13 alignment pass: the user bubble uses ZCode's
+    ConversationUserInputBubble geometry, the composer chips use the
+    StatusCapsule material, the purple reasoning chip is gone, and the run
+    status line carries reasoning tokens plus per-type tool counts.
+    """
+    ui = _css("ui.css")
+    picker = _css("model-picker.css")
+    app = (DIST / "app.js").read_text(encoding="utf-8")
+
+    # User bubble: rounded-xl + rounded-tr-xs, 12/16 padding, 576px desktop cap.
+    assert "border-radius:12px 2px 12px 12px" in ui
+    assert "padding:12px 16px" in ui
+    assert "max-width:min(100%, 576px)" in ui
+
+    # Composer status capsules: h-8 pill, 0.5px input border, text-ui-base.
+    assert "--composer-chip-bg:#ffffff" in picker
+    assert "border:0.5px solid var(--composer-chip-border)" in picker
+    assert "border-radius:999px" in picker
+    assert "min-height:32px" in picker
+    assert ".context-strip .context-chip" in picker
+    # The reasoning-token pill was intentionally removed from above the composer.
+    assert ".reasoning-chip" not in picker
+    assert "reasoning-chip" not in app
+
+    # Run status line: reasoning tokens + per-type tool counts; no file-count duplicate.
+    joined = app + picker
+    for label in ("思考 {n} tokens", "写入 {n} 次", "读取 {n} 次", "搜索 {n} 次", "Shell {n} 次"):
+        assert label in joined, f"run status label missing: {label}"
+    assert "tool-failed" in picker
+    assert ".run-trace-elapsed" in picker
+
+    # Rich answers (code fences / VisualUI blocks) must not be nested in <p>:
+    # the HTML parser would close it and the trailing content would escape .answer.
+    assert '<div class="answer ' in app
+    assert '<p class="answer ' not in app
+    assert ".answer pre.md-code { max-width:100%; overflow-x:auto;" in ui
+
+
+def test_agents_runtime_endpoint_contract():
+    """Active sub-agents/background tasks expose cumulative usage additively."""
+    root = DIST.parent
+    app_py = (root / "backend" / "budian_harness" / "app.py").read_text(encoding="utf-8")
+    runtime_py = (root / "backend" / "budian_harness" / "runtime.py").read_text(encoding="utf-8")
+    store_py = (root / "backend" / "budian_harness" / "store.py").read_text(encoding="utf-8")
+
+    assert '@app.get("/api/sessions/{session_id}/agents"' in app_py
+    assert "def agent_overview" in runtime_py
+    assert "def active_background_tasks" in runtime_py
+    assert "def session_runs" in store_py
+    for key in ("input_tokens", "output_tokens", "cached_tokens"):
+        assert key in runtime_py, f"agent usage field missing: {key}"
+
+
+def test_stats_panel_and_slash_receipt_contract():
+    """第 5 个「统计」tab、命令回执与 5 个斜杠命令的接线守卫。"""
+    html = (DIST / "index.html").read_text(encoding="utf-8")
+    app = (DIST / "app.js").read_text(encoding="utf-8")
+    bridge = (DIST / "api-bridge.js").read_text(encoding="utf-8")
+    picker = _css("model-picker.css")
+    stats_css = _css("session-stats.css")
+    stats_js = (DIST / "session-stats.js").read_text(encoding="utf-8")
+    slash_js = (DIST / "slash-commands.js").read_text(encoding="utf-8")
+
+    # 资源必须被 index 引入，且统计脚本先于 app.js 就绪。
+    assert "session-stats.css" in html and "session-stats.js" in html
+    assert html.index("session-stats.js") < html.index("app.js")
+
+    # 5 个命令：/model 和 /context 必须在命令清单里（app 的 fallback 或 slash-commands.js）。
+    assert "BudianSlashCommands" in app
+    for name in ("/plan", "/goal", "/compact", "/model", "/context"):
+        assert f"'{name}'" in app, name
+        assert f"'{name}'" in slash_js, name
+    assert "slash-commands.js" in html
+
+    # 回执透传 + 渲染分流：command_result 不能显示成用户气泡。
+    assert "command_result" in bridge
+    assert "commandResult" in bridge and "commandResult" in app
+    assert "command-note" in app and ".command-note" in picker
+    assert "command-note-turn" in app
+
+    # 统计卡片：四个大数字、上下文进度条、底部总计；窄屏两列。
+    for selector in (
+        ".session-stats-card",
+        ".session-stats-grid",
+        ".session-stats-context",
+        ".session-stats-bar",
+        ".session-stats-foot",
+    ):
+        assert selector in stats_css, f"stats stylesheet missing {selector}"
+    assert "grid-template-columns: repeat(4, minmax(0, 1fr))" in stats_css
+    assert "grid-template-columns: repeat(2, minmax(0, 1fr))" in stats_css
+    assert "--session-stats-brand" in stats_css
+    for label in ("用时", "步骤", "改动文件", "tokens/秒", "上下文"):
+        assert label in stats_js or label in app, f"stats label missing: {label}"
+
+    # 第五个 tab 与挂载入口。
+    assert "['stats','clock'" in app
+    assert "BudianSessionStats.mount" in app
+    assert "syncSessionStats" in app and "setInterval" in app

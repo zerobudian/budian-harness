@@ -1430,19 +1430,36 @@
             seq: event.seq,
             // 事件信封带 created_at；本地刚发出时已有 ts，回放时用它显示同一套时间戳。
             ts: data.created_at || event.created_at || Date.now(),
-            synthetic: Boolean(data.synthetic),
+            synthetic: Boolean(data.synthetic || data.command_result),
             injection: Boolean(data.injection),
-            goalContinuation: Boolean(data.goal_continuation)
+            goalContinuation: Boolean(data.goal_continuation),
+            // 斜杠命令回执（/model、/context）：渲染层据此显示系统提示行，
+            // 而不是用户气泡；它也不会进入模型历史。
+            commandResult: data.command_result ? String(data.command_result) : ""
           };
           session.messages.push(message);
           if (messageId) meta.msgIds.set(messageId, message);
-          if (!data.synthetic) scheduleQueueRefresh(sid);
+          if (!data.synthetic && !message.commandResult) scheduleQueueRefresh(sid);
           if (isCurrent) scheduleRender(30);
+          if (message.commandResult === "model" && isCurrent) {
+            const target = modelFromCommandText(text);
+            if (target) applyRunModel(target, "");
+          }
+          if (message.commandResult === "context" && isCurrent) {
+            // /context 回执到达后直接打开右栏统计 tab；已在统计页时补一次刷新。
+            const hadStats = Boolean(document.querySelector(".session-stats-card"));
+            try { if (typeof window.openInspector === "function") window.openInspector("stats"); }
+            catch (e) { warn("openInspector(stats)", e); }
+            try { if (hadStats && typeof window.refreshSessionStats === "function") window.refreshSessionStats(); }
+            catch (e) { warn("refreshSessionStats", e); }
+          }
           break;
         }
 
         case "run.started": {
           meta.activeRunId = data.run_id || null;
+          // /model 切换在 run.started 里回传实际采用的模型；普通运行同步一次也无副作用。
+          if (isCurrent && data.model) applyRunModel(data.model, data.effort);
           if (isCurrent) {
             setBusy(true);
             startClock();
@@ -2363,6 +2380,46 @@
 
   function renderStripDirect() {
     try { if (typeof window.renderStrip === "function") window.renderStrip(); } catch (e) { warn("renderStrip", e); }
+  }
+
+  // /model 的 run.started 带回后端最终采用的 model/effort。这里原地更新
+  // app.js 的脚本级 let，否则下一条消息会继续发送切换前的旧模型。
+  function applyRunModel(modelId, effortId) {
+    const id = String(modelId || "").trim();
+    if (!id) return false;
+    // app.js 的 applyModelSelection 是唯一状态入口（providerIndex/model/efforts/effort
+    // + renderStrip）；bridge 只负责把后端回传的最终选择交给它。
+    try {
+      if (typeof window.applyModelSelection === "function") return window.applyModelSelection(id, effortId);
+    } catch (e) { warn("applyModelSelection", e); }
+    const list = providersRef();
+    let index = -1;
+    if (Array.isArray(list)) {
+      index = list.findIndex(provider => provider && !provider.disabled && Array.isArray(provider.models) && provider.models.includes(id));
+      if (index < 0) index = list.findIndex(provider => provider && Array.isArray(provider.models) && provider.models.includes(id));
+    }
+    if (index >= 0) A.providerIndex = index;
+    const changed = String(A.model || "") !== id;
+    A.model = id;
+    refreshEffortsFromConfig();
+    if (effortId) {
+      const levels = A.efforts;
+      if (Array.isArray(levels) && levels.includes(String(effortId))) A.effort = String(effortId);
+    }
+    if (changed) {
+      renderStripDirect();
+      renderSettingsIfOpen();
+    }
+    return true;
+  }
+
+  // 回执文本兜底：run.started 丢失时仍能从“→ new”或“已经是 new”提取模型。
+  function modelFromCommandText(text) {
+    const raw = String(text || "");
+    const switched = raw.match(/→\s*([^\s。，,；;]+)/);
+    if (switched) return switched[1];
+    const already = raw.match(/已经是\s*([^\s。，,；;]+)/);
+    return already ? already[1] : "";
   }
 
   function renderSettingsIfOpen() {

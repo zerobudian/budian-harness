@@ -1,0 +1,306 @@
+/* 对话统计面板（右下详情 / 检查器）
+ * 只消费现有主题变量，不引外部资源；暗色主题下自然呈现暗色卡片。
+ */
+
+.session-stats-card {
+  --session-stats-surface: var(--panel, #1e1e2a);
+  --session-stats-border: var(--line, #313141);
+  --session-stats-muted: var(--muted, #afafc5);
+  --session-stats-hint: var(--hint, #a0a0b5);
+  --session-stats-accent: var(--accent, #b3adff);
+  --session-stats-brand: var(--accent, #3479e3);
+  --session-stats-accent-soft: var(--accent-bg, #363065);
+  --session-stats-soft: var(--soft, #262635);
+  --session-stats-ink: var(--ink, #f1eff9);
+  box-sizing: border-box;
+  container-type: inline-size;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 14px 16px 13px;
+  border: 1px solid var(--session-stats-border);
+  border-radius: var(--radius-lg, 14px);
+  background: var(--session-stats-surface);
+  box-shadow: var(--shadow-soft, 0 10px 30px #12112022);
+  color: var(--session-stats-ink);
+  font-family: var(--font, inherit);
+  font-size: 12px;
+  line-height: 1.45;
+  overflow: hidden;
+}
+
+.session-stats-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-height: 20px;
+}
+
+.session-stats-title {
+  color: var(--session-stats-ink);
+  font-size: 12px;
+  font-weight: 650;
+  letter-spacing: .01em;
+}
+
+.session-stats-close {
+  flex: none;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--session-stats-muted);
+  font: 16px/1 var(--font, inherit);
+  cursor: pointer;
+}
+
+.session-stats-close:hover {
+  background: var(--session-stats-soft);
+  color: var(--session-stats-accent);
+}
+
+.session-stats-close:focus-visible {
+  outline: 2px solid var(--session-stats-accent);
+  outline-offset: 2px;
+}
+
+.session-stats-grid {
+  display: grid;
+  /* 右栏通常只有 ~320px：两列两行比四列挤成一条更好读。 */
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px 12px;
+}
+
+/* 面板变宽（独立容器/平板横屏）时再切回四列。 */
+@container (min-width: 380px) {
+  .session-stats-grid { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+}
+
+.session-stats-metric {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+
+.session-stats-label {
+  color: var(--session-stats-hint);
+  font-size: 11px;
+  white-space: nowrap;
+}
+
+.session-stats-value {
+  color: var(--session-stats-ink);
+  font-family: var(--mono, ui-monospace, SFMono-Regular, Menlo, monospace);
+  font-size: 20px;
+  font-weight: 650;
+  line-height: 1.15;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: -.02em;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.session-stats-context {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  padding-top: 11px;
+  border-top: 1px solid var(--session-stats-border);
+}
+
+.session-stats-context-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.session-stats-context-label {
+  color: var(--session-stats-muted);
+  font-size: 11px;
+}
+
+.session-stats-context-numbers {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 8px;
+  color: var(--session-stats-muted);
+  font-family: var(--mono, ui-monospace, SFMono-Regular, Menlo, monospace);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.session-stats-context-numbers strong {
+  color: var(--session-stats-brand);
+  font-size: 16px;
+  font-weight: 700;
+}
+
+.session-stats-bar {
+  position: relative;
+  width: 100%;
+  height: 4px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--session-stats-border) 72%, var(--session-stats-ink) 8%);
+  overflow: hidden;
+}
+
+.session-stats-bar > span {
+  display: block;
+  width: 0;
+  height: 100%;
+  border-radius: inherit;
+  background: var(--session-stats-brand);
+  transition: width .25s ease;
+}
+
+.session-stats-foot {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 6px;
+  padding-top: 10px;
+  border-top: 1px solid var(--session-stats-border);
+  color: var(--session-stats-hint);
+  font-size: 11px;
+}
+
+.session-stats-foot strong {
+  color: var(--session-stats-muted);
+  font-family: var(--mono, ui-monospace, SFMono-Regular, Menlo, monospace);
+  font-size: 12px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+.session-stats-dot {
+  color: var(--session-stats-border);
+}
+
+.session-stats-status {
+  margin: -2px 0 0;
+  color: var(--session-stats-hint);
+  font-size: 11px;
+}
+
+.session-stats-status[hidden] {
+  display: none !important;
+}
+
+/* 窄屏 / 手机：四个数字折成两列，避免挤压截断。 */
+@media (max-width: 420px) {
+  .session-stats-card {
+    padding: 12px 13px 11px;
+  }
+
+  .session-stats-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    row-gap: 12px;
+  }
+
+  .session-stats-value {
+    font-size: 18px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .session-stats-bar > span {
+    transition: none;
+  }
+}
+
+/* 浮窗模式：统计不占用右栏，直接浮在对话上方（对齐参考设计）。 */
+.session-stats-card.is-floating {
+  position: fixed;
+  top: 62px;
+  right: 20px;
+  z-index: 60;
+  width: min(420px, calc(100vw - 24px));
+  padding: 20px 22px 18px;
+  border-radius: 18px;
+  border-color: color-mix(in srgb, var(--session-stats-border) 82%, transparent);
+  background: var(--session-stats-surface);
+  box-shadow: 0 24px 64px #0b152633, 0 2px 8px #0b152614;
+  animation: session-stats-in .16s ease-out;
+}
+@keyframes session-stats-in {
+  from { opacity: 0; transform: translateY(-4px); }
+  to { opacity: 1; transform: none; }
+}
+.session-stats-card.is-floating .session-stats-grid {
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 14px;
+  margin-top: 2px;
+}
+.session-stats-card.is-floating .session-stats-value { font-size: 30px; }
+.session-stats-card.is-floating .session-stats-close { width: 32px; height: 32px; }
+.session-stats-card.is-floating .session-stats-label { font-size: 12px; }
+.session-stats-card.is-floating .session-stats-context { margin-top: 4px; }
+.session-stats-tokens {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 6px;
+  color: var(--session-stats-hint);
+  font-size: 12px;
+}
+.session-stats-tokens strong {
+  color: var(--session-stats-muted);
+  font-family: var(--mono, ui-monospace, monospace);
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+@media (max-width: 650px) {
+  .session-stats-card.is-floating {
+    top: auto;
+    bottom: 84px;
+    right: 12px;
+    left: 12px;
+    width: auto;
+    padding: 16px 16px 14px;
+  }
+  .session-stats-card.is-floating .session-stats-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+
+/* 紧凑浮窗：贴着「统计」按钮出现，不再是大块居中卡片。 */
+.session-stats-card.is-floating {
+  width: 272px;
+  padding: 10px 12px 9px;
+  border-radius: 12px;
+  gap: 6px;
+  font-size: 11px;
+}
+.session-stats-card.is-floating .session-stats-head { min-height: 16px; gap: 6px; }
+.session-stats-card.is-floating .session-stats-title { font-size: 12px; }
+.session-stats-model {
+  margin-left: auto; max-width: 120px; overflow: hidden; text-overflow: ellipsis;
+  white-space: nowrap; color: var(--session-stats-hint);
+  font-family: var(--mono, ui-monospace, monospace); font-size: 11px;
+}
+.session-stats-main { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; }
+.session-stats-cell { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.session-stats-main .session-stats-value { font-size: 17px; letter-spacing: -.03em; }
+.session-stats-main .session-stats-label { font-size: 10px; }
+.session-stats-detail {
+  display: flex; flex-wrap: wrap; gap: 2px 10px;
+  color: var(--session-stats-hint); font-size: 10px;
+}
+.session-stats-detail strong {
+  color: var(--session-stats-muted); font-family: var(--mono, ui-monospace, monospace);
+  font-weight: 600; font-variant-numeric: tabular-nums;
+}
+.session-stats-cap { color: var(--session-stats-hint); font-size: 10px; }
+.session-stats-cap b { color: var(--session-stats-muted); font-weight: 600; }
+.session-stats-card.is-floating .session-stats-foot { gap: 8px; font-size: 10px; }
+.session-stats-card.is-floating .session-stats-context { gap: 4px; padding-top: 7px; }
+
+/* 数字不省略：宽度不够时宁可紧凑排列，也不要把 42.13K 截成 42.… */
+.session-stats-card.is-floating .session-stats-main .session-stats-value {
+  overflow: visible; text-overflow: clip; font-size: 16px; letter-spacing: -.04em;
+}

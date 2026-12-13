@@ -1444,7 +1444,10 @@ body { font-size:var(--fs-14); line-height:1.6; }
   font-size:var(--fs-16) !important; line-height:1.55; color:var(--ink); padding:2px 4px 8px;
 }
 #prompt::placeholder, .home-mode #prompt::placeholder, .chat-mode #prompt::placeholder {
-  color:var(--muted); opacity:.85; font-weight:400;
+  color:#5f6b7b; opacity:1; font-weight:400;
+}
+:root[data-theme="dark"] #prompt::placeholder, :root[data-theme="dark"] .home-mode #prompt::placeholder, :root[data-theme="dark"] .chat-mode #prompt::placeholder {
+  color:#9aa7ba; opacity:1;
 }
 .composer-toolbar { gap:8px; padding:0; }
 #toolbarLeft { gap:var(--sp-1); flex:0 1 auto; min-width:0; }
@@ -2012,3 +2015,35 @@ body:has(.app.home-mode), body:has(.app.chat-mode) { background: var(--bg); }
 .conversation .answer { line-height:1.72; }
 /* 长行内代码/长路径必须在正文内换行，不能把整条会话撑出横向滚动 */
 .answer .md-code-inline { max-width:100%; overflow-wrap:anywhere; word-break:break-word; white-space:pre-wrap; }
+
+/* 2026-12-13 收紧：输入框去掉高对比大边框，侧边栏工作区/会话行降密度。 */
+.composer {
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  box-shadow: 0 6px 22px #14213d0f;
+  padding: 9px 11px 8px;
+  background: var(--panel);
+}
+.composer:focus-within { border-color: var(--accent); }
+.composer textarea { min-height: 44px; padding: 4px 5px; font-size: var(--fs-15); }
+.composer-toolbar { gap: 6px; }
+.composer .text-btn { font-size: var(--fs-12); font-weight: 500; padding: 4px 7px; min-height: 30px; }
+.composer .send {
+  width: 34px; height: 34px; border: 0; border-radius: 50%;
+  background: var(--accent); color: #fff;
+  box-shadow: 0 4px 14px color-mix(in srgb, var(--accent) 32%, transparent);
+}
+.composer .send:hover { background: color-mix(in srgb, var(--accent) 88%, #000); }
+
+.nav-group { margin-top: 12px; }
+.workspace-group > summary {
+  min-height: 30px; padding: 4px 6px; border-radius: 8px;
+  font-size: var(--fs-12); white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.workspace-group > summary:hover { background: var(--soft); }
+#sessions .session .menu-row { min-height: 30px; padding: 5px 8px; font-size: var(--fs-12); }
+#sessions .session .menu-row small { font-size: var(--fs-11); }
+@media (max-width: 650px) {
+  .composer-area { padding: 0 10px 8px; }
+  .composer { border-radius: 14px; padding: 8px 10px 7px; }
+}

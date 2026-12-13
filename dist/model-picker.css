@@ -498,7 +498,7 @@ body:has(.app.chat-mode) {
 :root[data-theme="dark"] .composer-hint { color:#9aa8bc; }
 :root[data-theme="dark"] .composer-hint b { color:#a6bad7; }
 .suggestions.reference-suggestions { width:256px;max-width:calc(100vw - 42px);padding:7px;border-color:#e0e7f2;border-radius:13px;background:#fcfdff;box-shadow:0 12px 30px #304e8520,0 2px 5px #304e850a;transform-origin:bottom left;animation:control-menu-in var(--motion-ui) var(--motion-enter) both; }
-.reference-group-label { padding:7px 10px 5px;color:#8c98aa;font-size:11px;font-weight:600;letter-spacing:.03em; }
+.reference-group-label { padding:7px 10px 5px;color:#67748a;font-size:11px;font-weight:600;letter-spacing:.03em; }
 .reference-option { gap:10px;min-height:38px;padding:8px 10px;color:#293548;font-size:13px; }
 .reference-option:hover,.reference-option:focus-visible { background:#edf3fd;color:#215db3; }
 .reference-option svg { color:#8392a8; }
@@ -507,6 +507,7 @@ body:has(.app.chat-mode) {
 .reference-command { min-width:0;color:#3479e3;font-size:12px;font-weight:600; }
 :root[data-theme="dark"] .suggestions.reference-suggestions { background:#202733;border-color:#3a4758;box-shadow:0 12px 32px #0006; }
 :root[data-theme="dark"] .reference-option { color:#e0e9f7; }
+:root[data-theme="dark"] .reference-description,:root[data-theme="dark"] .reference-group-label { color:#a7b3c6; }
 :root[data-theme="dark"] .reference-option:hover,:root[data-theme="dark"] .reference-option:focus-visible { background:#303e52; }
 :root[data-theme="dark"] .reference-command,:root[data-theme="dark"] .reference-local { color:#8ab6ff; }
 @media(max-width:650px) {
@@ -547,7 +548,7 @@ body:has(.app.chat-mode) {
 .command-option { align-items:flex-start;padding:8px 10px;min-height:53px; }
 .command-copy { display:grid;gap:3px;min-width:0; }
 .reference-command { color:#202b3a;font-family:var(--font);font-size:15px;font-weight:450;letter-spacing:-.01em;line-height:1.25; }
-.reference-description { margin:0;color:#8591a3;font-size:11px;line-height:1.45;white-space:normal; }
+.reference-description { margin:0;color:#67748a;font-size:11px;line-height:1.45;white-space:normal; }
 :root[data-theme="dark"] .reference-command { color:#eef3fa; }
 .popover.permission-popover { width:235px; }
 .permission-option { min-height:54px;align-items:flex-start;padding:9px 8px; }
@@ -2425,11 +2426,12 @@ body { font:14px/1.6 var(--font); letter-spacing:normal; }
   }
   .run-trace-state { grid-column:1; grid-row:1; min-width:0; }
   .run-trace-chevron { grid-column:2; grid-row:1; margin-left:0; justify-self:end; align-self:center; }
-  .run-trace-overview { grid-column:1; grid-row:2; min-width:0; }
-  .run-trace-stats { grid-column:2; grid-row:2; margin-left:0; justify-self:end; }
+  /* 摘要在窄屏独占一行，统计再占一行：390 下 token + 四类工具次数不能被右侧统计挤成省略号。 */
+  .run-trace-overview { grid-column:1/-1; grid-row:2; min-width:0; }
+  .run-trace-stats { grid-column:1/-1; grid-row:3; margin-left:0; justify-self:end; }
   .run-trace-heading:not(:has(.run-trace-stats)) .run-trace-overview { grid-column:1/-1; }
   /* 没有 runStatus 的历史轨迹（演示/旧数据）没有状态词：摘要直接占第一行，避免空行。 */
-  .run-trace-heading:not(:has(.run-trace-state)) .run-trace-overview { grid-column:1; grid-row:1; }
+  .run-trace-heading:not(:has(.run-trace-state)) .run-trace-overview { grid-column:1/-1; grid-row:1; }
   .run-trace-heading:not(:has(.run-trace-state)) .run-trace-stats { grid-column:1/-1; grid-row:2; }
   .run-tool summary { min-height:36px; padding-top:6px; padding-bottom:6px; }
   .thinking-toggle { min-height:32px; }
@@ -2457,6 +2459,8 @@ body { font:14px/1.6 var(--font); letter-spacing:normal; }
     display:grid;
     grid-template-columns:minmax(0,1fr) auto;
     column-gap:8px; row-gap:2px; align-items:center;
+    /* 去掉摘要两侧 2px，390 下五行统计正好排满一行不省略。 */
+    padding-left:0; padding-right:0;
   }
 }
 
@@ -2552,4 +2556,124 @@ body { font:14px/1.6 var(--font); letter-spacing:normal; }
   .context-strip .context-chip small,
   .context-strip .context-chip .change-add,
   .context-strip .context-chip .change-del { font-size:var(--fs-12); }
+}
+
+/* ==========================================================================
+   2026-12-13 右栏 Agents：活跃子代理与后台任务
+   --------------------------------------------------------------------------
+   密度参照 ZCode ConversationStatusPanel：行高紧凑、双层文字（名称/状态 +
+   计时/token 明细），次级文字 text-ui-sm，失败/运行使用语义色。
+   ========================================================================== */
+.runtime-section + .runtime-section { margin-top:16px; }
+.runtime-section-title {
+  display:flex; align-items:center; justify-content:space-between; gap:8px;
+  padding:0 2px 6px; color:var(--muted);
+  font-size:var(--fs-11); font-weight:600; letter-spacing:.04em;
+}
+.runtime-section-title small {
+  color:var(--hint); font-size:var(--fs-11); font-weight:500;
+  font-variant-numeric:tabular-nums;
+}
+.agent-runtime-list { display:grid; gap:2px; }
+.agent-runtime-row {
+  display:grid; gap:3px; width:100%; min-width:0; min-height:48px;
+  padding:7px 7px 8px; border:0; border-radius:7px; background:transparent;
+  color:var(--ink); text-align:left;
+}
+button.agent-runtime-row:hover { background:var(--hover); }
+.agent-runtime-row.background { padding-left:9px; border-left:2px solid var(--line); border-radius:0 7px 7px 0; }
+.agent-runtime-head { display:flex; align-items:center; gap:7px; min-width:0; }
+.agent-runtime-head .budian { width:16px; height:16px; flex:none; }
+.agent-runtime-name {
+  min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;
+  font-size:var(--fs-13); font-weight:600;
+}
+.agent-runtime-cmd {
+  min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;
+  color:var(--ink); font:var(--fs-12)/1.45 var(--mono);
+}
+.agent-runtime-state {
+  flex:none; margin-left:auto; color:var(--hint);
+  font-size:var(--fs-11); white-space:nowrap;
+}
+.agent-runtime-state.running { color:var(--accent); }
+.agent-runtime-state.idle { color:var(--muted); }
+.agent-runtime-state.failed { color:var(--red); }
+.agent-runtime-state.completed { color:var(--green); }
+.agent-runtime-state.killed { color:var(--muted); }
+.agent-runtime-meta {
+  display:flex; flex-wrap:wrap; align-items:center; gap:2px 6px;
+  min-width:0; margin-left:23px; color:var(--hint);
+  font-size:var(--fs-11); line-height:1.45;
+}
+.agent-runtime-row.background .agent-runtime-meta { margin-left:0; }
+.agent-runtime-clock { font-variant-numeric:tabular-nums; white-space:nowrap; }
+.agent-runtime-stat { color:var(--muted); font-variant-numeric:tabular-nums; white-space:nowrap; }
+.agent-runtime-stat + .agent-runtime-stat::before { content:"·"; margin-right:6px; color:var(--hint); }
+.agent-runtime-cwd {
+  min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;
+  color:var(--hint); font-family:var(--mono); font-size:var(--fs-11);
+}
+:root[data-theme="dark"] .agent-runtime-row { color:var(--ink); }
+:root[data-theme="dark"] .agent-runtime-cmd { color:var(--ink); }
+:root[data-theme="dark"] .agent-runtime-stat { color:var(--muted); }
+@media(max-width:650px) {
+  .agent-runtime-row { min-height:44px; padding:6px 5px 7px; }
+  .agent-runtime-meta { margin-left:0; }
+}
+
+
+/* 360 及以下：状态摘要退到 11px（仍高于 11px 下限），保证 token + 四类工具
+   次数不被省略号吃掉；更窄的输出仍然可读。 */
+@media(max-width:375px) {
+  .run-trace-overview { font-size:var(--fs-11); }
+}
+
+/* ==========================================================================
+   2026-12-13 斜杠命令回执：居中的系统提示行
+   --------------------------------------------------------------------------
+   /model、/context 的回执来自 user.message + command_result，但它不是用户
+   输入：用低对比度、小号、带图标的居中行呈现，与 ZCode 的系统消息一致。
+   ========================================================================== */
+.command-note-turn { display:flex; justify-content:center; margin:10px 0; }
+.command-note {
+  display:inline-flex; align-items:flex-start; gap:7px;
+  max-width:min(100%, 640px); padding:2px 6px;
+  border:0; border-radius:0; background:transparent;
+  color:var(--muted); font-size:var(--fs-12); line-height:1.55;
+}
+.command-note svg { width:14px; height:14px; flex:none; margin-top:2px; color:var(--hint); }
+.command-note span { min-width:0; overflow-wrap:anywhere; white-space:pre-wrap; text-align:left; }
+@media(max-width:650px) {
+  .command-note { font-size:var(--fs-11); }
+}
+
+/* 右栏第 5 个 tab 加入后，5 个标签在 278–336px 宽度内必须等宽可点，不横向裁切。 */
+.inspector .inspector-tabs { gap:1px; padding:5px 7px 0; }
+.inspector .inspector-tab { flex:1 1 0; min-width:0; padding:6px 4px 7px; gap:3px; }
+.inspector .inspector-tab > span { min-width:0; overflow:hidden; text-overflow:ellipsis; }
+@media(max-width:650px) {
+  .inspector .inspector-tab { padding-inline:2px; gap:1px; font-size:10px; }
+  .inspector .inspector-tab svg { width:11px; height:11px; }
+  .inspector .inspector-tab small { min-width:13px; height:13px; padding:0 3px; font-size:8px; }
+}
+
+/* 顶栏「统计」入口：与状态胶囊同高，轻量描边。 */
+.top-stats {
+  display: inline-flex; align-items: center; justify-content: center;
+  min-height: 30px; padding: 0 12px; margin-right: 6px;
+  border: 1px solid var(--line); border-radius: 999px;
+  background: var(--panel); color: var(--muted);
+  font-size: var(--fs-12); font-weight: 500; white-space: nowrap;
+  transition: background .16s, border-color .16s, color .16s;
+}
+.top-stats:hover { border-color: #c8d2df; color: var(--ink); }
+.top-stats:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+:root[data-theme="dark"] .top-stats { border-color: #3a4759; background: #232c39; color: #c7d2e2; }
+:root[data-theme="dark"] .top-stats:hover { border-color: #536176; color: #e6edf6; }
+
+/* 浮窗统计与 Agents 行：对齐 ZCode 的行内节奏。 */
+.agent-runtime-meta { margin-left: 0; }
+@media(max-width:650px) {
+  #prompt::placeholder, .home-mode #prompt::placeholder, .chat-mode #prompt::placeholder { color: #5c6878; opacity: 1; }
 }
