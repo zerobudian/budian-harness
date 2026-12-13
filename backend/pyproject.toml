@@ -9,6 +9,7 @@ dependencies = [
   "httpx>=0.28,<1",
   "pydantic>=2.9,<3",
   "python-multipart>=0.0.20,<1",
+  "pillow>=10,<12",  # media.py: image decoding for attachments and read_image
 ]
 
 [project.optional-dependencies]

@@ -1,0 +1,26 @@
+#!/usr/bin/env sh
+# One-command launcher. First run creates the venv and installs the package.
+#   ./start.sh          offline mock provider (no API key needed)
+#   ./start.sh real     router mode; configure providers in the web onboarding
+set -eu
+cd "$(dirname "$0")"
+
+MODE="${1:-mock}"
+if [ -n "${PYTHON:-}" ]; then PY="$PYTHON"
+elif command -v python3.12 >/dev/null 2>&1; then PY=python3.12
+else PY=python3; fi
+VENV="backend/.venv"
+DATA="${BUDIAN_DATA_DIR:-backend/.runtime}"
+
+if [ ! -x "$VENV/bin/budian-harness" ]; then
+  echo "==> creating venv and installing (first run only)"
+  "$PY" -m venv "$VENV"
+  "$VENV/bin/pip" install -q --upgrade pip
+  "$VENV/bin/pip" install -q -e backend
+fi
+
+case "$MODE" in
+  mock) exec "$VENV/bin/budian-harness" --mock --data-dir "$DATA" ;;
+  real) exec env BUDIAN_PROVIDER=router "$VENV/bin/budian-harness" --data-dir "$DATA" ;;
+  *) echo "usage: ./start.sh [mock|real]" >&2; exit 2 ;;
+esac
