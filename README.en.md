@@ -24,6 +24,8 @@ One script installs on first run, starts the backend and opens the browser (defa
 - **Control** — three-state approvals, read-only rule short-circuits, an AI auditor, interrupt anytime, move a running command to the background; every event is persisted and replayable.
 - **Context** — automatic 85% compaction with handoff, the old trajectory is never replayed; large outputs externalized; untrusted-content envelope.
 - **Models** — DeepSeek, OpenCode Go, any OpenAI / Anthropic-compatible endpoint; keys stay local; a mid-run model switch rebuilds the context and says so.
+- **Observability** — a 统计 floating panel from the top bar: duration, steps, files, input/output/reasoning/cached tokens, context level and threshold, compaction count, tokens/second, cache hit rate and rounds.
+- **Slash commands** — five commands: `/plan` `/goal` `/compact` `/model` (by id or index) and `/context`; receipts render as system notes and never pollute the user history.
 - **Teams** — sub-agent roster, concurrency cap, completion summaries and token stats; background jobs expose name, runtime and usage.
 - **Lightweight** — FastAPI plus a zero-build static frontend; no Node build chain, no system browser or sandbox dependency.
 
