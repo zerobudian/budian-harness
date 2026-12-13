@@ -44,3 +44,13 @@
 - ToolIR 增加按模型投影：Gemini（required 过滤、布尔 exclusive 边界、tuple→prefixItems、递归 $ref 截断）、Moonshot/Kimi（enum 补 type、$ref 去兄弟、tuple→anyOf），移植自 OpenCode。
 - 会话指令开放 REST：`GET/PUT /api/sessions/{id}/directives`，服务端校验 750/500 字上限，可选写入 AGENTS.md。
 - Agents 设置接通：`basic.json` 的 `agents_enabled` / `max_subagents` 由 spawn 强制执行。
+
+## 2026-12-13 第三轮（进行中）
+
+- [x] 上下文交接机制：压缩后不保留原轨迹，摘要由「用户需求 + 助手结论 + 工具经验 + 状态」组成。
+- [x] CoT：推理增量解析、token 计数（供应商未报按 CJK 加权估算）、落库、流式可见。
+- [x] 运行状态单行化：去掉「本轮进展」标题与重复 active-line。
+- [ ] 对话详情统计面板：输入/输出 tokens、总耗时、步数、平均速度、缓存命中率、上下文进度条（`/api/sessions/{id}/stats`）。
+- [ ] 斜杠命令补到 5 个：新增 `/model`（换模型）与 `/context`（上下文状态）。
+- [ ] 输入框上方气泡完全按 ZCode；移除「思考 N tokens」气泡，思考 token 并入运行状态行。
+- [ ] 活跃后台任务与子代理面板：名字、运行时间、输入/输出/缓存命中 token。
