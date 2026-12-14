@@ -67,6 +67,20 @@
 - 前端资源版本号 `?v=20261214a`。
 - 契约测试新增：`test_markdown_table_and_dark_focus_contract`、`test_code_block_copy_contract`。
 
+## 待办（下一轮）
+
+第二轮独立 UI 审查（只读，171 张截图）报告共 15 条，已修 11 条；剩余：
+
+- **对比度（P1-5 / P1-6）**：浅色 `.inspector-tab` 3.44:1、`.session > .icon-btn` 2.85:1、
+  `.goal-panel-meta` 2.96:1、`.agent-state-running` 4.21:1、`.permission` 4.20:1；
+  深色 `.goal-panel-actions button` 3.57:1、`.goal-remove-action` 4.23:1、
+  `.todo-plan-link` 3.90:1、`.home-mode .reveal-left` 2.76:1（硬编码亮色值）。
+  修法：优先换回 `var(--muted)/var(--hint)` token，深色补 `[data-theme=dark]` 覆盖，不新造色板。
+- **深色输入框边界 1.39:1**：`.composer` 边框与底色过近（浅色 1.28:1），需要一档可见的 border token。
+- **360/320 模型控件只剩「DeepSeek V…」**：属冻结区（模型选择器），需用户确认。
+- **桌面端工具卡内滚动条 2px**：偏细，可给 `.trace-scroll` 加 `scrollbar-width:thin` 的可见样式。
+- 复验方式：修完再派一次只读 UI 审查（重点看对比度与 320/360）。
+
 ## 待确认（冻结区，需用户点头）
 
 - **A3 移动端模型选择器盖住输入区 49px**：建议底部抽屉 `max-height:min(70dvh,520px)` + 内部滚动 + scrim。
