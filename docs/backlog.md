@@ -127,4 +127,11 @@
 契约保护：`backend/tests/test_css_contract.py` 新增 3 条（触屏下限与方向无关、200% 放大
 的工具栏下限、输入框 44 高）。全量 855 passed。
 
-仍开放：P2-10 字体（Inter 未随包）、P2-5 右栏空态复验、C 事件回放工具输出补写。
+仍开放：P2-10 字体（Inter 未随包，属设计层决策，未擅自改）。
+
+已关闭（2026-12-14 深夜）：
+- **C 事件回放工具输出**：不是「空」而是「只有回执」。三处根因已修——按 tool.call 的
+  seq 回查、用 outputFetched 而不是 output 非空判断、事件补 background 标记。
+  实测 136 → 28,956 字符。守卫：`backend/tests/test_background_marker.py`。
+- **P2-5 右栏空态**：建空会话复验，`.inspector-body > .panel-empty` 正常渲染
+  （752px @ 982 视口），文案与图标齐全，不再是「未复验」。
