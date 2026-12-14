@@ -69,3 +69,22 @@ python3 scripts/e2e_bench.py --runs 10      # 端到端（keep-alive + 整轮 ru
 ```
 
 数字以本机实测为准，换机型会变化；README 与 `docs/master-plan.md` 记录了口径与地板。
+
+## 6. 大会话重放基线（2026-12-14 实测）
+
+场景：单会话 6001 个事件（600 轮 × 10 事件，含 1800 组 tool.call/tool.result），
+SQLite 3.3 MB，Android aarch64 proot，本地 mock 后端。
+
+| 指标 | 实测 |
+| --- | --- |
+| `GET /events?after=0&limit=5000` | 0.10–0.15 s，752 KB JSON |
+| 浏览器首屏（点开会话到出现内容） | 0.81 s |
+| 完全稳定（含 1.5 s 观察窗） | 2.32 s |
+| DOM 节点 | 10,548 |
+| 最长任务 | 375 ms（首屏整表渲染） |
+| JS 堆 | 10 MB |
+
+结论：重放是**一次性整表渲染**（`renderFeed()` 直接重建 `conversation.innerHTML`），
+没有虚拟化；6000 事件的 375 ms 长任务在可接受范围，但这是上限附近。若后续单会话
+事件数再上一个数量级，需要改成窗口化渲染或分段插入——当前不做，以免影响流式
+单节点更新的既有优化（`paintStreamNow` 只改目标节点，实测 `renderFeedCalls: 0`）。

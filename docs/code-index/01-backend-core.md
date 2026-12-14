@@ -307,6 +307,6 @@ R8 **注入与重压缩的顺序依赖**：1403-1411 把注入写事件并 appen
 R9 **工具结果先外置后截断**：2227 先外置（换回执），2247 才做 `max_stored_tool_chars` 截断；`storage_truncated` 判断 2248 对非 `str` content 直接 `len()`+切片拼接会抛 TypeError（`ToolResult.content` 实际类型待确认）。
 R10 **CJK token 估算是启发式**：`context.py:87-98` 按 0.6/0.25 加权、不接分词器，`runtime.py:714` 还把事件条数补进窄字符；阈值判定与真实占用存在系统性偏差，压缩可能早/晚触发。
 R11 **没有真正的迁移机制**：`db.py:204-223` 只做加法 ALTER，写 `schema_version=4` 但从不读取比对；连接池线程本地且 `close_pool`（`db.py:193`）在 app 内从未调用，工作线程连接常驻到进程退出。
-R12 **根路径静态挂载在最后**：`app.py:1728` `StaticFiles(html=True)` 挂 `/` 会截获所有未匹配请求，之后新增的路由永远不可达。
+R12 **根路径静态挂载在最后**：`app.py:1739-1740` `StaticFiles(html=True)` 挂 `/` 会截获所有未匹配请求，之后新增的路由永远不可达。注意 `app.py:795` 还有一个显式的 `GET /` 路由（打包后端用于按 `resolve_ui_dir()` 返回 index.html），它在挂载之前注册，所以优先生效。
 R13 **启动对账直接把 running 判死**：`app.py:500-516` 不区分「本进程刚起的 run」，多进程/多 worker 共用一个 DB 时会误杀另一进程的活跃 run（单进程安全；多进程待确认）。
 R14 **`_execute` 用的是 run 开始时的会话快照**：`session`1322 循环内不刷新，`agent_name/agent_permission/workspace` 运行中变更不生效；而 goal/directives/roster 每步重读 1439/1454/1491 —— 同一上下文里「半静态半动态」是隐式契约。
