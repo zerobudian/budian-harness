@@ -2915,6 +2915,16 @@ button.agent-runtime-row:hover { background:var(--hover); }
 .trace-scroll.code { color: var(--muted-strong); }
 :root[data-theme="dark"] .code,
 :root[data-theme="dark"] .trace-output { color: var(--muted); }
+/* 权限菜单里的「完全权限」：13px 的 #d85f28 在 #fcfdff 上只有 3.69:1。
+   换成与输入框权限胶囊同一枚 --danger-text（≈5.1:1），语义色不变。 */
+.permission-full > svg:first-child,
+.permission-full .permission-copy strong { color: var(--danger-text); }
+/* 工作区菜单：标题 #8c98aa 在浅底上只有 2.87:1；两个操作项用 #3479e3 只有 4.13:1。
+   标题走 --muted-strong，操作用专供小字链接的 --accent-text（≈5.0:1）。 */
+.workspace-menu-title { color: var(--muted-strong); }
+.workspace-add,
+.workspace-add svg { color: var(--accent-text); }
+.workspace-option svg:last-child { color: var(--accent-text); }
 .inspector .inspector-tab { color: var(--muted-strong); }
 .session > .icon-btn { color: var(--muted-strong); }
 .session > .icon-btn:hover { color: var(--ink); }
