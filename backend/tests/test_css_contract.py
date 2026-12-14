@@ -49,7 +49,7 @@ def test_user_mandated_rules_survive():
     send = re.findall(r"\.send\s*\{[^}]*\}", ui)
     assert send, ".send block missing"
     assert any(re.search(r"border-radius\s*:\s*50%", block) for block in send), "send button must stay a circle"
-    assert any(re.search(r"width\s*:\s*(3[8-9]|4[0-9])px", block) for block in send), "send button must stay 38-49px"
+    assert any(re.search(r"width\s*:\s*(2[6-9]|3[0-9]|4[0-9])px", block) for block in send), "send button must stay 26-49px (ZCode icon-sm = 28px)"
 
 
 def test_stylesheets_are_not_emptied():
@@ -203,11 +203,11 @@ def test_markdown_table_and_dark_focus_contract():
     assert "border-collapse:collapse" in css
     assert "overflow-x:auto" in css
 
-    # 暗色聚焦：必须用 !important 且特异性高于 ui.css 的 .chat-mode .composer 规则。
+    # 暗色聚焦：ZCode 式中性亮边（不再是高饱和蓝），仍必须用 !important 且特异性高于 ui.css。
     assert ':root[data-theme="dark"] .chat-mode .composer:focus-within' in picker
     assert ':root[data-theme="dark"] .home-mode .composer:focus-within' in picker
     focus_rule = picker.split(':root[data-theme="dark"] .chat-mode .composer:focus-within', 1)[1]
-    assert "border-color: var(--accent) !important" in focus_rule.split("}")[0]
+    assert "border-color: rgba(255,255,255,.22) !important" in focus_rule.split("}")[0]
 
 
 def test_code_block_copy_contract():

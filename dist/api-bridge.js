@@ -1639,12 +1639,20 @@
           if (data.usage) message.usage = data.usage;
           if (typeof data.reasoning === "string" && data.reasoning) {
             // 历史回放/刷新时没有 reasoning.delta，assistant.message 里的完整
-            // reasoning 是唯一来源；挂回本步的思考块，展开时仍能看到。
+            // reasoning 是唯一来源。此前只在思考步骤已存在时才挂正文，刷新后步骤
+            // 不存在，导致「思考」永远无法展开；这里按需重建思考步骤（ZCode 的
+            // ReasoningRow 也是从行数据直接渲染，不依赖实时 delta）。
             const stepId = "think-" + messageId + "-" + (data.step == null ? 0 : data.step);
-            const thought = Array.isArray(message.tools)
-              ? message.tools.find(item => item && item.id === stepId)
-              : null;
-            if (thought) thought.reasoning = thought.reasoning || data.reasoning;
+            if (!Array.isArray(message.tools)) message.tools = [];
+            let thought = message.tools.find(item => item && item.id === stepId);
+            if (!thought) {
+              thought = { type: "thinking", id: stepId, seconds: null, active: false };
+              message.tools.push(thought);
+            }
+            thought.reasoning = thought.reasoning || data.reasoning;
+            if (data.thinking_ms != null && Number.isFinite(Number(data.thinking_ms)) && Number(data.thinking_ms) > 0) {
+              thought.seconds = Math.max(1, Math.round(Number(data.thinking_ms) / 1000));
+            }
             message.reasoning = data.reasoning;
           }
           if (Number.isFinite(Number(data.reasoning_tokens))) {

@@ -74,3 +74,27 @@ def test_replay_backfill_render_batching():
     assert "Math.max(wait, 140)" in bridge, "回填期间必须放大渲染间隔"
     assert 'payload.type === "replay.completed"' in bridge, "收到回填结束要立即补渲染"
     assert "replayIdleTimer" in bridge, "小会话没有 replay.completed，需要静默判定"
+
+
+def test_reasoning_replay_rebuilds_thinking_step():
+    """刷新后历史只有 assistant.message.reasoning，没有 reasoning.delta。
+
+    若只在已存在 think- 步骤时才挂正文，思考行会永远消失、无法展开；
+    回放必须按 message_id + step 重建步骤。
+    """
+    bridge = _read("api-bridge.js")
+    assert "let thought = message.tools.find(item => item && item.id === stepId);" in bridge
+    assert 'thought = { type: "thinking", id: stepId, seconds: null, active: false };' in bridge
+    assert "thought.reasoning = thought.reasoning || data.reasoning;" in bridge
+
+
+def test_completed_trace_is_open_and_thinking_state_is_in_render_signature():
+    """ZCode 式分段：已完成过程默认展开，每步成行。
+
+    点击思考按钮会改 cotExpandedStep/cotCollapsedSteps 后 renderFeed()；
+    若这两个状态不进 assistantSignature，分段缓存会复用旧 HTML，表现成点了没反应。
+    """
+    app = _read("app.js")
+    assert "const traceOpen=Boolean(live?(previous?previous.open:true):(view?view.open:true));" in app
+    assert "step.type==='thinking'?(cotExpandedStep===step.id?'e':cotCollapsedSteps.has(step.id)?'c':'a'):''" in app
+    assert "if(!sameView){cotExpandedStep=null;cotCollapsedSteps.clear();" in app

@@ -1,7 +1,38 @@
-# 长期待办（更新：2026-12-14 下班前 · 第 6 轮收尾）
+# 长期待办（更新：2026-12-15 早晨 · ZCode UI 对齐）
 
 上一轮暂停点（2026-12-13 16:47）的视觉审计项已清掉一批，本文件按「已完成 / 待确认 / 未动」重排。
 每条都带证据位置或复验方式；恢复时先读本文件，再决定先做哪一批。
+
+## 已完成（2026-12-15 早晨 · 按 ZCode UI 对齐）
+
+- **过程分段**：已完成轮次的过程默认展开，思考/工具各自成行（对齐 ZCode
+  `buildAssistantWorkRenderItems` 的 timeline rows 与 `ConversationRowView`）。
+  外层 `details.trace` 仍可手动收起，收起状态保留。验证真实会话「写一个垃圾桶」：
+  2 个 trace 默认 open、26 行步骤、12 个思考按钮可见。
+- **思考正文补回**：后端只实时发 `assistant.reasoning.delta`，历史里只有
+  `assistant.message.reasoning`；旧回放找不到 `think-…` 步骤，刷新后「思考」没有正文、
+  也无法展开。现在 `assistant.message` 回放时按 `message_id + step` 重建 thinking 步骤并挂
+  reasoning；有 `thinking_ms` 才显示秒数，没有就只显示「思考了」。真实会话验证 12 个按钮
+  expand:false→true、cot:0→1，再点收起 true→false、1→0。
+- **展开状态缓存**：分段缓存签名加入 thinking 行的展开/收起状态，修复点击后
+  `assistantSignature` 未变而复用旧 HTML 的问题（此前看起来点了没反应）。
+- **流式行为**：实时思考自动展开、追加时滚到底、`assistant.message` 收尾后自动折叠；
+  完成后仍可手动展开/收起（沿用原逻辑，未改）。
+- **发送钮**：按 ZCode `PromptInputSubmit` 的 `icon-sm` 对齐——视觉 28×28px、图标 16px；
+  移除 `#2868d7` 蓝色覆盖，恢复墨色反转盘（暗色近白盘墨箭头），`::before` 另给
+  约 40×44px 隐形命中区（左侧只扩 4px，不压 model-control）。实测两种主题均 28×28、
+  图标 16px；浅色 rgb(32,36,45)/white，暗色 rgb(230,230,239)/(27,28,41)。
+  此前 44px 和 38px 的裁定作废。
+- **暗色 composer 聚焦**：用户反馈输入框边的高饱和蓝难看；按 ZCode Zai Dark 将
+  `border-color` 从 `var(--accent)` 改为 `rgba(255,255,255,.22)`、蓝色外发光改为
+  `rgba(255,255,255,.06)` 轻环，保留清晰焦点反馈。浅色主题仍沿用原品牌聚焦。
+- **流式端到端**：临时 mock 实例注入长 reasoning，实测：首帧自动展开
+  （`thinking-toggle aria-expanded=true`、trace open）、内容 112px 视口滚动到
+  scrollHeight 177 / scrollTop 65（贴底）、收尾后自动折叠（aria=false、正文卸载）、
+  刷新后思考步骤与正文仍在、可手动展开。
+- **参考**：`zcode-ui-extract/docs/DESIGN.md` 的克制、紧凑、每步成行原则，
+  `ui/src/v4/ConversationRowView.tsx`、`components/ai-elements/reasoning.tsx`。
+  未改整体视觉语言与外层布局。
 
 ## 已完成（2026-12-14 · 真实模型全量复核）
 
@@ -65,7 +96,7 @@
 ## 2026-12-15 · 重放渲染 200ms（已完成，2026-12-14 深夜实测）
 
 原计划只有这一项；其余（冻结区 A3/A4/P2-3/P2-4、剩余对比度、C 回放工具输出、审计截图入库）
-均已在前几轮收口，四件冻结区改动仍等你拍板，不改。
+均已在前几轮收口；P2-3 随后按用户点名在 12-15 凌晨重做（见下），其余三件仍等你拍板。
 
 - 做法：`renderFeed` 改增量——turn 拆段 + 内容签名，只替换变化的段；DOM 窗口化只挂最近
   120 段，滚到顶再补载；回填期间跳过时间线/侧栏/底栏/滚动读取。
@@ -76,6 +107,36 @@
 - 验证：12k 会话冷开只挂 120 轮、scrollTop≤80 再补 120 轮、无 console error；小实例实时
   发送 0→2 轮正常；`test_frontend_race_contracts.py`、`test_css_contract.py`、
   `test_background_marker.py` 共 39 passed。
+
+### 思考滑块流星雨（2026-12-15 凌晨，用户点名重做，多轮迭代到 v6）
+- 旧实现：粒子只在 Ultra 可见，是 fixed 的静止圆点；非 Ultra 被 `opacity:0 !important`
+  隐藏，Ultra 走 3.2s 慢漂浮（`nebula-exhaust`），渐变色被 2026-12-12「品牌蓝收口」
+  压成统一蓝。
+- 用户逐轮要求：要真正的流星 → 太廉价 → 星星太少 → 不能斜着飞、要火箭发射的疯狂感
+  → 尾焰方向反了且不够夸张 → 星星只显示在已填充的彩色区间、最高档铺满全条
+  → 速度按档位 Low 1× / High 5× / Max 10× / Ultra 20× → 火星数量也成倍增加。
+- 最终 v6（`model-picker.css` 末尾 + `model-picker.js`）：
+  - 20 枚火箭从左向右水平发射（不再斜飞）：右端亮头 + 向左收尖的锥形尾焰
+    （4px 高、18–82px 长），头部 2.5–5px、白热尾焰核心 + 分档次色，亮头光晕加大；
+    每颗 `--tempo` 0.86–1.31。用户反馈「流星不明显」后，飞行在途占比由约 38% 提到约 80%，
+    同时把基准周期减半，让飞行速度与 v5 基本相当、同屏火箭约翻倍。
+  - 速度倍率按档位标签：Low 1× / High 5× / Max 10× / Ultra 20×（周期 2.0 / 0.4 / 0.2 / 0.1s；
+    在途约 80%），其余档位 medium 3×、xhigh 7×，未知标签按位置线性兜底；飞行段
+    cubic-bezier(.42,0,.9,.5) 持续加速，尾焰 0.16s 亮度快抖（只动 opacity）。
+  - 火星池 40 颗：Low/High/Max/Ultra 显示 2 / 10 / 20 / 40 颗，切换档位用 hidden 实时
+    增减，隐藏项不参与动画；火星尺寸同时放大约 0.5px，速度更快且带纵向漂移。
+  - 显示范围：粒子按 `--progress` 裁剪，只在已填充的彩色区间出现；Ultra 整条填满，
+    clip 取消、火星全开，星星铺满整条。
+  - 渐变：每档独立三色，由 JS 写入 `--fill-a/b/c`：Low 蓝 `#3479e3→#7aa8f2`、
+    High 靛蓝 `#3f5fdf→#9c6bdc`、Max 紫 `#5a4bd2→#bd63c4`、Ultra 5 段靛紫→玫瑰粉
+    （`ultra-flow` 保留）。Max 不再与 High/Ultra 混在一起；轨道/填充保留很轻的顶部高光
+    和内阴影。
+  - `prefers-reduced-motion`：火箭静止为静态尾迹、火星隐藏，Ultra 选择器也覆盖到。
+- 验证（Chromium，mock 8795）：Low/High/Max/Ultra 的 `--meteor-duration`
+  2.0 / 0.4 / 0.2 / 0.1s（1:5:10:20）、火星可见 2 / 10 / 20 / 40、clip 从填充区到全条、
+  Max 填充 rgb(90,75,210)→rgb(189,99,196)、Ultra 5 段、无 console error；截图
+  `docs/ui-review/picker-meteor-low.png`、`picker-meteor-ultra.png`、
+  `picker-meteor-ultra-dark.png`，另加 Max 深色对比 `picker-meteor-max-dark.png`。
 
 ## 2026-12-14 晚 · 明日清单全部收口（A/B 两类）
 
@@ -126,9 +187,10 @@
 ## 已完成（2026-12-14）
 
 ### 视觉审计 A 组
-- **A5 暗色 composer 聚焦边框**：`dist/model-picker.css` 末尾新增
-  `:root[data-theme="dark"] .chat-mode/home-mode .composer:focus-within{border-color:var(--accent)!important}`。
-  实测暗色聚焦边框从 `rgba(...,.12)` 变为 `rgb(126,166,255)`。
+- **A5 暗色 composer 聚焦边框**：原为 `border-color:var(--accent)!important`（实测
+  rgb(126,166,255)）。**2026-12-15 早晨已按用户反馈与 ZCode 撤回**：暗色聚焦改为中性
+  `rgba(255,255,255,.22)` 亮边 + `rgba(255,255,255,.06)` 轻环；仍在 `model-picker.css`
+  末尾且用 `!important` 覆盖 ui.css。浅色不变。
 - **A1 统计浮窗明细换行**：浮窗 300 → 320px，明细字号 11 → 10.5px、列间距 12 → 10px。
   实测 1440/390/360 三档明细均为 1 行（`detailRows:1`，无溢出）。
 - **A2 Markdown 表格**：`dist/app.js` 新增 `mdTableCells/mdTableSeparator/mdTableMarkup`，3×3 + 4×4
@@ -182,7 +244,6 @@
 
 - **A3 移动端模型选择器盖住输入区 49px**：建议底部抽屉 `max-height:min(70dvh,520px)` + 内部滚动 + scrim。
 - **A4 引导两屏版式不一致**：欢迎页居中 21px、配置页跳左上 29px；建议统一 480px 卡片居中。
-- **P2-3 思考滑块星点/sheen/辉光过重**（`model-picker.css` 滑块段）。
 - **P2-4 设置页主题卡**：三张预览卡内部 mock 不一致，「跟随系统」的黑条溢出到卡片外（截图
   `shots/today/d-settings-light.png`）；移动端 3 列不可辨。
 
@@ -198,7 +259,7 @@
 
 ## 建议顺序
 
-1. A3/A4/P2-3/P2-4 都是冻结区，先问用户。
+1. A3/A4/P2-4 都是冻结区，先问用户（P2-3 已按用户要求重做）。
 2. 未冻结的：P2-10 字体、C 事件回放补写、P2-5 复验。
 3. 每次视觉改动后：跑 `backend/tests/test_css_contract.py` + 390/360 截图，再跑全量。
 

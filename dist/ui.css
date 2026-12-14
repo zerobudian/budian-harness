@@ -1247,12 +1247,12 @@ body:has(.app.home-mode) {
 .composer { border-radius:22px; }
 
 .send {
-  width:38px; height:38px; border-radius:50%;
+  width:28px; height:28px; border-radius:50%;
   background:#2b2f3a; color:#fff; box-shadow:none;
   transition:background .15s,opacity .15s;
 }
 .send:hover { background:#3a4050; transform:none; }
-.send svg { width:19px; height:19px; stroke-width:2; }
+.send svg { width:16px; height:16px; stroke-width:2; }
 :root[data-theme="dark"] .send { background:#e6e6ef; color:#15161d; }
 :root[data-theme="dark"] .send:hover { background:#f4f4fa; }
 .send.is-stop { border-radius:12px; }
@@ -1309,14 +1309,17 @@ body:has(.app.home-mode) {
 #prompt, .home-mode #prompt { font-size:16px !important; }
 #prompt { caret-color:var(--accent); }
 
-/* --- 发送键：38px 大圆，两种模式、两种主题一致（用户裁定）。
-       墨色反转盘：浅色 = 墨盘白箭头；深色 = 近白盘墨箭头。强调色只留给选择态。 --- */
-.send, .home-mode .send { width:44px !important; height:44px !important; border-radius:50% !important; flex:none !important; }
+/* --- 发送键：ZCode `icon-sm` 尺寸（28px 视觉 / 16px 图标）；用户 2026-12-15 裁定 44px 太大、不要蓝色。
+       墨色反转盘：浅色 = 墨盘白箭头；深色 = 近白盘墨箭头。强调色只留给选择态。
+       ::before 提供约 40×44 的隐形命中区（左侧只扩 4px，不压到 model-control）。 --- */
+.send, .home-mode .send { width:28px !important; height:28px !important; border-radius:50% !important; flex:none !important; }
+.send { position:relative; }
+.send::before { content:""; position:absolute; inset:-8px -8px -8px -4px; border-radius:50%; }
 .send { background:var(--ink) !important; color:var(--bg) !important; box-shadow:0 2px 8px rgba(16,16,36,.18) !important; border:0 !important; }
 :root[data-theme="dark"] .send { background:#e6e6ef !important; color:#1b1c29 !important; }
 .send:hover { opacity:.85; background:var(--ink); transform:none; }
 :root[data-theme="dark"] .send:hover { background:#e6e6ef; }
-.send svg { width:22px; height:22px; }
+.send svg { width:18px; height:18px; }
 
 /* --- 圆角阶梯统一（ChatGPT 规范 radius/xl=20）：首页与对话一个值 --- */
 .composer, .home-mode .composer { border-radius:20px; }
@@ -1535,9 +1538,9 @@ body { font-size:var(--fs-14); line-height:1.6; }
 .context-gauge::after { content:""; position:absolute; inset:-4px -6px; }
 .context-gauge .ring { width:15px; height:15px; }
 
-/* 发送键：44px 大圆 + 22px 图标（用户原话：白色图标太小、圆角不够大） */
+/* 发送键：ZCode `icon-sm` 28px 视觉圆 + 16px 图标；隐形命中区由上方 ::before 提供（约 40×44）。 */
 .send, .home-mode .send, .chat-mode .send {
-  width:44px !important; height:44px !important; min-width:44px; min-height:44px;
+  width:28px !important; height:28px !important; min-width:28px !important; min-height:28px !important;
   border-radius:50% !important; flex:none !important; display:grid; place-items:center;
 }
 .send {
@@ -1547,7 +1550,7 @@ body { font-size:var(--fs-14); line-height:1.6; }
 }
 .send:hover { background:var(--ink) !important; opacity:.86; transform:none; }
 :root[data-theme="dark"] .send, :root[data-theme="dark"] .send:hover { background:#e9e9f1 !important; color:#121318 !important; }
-.send svg { width:22px; height:22px; stroke-width:2; }
+.send svg { width:16px; height:16px; stroke-width:2; }
 .send.is-stop { border-radius:50% !important; }
 .send.is-stop svg { width:15px; height:15px; stroke-width:2.4; stroke-linejoin:round; }
 .composer-foot { margin:8px 4px 0; font-size:var(--fs-11); color:var(--muted); }
@@ -1822,7 +1825,7 @@ body:has(.app.home-mode) { background:var(--bg); }
 .home-mode .sidebar { background:var(--nav); }
 .home-mode .composer { background:var(--panel); box-shadow:var(--shadow-hair); }
 
-/* 7. 发送键保持 44px 圆形契约；这里只收掉外发光 */
+/* 7. 发送键保持 38px 圆形契约；这里只收掉外发光 */
 .send { border-radius:50%; box-shadow:none !important; }
 .home-mode .send { background:var(--ink); }
 

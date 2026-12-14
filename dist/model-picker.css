@@ -897,10 +897,10 @@ dialog:has(.goal-edit-dialog) { width:min(720px,calc(100vw - 24px));border-radiu
 
 /* Stable round send/stop control: prevent the mobile min-height rule from squashing it. */
 .composer .send { display:grid;place-items:center;flex:0 0 42px;width:42px;height:42px;min-width:42px;min-height:42px;aspect-ratio:1;border:0;border-radius:50%;padding:0;line-height:1; }
-.composer .send svg { display:block;width:18px;height:18px;flex:none; }
+.composer .send svg { display:block;width:16px;height:16px;flex:none; }
 @media(max-width:650px) {
  .composer .send { flex-basis:36px;width:36px;height:36px;min-width:36px;min-height:36px; }
- .composer .send svg { width:17px;height:17px; }
+ .composer .send svg { width:16px;height:16px; }
 }
 @media(max-width:360px) { .composer .send { flex-basis:34px;width:34px;height:34px;min-width:34px;min-height:34px; } }
 
@@ -1941,11 +1941,10 @@ body { font:14px/1.6 var(--font); letter-spacing:normal; }
 }
 .popover.model-popover .thinking-slider.is-maximum .thinking-track:after { display: none; }
 
-/* 普通档不显示粒子（此前所有档位都有粒子，与“仅最高档”裁定冲突） */
-.popover.model-popover .thinking-slider .thinking-particles { opacity: 0 !important; }
-.popover.model-popover .thinking-slider .thinking-particles i { animation: none !important; }
+/* 2026-12-15 用户重拍：所有档位都显示流星雨，档位越高越快越亮（规则见文件末尾）。
+   Ultra 仍是唯一使用玫瑰粉尾迹的档位。 */
 
-/* Ultra：靛紫→玫瑰粉 5 段专属流动渐变 + 移动粒子（唯一出现粒子的档位） */
+/* Ultra：靛紫→玫瑰粉 5 段专属流动渐变 + 流星雨（唯一使用玫瑰粉尾迹的档位） */
 .popover.model-popover .thinking-slider.is-ultra .thinking-fill {
   width: 100%;
   /* 5 段全部常在画面内：身份色不因动画相位而丢失；流动感由扫光+粒子+微呼吸承担 */
@@ -1966,21 +1965,12 @@ body { font:14px/1.6 var(--font); letter-spacing:normal; }
   position: absolute;
   inset: 0;
   width: 38%;
-  background: linear-gradient(110deg, transparent 20%, rgba(255, 255, 255, .38) 48%, transparent 76%);
-  animation: thinking-sheen 3.8s ease-in-out infinite;
+  background: linear-gradient(110deg, transparent 20%, rgba(255, 255, 255, .22) 48%, transparent 76%);
+  animation: thinking-sheen 5.2s ease-in-out infinite;
 }
 .popover.model-popover .thinking-slider.is-ultra .thinking-particles { opacity: 1 !important; }
-.popover.model-popover .thinking-slider.is-ultra .thinking-particles i {
-  /* 旧规则把所有粒子固定在 left:100%（从右向左飞行）；Ultra 改为按 --x 种子
-     分布在整条轨道上缓慢漂浮，保证静态截图也能看到“移动粒子”。 */
-  left: var(--x) !important;
-  background: #fff;
-  box-shadow: 0 0 6px rgba(255, 255, 255, .65), 0 0 14px rgba(236, 120, 149, .45);
-  opacity: var(--opacity);
-  animation: ultra-particle-drift 3.2s var(--delay) ease-in-out infinite !important;
-}
 .popover.model-popover .thinking-slider.is-ultra .thinking-thumb {
-  box-shadow: 0 1px 5px rgba(23, 38, 61, .16), 0 0 12px rgba(236, 120, 149, .50), 0 0 22px rgba(123, 99, 210, .35);
+  box-shadow: 0 1px 5px rgba(23, 38, 61, .16), 0 0 10px rgba(236, 120, 149, .30), 0 0 18px rgba(123, 99, 210, .16);
 }
 
 /* --- 6. 配额条（OpenCode Go 模式）--------------------------------------- */
@@ -2086,7 +2076,7 @@ body { font:14px/1.6 var(--font); letter-spacing:normal; }
 
 /* Keep one calm 44px action; later than legacy compact-size rules. */
 .composer .send { box-shadow:none !important; }
-.composer .send svg { width:22px; height:22px; stroke-width:2.25; }
+.composer .send svg { width:16px; height:16px; stroke-width:2.1; }
 .composer .send.is-stop svg { width:14px; height:14px; fill:currentColor; stroke:none; }
 .composer .send:active { opacity:.7; }
 .composer .send:focus-visible { outline:3px solid var(--accent); outline-offset:3px; }
@@ -2135,8 +2125,10 @@ body { font:14px/1.6 var(--font); letter-spacing:normal; }
   .popover.model-popover .thinking-slider.is-ultra .thinking-particles i { animation:none !important; }
 }
 /* Brand blue, with a white glyph in light and dark appearances. */
-:root .composer .send, :root[data-theme="dark"] .composer .send { background:#2868d7 !important;color:#fff !important; }
-:root .composer .send:hover, :root[data-theme="dark"] .composer .send:hover { background:#2157b6 !important; }
+:root .composer .send { background:var(--ink) !important;color:var(--bg) !important; }
+:root[data-theme="dark"] .composer .send { background:#e6e6ef !important;color:#1b1c29 !important; }
+:root .composer .send:hover, :root[data-theme="dark"] .composer .send:hover { opacity:.85; }
+:root[data-theme="dark"] .composer .send:hover { background:#e6e6ef !important; }
 
 
 /* 流星光效（2026-12-12 重做）
@@ -2214,16 +2206,22 @@ body { font:14px/1.6 var(--font); letter-spacing:normal; }
 }
 
 
-/* 品牌蓝收口（2026-12-12）：弹层作用域里有一条按 --nebula-hue 变化的渐变，
-   高挡会滑到紫红。统一回品牌蓝系，保留档位亮度差，不出现彩虹。 */
+/* 档位渐变色（2026-12-15 用户重拍）：低档品牌蓝，越往高档越滑向靛紫，
+   Ultra 恢复靛紫→玫瑰粉 5 段身份渐变（原 2026-12-12「统一品牌蓝」裁定作废）。
+   渐变由 JS 按档位写入 --fill-a/b/c（每档独立三色），不引入彩虹。 */
 .popover.model-popover .thinking-slider .thinking-fill,
 .popover.model-popover .thinking-slider.is-maximum .thinking-fill,
 .popover.model-popover .thinking-slider.is-ultra .thinking-fill {
- background:linear-gradient(100deg,#3479e3,#5f93ee 58%,#7aa8f2);
+ background:linear-gradient(100deg,
+   var(--fill-a,#3479e3),
+   var(--fill-b,#5f93ee) 58%,
+   var(--fill-c,#7aa8f2));
  animation:none;
 }
-.popover.model-popover .thinking-slider.is-maximum .thinking-fill {
- background:linear-gradient(100deg,#2f6fd8,#5a8fef 55%,#7fb0ff);
+.popover.model-popover .thinking-slider.is-ultra .thinking-fill {
+ width:100%;
+ background:linear-gradient(105deg,#6259c8 0%,#7b63d2 24%,#a665ce 52%,#d45fb1 76%,#ec7895 100%);
+ animation:ultra-flow 4.6s ease-in-out infinite alternate;
 }
 
 
@@ -2754,7 +2752,11 @@ button.agent-runtime-row:hover { background:var(--hover); }
 }
 /* 暗色下 ui.css 用 !important 把边框压回 --line，这里以更高特异性还原聚焦色。 */
 :root[data-theme="dark"] .chat-mode .composer:focus-within,
-:root[data-theme="dark"] .home-mode .composer:focus-within { border-color: var(--accent) !important; }
+:root[data-theme="dark"] .home-mode .composer:focus-within {
+  /* ZCode Zai Dark：输入聚焦用 border-hover 中性色，不做高饱和蓝与发光。 */
+  border-color: rgba(255,255,255,.22) !important;
+  box-shadow: 0 0 0 3px rgba(255,255,255,.06) !important;
+}
 
 /* 权限文案回到中性色，橙色只表达危险且加深到达标。 */
 .permission { color: var(--muted); }
@@ -3021,3 +3023,152 @@ button.agent-runtime-row:hover { background:var(--hover); }
 :root[data-theme="dark"] .session > .icon-btn { color:#a3aab9; }
 :root[data-theme="dark"] .inspector-tab { color:#a3aab9; }
 :root[data-theme="dark"] .inspector-tab svg { color:#a3aab9; }
+
+
+/* ==========================================================================
+   火箭雨（2026-12-15 v5：从左向右发射，尾焰拖在左边，夸张版）
+   用户连续反馈：流星太少 → 不要斜着飞、要火箭发射的疯狂感 → 尾焰方向反了、不够夸张
+   → 星星只在已填充的彩色区间 → 速度按档位 1/5/10/20× 增长 → 火星数量也成倍增加。
+   因此：从左向右发射；头部在右端、尾焰向左收尖（polygon 尖端在左）；
+   尾焰 14–68px、3px 高；火星池 40 颗但按档位只显示 2/10/20/40 颗（JS 用 hidden 控制）。
+   - 20 颗火箭，4 颗长而亮的主力 + 16 颗短而淡的陪衬；
+   - 星星只显示在已填充的彩色区间（clip 到 --progress）；Ultra 全条填充，星满整条；
+   - 颜色随档位：蓝 #7a9bf5 → 薰衣草 #937ef0 → 玫瑰 #e686aa（JS 写 --meteor-tint）；
+   - 速度：周期 Low 2.0s / High 0.4s / Max 0.2s / Ultra 0.1s（1/5/10/20×），再乘 --tempo（0.86–1.31）；在途约 80%；飞行段用
+     cubic-bezier(.42,0,.9,.5) 持续加速；
+   - 尾焰用 thinking-flame 0.16s 亮度快抖（只动 opacity，避免过滤重绘）；
+   - 火星（b）用更快的节奏和 --drift 上下飞散，增强「疯狂」的尾迹层次。
+   ========================================================================== */
+.popover.model-popover .thinking-slider .thinking-particles,
+.popover.model-popover .thinking-slider.is-ultra .thinking-particles {
+  opacity: 1 !important;
+  overflow: hidden;
+  /* 只有已填充（有颜色）的区间可见；未拖到的灰色段没有星星。 */
+  clip-path: inset(0 calc(100% - var(--progress, 100%)) 0 0) !important;
+}
+/* Ultra 整条轨道都是颜色，所以星星铺满全条。 */
+.popover.model-popover .thinking-slider.is-ultra .thinking-particles {
+  clip-path: none !important;
+}
+.popover.model-popover .thinking-slider .thinking-particles i,
+.popover.model-popover .thinking-slider.is-ultra .thinking-particles i {
+  left: 0 !important;
+  top: var(--y) !important;
+  width: var(--len, 34px) !important;
+  height: 3px !important;
+  border-radius: 0;
+  background: none !important;
+  box-shadow: none !important;
+  opacity: 0;
+  animation: thinking-rocket var(--meteor-duration, 1s) var(--delay, 0s) cubic-bezier(.42, 0, .9, .5) infinite !important;
+  animation-duration: calc(var(--meteor-duration, 1s) * var(--tempo, 1)) !important;
+  clip-path: none !important;
+  will-change: transform, opacity;
+  pointer-events: none;
+}
+/* 尾焰：右端贴住头部（亮），向左收成尖端（clip-path 尖端在左），渐变从右到左淡出 */
+.popover.model-popover .thinking-slider .thinking-particles i::before,
+.popover.model-popover .thinking-slider.is-ultra .thinking-particles i::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  right: calc(var(--size, 2px) * .5);
+  top: 50%;
+  height: 4px;
+  transform: translateY(-50%);
+  background: linear-gradient(270deg,
+    color-mix(in srgb, var(--meteor-tint, #7a9bf5) 42%, #fff) 0%,
+    color-mix(in srgb, var(--meteor-tint, #7a9bf5) 78%, transparent) 38%,
+    transparent 100%);
+  clip-path: polygon(0 50%, 100% 0, 100% 100%);
+  filter: drop-shadow(0 0 3px color-mix(in srgb, var(--meteor-tint, #7a9bf5) 70%, transparent));
+  opacity: .95;
+  animation: thinking-flame .16s ease-in-out infinite alternate;
+}
+/* 头部亮点在右端（发射方向） */
+.popover.model-popover .thinking-slider .thinking-particles i::after,
+.popover.model-popover .thinking-slider.is-ultra .thinking-particles i::after {
+  content: "";
+  position: absolute;
+  right: 0;
+  top: 50%;
+  width: var(--size, 2px);
+  height: var(--size, 2px);
+  border-radius: 50%;
+  transform: translate(40%, -50%);
+  background: #fff;
+  box-shadow: 0 0 6px 2px color-mix(in srgb, var(--meteor-tint, #7a9bf5) 60%, transparent),
+              0 0 12px 3px color-mix(in srgb, var(--meteor-tint, #7a9bf5) 40%, transparent);
+  opacity: .95;
+}
+@keyframes thinking-rocket {
+  0%, 8% { transform: translate3d(-170px, 0, 0); opacity: 0; }
+  11% { transform: translate3d(-110px, 0, 0); opacity: 0; }
+  14% { transform: translate3d(-60px, 0, 0); opacity: calc(var(--meteor-strength, .68) * var(--alpha, .8)); }
+  94% { transform: translate3d(322px, 0, 0); opacity: calc(var(--meteor-strength, .68) * var(--alpha, .8)); }
+  97%, 100% { transform: translate3d(370px, 0, 0); opacity: 0; }
+}
+@keyframes thinking-flame {
+  from { opacity: .62; }
+  to { opacity: 1; }
+}
+/* 当前档位不显示的火星由 JS 加 hidden 关闭（不参与动画） */
+.popover.model-popover .thinking-slider .thinking-particles [hidden] { display: none !important; }
+/* 火星：比火箭更快，随 --drift 上下飞散，像尾焰里甩出去的碎屑 */
+.popover.model-popover .thinking-slider .thinking-particles b,
+.popover.model-popover .thinking-slider.is-ultra .thinking-particles b {
+  position: absolute;
+  left: 0;
+  top: var(--y);
+  width: var(--size, 2px);
+  height: var(--size, 2px);
+  border-radius: 50%;
+  background: #fff;
+  box-shadow: 0 0 5px 1px color-mix(in srgb, var(--meteor-tint, #7a9bf5) 75%, transparent);
+  opacity: 0;
+  pointer-events: none;
+  animation: thinking-spark var(--meteor-duration, 1s) var(--delay, 0s) cubic-bezier(.42, 0, .9, .5) infinite !important;
+  animation-duration: calc(var(--meteor-duration, 1s) * var(--spark-tempo, .8)) !important;
+  will-change: transform, opacity;
+}
+@keyframes thinking-spark {
+  0%, 8% { transform: translate3d(-150px, 0, 0); opacity: 0; }
+  11% { transform: translate3d(-110px, calc(var(--drift, 0px) * .2), 0); opacity: 0; }
+  15% { transform: translate3d(-70px, calc(var(--drift, 0px) * .4), 0); opacity: calc(var(--meteor-strength, .68) * .95); }
+  90% { transform: translate3d(300px, calc(var(--drift, 0px) * 1.25), 0); opacity: calc(var(--meteor-strength, .68) * .7); }
+  94%, 100% { transform: translate3d(360px, var(--drift, 0px), 0); opacity: 0; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .popover.model-popover .thinking-slider .thinking-particles i,
+  .popover.model-popover .thinking-slider.is-ultra .thinking-particles i {
+    animation: none !important;
+    opacity: .55;
+    transform: none;
+    left: var(--x) !important;
+  }
+  .popover.model-popover .thinking-slider .thinking-particles i::before,
+  .popover.model-popover .thinking-slider.is-ultra .thinking-particles i::before,
+  .popover.model-popover .thinking-slider .thinking-particles i::after,
+  .popover.model-popover .thinking-slider.is-ultra .thinking-particles i::after,
+  .popover.model-popover .thinking-slider .thinking-particles b,
+  .popover.model-popover .thinking-slider.is-ultra .thinking-particles b {
+    animation: none !important;
+  }
+  .popover.model-popover .thinking-slider .thinking-particles b,
+  .popover.model-popover .thinking-slider.is-ultra .thinking-particles b { display: none; }
+}
+
+/* 轨道与填充的轻微立体感（2026-12-15 v2）：顶部一线高光 + 底部一点内阴影，
+   让色带像玻璃而非平涂；不改任何尺寸和颜色基调。 */
+.popover.model-popover .thinking-track {
+  box-shadow: inset 0 1px 2px rgba(24, 42, 82, .10), inset 0 -1px 1px rgba(255, 255, 255, .28);
+}
+.popover.model-popover .thinking-fill { position: relative; }
+.popover.model-popover .thinking-fill::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  background: linear-gradient(180deg, rgba(255, 255, 255, .26), rgba(255, 255, 255, 0) 48%, rgba(20, 30, 60, .06));
+  pointer-events: none;
+}

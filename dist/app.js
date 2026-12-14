@@ -664,7 +664,8 @@ function renderRunTrace(message,key,extraLive=false) {
       const autoExpanded=Boolean(live&&step.active&&canExpand&&!cotCollapsedSteps.has(step.id));
       const expanded=canExpand&&(cotExpandedStep===step.id||autoExpanded);
       const id=escapeHTML(step.id);
-      const time='<span class="thinking-orb" aria-hidden="true"></span><span>'+t(step.active?'思考中':'思考了')+' <span class="thinking-seconds" data-step="'+id+'">'+lineCount(step.seconds)+'</span> '+t('秒')+'</span>';
+      const secondsText=step.seconds==null?'':' <span class="thinking-seconds" data-step="'+id+'">'+lineCount(step.seconds)+'</span> '+t('秒');
+      const time='<span class="thinking-orb" aria-hidden="true"></span><span>'+t(step.active?'思考中':'思考了')+secondsText+'</span>';
       return '<div class="thinking-step '+(step.active?'is-active':'')+'">'+(canExpand?
         '<button type="button" class="thinking-toggle" data-do="toggle-cot" data-value="'+id+'" aria-expanded="'+expanded+'" aria-label="'+t(expanded?'收起公开思考过程':'展开公开思考过程')+'">'+time+'<span class="thinking-chevron">'+icon('down')+'</span></button>':
         '<span class="thinking-time">'+time+'</span>')+
@@ -738,7 +739,9 @@ function renderRunTrace(message,key,extraLive=false) {
   const headingLive=statusText?'<span class="run-trace-state">'+(live?'<span class="budian" aria-hidden="true"></span>':'<span class="run-trace-dot" aria-hidden="true"></span>')+'<strong>'+statusText+'</strong>'+(elapsed?'<span class="run-trace-elapsed"'+(live?' id="runElapsed"':'')+'>'+elapsed+'</span>':'')+'</span>':'';
   // 运行中默认展开“本轮进展”，否则自动展开的思考块仍被外层 <details> 藏住；
   // 若用户中途手动收起（previous.open=false），后续渲染继续尊重该选择。
-  const traceOpen=Boolean(live?(previous?previous.open:true):view?.open);
+  // 与 ZCode 的分段行一致：历史/已完成的流程默认展开，每步单独成行可见；
+  // 用户手动收起后（view.open=false）仍尊重其选择。
+  const traceOpen=Boolean(live?(previous?previous.open:true):(view?view.open:true));
   return '<details class="trace run-trace" data-trace-key="'+escapeHTML(key)+'" data-trace-live="'+live+'" data-status="'+escapeHTML(message.runStatus||'')+'" '+(traceOpen?'open':'')+'><summary class="run-trace-heading">'+headingLive+'<span class="run-trace-overview">'+summary.join(' · ')+'</span>'+stats+'<span class="run-trace-chevron">'+icon('chevron')+'</span></summary><div class="run-trace-steps">'+rows+'</div></details>';
 }
 function formatToolDuration(ms) {
@@ -1143,7 +1146,7 @@ function userSignature(turn){
 function assistantSignature(turn){
   return turn.assistants.map(entry=>{
     const message=entry.message,tools=Array.isArray(message.tools)?message.tools:[];
-    const stepSig=tools.map(step=>[step.id||'',step.status||'',step.shellStatus||'',step.exitCode??'',String(step.output||'').length,String(step.shellOutput||'').length,Array.isArray(step.deliverables)?step.deliverables.length:0].join('.')).join(',');
+    const stepSig=tools.map(step=>[step.id||'',step.status||'',step.shellStatus||'',step.exitCode??'',String(step.output||'').length,String(step.shellOutput||'').length,Array.isArray(step.deliverables)?step.deliverables.length:0,step.type==='thinking'?(cotExpandedStep===step.id?'e':cotCollapsedSteps.has(step.id)?'c':'a'):''].join('.')).join(',');
     return [message.id||'',String(message.text??'').length,message.streaming?1:0,message.runStatus||'',message.finishReason||'',message.runDurationMs??'',stepSig].join('|');
   }).join('~');
 }

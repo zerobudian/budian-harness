@@ -31,10 +31,34 @@ let pickerAnchor = null;
 let pickerProviderId = null;
 const providerModes={mock:t('模拟后端'),deepseek:t('DeepSeek 直连'),'opencode-go':t('OpenCode Go 直连'),router:t('自定义路由')};
 const effortLabels = {none:'None',minimal:'Minimal',low:'Low',medium:'Medium',high:'High',xhigh:'Xhigh',max:'Max',ultra:'Ultra'};
-const effortParticleSeeds = [[4,24,3,.50],[8,70,4,.64],[12,42,3,.56],[16,18,4,.70],[21,60,3,.52],[25,34,3,.60],[30,78,4,.66],[34,24,3,.57],[39,54,4,.72],[43,16,3,.48],[48,68,4,.62],[52,40,3,.60],[57,22,4,.68],[61,60,3,.52],[66,34,4,.64],[70,76,3,.55],[75,20,4,.67],[80,56,3,.58],[85,30,4,.70],[90,68,3,.53],[95,44,4,.62]];
+// [x%, y%, 头部直径, 亮度种子, 尾焰长度px]。v6：20 颗火箭里 4 颗是长而亮的主力（最长 82px），
+// 其余短而淡；长短/亮度分层，密度够「雨」又不至于像一排白条。
+const effortParticleSeeds = [
+  [3,22,2.5,.42,24],[8,68,2.5,.56,38],[13,42,2.5,.48,28],[18,78,2.5,.38,18],
+  [24,16,5,.74,82],[30,58,2.5,.60,42],[36,34,3.5,.52,32],[42,72,2.5,.44,24],
+  [47,24,3.5,.72,72],[52,52,2.5,.58,40],[58,12,2.5,.40,20],[63,66,2.5,.52,34],
+  [68,36,5,.70,80],[74,76,2.5,.46,26],[79,26,2.5,.62,46],[84,58,3.5,.54,34],
+  [89,16,2.5,.42,24],[93,70,5,.72,76],[97,44,2.5,.50,32],[50,84,2.5,.36,18]
+];
+// 尾焰里甩出的火星：[y%, 直径px, 纵向漂移px]。纯氛围，不占火箭名额；v6 尺寸放大 0.5px。
+const effortSparkSeeds = [
+  [5,2.1,-2],[8,2.3,3],[12,2.1,-4],[15,2.5,2],[18,2.2,4],[22,2.5,3],[25,2.1,-3],[28,2.4,5],
+  [32,2.1,4],[35,2.6,-2],[38,2.7,2],[41,2.2,-4],[44,2.7,-3],[47,2.1,1],[50,2.5,5],[52,2.3,-3],
+  [55,2.1,2],[58,2.4,-4],[60,2.5,-4],[63,2.2,3],[66,2.3,-2],[69,2.3,-5],[72,2.1,2],[74,2.3,-5],
+  [77,2.5,4],[79,2.7,2],[82,2.2,-1],[83,2.7,3],[86,2.1,2],[88,2.1,-3],[90,2.4,4],[92,2.1,-2],
+  [94,2.6,-3],[96,2.3,2],[97,2.5,3],[99,2.1,-1],[20,2.9,3],[45,2.8,-2],[70,2.9,1],[95,2.8,-3]
+];
 
-function effortParticleMarkup() {
-  return effortParticleSeeds.map(([x,y,size,opacity],index)=>'<i style="--x:'+x+'%;--y:'+y+'%;--size:'+size+'px;--opacity:'+opacity+';--delay:-'+(index*.37).toFixed(2)+'s"></i>').join('');
+function effortParticleMarkup(visibleSparks) {
+  // --alpha 把种子亮度归一成 0.72–0.96，避免低档太淡/高档过曝齐平；
+  // --tempo 是每颗的节奏倍率（0.86–1.31），--delay 错开相位。
+  // 火星数量随档位成倍增加：超出当前可见数的先用 hidden 关掉（不参与动画）。
+  const showSparks = visibleSparks == null ? effortSparkSeeds.length : visibleSparks;
+  const rockets = effortParticleSeeds.map(([x,y,size,opacity,len],index)=>
+    '<i style="--x:'+x+'%;--y:'+y+'%;--size:'+size+'px;--opacity:'+opacity+';--len:'+len+'px;--alpha:'+(0.72+(opacity-.4)*0.8).toFixed(2)+';--tempo:'+(0.86+((index*5)%7)*0.075).toFixed(2)+';--delay:-'+(index*.43).toFixed(2)+'s"></i>').join('');
+  const sparks = effortSparkSeeds.map(([y,size,drift],index)=>
+    '<b'+(index < showSparks ? '' : ' hidden')+' style="--y:'+y+'%;--size:'+size+'px;--drift:'+drift+'px;--spark-tempo:'+(0.5+((index*3)%7)*0.13).toFixed(2)+';--delay:-'+(index*.31).toFixed(2)+'s"></b>').join('');
+  return rockets + sparks;
 }
 
 // 档位刻度与文字标签：两端各留半个拇指半径，保证圆点/文字与滑块中心对齐。
@@ -219,17 +243,74 @@ function pickerNotice() {
 }
 
 
-// 流星参数：低档慢而淡，高档快而亮，但都在"自然"范围内（不闪、不彩虹）。
-function meteorStyle(progress) {
+// 火箭雨参数（v6）：速度按档位成倍增长。用户指定 Low 1× / High 5× / Max 10× / Ultra 20×；
+// Low 的周期 2.0s（含静息段），High 0.4s、Max 0.2s、Ultra 0.1s；在途时长提高到周期的约 80%。
+// 其余档位（medium/xhigh 等）按用户表补齐，没有标签时按位置 1→20× 线性兜底。
+// 尾迹色随档位：蓝 #7a9bf5 → 薰衣草 #937ef0 → 玫瑰 #e686aa（浅底上也要读得出）。
+const METEOR_BASE_DURATION = 2.0;
+const METEOR_SPEEDS = {none:1,minimal:1,low:1,medium:3,high:5,xhigh:7,max:10,ultra:20};
+function meteorSpeed(effortName, progress) {
+  if (effortName && Object.hasOwn(METEOR_SPEEDS, effortName)) return METEOR_SPEEDS[effortName];
+  return 1 + 19 * Math.max(0, Math.min(1, progress));
+}
+// 火星数量也用同一倍率：40 颗池子按 speed/20 取整，Low 2、High 10、Max 20、Ultra 40。
+function meteorSparkCount(effortName, progress) {
+  return Math.max(2, Math.round(effortSparkSeeds.length * meteorSpeed(effortName, progress) / 20));
+}
+function applySparkVisibility(effortName, progress) {
+  const slider = document.querySelector('.thinking-slider');
+  if (!slider) return;
+  const count = meteorSparkCount(effortName, progress);
+  slider.querySelectorAll('.thinking-particles b').forEach((node, index) => {
+    const hide = index >= count;
+    if (node.hidden !== hide) node.hidden = hide;
+  });
+}
+// 填充色按档位明确分段（用户：Max 与相邻档没有明显区分）：
+// Low 品牌蓝 / High 靛蓝 / Max 紫 / Ultra 靛紫→玫瑰粉 5 段；不引入彩虹。
+const METEOR_FILLS = {
+  none: ['#3479e3','#5f93ee','#7aa8f2'],
+  minimal: ['#3479e3','#5f93ee','#7aa8f2'],
+  low: ['#3479e3','#5f93ee','#7aa8f2'],
+  medium: ['#406ee2','#6c7ceb','#9489f0'],
+  high: ['#3f5fdf','#6763e7','#9c6bdc'],
+  xhigh: ['#4f57da','#7a5dde','#b067d0'],
+  max: ['#5a4bd2','#8656d8','#bd63c4'],
+  ultra: ['#6259c8','#a665ce','#ec7895']
+};
+function meteorFill(effortName, progress) {
+  if (effortName && Object.hasOwn(METEOR_FILLS, effortName)) return METEOR_FILLS[effortName];
   const p = Math.max(0, Math.min(1, progress));
+  const mix = (a, b) => '#' + a.map((v, i) => Math.round(v + (b[i] - v) * p).toString(16).padStart(2, '0')).join('');
+  const lo = METEOR_FILLS.low, hi = METEOR_FILLS.ultra;
+  return [mix(hex(lo[0]), hex(hi[0])), mix(hex(lo[1]), hex(hi[1])), mix(hex(lo[2]), hex(hi[2]))];
+}
+function hex(value) {
+  return [1,3,5].map(i => parseInt(value.slice(i, i + 2), 16));
+}
+const METEOR_TINTS = [[122,155,245],[147,126,240],[230,134,170]];
+function meteorTint(p) {
+  const t = p < .5 ? p / .5 : (p - .5) / .5;
+  const [a,b] = p < .5 ? [METEOR_TINTS[0],METEOR_TINTS[1]] : [METEOR_TINTS[1],METEOR_TINTS[2]];
+  return 'rgb(' + a.map((v,i)=>Math.round(v + (b[i]-v)*t)).join(',') + ')';
+}
+function meteorStyle(progress, effortName) {
+  const p = Math.max(0, Math.min(1, progress));
+  const fill = meteorFill(effortName, p);
   return {
-    '--meteor-duration': (7.2 - 5.0 * p).toFixed(2) + 's',
-    '--meteor-strength': (0.20 + 0.45 * p).toFixed(2),
+    '--meteor-duration': (METEOR_BASE_DURATION / meteorSpeed(effortName, p)).toFixed(3) + 's',
+    '--meteor-strength': (0.68 + 0.30 * p).toFixed(2),
     '--particle-strength': (0.18 + 0.62 * p).toFixed(2),
+    '--meteor-tint': meteorTint(p),
+    '--fill-a': fill[0],
+    '--fill-b': fill[1],
+    '--fill-c': fill[2],
+    // 填充渐变随档位插值：0 = 品牌蓝，1 = 靛紫→玫瑰粉（Ultra 另有 5 段身份渐变）。
+    '--tier': p.toFixed(3),
   };
 }
-function meteorVars(progress) {
-  return Object.entries(meteorStyle(progress)).map(([k, v]) => k + ':' + v).join(';');
+function meteorVars(progress, effortName) {
+  return Object.entries(meteorStyle(progress, effortName)).map(([k, v]) => k + ':' + v).join(';');
 }
 
 function pickerContents(provider) {
@@ -239,6 +320,7 @@ function pickerContents(provider) {
     (providerData.request?'':button('picker-settings',t('管理供应商'),undefined,'picker-manage')+button('picker-models-retry',t('重新读取'),undefined,'picker-manage'))+'</section>';
   const rangeIndex = Math.max(0,efforts.indexOf(effort));
   const percent = efforts.length < 2 ? 100 : rangeIndex/(efforts.length-1)*100;
+  const sparkCount = meteorSparkCount(effort, percent/100);
   const sliderClass = effort==='ultra' ? 'is-ultra' : '';
   const progress=effortPosition(percent,effortStopOffset(rangeIndex,efforts.length));
   const speed=(6-4*percent/100).toFixed(2)+'s';
@@ -248,7 +330,7 @@ function pickerContents(provider) {
     '<div class="picker-models"><div class="picker-section-head"><div class="picker-section-label">'+t('模型')+'</div>'+button('picker-settings',t('前往设置'),undefined,'picker-settings-link')+'</div><div role="group" aria-label="'+t('可用模型')+'">'+
       (provider.models.length ? provider.models.map(({id,image})=>'<button type="button" class="picker-model" data-do="picker-model" data-value="'+escapeHTML(id)+'" title="'+escapeHTML(id)+'" aria-pressed="'+(model===id)+'"><span>'+escapeHTML(typeof shortModelName==='function'?shortModelName(id):id)+'</span>'+(image?'<span class="vision-badge">'+t('视觉')+'</span>':'')+(model===id?icon('check'):'')+'</button>').join('') : '<p class="picker-empty">'+t('还没有模型')+'</p>')+
     '</div></div>'+
-    (efforts.length?'<div class="picker-thinking'+(effort==='ultra'?' is-ultra':'')+'"><div class="thinking-heading"><label for="effortRange">'+t('思考强度')+'</label><output id="effortLabel" for="effortRange">'+escapeHTML(effortLabels[effort]||effort)+'</output></div><div class="thinking-slider '+sliderClass+'" style="--progress:'+progress+';--particle-duration:'+speed+';--nebula-hue:'+hue+';'+meteorVars(percent/100)+'"><div class="thinking-track"><div class="thinking-fill"></div><div class="thinking-particles" aria-hidden="true">'+effortParticleMarkup()+'</div></div><div class="thinking-stops" data-tiers="'+efforts.length+'" aria-hidden="true">'+effortStopsMarkup(efforts,rangeIndex)+'</div><span class="thinking-thumb" aria-hidden="true"></span><input id="effortRange" type="range" min="0" max="'+(efforts.length-1)+'" step="any" value="'+rangeIndex+'" aria-label="'+t('思考强度')+'" aria-valuetext="'+escapeHTML(effortLabels[effort]||effort)+'" '+(efforts.length===1?'disabled':'')+'></div></div>':'<p class="picker-no-thinking">'+t('此模型未配置思考强度')+'</p>')+
+    (efforts.length?'<div class="picker-thinking'+(effort==='ultra'?' is-ultra':'')+'"><div class="thinking-heading"><label for="effortRange">'+t('思考强度')+'</label><output id="effortLabel" for="effortRange">'+escapeHTML(effortLabels[effort]||effort)+'</output></div><div class="thinking-slider '+sliderClass+'" style="--progress:'+progress+';--particle-duration:'+speed+';--nebula-hue:'+hue+';'+meteorVars(percent/100, effort)+'"><div class="thinking-track"><div class="thinking-fill"></div><div class="thinking-particles" aria-hidden="true">'+effortParticleMarkup()+'</div></div><div class="thinking-stops" data-tiers="'+efforts.length+'" aria-hidden="true">'+effortStopsMarkup(efforts,rangeIndex)+'</div><span class="thinking-thumb" aria-hidden="true"></span><input id="effortRange" type="range" min="0" max="'+(efforts.length-1)+'" step="any" value="'+rangeIndex+'" aria-label="'+t('思考强度')+'" aria-valuetext="'+escapeHTML(effortLabels[effort]||effort)+'" '+(efforts.length===1?'disabled':'')+'></div></div>':'<p class="picker-no-thinking">'+t('此模型未配置思考强度')+'</p>')+
     (isGoProvider(provider)&&providerData.mode!=='preview'?'<section class="picker-quota" id="pickerQuota" aria-label="'+t('OpenCode Go 额度')+'" aria-live="polite">'+quotaMarkup()+'</section>':'')+'</section>';
 }
 
@@ -286,7 +368,8 @@ function updatePickerEffort(value,live=false) {
     slider.style.setProperty('--progress',effortPosition(progress*100,offset));
     slider.style.setProperty('--particle-duration',(6-4*progress).toFixed(2)+'s');
     slider.style.setProperty('--nebula-hue',(165+110*progress).toFixed(1));
-    for(const [name,value] of Object.entries(meteorStyle(progress))) slider.style.setProperty(name,value);
+    for(const [name,value] of Object.entries(meteorStyle(progress, effort))) slider.style.setProperty(name,value);
+    applySparkVisibility(effort, progress);
     const isUltra=effort==='ultra';
     slider.classList.toggle('is-ultra',isUltra);
     slider.setAttribute('data-effort',effort);
