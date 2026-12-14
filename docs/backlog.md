@@ -1,7 +1,30 @@
-# 长期待办（更新：2026-12-14 上午）
+# 长期待办（更新：2026-12-14 上午 · 含严苛审计修复）
 
 上一轮暂停点（2026-12-13 16:47）的视觉审计项已清掉一批，本文件按「已完成 / 待确认 / 未动」重排。
 每条都带证据位置或复验方式；恢复时先读本文件，再决定先做哪一批。
+
+## 已完成（2026-12-14 · 严苛审计批次）
+
+独立审查代理（只读）对全仓做了正确性/安全/一致性审计，9 条发现全部修复并带回归测试：
+
+| # | 严重度 | 问题 | 修法 | 测试 |
+| --- | --- | --- | --- | --- |
+| 1 | P0 | 只读白名单按「命令名」放行：`uniq IN OUT`、`date -s`、`rg --pre`、`sort --compress-program`、`git grep -O` 零审批执行 | `approval_rules.py` 增加 argv 级校验（按命令的禁用参数、短参数合写、位置参数上限、带值参数跳过） | `test_approval_argv.py`（13 条负例 + 9 条正例） |
+| 2 | P1 | 子代理完成时把子代理的 model/effort 写回父会话 | `_notify_parent` 改用父会话自己的 model/effort | `test_child_summary.py::test_child_completion_keeps_parent_model` |
+| 3 | P1 | `active_run()→start_run()` TOCTOU：抢占失败时问题答案 500、后台/子代理结果被 `except: pass` 吞掉 | 统一 `_wake_or_inject()`，失败落持久注入账本；fire-and-forget 任务纳入 shutdown | `test_wake_fallback.py`（3 条） |
+| 4 | P1 | `read_file` 可读 `data_dir/secrets.json`，`cat` 还命中白名单 | 工具层 data_dir 硬隔离（读/写/编辑/列目录）+ shell/shell_start 拒绝密钥路径 | `test_approval_argv.py`（4 条） |
+| 5 | P2 | 队列对账用文本回退，重复文本会把丢失行误判为已投递 | 一条历史只认领一条队列行；会话出现 queue_id 后停用文本回退 | `test_queue_drain_recovery.py`（2 条） |
+| 6 | P2 | 后台任务等 stdout EOF：`npm run dev &` 永远 running，stop 因 leader 被 reap 而失败 | 以进程退出为准；记录 pgid，stop 按 pgid 清后代 | `test_shell_background.py`（2 条） |
+| 7 | P2 | `shell.completed` 重复写整段输出；`tool-outputs` 永不回收 | 事件只留头尾摘要 + `output_chars`；外置文件 30 天保留期 GC | `test_tool_output_retention.py`（3 条） |
+| 8 | P2 | `finish_reason` 生产但不消费，max_tokens 截断静默 | 持久化 `finish_reason`；UI 显示「输出达到长度上限被截断」 | `test_finish_reason.py` + 契约测试 |
+| 9 | P2 | 同名子代理按名字路由到已结束的旧代理 | `_find_child` 优先 running/idle 且取最新 | `test_agents_runtime.py` |
+
+另外两项自查优化：
+- **会话统计增量聚合**：`StatsAccumulator` 每会话 LRU 缓存，只喂新事件；2 万事件下轮询 68ms → 8.9ms，
+  无新事件时只查一次 `MAX(seq)`；seq 倒退（库被重建）自动重建。
+- **桌面端输入框对齐正文列**：820 → 780，输入框左右边缘与正文/工具卡一致（手机端本来就一致）。
+
+测试：782 → **824 passed / 3:53**。
 
 ## 已完成（2026-12-14）
 
