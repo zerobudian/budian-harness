@@ -31,7 +31,7 @@ One script installs on first run, starts the backend and opens the browser (defa
 - **Observability** — a 统计 floating panel from the top bar: duration, steps, files, input/output/reasoning/cached tokens, context level and threshold, compaction count, tokens/second, cache hit rate and rounds.
 - **Slash commands** — five commands: `/plan` `/goal` `/compact` `/model` (by id or index) and `/context`; receipts render as system notes and never pollute the user history.
 - **Teams** — sub-agent roster, concurrency cap, completion summaries and token stats; background jobs expose name, runtime and usage.
-- **Automation** — `schedule_task` runs a prompt on an interval or at a daily time (optional weekdays, pause/resume, missed runs collapse to the latest); `present_files` registers deliverables, renders download cards in the conversation, and the download endpoint re-validates the path against the recorded event on every request.
+- **Automation** — `schedule_task` runs a prompt on an interval or at a daily time (optional weekdays, missed runs collapse to the latest); the agent can create tasks and edit existing ones (title, prompt, trigger, target session), and the sidebar **Scheduled tasks** panel pauses, resumes or deletes them. `present_files` registers deliverables, renders download cards in the conversation, and the download endpoint re-validates the path against the recorded event on every request.
 - **Lightweight** — FastAPI plus a zero-build static frontend; no Node build chain, no system browser or sandbox dependency.
 
 ## Performance
@@ -61,7 +61,7 @@ One script installs on first run, starts the backend and opens the browser (defa
 
 ## Known limits
 
-- The desktop scaffold is in the repo, but this environment has no Rust toolchain, so it is not compile-verified; the day-to-day deliverable is the responsive web UI.
+- The desktop scaffold is in the repo, but by decision it is not compiled, signed or auto-updated for now; the day-to-day deliverable is the responsive web UI (`./start.sh` + browser).
 - Remote device control is a `501` placeholder and never returns fabricated data.
 - Compaction token counts are CJK-weighted estimates, not tokenizer-exact; original events are never deleted.
 - Streaming chain-of-thought is shown and counted as the provider returns it; the runtime never fabricates reasoning the model did not produce.
