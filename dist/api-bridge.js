@@ -51,6 +51,7 @@
     "未知错误": "Unknown error",
     "运行失败：{detail}": "Run failed: {detail}",
     "运行因进程重启被中断": "Run interrupted by a process restart",
+    "回复已完成": "Reply finished",
     "已停止运行": "Run stopped",
     "未提交回答，问题仍待回答": "Answer not submitted; the question is still pending",
     "审批失败：{detail}": "Approval failed: {detail}",
@@ -239,6 +240,23 @@
     try {
       if (typeof window.toast === "function") window.toast(String(text));
     } catch (e) { warn("toast", e); }
+  }
+
+  // 事件是不是「刚刚发生」的：重放历史时 created_at 是旧的，就不该播报给读屏。
+  function isFreshEvent(event) {
+    const at = event && (event.created_at || (event.data && event.data.created_at));
+    if (!at) return true;
+    const ts = typeof at === "number" ? at : Date.parse(String(at));
+    if (!Number.isFinite(ts)) return true;
+    return Math.abs(Date.now() - ts) < 10000;
+  }
+
+  // 只给读屏用：写进视觉隐藏的 live region，不弹可见提示。
+  function announce(text) {
+    try {
+      const el = document.getElementById("liveNote");
+      if (el) el.textContent = String(text);
+    } catch (e) { warn("announce", e); }
   }
 
   function sessionMeta(id) {
@@ -717,18 +735,28 @@
     }
     const queue = A.queue;
     if (!Array.isArray(queue)) return;
-    const text = queue[Number(target.dataset.value)];
+    const index = Number(target.dataset.value);
+    const text = queue[index];
     if (!text) return;
-    setTimeout(() => { withdrawQueued(sid, text).catch(() => {}); }, 0);
+    // 队列的权威 id 在 bridge.queueIds；app.js 只按索引 splice 本地文本数组，
+    // 所以这里同一个索引也 splice 掉 id，后续索引才不会错位。
+    const queueId = Array.isArray(bridge.queueIds) ? bridge.queueIds[index] : null;
+    if (Array.isArray(bridge.queueIds) && index >= 0 && index < bridge.queueIds.length) bridge.queueIds.splice(index, 1);
+    setTimeout(() => { withdrawQueued(sid, queueId, text).catch(() => {}); }, 0);
   }, true);
 
-  async function withdrawQueued(sid, text) {
+  async function withdrawQueued(sid, queueId, text) {
     if (!sid) return;
-    const list = await api("/api/sessions/" + encodeURIComponent(sid) + "/queue?status=queued");
-    if (!list.ok || !list.data) { renderConversation(); return; }
-    const item = (list.data.messages || []).find(message => message && String(message.text) === text);
-    if (!item) { renderConversation(); return; }
-    const result = await api("/api/sessions/" + encodeURIComponent(sid) + "/queue/" + encodeURIComponent(item.id), { method: "DELETE" });
+    let id = queueId;
+    if (!id) {
+      // 没有 id（比如队列是本地乐观插入的）才退回文本匹配。
+      const list = await api("/api/sessions/" + encodeURIComponent(sid) + "/queue?status=queued");
+      if (!list.ok || !list.data) { renderConversation(); return; }
+      const item = (list.data.messages || []).find(message => message && String(message.text) === text);
+      if (!item) { renderConversation(); return; }
+      id = item.id;
+    }
+    const result = await api("/api/sessions/" + encodeURIComponent(sid) + "/queue/" + encodeURIComponent(id), { method: "DELETE" });
     if (result.ok) say(t("已撤回排队消息"));
     else if (result.status === 404) say(t("消息已开始执行或已被撤回"));
     refreshQueue(sid);
@@ -930,12 +958,14 @@
     try {
       result = await api("/api/sessions/" + encodeURIComponent(sid) + "/messages", { method: "POST", body: messageBody(bodyText, selected) });
     } catch (e) {
-      removePendingByMsg(msg);
       const nowMeta = sessionMeta(sid);
       if (nowMeta.activeRunId) {
-        // 请求可能已到达后端：保留气泡，等 run.* 事件收尾
+        // 请求可能已到达后端：气泡和 pending 都要留着，等 user.message 回来时
+        // 按 pending 对账（以前这里先删了 pending，回执一到就认不出来，同一条
+        // 用户消息会被再 push 一次）。
         say(t("网络中断，运行仍在继续"));
       } else {
+        removePendingByMsg(msg);
         if (!msg.id) dropMessage(session, msg);
         if (isVisibleSession(sid) && promptEl && !promptEl.value && queuedText === undefined) promptEl.value = originalDraft;
         if (isVisibleSession(sid)) { setBusy(false); stopClock(); }
@@ -1885,7 +1915,8 @@
             setBusy(false);
             stopClock();
             A.activeRunMessage = null;
-            if (interrupted) say(t("运行因进程重启被中断"));
+            if (interrupted) { say(t("运行因进程重启被中断")); announce(t("运行因进程重启被中断")); }
+            else if (isFreshEvent(event)) announce(t("回复已完成"));
             scheduleRunFinished(sid);
           }
           break;

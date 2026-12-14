@@ -6,14 +6,14 @@
   <meta name="description" content="budian harness · AI 编程工作台原型" data-i18n-content="budian harness · AI coding workbench prototype">
   <title>BUDIAN HARNESS</title>
   <link rel="icon" href="assets/xiaolan.svg?v=1.2" type="image/svg+xml">
-  <link rel="stylesheet" href="ui.css?v=20261214f">
+  <link rel="stylesheet" href="ui.css?v=20261214g">
   <link rel="stylesheet" href="model-picker.css?v=20261214u">
   <link rel="stylesheet" href="session-stats.css?v=20261214c">
   <script defer src="i18n.js?v=20261214c"></script>
   <script defer src="slash-commands.js?v=20261214c"></script>
   <script defer src="session-stats.js?v=20261214c"></script>
-  <script defer src="app.js?v=20261214j"></script>
-  <script defer src="api-bridge.js?v=20261214e"></script>
+  <script defer src="app.js?v=20261214k"></script>
+  <script defer src="api-bridge.js?v=20261214i"></script>
   <script defer src="model-picker.js?v=20261214c"></script>
   <script defer src="greeting.js?v=20261214c"></script>
   <script defer src="settings-page.js?v=20261214c"></script>
@@ -96,6 +96,8 @@
 <input type="file" id="folder" webkitdirectory multiple hidden>
 <div id="popover" class="popover" hidden></div>
 <div id="toast" role="status" class="toast" hidden></div>
+<!-- 仅供读屏：视觉反馈走 toast，但「回复完成」这类状态不该弹窗，放进这个隐藏的 live region。 -->
+<div id="liveNote" class="sr-only" role="status" aria-live="polite"></div>
 <dialog id="dialog"><div id="dialogBody"></div></dialog>
 <noscript><div class="noscript" data-i18n="budian harness needs JavaScript to run.">budian harness 原型需要 JavaScript 来演示交互。</div></noscript>
 </body>

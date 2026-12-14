@@ -2235,7 +2235,9 @@ document.addEventListener('click', event=>{
       if(busy){toast(t('请先停止当前运行，再新建会话'));break;}
       switchReferenceDraft('home');isHome=true;refs=[];queue=[];renderReferences();renderQueue();$('interaction').innerHTML='';$('prompt').value='';$('app').classList.add('hide-right');if(innerWidth<=650)$('app').classList.add('hide-left');renderFeed();updateDrawers();$('prompt').focus();break;
     }
-    case 'session': if(busy){toast(t('请先停止当前运行，再切换会话'));break;}switchReferenceDraft(value);active=value;isHome=false;$('app').classList.add('hide-right');if(innerWidth<=650)$('app').classList.add('hide-left');renderFeed();updateDrawers();break;
+    // 运行中禁止切到「别的」会话，但必须允许切回正在运行的那个 —— 否则从首页
+    // （home 不拦）出去以后就回不来了，只能按发送键把运行取消掉。
+    case 'session': if(busy&&value!==active){toast(t('请先停止当前运行，再切换会话'));break;}switchReferenceDraft(value);active=value;isHome=false;$('app').classList.add('hide-right');if(innerWidth<=650)$('app').classList.add('hide-left');renderFeed();updateDrawers();break;
     case 'sidebar': $('app').classList.toggle('hide-left');updateDrawers();break;
         case 'close-inspector': $('app').classList.add('hide-right');stopSessionStatsPolling();syncAgentOverviewPolling();updateDrawers();break;
     case 'close-drawers': $('app').classList.add('hide-right');if(innerWidth<=650)$('app').classList.add('hide-left');stopSessionStatsPolling();syncAgentOverviewPolling();updateDrawers();break;

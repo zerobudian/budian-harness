@@ -1,0 +1,58 @@
+"""前端竞态路径的源码契约（2026-12-14 审查后固化的四处行为）。
+
+这些行为发生在「运行中导航」「队列撤回 / 插话」「弱网重发」这类难以在
+测试里稳定复现的时序上，所以锁住源码里的关键判定，防止回归：
+
+1. 运行中切会话：只拦「别的」会话，必须放行正在运行的那个；
+   否则从首页（home 不拦）出去就再也回不来，只能按发送键取消运行。
+2. 队列撤回 / 插话按队列 id 定位，不再按文本匹配（重复文本会撤错）。
+3. 本地 splice 队列时同步 splice 权威 id 数组，索引才不会错位。
+4. 弱网错误分支若判断请求可能已到后端，必须保留 pending 记录，
+   否则 user.message 回执找不到对账对象，同一条用户消息会被再 push 一次。
+"""
+
+from pathlib import Path
+
+DIST = Path(__file__).resolve().parents[2] / "dist"
+
+
+def _read(name: str) -> str:
+    return (DIST / name).read_text(encoding="utf-8")
+
+
+def test_switching_back_to_running_session_is_allowed():
+    app = _read("app.js")
+    assert "case 'session': if(busy&&value!==active){toast(t('请先停止当前运行，再切换会话'));break;}" in app
+
+
+def test_queue_withdraw_targets_queue_id_not_text():
+    bridge = _read("api-bridge.js")
+    # 撤回入口把 id 传下去
+    assert "withdrawQueued(sid, queueId, text)" in bridge
+    # 有 id 就直接按 id 删；只有拿不到 id 时才退回文本匹配
+    assert "let id = queueId;" in bridge
+    assert "if (!id) {" in bridge
+
+
+def test_local_queue_splice_keeps_authoritative_ids_in_sync():
+    bridge = _read("api-bridge.js")
+    assert "bridge.queueIds.splice(index, 1)" in bridge
+
+
+def test_network_error_keeps_pending_when_run_may_be_alive():
+    bridge = _read("api-bridge.js")
+    # pending 清理必须落在「没有活跃 run」的分支里
+    alive = bridge.index('say(t("网络中断，运行仍在继续"));')
+    cleanup = bridge.index("removePendingByMsg(msg);", bridge.index("} catch (e) {", bridge.index("let result;")))
+    assert cleanup > alive, "网络错误分支提前删了 pending，会造成用户消息重复"
+
+
+def test_read_screen_announcement_skips_replayed_history():
+    html = _read("index.html")
+    bridge = _read("api-bridge.js")
+    # 视觉隐藏的 live region，且不占布局（sr-only 由 ui.css 提供）
+    assert 'id="liveNote"' in html and 'aria-live="polite"' in html
+    assert "sr-only" in (DIST / "ui.css").read_text(encoding="utf-8")
+    # 只有「刚刚发生」的事件才播报：靠 created_at 判断，而不是建连时长
+    assert "function isFreshEvent(event)" in bridge
+    assert 'else if (isFreshEvent(event)) announce(t("回复已完成"));' in bridge
