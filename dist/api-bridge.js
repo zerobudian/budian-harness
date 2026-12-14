@@ -1767,7 +1767,9 @@
           const session = localSession(sid);
           if (!session) break;
           if (!Array.isArray(session.agents)) session.agents = [];
-          const startedAt = data.started_at || Date.now();
+          // 回放时 Date.now() 会把“打开页面”当成开始时间；优先事件自带的 started_at，
+          // 其次事件信封的 created_at，最后才退回当前时间。
+          const startedAt = data.started_at || event.created_at || Date.now();
           const existing = session.agents.find(item => item && item.id === data.agent_id);
           if (existing) {
             existing.name = data.name || existing.name;
@@ -1824,7 +1826,7 @@
               id: data.agent_id,
               name: data.name || t("子代理"),
               status: status,
-              started_at: data.started_at || endedAt,
+              started_at: data.started_at || null,
               ended_at: endedAt,
               messages: []
             });

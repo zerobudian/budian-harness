@@ -1157,7 +1157,7 @@ body:has(.app.home-mode) {
 .answer pre.md-code { margin:6px 0;max-height:none;white-space:pre; }
 /* Markdown 表格：窄屏横向滚动，单元格不折行到第二行才是表格的样子。 */
 .answer .md-table-wrap { display:block; margin:8px 0; overflow-x:auto; white-space:normal; -webkit-overflow-scrolling:touch; }
-.answer table { width:100%; border-collapse:collapse; font-size:13px; line-height:1.55; font-variant-numeric:tabular-nums; }
+.answer table { width:max-content; min-width:100%; border-collapse:collapse; font-size:13px; line-height:1.55; font-variant-numeric:tabular-nums; }
 .answer th, .answer td { padding:6px 9px; border:1px solid var(--line); text-align:left; vertical-align:top; }
 .answer th { background:var(--soft); font-weight:600; }
 .answer tbody tr:nth-child(even) td { background:color-mix(in srgb, var(--soft) 55%, transparent); }
@@ -1983,6 +1983,9 @@ body:has(.app.home-mode), body:has(.app.chat-mode) { background: var(--bg); }
   display:flex; flex-direction:column; align-items:center; justify-content:center;
   gap:8px; min-height:38vh; text-align:center;
 }
+/* 空会话：让消息区整块撑满并把占位内容垂直居中（原来贴在顶部，下方留一大片空白）。 */
+.conversation:has(> .conversation-empty) { min-height:100%; display:flex; flex-direction:column; }
+.conversation:has(> .conversation-empty) > .conversation-empty { flex:1 1 auto; }
 .conversation-empty .budian { width:32px; height:32px; opacity:.55; }
 .conversation-empty p { font-size:var(--fs-14); font-weight:500; color:var(--muted); }
 .conversation-empty small { font-size:var(--fs-12); color:var(--hint); line-height:1.5; }

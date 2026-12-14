@@ -2856,6 +2856,9 @@ class Runtime:
             "description": description,
             "prompt": prompt[:20_000],
             "permission": permission,
+            # 带上真实开始时间：否则前端回放时只能用 Date.now()，重开页面后
+            # 运行时长会变成「从打开页面开始算」（审计 P1）。
+            "started_at": utc_now(),
         })
         try:
             await self.start_run(
@@ -3042,6 +3045,12 @@ class Runtime:
             "runs": len(runs),
         }
 
+    def _spawned_event(self, root_id: str, agent_id: str) -> dict[str, Any] | None:
+        for event in self.store.events_of_type(root_id, "agent.spawned"):
+            if (event.get("data") or {}).get("agent_id") == agent_id:
+                return event
+        return None
+
     def list_agents(self, session_id: str) -> list[dict[str, Any]]:
         root_id, _ = self._agents_root(session_id)
         agents = []
@@ -3051,6 +3060,14 @@ class Runtime:
             runs = self.store.session_runs(child["id"])
             starts = [run.get("started_at") or run.get("created_at") for run in runs]
             started_at = next((value for value in starts if value), child.get("created_at"))
+            # 与对话里的子代理卡保持同一来源：spawned 事件的 started_at / 事件时间。
+            spawned = self._spawned_event(root_id, child["id"])
+            if spawned is not None:
+                started_at = (
+                    (spawned.get("data") or {}).get("started_at")
+                    or spawned.get("created_at")
+                    or started_at
+                )
             ended_at = None
             if child.get("agent_status") not in {"running", "idle"}:
                 ends = [run.get("ended_at") for run in runs if run.get("ended_at")]

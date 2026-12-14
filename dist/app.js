@@ -1251,8 +1251,11 @@ function stopMockRun(){
   activeRunMessage=null;pendingRun=null;busy=false;stopRunClock();
 }
 function updateSendControl(){
-  const queued=busy&&Boolean($('prompt').value.trim()||refs.some(r=>typeof r==='object'&&r.attachment));
+  const hasContent=Boolean($('prompt').value.trim()||refs.some(r=>typeof r==='object'&&r.attachment));
+  const queued=busy&&hasContent;
   const stopping=busy&&!queued;
+  // 空输入时发送键应当不可点：此前可以点击但没有任何反应（审计 P2）。
+  $('send').disabled=!busy&&!hasContent;
   $('send').classList.toggle('is-stop',stopping);
   $('send').innerHTML=icon(stopping?'stop':'send');
   $('send').setAttribute('aria-label',t(busy?(queued?'追加消息':'停止运行'):'发送消息'));
@@ -1300,13 +1303,8 @@ function renderStrip() {
   if(!isHome){
     if(current().demo)usedPercent=contextTokens/10000;
     else{
-      const details=current().contextDetails;
-      const percent=Number(details?.percent);
-      if(Number.isFinite(percent))usedPercent=percent;
-      else{
-        const used=Number(details?.used_tokens??current().contextTokens??0),limit=Number(details?.context_limit);
-        usedPercent=Number.isFinite(used)&&Number.isFinite(limit)&&limit>0?used/limit*100:0;
-      }
+      const pct=contextPercent(current().contextDetails);
+      usedPercent=Number.isFinite(pct)?pct:0;
     }
   }
   // PRD:176：加号/权限/上下文/模型/发送五项常驻——首页也显示上下文 gauge。
@@ -1605,7 +1603,7 @@ function renderInspector() {
   const session=current(),agents=collectCurrentAgents(),runningAgents=runningAgentCount();
   const statusTab=tab==='agent'?'agents':tab;
   const statusByTab={
-    task:{icon:'list',label:'To Do '+count+'/'+planItems.length},
+    task:{icon:'list',label:planItems.length?'To Do '+count+'/'+planItems.length:'To Do'},
     goal:{icon:'target',label:goalStatusLabel()},
     agents:{icon:'robot',label:runningAgents?t('子代理 {n} 运行中',{n:runningAgents}):t('子代理 {n}',{n:agents.length})},
     files:{icon:'file',label:changedFileStats().count?t('修改 {n} 个文件',{n:changedFileStats().count}):t('文件')},
@@ -1619,7 +1617,7 @@ function renderInspector() {
   const agentsLabel=runningAgents
     ? (compactLabel?t('子代理 {n}',{n:runningAgents}):t('子代理 {n} 运行中',{n:runningAgents}))
     : t('子代理 {n}',{n:agents.length});
-  const triggerLabel=statusTab==='task'?t('任务 {n}/{total}',{n:count,total:planItems.length}):statusTab==='goal'?goalStatusLabel():statusTab==='agents'?agentsLabel:statusTab==='stats'?t('统计'):statusByTab[statusTab]?.label||t('当前工作');
+  const triggerLabel=statusTab==='task'?(planItems.length?t('任务 {n}/{total}',{n:count,total:planItems.length}):t('任务')):statusTab==='goal'?goalStatusLabel():statusTab==='agents'?agentsLabel:statusTab==='stats'?t('统计'):statusByTab[statusTab]?.label||t('当前工作');
   statusButton.querySelector('.top-task-label').textContent=triggerLabel;
   statusButton.classList.toggle('is-running',busy||runningAgents>0||(Boolean(current()?.demo)&&goalActive&&!goalPaused));
   statusButton.classList.toggle('is-empty',isHome&&statusTab==='task'&&!count&&!planItems.length);
@@ -1631,11 +1629,15 @@ function renderInspector() {
   const agent=selectedAgentRecord();
   if(tab==='agent'&&!agent)tab='agents';
   $('rightTitle').textContent=t('工作区');
-  const tabNames=[['task','list','To Do'],['goal','target',t('目标')],['agents','robot',t('子代理')],['files','file',t('文件')],['stats','clock',t('统计')]];
+  // 4 个真 tab + 「统计」按钮：统计打开的是浮窗（用户裁定），不是面板视图，
+  // 所以它不能是 role="tab"（否则读屏会认为它选中但面板没换）。tablist 只包 4 个 tab。
+  const tabNames=[['task','list','To Do'],['goal','target',t('目标')],['agents','robot',t('子代理')],['files','file',t('文件')]];
+  const tabsHTML=tabNames.map(([id,symbol,label])=>'<button type="button" class="inspector-tab" role="tab" id="panel-tab-'+id+'" data-do="inspector-tab" data-value="'+id+'" aria-controls="inspectorBody" aria-selected="'+(statusTab===id)+'" tabindex="'+(statusTab===id?'0':'-1')+'">'+icon(symbol)+'<span>'+label+'</span>'+(id==='agents'&&runningAgentCount()?'<small>'+runningAgentCount()+'</small>':'')+'</button>').join('');
+  const statsButton='<button type="button" class="inspector-tab inspector-tab-action" data-do="stats-open" aria-haspopup="dialog" title="'+t('统计浮窗')+'">'+icon('clock')+'<span>'+t('统计')+'</span></button>';
   $('inspectorTabs').hidden=false;
-  $('inspectorTabs').setAttribute('role','tablist');
+  $('inspectorTabs').removeAttribute('role');
   $('inspectorTabs').setAttribute('aria-label',t('工作区面板'));
-  $('inspectorTabs').innerHTML=tabNames.map(([id,symbol,label])=>'<button type="button" class="inspector-tab" role="tab" id="panel-tab-'+id+'" data-do="inspector-tab" data-value="'+id+'" aria-controls="inspectorBody" aria-selected="'+(statusTab===id)+'" tabindex="'+(statusTab===id?'0':'-1')+'">'+icon(symbol)+'<span>'+label+'</span>'+(id==='agents'&&runningAgentCount()?'<small>'+runningAgentCount()+'</small>':'')+'</button>').join('');
+  $('inspectorTabs').innerHTML='<div class="inspector-tablist" role="tablist" aria-label="'+t('工作区面板')+'">'+tabsHTML+'</div>'+statsButton;
   $('inspectorBody').setAttribute('role','tabpanel');
   $('inspectorBody').setAttribute('aria-labelledby','panel-tab-'+(statusTab==='agent'?'agents':statusTab));
   let html='';
@@ -1697,7 +1699,7 @@ function renderStatusPreview(selected='task'){
   const rows=[
     ['task','list',t('To Do 计划'),planItems.length?t('{done} / {total} 项完成',{done:completed,total:planItems.length}):t('暂无计划'),planItems.length?(nextPending&&nextPending.text?nextPending.text:t('所有计划项已完成')):t('输入 /plan 描述步骤，即可建立本轮任务清单'),],
     ['goal','target',t('当前目标'),goalValue,goalDetail],
-    ['agents','robot',t('子代理'),running.length?t('{n} 个运行中',{n:running.length}):agents.length?t('{n} 个已完成',{n:agents.length}):t('暂无子代理'),running.map(agent=>agent.name+(agent.started_at?' · '+t('已运行 {d}',{d:formatRunDuration(Date.now()-agent.started_at)}):'')).slice(0,2).join(' · ')||t('需要并行处理时会显示在这里')]
+    ['agents','robot',t('子代理'),running.length?t('{n} 个运行中',{n:running.length}):agents.length?t('{n} 个已完成',{n:agents.length}):t('暂无子代理'),running.map(agent=>{const started=parseAgentTime(agent.started_at);return agent.name+(started!==null?' · '+t('已运行 {d}',{d:formatRunDuration(Math.max(0,Date.now()-started))}):'');}).slice(0,2).join(' · ')||t('需要并行处理时会显示在这里')]
   ];
   panel.innerHTML='<div class="status-preview-head"><span class="budian" aria-hidden="true"></span><span class="status-preview-title"><strong>'+(busy?t('工作中'):t('本轮状态'))+'</strong><small>'+(busy?t('正在处理当前请求'):t('点击状态项打开右侧工作区'))+'</small></span><span class="status-preview-time">'+elapsed+'</span></div><div class="status-preview-list">'+rows.map(([id,symbol,title,value,detail])=>'<button type="button" class="status-preview-row '+(selected===id?'selected':'')+'" data-do="status-open" data-value="'+id+'"><span class="status-preview-icon">'+icon(symbol)+'</span><span class="status-preview-copy"><strong>'+title+'<small>'+escapeHTML(value)+'</small></strong><span>'+escapeHTML(detail)+'</span></span><span class="status-preview-arrow">'+icon('chevron')+'</span></button>').join('')+'</div>'+(stats.count?'<div class="status-preview-files"><span>'+icon('file')+' '+t('{n} 个文件',{n:stats.count})+'</span><span><b>+'+stats.added+'</b> <i>−'+stats.removed+'</i> '+t('行')+'</span></div>':'')+'<button type="button" class="status-preview-open" data-do="status-open" data-value="'+(selected==='agent'?'agents':selected)+'">'+t('打开右侧栏')+icon('chevron')+'</button>';
   panel.hidden=!statusPreviewOpen;
@@ -1890,6 +1892,11 @@ function positionStatsFloat(){
   else{card.style.top='56px';card.style.right='16px';}
 }
 window.addEventListener('resize',positionStatsFloat);
+// 右栏开合只改变主区宽度，不触发 window.resize：用 ResizeObserver 跟随触发按钮。
+if(typeof ResizeObserver==='function'){
+  const mainColumn=document.querySelector('.main');
+  if(mainColumn)new ResizeObserver(()=>{if(statsFloat&&statsFloat.element)positionStatsFloat();}).observe(mainColumn);
+}
 window.openStatsFloat=openStatsFloat;
 document.addEventListener('pointerdown',event=>{
   if(!statsFloat)return;
@@ -1982,14 +1989,23 @@ function sessionReasoningTokens(session){
   return 0;
 }
 // 上下文弹窗：demo 会话保留演示值；真实会话防御性读 bridge 写入的 session.contextDetails，无数据显示“暂无数据”。
+// 上下文百分比：bridge 写入的 percent 是 0–1 的比例（0.4784 表示 47.84%），
+// 这里以前直接当 0–100 用，导致环与菜单显示 0.5%、统计浮窗显示 48%——同一屏三个口径。
+// 优先用 used/limit 算，比例字段只做兜底。
+function contextPercent(details){
+  const used=Number(details&&details.used_tokens),limit=Number(details&&details.context_limit);
+  if(Number.isFinite(used)&&Number.isFinite(limit)&&limit>0)return Math.max(0,Math.min(100,used/limit*100));
+  const ratio=Number(details&&details.percent);
+  if(!Number.isFinite(ratio))return NaN;
+  return Math.max(0,Math.min(100,ratio<=1?ratio*100:ratio));
+}
 function contextMetricBox(){
   const session=current();
   if(session?.demo)return '<div class="metric-box"><strong>'+t('上下文详情')+'</strong><dl><dt>'+t('已使用')+'</dt><dd>'+(contextTokens>0?Math.round(contextTokens/1000)+'K / 1M · '+(contextTokens/10000).toFixed(1)+'%':t('暂无数据'))+'</dd></dl>'+(contextTokens>0?'<div class="progress-bar" role="progressbar" aria-label="'+t('上下文已使用')+'" aria-valuemin="0" aria-valuemax="100" aria-valuenow="'+(contextTokens/10000)+'"><span style="width:'+contextTokens/10000+'%"></span></div><dl><dt>'+t('平均缓存命中率')+'</dt><dd>98%</dd><dt>'+t('平均生成速度')+'</dt><dd>162 tok/s</dd></dl>':'')+'</div>';
   const raw=session&&!session.demo&&session.contextDetails&&typeof session.contextDetails==='object'?session.contextDetails:null;
   const used=Number(raw?raw.used_tokens:NaN);
   const limit=Number(raw?raw.context_limit:NaN);
-  const percentField=Number(raw&&raw.percent!==undefined?raw.percent:NaN);
-  const percent=Number.isFinite(percentField)?percentField:(Number.isFinite(used)&&Number.isFinite(limit)&&limit>0?used/limit*100:NaN);
+  const percent=contextPercent(raw);
   const cache=Number(raw?raw.cache_hit_rate:NaN);
   const speed=Number(raw?raw.tokens_per_second:NaN);
   const cost=Number(raw?raw.cost:NaN);

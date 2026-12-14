@@ -170,8 +170,13 @@ def test_stats_panel_and_slash_receipt_contract():
     for label in ("用时", "步骤", "改动文件", "tokens/秒", "上下文"):
         assert label in stats_js or label in app, f"stats label missing: {label}"
 
-    # 第五个 tab 与挂载入口。
-    assert "['stats','clock'" in app
+    # 第五项是「统计」浮窗按钮：它在 tab 条里，但不是 role="tab"（否则读屏会
+    # 认为它选中而面板没换）。4 个真 tab 必须包在 .inspector-tablist 里。
+    assert 'class="inspector-tab inspector-tab-action"' in app
+    assert 'data-do="stats-open" aria-haspopup="dialog"' in app
+    assert "inspector-tablist" in app and "role=\"tablist\"" in app
+    assert ".inspector-tablist" in _css("model-picker.css")
+    assert "['task','list','To Do']" in app
     assert "BudianSessionStats.mount" in app
     assert "syncSessionStats" in app and "setInterval" in app
 

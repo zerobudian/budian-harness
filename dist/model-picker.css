@@ -2823,3 +2823,27 @@ button.agent-runtime-row:hover { background:var(--hover); }
 @media (min-width: 651px) {
   .chat-mode .composer-inner { max-width: calc(var(--chat-column) - 2 * var(--chat-gutter)); }
 }
+
+/* 窄屏子代理卡：状态时长不收缩，会把名字挤到 40px（只剩「样式…」）。
+   ≤480 时状态换到第二行整行显示，名字独占第一行。 */
+@media (max-width: 480px) {
+  .agent-card { flex-wrap: wrap; row-gap: 2px; }
+  .agent-card-state { flex: 0 0 auto; width: 100%; margin-left: 24px; justify-content: flex-start; }
+}
+
+/* tab 条：4 个真 tab 放在 tablist 里，「统计」作为独立按钮留在同一行。 */
+.inspector .inspector-tabs { gap: 2px; }
+.inspector .inspector-tablist { display: flex; flex: 1 1 auto; min-width: 0; gap: 1px; }
+.inspector .inspector-tablist > .inspector-tab { flex: 1 1 0; }
+.inspector .inspector-tab-action { flex: 0 0 auto; padding-inline: 8px; }
+
+/* 工具输出容器：max-height 用实际行高（lh）算整行，避免底部切出半行。
+   旧写法 5*1.65em 与实际 line-height 1.6 不一致，最后一行被切成一半。 */
+.trace-scroll, .trace-output {
+  max-height: calc(5 * 1.6em + 16px);
+  max-height: calc(5lh + 16px);
+}
+/* tab 聚焦环：strip 有 overflow，outline-offset:2px 会被裁掉 3px；画在内侧。 */
+.inspector .inspector-tab:focus-visible { outline-offset: -2px; }
+/* 空输入时的发送键：保留样式只降透明度，明确“暂不可用”。 */
+.composer .send:disabled, .home-mode .send:disabled { opacity: .45; cursor: default; box-shadow: none; }
