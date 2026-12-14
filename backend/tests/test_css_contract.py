@@ -358,3 +358,24 @@ def test_deliverable_card_contract():
     for selector in (".deliverable-cards", ".deliverable-card", ".deliverable-name", ".deliverable-meta"):
         assert selector in ui, f"缺少样式：{selector}"
     assert "下载 {name}" in app
+
+def test_danger_text_uses_accessible_token_everywhere():
+    """危险态文字统一用 --danger-text（5.22:1），不再散落 #d85f28（3.76:1）。
+
+    2026-12-14 实测：权限胶囊的 color-mix 只有 4.18、代理卡片失败态 3.76，
+    而同一语义的其它三处早已是 --danger-text；统一后浅色 5.22、深色 8.03。
+    """
+    css = _css("ui.css")
+    assert ".agent-card-state.failed { color:var(--danger-text); }" in css
+    assert "#permission.danger { color:var(--danger-text); }" in css
+    assert ":root[data-theme=\"dark\"] #permission.danger { color:var(--danger-text); }" in css
+    assert "#d85f28" not in css, "危险态不应再出现 3.76:1 的旧橙色"
+
+
+def test_scroll_containers_use_thin_scrollbars():
+    """工具卡/详情/预览的滚动容器统一 scrollbar-width:thin，避免 2px 视觉抖动。"""
+    css = _css("ui.css").replace(" ", "")
+    for rule in (".code{", ".file-preview-body{", ".inspector-body{"):
+        start = css.index(rule)
+        end = css.index("}", start)
+        assert "scrollbar-width:thin" in css[start:end], rule

@@ -442,7 +442,7 @@ body:has(.app.chat-mode) {
  .quota-row { min-height:34px;grid-template-columns:64px 36px minmax(25px,1fr) 95px;gap:5px; }
 }
 /* The conversation list keeps its actions discoverable without selecting a row. */
-.session > .icon-btn { opacity:1;color:#8792a5;width:30px;height:34px; }
+.session > .icon-btn { opacity:1;color:#64667a;width:30px;height:34px; }
 .session > .icon-btn:hover { color:var(--ink);background:#e4ebf7; }
 .home-mode .workspace-group .session > button:first-child,.chat-mode .workspace-group .session > button:first-child { padding-left:20px; }
 .popover.session-popover { min-width:0;width:160px;padding:4px;border-radius:10px; }
@@ -1013,8 +1013,8 @@ dialog:has(.goal-edit-dialog) { width:min(720px,calc(100vw - 24px));border-radiu
 .inspector-header .icon-btn:hover { border-color:#e5eaf1;background:#fff;color:#344258; }
 .inspector-tabs { display:flex;align-items:stretch;gap:3px;min-height:39px;padding:5px 9px 0;border-bottom:1px solid #e4e9f0;background:#f2f4f7;overflow-x:auto;overflow-y:hidden;scrollbar-width:none; }
 .inspector-tabs::-webkit-scrollbar { display:none; }
-.inspector-tab { position:relative;display:flex;align-items:center;justify-content:center;gap:5px;flex:1 0 auto;min-width:0;min-height:33px;padding:6px 8px 7px;border:1px solid transparent;border-bottom:0;border-radius:8px 8px 0 0;color:#788497;font-size:11px;font-weight:500;white-space:nowrap;transition:background var(--motion-fast) var(--motion-enter),border-color var(--motion-fast) var(--motion-enter),color var(--motion-fast) var(--motion-enter); }
-.inspector-tab svg { width:14px;height:14px;color:#8a96a6; }
+.inspector-tab { position:relative;display:flex;align-items:center;justify-content:center;gap:5px;flex:1 0 auto;min-width:0;min-height:33px;padding:6px 8px 7px;border:1px solid transparent;border-bottom:0;border-radius:8px 8px 0 0;color:#64667a;font-size:11px;font-weight:500;white-space:nowrap;transition:background var(--motion-fast) var(--motion-enter),border-color var(--motion-fast) var(--motion-enter),color var(--motion-fast) var(--motion-enter); }
+.inspector-tab svg { width:14px;height:14px;color:#64667a; }
 .inspector-tab small { display:inline-grid;place-items:center;min-width:16px;height:16px;padding:0 4px;border-radius:8px;background:#e4e9f0;color:#637188;font-size:9px;line-height:1; }
 .inspector-tab:hover { color:#34445b;background:#e9edf2; }
 .inspector-tab[aria-selected="true"] { z-index:1;margin-bottom:-1px;border-color:#dfe5ed;background:#fbfcfe;color:#27364a;font-weight:600;box-shadow:0 1px 0 #fbfcfe; }
@@ -1079,13 +1079,13 @@ dialog:has(.goal-edit-dialog) { width:min(720px,calc(100vw - 24px));border-radiu
 .goal-state-indicator.running { background:#62a77b;box-shadow:0 0 0 3px #62a77b18; }
 .goal-state-indicator.paused { background:#c69b58;box-shadow:0 0 0 3px #c69b581a; }
 .goal-panel-text { padding:12px 12px 13px;border:1px solid #e8ecf1;border-radius:10px;background:#fff;color:#29374a;font-size:13px;line-height:1.65;overflow-wrap:anywhere;white-space:pre-wrap; }
-.goal-panel-meta { display:flex;align-items:center;gap:6px;color:#8a95a4;font-size:10px; }
+.goal-panel-meta { display:flex;align-items:center;gap:6px;color:#64667a;font-size:10px; }
 .goal-panel-meta svg { width:13px;height:13px; }
 .goal-panel-actions { display:flex;align-items:center;gap:4px;padding-top:7px;border-top:1px solid #e9edf2; }
 .goal-panel-actions button { display:inline-flex;align-items:center;gap:5px;min-height:30px;padding:5px 8px;border-radius:7px;color:#627187;font-size:10px;transition:background .14s,color .14s; }
 .goal-panel-actions button:hover { background:#edf2f8;color:#355b89; }
 .goal-panel-actions button svg { width:14px;height:14px; }
-.goal-panel-actions .goal-remove-action { margin-left:auto;color:#8c7775; }
+.goal-panel-actions .goal-remove-action { margin-left:auto;color:#7b625d; }
 .goal-panel-actions .goal-remove-action:hover { background:#f4efed;color:#865b55; }
 :root[data-theme="dark"] .goal-panel-state strong { color:#b5c2d2; }
 :root[data-theme="dark"] .goal-panel-text { border-color:#364355;background:#232d3a;color:#e0e8f2; }
@@ -3011,3 +3011,13 @@ button.agent-runtime-row:hover { background:var(--hover); }
 .schedule-actions button:hover { color:var(--ink); border-color:var(--border-strong); }
 .schedule-actions button.danger:hover { color:var(--red); border-color:var(--red); }
 .schedule-empty { margin:0; padding:14px 10px; color:var(--muted-strong); font-size:12px; text-align:center; }
+
+/* ---------- 对比度收口（2026-12-14 夜）：深色分支补齐 ----------
+   深色面板 #1e1e2a / 背景 #171720 上，原先沿用的浅色值只有 3.3–3.9:1。
+   浅色分支保持不变（已 ≥4.5），这里只加深色覆盖。 */
+:root[data-theme="dark"] .goal-panel-actions button { color:#a3aab9; }
+:root[data-theme="dark"] .goal-panel-actions .goal-remove-action { color:#d6b4ae; }
+:root[data-theme="dark"] .todo-plan-link .panel-row { color:#a3aab9; }
+:root[data-theme="dark"] .session > .icon-btn { color:#a3aab9; }
+:root[data-theme="dark"] .inspector-tab { color:#a3aab9; }
+:root[data-theme="dark"] .inspector-tab svg { color:#a3aab9; }

@@ -124,7 +124,7 @@ details[open] > summary > .chevron { transform:rotate(90deg); }
 .tool-detail { border-top:1px solid var(--line); }
 .tool-detail summary { display:flex; align-items:center; gap:8px; padding:8px 12px; min-height:35px; font-size:var(--fs-12); }
 .tool-detail .tool-info { padding:0 12px 10px 35px; color:var(--muted); }
-.code { font:12px/1.65 var(--mono); background:var(--soft); padding:9px 11px; border:1px solid var(--line); border-radius:8px; overflow:auto; white-space:pre; max-height:calc(5 * 1.65em + 18px); }
+.code { font:12px/1.65 var(--mono); background:var(--soft); padding:9px 11px; border:1px solid var(--line); border-radius:8px; overflow:auto; scrollbar-width:thin; white-space:pre; max-height:calc(5 * 1.65em + 18px); }
 /* PRD §13：展开区域（diff/命令/Shell 输出）一律仅 5 行，可滚动；全文用右侧文件面板。 */
 .diff-code.trace-scroll { max-height:calc(5 * 1.65em + 18px); }
 .trace-output { max-height:calc(5 * 1.65em + 18px); }
@@ -173,7 +173,7 @@ details[open] > summary > .chevron { transform:rotate(90deg); }
 .inspector-header strong { font-size:var(--fs-14); letter-spacing:-.02em; }
 .inspector-tabs { display:flex; padding:0 15px; border-bottom:1px solid var(--line); gap:3px; }
 .inspector-tabs svg,.inspector-footer svg { width:14px; height:14px; }
-.inspector-body { flex:1; min-height:0; overflow:auto; padding:16px; }
+.inspector-body { flex:1; min-height:0; overflow:auto; padding:16px; scrollbar-width:thin; }
 .inspector-footer { font:11px/1.5 var(--mono); min-height:45px; }
 .footer-spacer { flex:1; }
 .panel-section + .panel-section { margin-top:20px; }
@@ -527,7 +527,7 @@ dialog::backdrop { background:#00000028;backdrop-filter:none; }
 .budian::before,.budian::after { display:none; }
 .agent-meta .budian { width:21px;height:21px; }
 .active-line > .budian { width:20px;height:20px; }
-.permission.danger { color:#d85f28; }
+.permission.danger { color:var(--danger-text); }
 .provider-head { flex-wrap:nowrap; }
 .provider-head .field-control { min-width:0;flex:1; }
 /* 2026-12-06 手写稿 P09：环形图标统一黑=已用/灰=剩余，金色变体删除 */
@@ -645,7 +645,7 @@ button,input,textarea,select { font-family:inherit; }
 .composer-toolbar { padding:0 1px; }
 .text-btn { font-size:var(--fs-12);line-height:1.5;min-height:30px;padding:5px 7px;font-weight:450;gap:5px;color:var(--muted); }
 .text-btn svg { width:13px;height:13px; }
-.permission.danger { color:#d85f28; }
+.permission.danger { color:var(--danger-text); }
 .permission:hover { background:#f5f5f6; }
 :root[data-theme="dark"] .permission:hover { background:#2d3035; }
 .model-control { color:#626c7b;gap:6px; }
@@ -823,7 +823,7 @@ dialog::backdrop { background:#18223030;backdrop-filter:blur(2px); }
 .send:hover { background:#424c5c; }
 .model-control { font-size:var(--fs-13);color:#4c5868;gap:5px; }
 .model-control .mono { color:#8792a1;font-size:var(--fs-11); }
-.permission.danger { color:#d85f28; }
+.permission.danger { color:var(--danger-text); }
 .composer-foot { margin-top:9px;color:#a1a9b5; }
 .context-strip .chip { background:#f7f8fa;border:0;border-radius:6px;font-size:var(--fs-11);padding:4px 7px;color:#7c8796; }
 .home-mode #contextStrip .chip { background:transparent;font-size:var(--fs-12);color:#7e8896; }
@@ -929,7 +929,7 @@ body:has(.app.home-mode) {
  box-shadow:0 8px 30px #4969b50b;
 }
 .home-mode .topbar { min-height:52px;padding:0 16px;background:transparent; }
-.home-mode .reveal-left { display:inline-grid;width:34px;height:34px;color:#4e5b70; }
+.home-mode .reveal-left { display:inline-grid;width:34px;height:34px;color:var(--muted-strong); }
 .home-mode .reveal-left svg { width:25px;height:25px;stroke-width:1.6; }
 .home-mode .stage { justify-content:flex-start;padding-top:14vh; }
 .home-mode .home-intro { margin-bottom:32px; }
@@ -1131,7 +1131,7 @@ body:has(.app.home-mode) {
 .file-preview-head span { min-width:0; }
 .file-preview-head strong { display:block; font-size:var(--fs-13); overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
 .file-preview-head small { display:block; font-size:var(--fs-11); color:var(--hint); overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
-.file-preview-body { margin:0; padding:12px; border:1px solid var(--line); border-radius:12px; background:var(--soft); color:var(--ink); font:12px/1.7 var(--mono); max-height:min(60dvh,520px); overflow:auto; white-space:pre-wrap; overflow-wrap:anywhere; }
+.file-preview-body { margin:0; padding:12px; border:1px solid var(--line); border-radius:12px; background:var(--soft); color:var(--ink); font:12px/1.7 var(--mono); max-height:min(60dvh,520px); overflow:auto; scrollbar-width:thin; white-space:pre-wrap; overflow-wrap:anywhere; }
 
 /* P16-1 父回合子代理卡片行（真实会话 msg.agents；demo 仍用 .agent-links） */
 .turn-agents { display:flex; flex-direction:column; gap:2px; margin:14px 0 18px; }
@@ -1144,7 +1144,7 @@ body:has(.app.home-mode) {
 .agent-card-copy small { color:var(--hint); font-size:var(--fs-11); line-height:1.45; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
 .agent-card-state { display:inline-flex; align-items:center; gap:6px; margin-left:auto; font-size:var(--fs-11); color:var(--muted); white-space:nowrap; flex:none; }
 .agent-card-state.running { color:var(--accent); }
-.agent-card-state.failed { color:#d85f28; }
+.agent-card-state.failed { color:var(--danger-text); }
 .agent-card-state .spinner { width:11px; height:11px; border-width:2px; }
 @media(max-width:910px) { .turn-agents { grid-template-columns:minmax(0,1fr); } }
 
@@ -1511,10 +1511,10 @@ body { font-size:var(--fs-14); line-height:1.6; }
   padding:4px 6px; gap:5px; min-height:44px; border-radius:var(--radius-sm);
 }
 #permission svg { width:13px; height:13px; }
-#permission.danger { color:color-mix(in srgb, #d85f28 72%, var(--muted)); }
-:root[data-theme="dark"] #permission.danger { color:color-mix(in srgb, #f08a55 66%, var(--muted)); }
+#permission.danger { color:var(--danger-text); }
+:root[data-theme="dark"] #permission.danger { color:var(--danger-text); }
 #permission:hover { color:var(--ink); background:var(--hover); }
-#permission.danger:hover { color:color-mix(in srgb, #d85f28 88%, var(--ink)); }
+#permission.danger:hover { color:color-mix(in srgb, var(--danger-text) 85%, var(--ink)); }
 
 :root .composer-toolbar .model-control {
   max-width:none !important; overflow:visible !important;
