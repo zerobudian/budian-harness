@@ -2571,8 +2571,16 @@ document.addEventListener('keydown',event=>{
   if(event.key==='Escape'){
     closeStatusPreview();
     const modelOpen=!$('popover').hidden&&$('popover').classList.contains('model-popover');
+    const menuWasOpen=!$('popover').hidden;
     closeMenu();
     if(modelOpen)$('modelControl').focus();
+    // 手机/窄窗：没有菜单和对话框挡着时，Escape 收左侧抽屉。
+    // 否则键盘用户打开抽屉后只能去点背板才能关（实测关不掉）。
+    if(!menuWasOpen&&!document.querySelector('dialog[open]')&&
+       matchMedia('(max-width:650px)').matches&&!$('app').classList.contains('hide-left')){
+      $('app').classList.add('hide-left');
+      updateDrawers();
+    }
   }
 });
 const statusHost=document.querySelector('.top-actions');
