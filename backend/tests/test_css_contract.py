@@ -279,3 +279,30 @@ def test_toolbar_survives_200_percent_text_zoom():
 def test_mobile_composer_input_meets_touch_height():
     css = _css("model-picker.css")
     assert "height:44px;min-height:44px" in css.replace(" ", "")
+
+
+def _luminance(hex_color: str) -> float:
+    channels = [int(hex_color[i : i + 2], 16) / 255 for i in (1, 3, 5)]
+    linear = [c / 12.92 if c <= 0.03928 else ((c + 0.055) / 1.055) ** 2.4 for c in channels]
+    return 0.2126 * linear[0] + 0.7152 * linear[1] + 0.0722 * linear[2]
+
+
+def _contrast(fg: str, bg: str) -> float:
+    a, b = _luminance(fg), _luminance(bg)
+    return (max(a, b) + 0.05) / (min(a, b) + 0.05)
+
+
+def test_light_theme_secondary_text_meets_aa_on_tinted_surfaces():
+    """浅色主题次级文字必须在 --soft 底上也 ≥4.5:1（WCAG AA / HIG）。
+
+    真实事故（2026-12-14 实测 8 种视口/主题组合）：`--muted` 4.45、`--hint` 4.35、
+    diff 绿色 4.37，都只差 0.05–0.15。之前「全部 ≥4.5」的结论是按白底算的，而这些
+    11–12px 小字实际落在 `--soft`（#f3f5f7）的代码块、trace 行、diff 计数上。
+    """
+    css = _css("ui.css").replace(" ", "")
+    soft = "#f3f5f7"
+    values = {"--muted": "#686f7d", "--hint": "#686f7d", "--green": "#337a57"}
+    for name, value in values.items():
+        assert f"{name}:{value}" in css, f"{name} 不是预期的 {value}，改动后需重新测对比度"
+        ratio = _contrast(value, soft)
+        assert ratio >= 4.5, f"{name} {value} 在 {soft} 上只有 {ratio:.2f}:1"

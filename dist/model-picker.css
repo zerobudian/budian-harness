@@ -2901,6 +2901,20 @@ button.agent-runtime-row:hover { background:var(--hover); }
    只把已存在的次级灰/操作色换到更深一档的 token（同一色相），不新造色板；
    浅色目标 ≥4.5:1（11–12px 小字），深色补上一直缺失的覆盖。
    ========================================================================== */
+/* 侧栏 11px 分组标题与工作区名：实测 4.42:1（#6e7583 on #f5f5fa），
+   差 0.08 到 AA 的 4.5。切到同色相更深一档的 --muted-strong（≈5.4:1）。 */
+.nav-label,
+.chat-mode .nav-label,
+.home-mode .nav-label,
+.workspace-group > summary,
+.workspace-group > summary.nav-label { color: var(--muted-strong); }
+/* 工具输出/代码块：12px 等宽字在 #f3f5f7 上实测 4.45:1，差 0.05 到 AA。
+   同一色相提一档到 --muted-strong（≈5.4:1），深色主题本就更深，无需改。 */
+.code,
+.trace-output,
+.trace-scroll.code { color: var(--muted-strong); }
+:root[data-theme="dark"] .code,
+:root[data-theme="dark"] .trace-output { color: var(--muted); }
 .inspector .inspector-tab { color: var(--muted-strong); }
 .session > .icon-btn { color: var(--muted-strong); }
 .session > .icon-btn:hover { color: var(--ink); }

@@ -534,7 +534,7 @@ dialog::backdrop { background:#00000028;backdrop-filter:none; }
   --danger-text:#a05a3c;
   --border-strong:#cfd6e0;
   --accent-bg:#eaf1fc;
-  --green:#36805c;
+  --green:#337a57; /* diff +N 在 --soft 上 4.37→4.73（AA） */
   --red:#ad5260;
   --left:240px;
   --right:336px;
@@ -748,7 +748,9 @@ dialog::backdrop { background:#18223030;backdrop-filter:blur(2px); }
 :root {
   --nav:#f3f4f6;
   --ink:#20242d;
-  --muted:#697280;
+  /* 浅色次级文字：在 --soft(#f3f5f7) 底上实测 4.45:1，差 0.05 到 AA。
+     同色相压深一格到 4.62 / 白底 5.05，视觉几乎无差。 */
+  --muted:#686f7d;
   --soft:#f3f5f7;
   --left:236px;
 }
@@ -1363,7 +1365,10 @@ a { text-underline-offset:3px; }
   --shadow-hair:0 1px 2px rgba(16,16,36,.05);
   --focus-ring:0 0 0 3px color-mix(in srgb, var(--accent) 12%, transparent);
   --dur-fast:140ms; --dur-ui:180ms;
-  --hint:#6b7385; /* 小字对比度从 ~3.6:1 提到 ~4.7:1（HIG 4.5:1） */
+  /* 之前的 4.7:1 是按白底算的；这些 11px 小字实际落在 --soft(#f3f5f7) 上，
+     只有 4.35:1。取 4.62（soft）/5.05（白底），与 --muted 同值，
+     层级改由字号（11 vs 12px）承担。 */
+  --hint:#686f7d;
 }
 :root[data-theme="dark"] {
   --bg:#101013; --panel:#17181c; --nav:#101013; --ink:#eceef2;
