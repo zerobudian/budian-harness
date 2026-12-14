@@ -168,6 +168,12 @@ class ScheduleCreate(BaseModel):
 
 class SchedulePatch(BaseModel):
     enabled: bool | None = None
+    title: str | None = Field(default=None, max_length=200)
+    prompt: str | None = Field(default=None, max_length=20_000)
+    every: str | None = Field(default=None, max_length=40)
+    at: str | None = Field(default=None, max_length=5)
+    days: list[int] | None = None
+    session_id: str | None = None
 
 
 class ApprovalDecision(BaseModel):
@@ -1431,15 +1437,60 @@ def create_app(
 
     @app.patch("/api/schedules/{schedule_id}", dependencies=[Depends(auth)])
     async def patch_schedule(schedule_id: str, body: SchedulePatch) -> dict[str, Any]:
-        from .schedules import next_occurrence
+        from .schedules import (
+            ScheduleError,
+            next_occurrence,
+            parse_at_time,
+            parse_days,
+            parse_interval,
+        )
 
         store: EventStore = app.state.store
         row = store.get_schedule(schedule_id)
         if row is None:
             raise HTTPException(status_code=404, detail="schedule not found")
-        if body.enabled is None:
+        fields: dict[str, Any] = {}
+        if body.title is not None:
+            if not body.title.strip():
+                raise HTTPException(status_code=400, detail="title 不能为空")
+            fields["title"] = body.title.strip()
+        if body.prompt is not None:
+            if not body.prompt.strip():
+                raise HTTPException(status_code=400, detail="prompt 不能为空")
+            fields["prompt"] = body.prompt
+        now = dt.datetime.now(dt.timezone.utc)
+        try:
+            if body.every is not None or body.at is not None:
+                if bool(body.every) == bool(body.at):
+                    raise ScheduleError("every 和 at 二选一")
+                if body.every:
+                    merged = {"kind": "interval", "interval_seconds": parse_interval(body.every),
+                              "at_time": None, "days": ""}
+                else:
+                    parse_at_time(body.at)
+                    days = (parse_days(body.days) if body.days is not None
+                            else str(row.get("days") or ""))
+                    merged = {"kind": "daily", "interval_seconds": None,
+                              "at_time": str(body.at).strip(), "days": days}
+                fields.update(merged)
+                fields["next_run_at"] = next_occurrence(merged, now).isoformat(timespec="seconds")
+            elif body.days is not None and str(row.get("kind")) == "daily":
+                days = parse_days(body.days)
+                merged = {"kind": "daily", "at_time": row.get("at_time"), "days": days}
+                fields.update({"days": days,
+                               "next_run_at": next_occurrence(merged, now).isoformat(timespec="seconds")})
+        except ScheduleError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from None
+        if body.session_id is not None:
+            target = body.session_id.strip()
+            if target and store.get_session(target) is None:
+                raise HTTPException(status_code=404, detail="session not found")
+            fields["session_id"] = target or None
+        if body.enabled is not None:
+            fields["enabled"] = 1 if body.enabled else 0
+        if not fields:
             return row
-        updated = store.update_schedule(schedule_id, enabled=1 if body.enabled else 0) or row
+        updated = store.update_schedule(schedule_id, **fields) or row
         if body.enabled:
             upcoming = next_occurrence(updated, dt.datetime.now(dt.timezone.utc))
             updated = store.update_schedule(

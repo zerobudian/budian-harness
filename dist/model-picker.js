@@ -173,7 +173,15 @@ renderStrip=function(){
   // 用短显示名，避免完整 id 在窄工具行被 CSS 截断成 "deepse…"（用户看不到当前模型）；
   // 完整 id 保留在 title 上供悬停查看。shortModelName 由 app.js 提供。
   const shortName=(typeof shortModelName==='function')?shortModelName(model):model;
-  if(label){label.textContent=providerData.request||providerData.mode==='loading'?t('正在读取模型…'):providerData.mode==='unavailable'?t('模型目录不可用'):shortName||t('选择模型');label.title=model||'';}
+  // ≤430px：去掉供应商前缀，只留「V4.1 Flash」这种短名，否则 390 宽会把 Flash 截掉。
+  const fitName=(name)=>{
+    const text=String(name||'');
+    if(window.innerWidth>430)return text;
+    const parts=text.split(' ');
+    if(parts.length>1){const rest=parts.slice(1).join(' ');if(rest.length>=4)return rest;}
+    return text;
+  };
+  if(label){label.textContent=providerData.request||providerData.mode==='loading'?t('正在读取模型…'):providerData.mode==='unavailable'?t('模型目录不可用'):(shortName?fitName(shortName):t('选择模型'));label.title=model||'';}
 
   if(level)level.textContent=providerData.request||['loading','unavailable'].includes(providerData.mode)?'':(effortLabels[effort]||(effort?effort.charAt(0).toUpperCase()+effort.slice(1):''));
 };

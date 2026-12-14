@@ -3043,6 +3043,146 @@
     if (typeof window.renderReferences === "function") window.renderReferences();
   });
 
+  /* ---------------- 定时任务面板 ---------------- */
+  let schedulePanel = null;
+
+  function closeSchedulePanel() {
+    if (schedulePanel) { schedulePanel.remove(); schedulePanel = null; }
+  }
+
+  function scheduleCadence(row) {
+    if (row.kind === "interval") {
+      const seconds = Number(row.interval_seconds) || 0;
+      if (seconds % 86400 === 0) return t("每 {n} 天", { n: seconds / 86400 });
+      if (seconds % 3600 === 0) return t("每 {n} 小时", { n: seconds / 3600 });
+      return t("每 {n} 分钟", { n: Math.max(1, Math.round(seconds / 60)) });
+    }
+    const at = String(row.at_time || "");
+    if (!row.days) return t("每天 {at}", { at });
+    const names = { "1": "一", "2": "二", "3": "三", "4": "四", "5": "五", "6": "六", "7": "日" };
+    const days = String(row.days).split(",").map((part) => names[part] || part).join("、");
+    return t("每周{days} {at}", { days, at });
+  }
+
+  function scheduleTimeText(iso) {
+    const date = new Date(iso);
+    if (Number.isNaN(date.getTime())) return String(iso || "");
+    const now = new Date();
+    const sameDay = date.toDateString() === now.toDateString();
+    const time = String(date.getHours()).padStart(2, "0") + ":" + String(date.getMinutes()).padStart(2, "0");
+    return sameDay ? time : (date.getMonth() + 1) + "/" + date.getDate() + " " + time;
+  }
+
+  function scheduleRowNode(row) {
+    const enabled = Number(row.enabled) === 1;
+    const item = document.createElement("div");
+    item.className = "schedule-row" + (enabled ? "" : " paused");
+    const info = document.createElement("div");
+    info.className = "schedule-info";
+    const title = document.createElement("strong");
+    title.textContent = String(row.title || t("未命名"));
+    const meta = document.createElement("span");
+    meta.textContent = scheduleCadence(row) + " · "
+      + (enabled ? t("下次 {time}", { time: scheduleTimeText(row.next_run_at) }) : t("已暂停"));
+    info.append(title, meta);
+    const actions = document.createElement("div");
+    actions.className = "schedule-actions";
+    const toggle = document.createElement("button");
+    toggle.type = "button";
+    toggle.dataset.schedule = "toggle";
+    toggle.dataset.id = String(row.id || "");
+    toggle.dataset.enabled = enabled ? "1" : "0";
+    toggle.textContent = enabled ? t("暂停") : t("恢复");
+    const remove = document.createElement("button");
+    remove.type = "button";
+    remove.className = "danger";
+    remove.dataset.schedule = "delete";
+    remove.dataset.id = String(row.id || "");
+    remove.textContent = t("删除");
+    actions.append(toggle, remove);
+    item.append(info, actions);
+    return item;
+  }
+
+  async function loadSchedules() {
+    if (!schedulePanel) return;
+    const body = schedulePanel.querySelector(".schedule-body");
+    const result = await api("/api/schedules");
+    if (!schedulePanel || !body) return;
+    body.textContent = "";
+    if (!result.ok || !result.data) {
+      const failed = document.createElement("p");
+      failed.className = "schedule-empty";
+      failed.textContent = t("读取失败，请稍后重试");
+      body.appendChild(failed);
+      return;
+    }
+    const rows = Array.isArray(result.data.schedules) ? result.data.schedules : [];
+    if (!rows.length) {
+      const empty = document.createElement("p");
+      empty.className = "schedule-empty";
+      empty.textContent = t("还没有定时任务");
+      body.appendChild(empty);
+      return;
+    }
+    rows.forEach((row) => body.appendChild(scheduleRowNode(row)));
+  }
+
+  async function openSchedulePanel(anchor) {
+    if (schedulePanel) { closeSchedulePanel(); return; }
+    const panel = document.createElement("div");
+    panel.className = "popover schedule-popover";
+    panel.setAttribute("role", "dialog");
+    const head = document.createElement("div");
+    head.className = "schedule-head";
+    const label = document.createElement("strong");
+    label.textContent = t("定时任务");
+    const close = document.createElement("button");
+    close.type = "button";
+    close.className = "icon-btn";
+    close.dataset.schedule = "close";
+    close.setAttribute("aria-label", t("关闭"));
+    close.innerHTML = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg>';
+    head.append(label, close);
+    const body = document.createElement("div");
+    body.className = "schedule-body";
+    const loading = document.createElement("p");
+    loading.className = "schedule-empty";
+    loading.textContent = t("正在读取…");
+    body.appendChild(loading);
+    panel.append(head, body);
+    document.body.appendChild(panel);
+    schedulePanel = panel;
+    const rect = anchor && anchor.getBoundingClientRect ? anchor.getBoundingClientRect() : { left: 16, bottom: 60 };
+    panel.style.left = Math.round(Math.max(8, Math.min(rect.left, window.innerWidth - 340))) + "px";
+    panel.style.top = Math.round(Math.min(window.innerHeight - 120, rect.bottom + 6)) + "px";
+    panel.addEventListener("click", async (event) => {
+      const button = event.target.closest("[data-schedule]");
+      if (!button) return;
+      const action = button.dataset.schedule;
+      if (action === "close") { closeSchedulePanel(); return; }
+      const id = button.dataset.id;
+      if (!id) return;
+      if (action === "toggle") {
+        await api("/api/schedules/" + encodeURIComponent(id), {
+          method: "PATCH",
+          body: JSON.stringify({ enabled: button.dataset.enabled !== "1" }),
+        });
+      } else if (action === "delete") {
+        await api("/api/schedules/" + encodeURIComponent(id), { method: "DELETE" });
+      }
+      loadSchedules();
+    });
+    loadSchedules();
+  }
+
+  window.openSchedulePanel = openSchedulePanel;
+  document.addEventListener("click", (event) => {
+    if (schedulePanel && !event.target.closest(".schedule-popover") && !event.target.closest('[data-do="schedules"]')) {
+      closeSchedulePanel();
+    }
+  });
+
   if (document.readyState === "loading") {
     document.addEventListener("DOMContentLoaded", () => { startBridge(); }, { once: true });
   } else {

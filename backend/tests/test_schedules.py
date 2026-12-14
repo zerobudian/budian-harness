@@ -240,3 +240,62 @@ def test_schedule_rest_validation(schedule_client):
         "title": "x", "prompt": "y", "every": "2h", "session_id": "ses_missing",
     })
     assert missing_session.status_code == 404
+
+
+async def test_schedule_tool_updates_conditions(store, tmp_path):
+    ctx = ToolContext(session_id="ses_x", run_id="run_x", workspace=tmp_path, store=store)
+    await ScheduleTaskTool().run(
+        {"action": "create", "title": "旧名字", "prompt": "旧内容", "every": "2h"}, ctx
+    )
+    schedule_id = store.list_schedules()[0]["id"]
+
+    changed = await ScheduleTaskTool().run({
+        "action": "update", "id": schedule_id,
+        "title": "新名字", "prompt": "新内容", "at": "07:15", "days": [2, 4],
+    }, ctx)
+    assert not changed.is_error, changed.content
+    row = store.get_schedule(schedule_id)
+    assert (row["title"], row["prompt"]) == ("新名字", "新内容")
+    assert row["kind"] == "daily" and row["at_time"] == "07:15" and row["days"] == "2,4"
+    assert row["interval_seconds"] is None
+
+    switched = await ScheduleTaskTool().run({"action": "update", "id": schedule_id, "every": "1d"}, ctx)
+    assert not switched.is_error, switched.content
+    row = store.get_schedule(schedule_id)
+    assert row["kind"] == "interval" and row["interval_seconds"] == 86400
+
+    missing = await ScheduleTaskTool().run({"action": "update", "id": "sch_missing", "title": "x"}, ctx)
+    assert missing.is_error
+    empty = await ScheduleTaskTool().run({"action": "update", "id": schedule_id}, ctx)
+    assert empty.is_error
+    bad = await ScheduleTaskTool().run({"action": "update", "id": schedule_id, "every": "5s"}, ctx)
+    assert bad.is_error
+    both = await ScheduleTaskTool().run(
+        {"action": "update", "id": schedule_id, "every": "2h", "at": "08:00"}, ctx
+    )
+    assert both.is_error
+
+
+def test_schedule_rest_edit(schedule_client):
+    created = schedule_client.post("/api/schedules", json={
+        "title": "旧任务", "prompt": "旧内容", "every": "2h",
+    }).json()
+    schedule_id = created["id"]
+
+    edited = schedule_client.patch(f"/api/schedules/{schedule_id}", json={
+        "title": "改过的任务", "prompt": "新内容", "at": "21:40", "days": [6, 7],
+    })
+    assert edited.status_code == 200, edited.text
+    row = edited.json()
+    assert row["title"] == "改过的任务" and row["prompt"] == "新内容"
+    assert row["kind"] == "daily" and row["at_time"] == "21:40" and row["days"] == "6,7"
+
+    back = schedule_client.patch(f"/api/schedules/{schedule_id}", json={"every": "30m"})
+    assert back.status_code == 200
+    assert back.json()["kind"] == "interval" and back.json()["interval_seconds"] == 1800
+
+    assert schedule_client.patch(f"/api/schedules/{schedule_id}", json={"every": "5s"}).status_code == 400
+    assert schedule_client.patch(f"/api/schedules/{schedule_id}", json={"title": " "}).status_code == 400
+    assert schedule_client.patch(
+        f"/api/schedules/{schedule_id}", json={"session_id": "ses_missing"}
+    ).status_code == 404

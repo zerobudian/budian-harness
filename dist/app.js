@@ -35,6 +35,10 @@ if (typeof i18nRegister === 'function') i18nRegister({
   '下一步时发出':'Sends with next turn','立即发送':'Send now','撤回':'Remove','引用':'Quote',
   '追加消息':'Queue message','停止运行':'Stop run','发送消息':'Send message','完全权限':'Full permissions','自动审批':'Auto-approve',
   '交付文件':'Delivered files','下载':'Download','下载 {name}':'Download {name}',
+  '定时任务':'Scheduled tasks','暂停':'Pause','恢复':'Resume','删除':'Delete','关闭':'Close','未命名':'Untitled',
+  '每 {n} 天':'Every {n} days','每 {n} 小时':'Every {n} hours','每 {n} 分钟':'Every {n} minutes',
+  '每天 {at}':'Daily at {at}','每周{days} {at}':'Weekly on {days} at {at}','下次 {time}':'Next {time}',
+  '已暂停':'Paused','还没有定时任务':'No scheduled tasks yet','正在读取…':'Reading…','读取失败，请稍后重试':'Could not load, try again later',
   '目标进行中':'Goal in progress','目标待开始':'Goal pending','已暂停的目标':'Goal paused','目标已阻塞':'Goal blocked','目标已暂停':'Goal paused','目标已结束':'Goal ended','尚未设定目标':'No goal set','目标已完成':'Goal completed',
   '{n} 个文件':'{n} file(s)','子代理 {n} 运行中':'{n} sub-agent(s) running','子代理 {n}':'Sub-agents ({n})',
   '任务 {n}/{total}':'Task {n}/{total}','当前工作':'Current work','查看当前工作状态':'View current status','查看当前工作状态：{label}':'View current status: {label}',
@@ -2293,6 +2297,7 @@ document.addEventListener('click', event=>{
     }
     case 'inspector-tab': if(value==='stats'){openStatsFloat();break;} tab=value;renderInspector();break;
     case 'stats-open': openStatsFloat();break;
+    case 'schedules': if(typeof window.openSchedulePanel==='function')window.openSchedulePanel(el);break;
     case 'file': if(files[value]||isImageFilePath(value))openSideDiff(value);else openTextPreview(value);break;
     case 'open-side-diff': openSideDiff(value);break;
     case 'open-trace-diff': {

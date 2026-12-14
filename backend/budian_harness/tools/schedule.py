@@ -37,16 +37,17 @@ class ScheduleTaskTool:
         name="schedule_task",
         description=(
             "定时任务：到点自动把一段 prompt 发进会话（没有指定会话就新建）。"
-            "action=create 建一条（every=\"30m\"/\"2h\"/\"1d\" 或 at=\"08:30\" 加可选 days=[1,3,5]，周一=1），"
-            "list 列出，pause/resume 暂停恢复，cancel 删除。机器停机期间错过的只补最近一次。"
+            "action=create 建一条（every=\"30m\"/\"2h\"/\"1d\" 或 at=\"08:30\" 加可选 days=[1,3,5]，周一=1）；"
+            "update 改已有任务（title/prompt/every/at/days/session_id 任选，改触发条件会按现在重算下次时间）；"
+            "list 列出；pause/resume 暂停恢复；cancel 删除。机器停机期间错过的只补最近一次。"
         ),
         parameters={
             "type": "object",
             "properties": {
-                "action": {"type": "string", "enum": ["create", "list", "pause", "resume", "cancel"]},
-                "id": {"type": "string", "description": "目标任务 id（pause/resume/cancel 必填）"},
-                "title": {"type": "string", "description": "任务名（create 必填）"},
-                "prompt": {"type": "string", "description": "到点发给会话的内容（create 必填）"},
+                "action": {"type": "string", "enum": ["create", "update", "list", "pause", "resume", "cancel"]},
+                "id": {"type": "string", "description": "目标任务 id（update/pause/resume/cancel 必填）"},
+                "title": {"type": "string", "description": "任务名（create 必填，update 可选）"},
+                "prompt": {"type": "string", "description": "到点发给会话的内容（create 必填，update 可选）"},
                 "every": {"type": "string", "description": "间隔：30m / 2h / 1d"},
                 "at": {"type": "string", "description": "每天的时间：HH:MM"},
                 "days": {
@@ -94,6 +95,62 @@ class ScheduleTaskTool:
                 ) or updated
             state = "已恢复" if enabled else "已暂停"
             return ToolResult(f"{state}：{_describe(updated)}")
+
+        if action == "update":
+            schedule_id = str(args.get("id") or "").strip()
+            if not schedule_id:
+                return ToolResult("update 需要 id：先 list 看任务 id。", is_error=True)
+            row = store.get_schedule(schedule_id)
+            if row is None:
+                return ToolResult(f"找不到定时任务 {schedule_id}。", is_error=True)
+            fields: dict[str, Any] = {}
+            if args.get("title") is not None:
+                title = str(args.get("title") or "").strip()
+                if not title:
+                    return ToolResult("任务名不能为空。", is_error=True)
+                fields["title"] = title
+            if args.get("prompt") is not None:
+                prompt = str(args.get("prompt") or "").strip()
+                if not prompt:
+                    return ToolResult("prompt 不能为空。", is_error=True)
+                fields["prompt"] = prompt
+            now = dt.datetime.now(dt.timezone.utc)
+            every = args.get("every")
+            at = args.get("at")
+            if every is not None or at is not None:
+                if bool(every) == bool(at):
+                    return ToolResult("every（间隔）和 at（每天时间）二选一。", is_error=True)
+                try:
+                    if every:
+                        merged = {"kind": "interval", "interval_seconds": parse_interval(every),
+                                  "at_time": None, "days": ""}
+                    else:
+                        parse_at_time(at)
+                        days = (parse_days(args.get("days")) if args.get("days") is not None
+                                else str(row.get("days") or ""))
+                        merged = {"kind": "daily", "interval_seconds": None,
+                                  "at_time": str(at).strip(), "days": days}
+                except ScheduleError as exc:
+                    return ToolResult(str(exc), is_error=True)
+                fields.update(merged)
+                fields["next_run_at"] = next_occurrence(merged, now).isoformat(timespec="seconds")
+            elif args.get("days") is not None and str(row.get("kind")) == "daily":
+                try:
+                    days = parse_days(args.get("days"))
+                except ScheduleError as exc:
+                    return ToolResult(str(exc), is_error=True)
+                merged = {"kind": "daily", "at_time": row.get("at_time"), "days": days}
+                fields.update({"days": days,
+                               "next_run_at": next_occurrence(merged, now).isoformat(timespec="seconds")})
+            if args.get("session_id") is not None:
+                target = str(args.get("session_id") or "").strip()
+                if target and store.get_session(target) is None:
+                    return ToolResult(f"找不到目标会话 {target}。", is_error=True)
+                fields["session_id"] = target or None
+            if not fields:
+                return ToolResult("没有要改的字段：可给 title/prompt/every/at/days/session_id。", is_error=True)
+            updated = store.update_schedule(schedule_id, **fields) or row
+            return ToolResult("已更新：" + _describe(updated))
 
         if action != "create":
             return ToolResult("action 只能是 create / list / pause / resume / cancel。", is_error=True)
