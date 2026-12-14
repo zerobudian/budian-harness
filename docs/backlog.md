@@ -62,20 +62,28 @@
 - 手机端 Escape 可收起左侧抽屉（原来只能点背板）。
 - 测试 824 → **871 passed**（12-14 收工前实测）。
 
-## 2026-12-14 晚 · B 类全部完成（等 A 类拍板）
+## 2026-12-14 晚 · 明日清单全部收口（A/B 两类）
 
-原「明天的任务清单」里 B 类 5 项已全部落地，A 类仍等你决定。
+原「明天的任务清单」9 项已全部处理完毕，其中 A 类 4 项按你的决定落地或搁置。
+
+### B 类（可直接做，已全部完成）
 
 | # | 事项 | 结果 | 验证 |
 | --- | --- | --- | --- |
-| 5 | 定时任务 | `schedules` 表 + `ScheduleRunner`（20s tick，停机只补最近一次）+ `schedule_task` 工具 + `GET/POST/PATCH/DELETE /api/schedules`；触发链 `schedule.fired → user.message → run` 落库可回放 | `test_schedules.py` 10 条；真机 60s 间隔实测 09:53:19 自动建会话并跑完 mock 回复 |
-| 6 | 交付物 | `present_files` 工具（限工作区、去重、50MB 上限）+ `deliverables.presented` 事件 + `GET /api/sessions/{id}/deliverables/{item}`（按事件记录重新校验，拒绝 `../`、data_dir、已删除文件）+ 对话卡片（名称/大小/说明/下载） | `test_deliverables.py` 7 条 + 卡片契约；Playwright 实测卡片 780×60、下载 200 `attachment; filename="report.md"` |
-| 7 | 免责小字 | 输入框下「AI 可能有误，请注意甄别」，`data-i18n-text` 中英切换 | 11px、对比度 5.48–5.72（浅）/7.49–7.56（深），1440/390/360/320 均可见，首页与对话态居中未破（+9.9px / +19.8px 抬升） |
-| 8 | 重放二阶验证 | 12,000 事件冷开：回填 49.4s、最长任务 906ms、总阻塞 20.0s；6,000 对照：17.3s / 349ms / 4.7s。结论：先做渲染合批，暂不上虚拟化 | 数据写进 `performance-tuning.md` §7 |
-| 9 | code-index | 补 `test_frontend_race_contracts.py`、`test_approval_auditor.py`（n=6）与调度/交付物新文件 | 索引与 `.py` 计数一致 |
+| 5 | 定时任务 | `schedules` 表 + `ScheduleRunner`（20s tick，停机只补最近一次）+ `schedule_task` 工具（create/**update**/list/pause/resume/cancel）+ REST CRUD；侧栏「新建对话」下方入口 + 任务浮层（暂停/恢复/删除） | `test_schedules.py` 12 条；真机 60s 间隔实测 09:53:19 自动建会话并跑完 mock 回复 |
+| 6 | 交付物 | `present_files` 工具（限工作区、去重、50MB 上限）+ `deliverables.presented` 事件 + 会话级下载接口 + 对话卡片 | `test_deliverables.py` 7 条 + 卡片契约；Playwright 实测下载 200 `attachment; filename="report.md"` |
+| 7 | 免责小字 | 输入框下「AI 可能有误，请注意甄别」，中英切换 | 11px、对比度 5.48–5.72（浅）/7.49–7.56（深），1440/390/360/320 均可见 |
+| 8 | 重放二阶验证 | 12,000 事件冷开：回填 49.4s、最长任务 906ms；合批后 42.8s / 919ms，总阻塞 20.0→16.0s。结论：先合批、暂不上虚拟化 | `performance-tuning.md` §7、§7.1 |
+| 9 | code-index | 补前端竞态契约、审批审计（n=6）、交付物/调度新文件与行号 | 索引与 `.py` 计数一致 |
 
-A 类仍是四个待拍板项（字体、深色 composer 边框 token、360/320 模型控件截断、桌面分发方向），
-没有你的确认不动。
+### A 类（需你拍板，已定）
+
+| # | 事项 | 你的决定 | 落地情况 |
+| --- | --- | --- | --- |
+| 1 | 字体 | 自带 woff2 | Inter 变量字体 latin 子集（normal 48KB + italic 52KB）入仓，`--font` 首选 `"Inter Bundled"`；实测字体加载成功、字宽与 Arial 不同，CJK 仍走系统字体 |
+| 2 | 深色 composer 边框 | 「黑边好丑」 | 量过：浅 1.46:1、深 1.87:1；试过 3.1:1 token 后按你的反馈**整体回退**，保持原来的浅边框 |
+| 3 | 360/320 模型控件截断 | 用短名称 | ≤430px 去掉供应商前缀，显示 `V4.1 Flash`（60px，不截断）；桌面仍显示全名，改宽后自动重算 |
+| 4 | 桌面分发方向 | 「桌面端和编译先算了」 | **搁置**：不签名、不做自动更新，日常交付保持 `./start.sh` 一键起后端 + 浏览器 |
 
 ## 已完成（2026-12-14 · 严苛审计批次）
 

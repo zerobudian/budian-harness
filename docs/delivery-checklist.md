@@ -49,7 +49,7 @@
 | 工具 schema 渲染 | 2.1 ms | 0.003 ms |
 | 首屏传输 | 642 KB | 170 KB |
 | 混合轮次 3 只读+1 敏感 | 6.25 s | 2.03 s |
-| 全量测试 | 16:14 | 3:06 |
+| 全量测试 | 16:14 | 4:32 |
 | 12,000 事件冷开回填 | 未测 | 49.4 s（最长任务 906 ms，见 `performance-tuning.md` §7） |
 
 ## 四、未完成 / 环境受限（不算交付缺口，但必须写明）
@@ -65,7 +65,7 @@
 
 ```sh
 cd backend
-python3 -m pytest -q                       # 890 passed（2026-12-14 晚）
+python3 -m pytest -q                       # 893 passed（2026-12-14 晚）
 python3 scripts/bench.py --runs 3
 python3 scripts/tool_bench.py --runs 15
 python3 scripts/e2e_bench.py --runs 10

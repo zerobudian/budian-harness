@@ -45,7 +45,7 @@ One script installs on first run, starts the backend and opens the browser (defa
 | Skill directory per step | 109 ms | ~10 ms | 10x |
 | First-screen transfer | 642 KB | 170 KB | 3.8x |
 | Mixed round (3 read-only + 1 sensitive) | 6.25 s | 2.03 s | 3.1x |
-| Full test suite | 16:14 | 3:43 | 4.4x |
+| Full test suite | 16:14 | 4:32 | 3.6x |
 
 87% of end-to-end time is model generation plus network; zeroing all local work yields only 1.147x, so we do not promise 100x — we promise to push every local layer down to the floor. Details: [`docs/optimization-report.md`](docs/optimization-report.md).
 

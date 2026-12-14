@@ -5,3 +5,17 @@ backend/.bench-runtime/
 # build metadata
 *.egg-info/
 backend/build/
+
+# 通用产物与本地运行时状态（不应进仓库）
+__pycache__/
+*.pyc
+.pytest_cache/
+.ruff_cache/
+.venv/
+*.egg-info/
+*.log
+*.sqlite3
+*.sqlite3-wal
+*.sqlite3-shm
+.env
+.DS_Store

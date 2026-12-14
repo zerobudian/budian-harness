@@ -129,7 +129,7 @@ third_party/
 
 ## 4. 测试矩阵
 
-**规模实测（2026-12-14 晚）：`tests/` 下 116 个 `.py`，其中 115 个 `test_*.py` + 1 个 `conftest.py`；`pytest` 收集 **890 条**，全量 `890 passed`（223s）。**（若别处写「451 / 663 / 824 / 871 个后端测试」，都是旧数字。）
+**规模实测（2026-12-14 晚）：`tests/` 下 116 个 `.py`，其中 115 个 `test_*.py` + 1 个 `conftest.py`；`pytest` 收集 **893 条**，全量 `893 passed`（272.8s，机器负载偏高）。**（若别处写「451 / 663 / 824 / 871 个后端测试」，都是旧数字。）
 
 ### 4.1 共享夹具（tests/conftest.py）
 
@@ -170,7 +170,7 @@ third_party/
 | `test_compaction_stress.py` | 长轨迹压缩不改写历史 | tmp | 偏慢 |
 | `test_context.py` | 上下文估算与压缩触发条件 | 无 | — |
 | `test_deliverables.py` | 交付物：`present_files` 限工作区/去重/50MB、`deliverables.presented` 事件、下载接口按事件重校验（`../`、data_dir、已删除文件一律 404） | 7 | 真 store + TestClient |
-| `test_schedules.py` | 调度：间隔/每天/星期解析、store CRUD、tick 错过只补最近一次、忙线转排队、REST 生命周期与参数校验 | 10 | 真 store + 假 runtime |
+| `test_schedules.py` | 调度：间隔/每天/星期解析、store CRUD、tick 错过只补最近一次、忙线转排队、REST 生命周期与校验、工具/REST 编辑触发条件 | 12 | 真 store + 假 runtime |
 | `test_css_contract.py` | `dist/ui.css` 关键选择器契约守卫（防 333 行误删） | 无 | 读真实 dist |
 | `test_custom_instructions.py` | 设置里「自定义指令」真正生效 | tmp,TC | — |
 | `test_directives.py` | 指令限额与可操作报错 | tmp | n=11 |
