@@ -104,3 +104,27 @@
 1. A3/A4/P2-3/P2-4 都是冻结区，先问用户。
 2. 未冻结的：P2-10 字体、C 事件回放补写、P2-5 复验。
 3. 每次视觉改动后：跑 `backend/tests/test_css_contract.py` + 390/360 截图，再跑全量。
+
+## 2026-12-14 Apple HIG 适配（MacBook + iPhone）
+
+按 `/apple-hig` 技能（release 2026-09-27）的 tier-1 基础 + `designing-for-ios` /
+`designing-for-macos` / `gestures` 复核，实测后落地：
+
+- **iPhone 触控 44×44 pt**：附件键曾被 `ui.css` 的 `.composer-toolbar .tools > .icon-btn`
+  (0,3,0) 压回 36×36，提高特异性后修复；输入框 38→44px。
+- **横屏**：CSS 宽度 844 > 650 时宽度断点把触屏当桌面，控件退回 26×32。改为按
+  `(hover: none) and (pointer: coarse)` 判定，`!important` 压过 `#permission` 这类 id 选择器。
+  实测竖屏/横屏均为 0 个 <44 目标。
+- **文字放大**：等效 195px 宽（200% 放大）时模型控件只剩 2px；≤340px 允许工具栏换行 +
+  `min-width:92px`，现为 97px。
+- **macOS 28×28**：`.session > .icon-btn` 实测 26×32，在 `(hover:hover) and (pointer:fine)`
+  下补到 28×28；触屏仍 44。
+- **首页构图**：欢迎页整体垂直居中，输入框上移半个偏移量更接近视觉中心；对话页输入框
+  仍贴底不变。
+- **工作区选择器**：从工具栏移到输入框卡片之外的正上方，做成无边框三角按钮（△/▽），
+  点击展开原有菜单，`aria-expanded` 同步翻转。
+
+契约保护：`backend/tests/test_css_contract.py` 新增 3 条（触屏下限与方向无关、200% 放大
+的工具栏下限、输入框 44 高）。全量 855 passed。
+
+仍开放：P2-10 字体（Inter 未随包）、P2-5 右栏空态复验、C 事件回放工具输出补写。
