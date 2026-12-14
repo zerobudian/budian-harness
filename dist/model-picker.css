@@ -1659,7 +1659,7 @@ body { font:14px/1.6 var(--font); letter-spacing:normal; }
   /* 单色表面优先，蓝色只承担“选中/可操作”语义 */
   --mp-bg: #ffffff;
   --mp-ink: #0d0d0d;
-  --mp-muted: #8e8e93;
+  --mp-muted: #67676f; /* 原 #8e8e93：在 --mp-badge(#f4f4f5) 上 2.97:1、轨道 #ebebed 上 2.74:1；改为 4.81 / 4.71（AA） */
   --mp-hairline: rgba(0, 0, 0, .07);
   --mp-surface-2: #f4f4f5;
   --mp-surface-3: #ebebed;
@@ -2893,6 +2893,11 @@ button.agent-runtime-row:hover { background:var(--hover); }
   /* 触屏仍要有 44 的命中区，视觉高度保持小胶囊：用内边距撑开，不改外观层级。 */
   .composer-meta .home-workspace { min-height: 28px; position: relative; }
   .composer-meta .home-workspace::after { content: ""; position: absolute; inset: -8px 0; }
+  /* 首启引导的主按钮实测 132×40，差 4px 到 44 的命中区。 */
+  #onboardingContent button[data-do="start"] { min-height: 44px; }
+  /* 协议勾选：label 只有 19px 高（复选框 15px），点文字能勾但命中区太窄。
+     用内边距把整行撑到 44，视觉上的间距不变。 */
+  #onboardingContent .agreement { min-height: 44px; padding: 12px 0; box-sizing: border-box; }
 }
 
 /* ==========================================================================
