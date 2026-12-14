@@ -1,6 +1,9 @@
 from __future__ import annotations
 
 import argparse
+import os
+import threading
+import time
 from pathlib import Path
 
 import uvicorn
@@ -20,6 +23,10 @@ def main() -> None:
         "--open", action="store_true",
         help="open the web UI in the default browser once the server is up",
     )
+    parser.add_argument(
+        "--parent-pid", type=int, default=None,
+        help="exit when this process disappears (used by the desktop sidecar)",
+    )
     args = parser.parse_args()
 
     settings = Settings()
@@ -36,10 +43,46 @@ def main() -> None:
         settings.serve_ui = False
 
     settings.ensure_dirs()
+    if args.parent_pid:
+        _watch_parent(args.parent_pid)
     app = create_app(settings)
     if args.open and settings.serve_ui:
         _open_browser_later(settings)
     uvicorn.run(app, host=settings.host, port=settings.port, log_level="info")
+
+
+def _parent_alive(pid: int) -> bool:
+    """True while ``pid`` exists (EPERM means it exists but is not ours)."""
+
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    except OSError:
+        return True
+    return True
+
+
+def _watch_parent(pid: int, *, interval: float = 2.0, on_dead=None) -> threading.Thread:
+    """Exit when the parent process dies, so a desktop crash leaves no orphan backend.
+
+    The Tauri shell spawns the sidecar and is not guaranteed to kill it (crash,
+    force-quit, updater). A watchdog is portable and also covers SIGKILL of the
+    parent, which no Rust-side cleanup could intercept.
+    """
+
+    def loop() -> None:
+        while True:
+            time.sleep(interval)
+            if not _parent_alive(pid):
+                (on_dead or (lambda: os._exit(0)))()
+                return
+
+    thread = threading.Thread(target=loop, name="parent-watch", daemon=True)
+    thread.start()
+    return thread
 
 
 def _open_browser_later(settings: Settings) -> None:

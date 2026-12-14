@@ -64,11 +64,15 @@ fn ensure_backend() {
         // No sidecar in this build: the splash page explains how to start one.
         return;
     };
+    // 把父进程 pid 交给 sidecar：桌面端崩溃/强退时由它的看门狗自杀，
+    // 避免留下一个占着 8787 的孤儿后端（审计 2026-12-14）。
     let _ = Command::new(binary)
         .arg("--host")
         .arg("127.0.0.1")
         .arg("--port")
         .arg("8787")
+        .arg("--parent-pid")
+        .arg(std::process::id().to_string())
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())

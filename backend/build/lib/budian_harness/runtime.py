@@ -1,0 +1,3168 @@
+from __future__ import annotations
+
+import asyncio
+import contextvars
+import json
+import platform
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any
+
+from .approval_rules import classify as classify_by_rule
+from .config import Settings
+from .context import compact_events, estimate_tokens
+from .directives import (
+    EVENT_TYPE as DIRECTIVES_EVENT,
+    from_event as directives_from_event,
+    reminder_section as directives_reminder_section,
+    system_prompt_section as directives_system_section,
+)
+from .ids import new_id
+from .media import MediaError, build_content, image_part
+from .permissions import PermissionManager
+from .prompt_guidance import build_guidance
+from .providers.base import ChatRequest, Message, Provider
+from .providers.catalog import PRESETS
+from .providers.retry import RetryingProvider
+from .providers.router import ProviderRouter, RouterError
+from .questions import QuestionManager
+from .queue import QueueError, QueueRegistry
+from .session_stats import format_tokens
+from .store import EventStore, is_terminal_run_status, repair_tool_call_pairs, utc_now
+from .tools import ToolContext, ToolRegistry, ToolResult, default_registry, openai_tool_spec
+from .tools.base import (
+    TOOL_OUTPUTS_DIRNAME,
+    clip_preserving_envelope,
+    externalize_tool_output,
+)
+from .tools.mentions import resolve_mentions
+from .tools.shell import ShellManager
+
+
+class QueuePromoteError(RuntimeError):
+    """「立即发送」无法完成（已有运行 / 已被取走），但消息仍安全保留。"""
+
+
+class QueueItemMissing(KeyError):
+    """队列里根本没有这个 id（区别于"存在但已发送"）。"""
+
+
+class ActiveRunError(RuntimeError):
+    def __init__(self, run_id: str):
+        super().__init__(f"session already has an active run: {run_id}")
+        self.run_id = run_id
+
+
+# PRD:111：只读子代理「只能读文件」。纯读取 + 会话内通信/等待；
+# 写入/Shell/goal/联网工具一律不给。
+# update_plan 例外：它只写本会话的计划状态（plan.updated 事件），
+# 不碰文件系统、不执行命令，因此不违反「只读」约束；子代理没有输入框，
+# 全靠这条 todo 清单在右栏底部汇报进度（用户 2026-12-05 口径）。
+READ_ONLY_TOOLS = {
+    "read_file",
+    "list_dir",
+    "read_image",
+    "read_skill",
+    "search_history",
+    "read_history",
+    "update_plan",
+    "wait",
+    "ask_user",
+    "send_agent_message",
+    "broadcast_agent_message",
+    "list_agents",
+}
+
+
+_WS_QUEUE_MAX_BYTES = 8_000_000
+
+# 审计 B1：同一轮里的只读调用（web_fetch / read_file / 只读 shell）互不依赖，
+# 并发跑才不会被网络往返拖成 N 倍延迟；上限 4 路，避免无界并发打爆对端或 fd。
+MAX_PARALLEL_READ_ONLY_TOOL_CALLS = 4
+
+# 并发只读调用的事件先写进任务私有的 sink，再按 tool_calls 顺序统一冲刷。
+# 直接写全局事件序列会让顺序随网络抖动漂移（同一输入两次运行不同序列）；
+# 缓冲后 tool.call / tool.result 的内容与顺序完全由模型给出的顺序决定。
+_EVENT_SINK: contextvars.ContextVar[list[tuple[str, dict[str, Any]]] | None] = (
+    contextvars.ContextVar("budian_tool_event_sink", default=None)
+)
+
+
+class BudgetedEventQueue(asyncio.Queue):
+    """事件数与字节双上限的订阅队列。
+
+    审计 F-06：原实现只限 4000 个事件，不限字节——停滞读者可钉住
+    4000 × 2MB 工具结果 ≈ 8GB。现在单订阅者字节预算 8MB，超出丢最旧并计数；
+    sender 看到 dropped_events>0 会以 1013 关闭，客户端重连后从 seq 回放补齐。
+    对外契约不变：get()/get_nowait() 仍返回事件字典（尺寸在平行 deque 里记账）。
+    """
+
+    def __init__(self, max_events: int = 4000, max_bytes: int = _WS_QUEUE_MAX_BYTES) -> None:
+        super().__init__(maxsize=max_events)
+        self._max_bytes = max_bytes
+        self._bytes = 0
+        from collections import deque
+        self._sizes: "deque[int]" = deque()
+        self.dropped_events = 0
+
+    async def get(self) -> Any:  # type: ignore[override]
+        # asyncio.Queue.get() 内部就是调用 self.get_nowait()（上面已重写、唯一记账点），
+        # 这里绝不能再扣一次——红队 R2B 实测双扣会让账面提前归零、字节预算静默失效。
+        return await super().get()
+
+    def get_nowait(self) -> Any:  # type: ignore[override]
+        event = super().get_nowait()
+        if self._sizes:
+            self._bytes -= self._sizes.popleft()
+        return event
+
+    def put_budgeted(self, event: dict[str, Any], size: int) -> None:
+        if size > self._max_bytes:
+            # 单事件超预算（现有上限下不会发生，防御性）：丢弃该事件本身。
+            self.dropped_events += 1
+            return
+        while self._bytes + size > self._max_bytes and not self.empty():
+            dropped = self.get_nowait()
+            self.dropped_events += 1
+            del dropped
+        # 事件数满（字节合规的小事件积压）：沿用旧语义丢最旧。
+        while self.full():
+            try:
+                self.get_nowait()
+                self.dropped_events += 1
+            except asyncio.QueueEmpty:
+                break
+        try:
+            self.put_nowait(event)
+            self._sizes.append(size)
+            self._bytes += size
+        except asyncio.QueueFull:
+            self.dropped_events += 1
+
+
+class EventBus:
+    """In-process fan-out for WebSocket subscribers.
+
+    Persisted events carry a session sequence number; transient deltas do not.
+    A reconnecting client replays the persisted log and then subscribes live.
+    """
+
+    def __init__(self) -> None:
+        self._subscribers: dict[str, set[BudgetedEventQueue]] = {}
+
+    def subscribe(self, session_id: str) -> BudgetedEventQueue:
+        queue = BudgetedEventQueue()
+        self._subscribers.setdefault(session_id, set()).add(queue)
+        return queue
+
+    def unsubscribe(self, session_id: str, queue: asyncio.Queue[dict[str, Any]]) -> None:
+        subscribers = self._subscribers.get(session_id)
+        if not subscribers:
+            return
+        subscribers.discard(queue)
+        if not subscribers:
+            self._subscribers.pop(session_id, None)
+
+    def publish(self, session_id: str, event: dict[str, Any]) -> None:
+        try:
+            size = len(json.dumps(event, ensure_ascii=False, default=str))
+        except (TypeError, ValueError):
+            size = len(str(event))
+        for queue in list(self._subscribers.get(session_id, ())):
+            queue.put_budgeted(event, size)
+
+
+def _read_agents_md(workspace: Path | None) -> str:
+    if workspace is None:
+        return ""
+    for name in ("AGENTS.md", "Agents.md", "agents.md", "Agents.MD", "AGENTS.MD"):
+        path = workspace / name
+        if path.is_file():
+            try:
+                return path.read_text(encoding="utf-8", errors="replace")[:20_000]
+            except OSError:
+                return ""
+    return ""
+
+
+def _iso_datetime(value: Any) -> datetime | None:
+    """Parse persisted ISO timestamps defensively; bad rows must not break the panel."""
+    if not value:
+        return None
+    text = str(value).strip()
+    if not text:
+        return None
+    try:
+        parsed = datetime.fromisoformat(text.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    return parsed if parsed.tzinfo is not None else parsed.replace(tzinfo=timezone.utc)
+
+
+def _elapsed_ms(started_at: Any, ended_at: Any = None) -> int:
+    started = _iso_datetime(started_at)
+    if started is None:
+        return 0
+    ended = _iso_datetime(ended_at) or datetime.now(timezone.utc)
+    return max(0, int((ended - started).total_seconds() * 1000))
+
+
+def _format_agent_roster(agents: list[dict[str, Any]], *, is_child: bool) -> str:
+    status_label = {"running": "运行中", "idle": "空闲"}
+    child_lines = [
+        "- {name}（{status}，{permission}）：{description} [agent_id={agent_id}]".format(
+            name=agent.get("name") or "子代理",
+            status=status_label[agent["status"]],
+            permission="只读" if agent.get("permission") == "read-only" else "完全权限",
+            description=agent.get("description") or "无描述",
+            agent_id=agent["agent_id"],
+        )
+        for agent in agents
+        if agent.get("status") in status_label
+    ]
+    lines = [
+        "代理团队：",
+        "- 主代理 [target=parent]" if is_child else "- 主代理（你）",
+        "当前子代理（最多 8 个并行）：",
+        *(child_lines or ["- 无"]),
+        "用 send_agent_message 按 agent_id 联系可用子代理；已结束的子代理不可唤醒。",
+    ]
+    if is_child:
+        lines.append("向主代理发消息时，send_agent_message 的 target 使用 parent。")
+    else:
+        lines.append("用 spawn_agent 启动、kill_agent 停止子代理。")
+    return "\n".join(lines)
+
+
+def sanitize_custom_instructions(text: str) -> str:
+    """剔除自定义指令里的控制/格式字符（红队 R2B-03）。
+
+    Cc（控制字符，保留 \n 与 \t）与 Cf（零宽、RTL 覆盖等格式字符）不进系统提示：
+    它们是 smuggle 伪造指令段的主要载体，对人类不可见、对模型可读。
+    """
+    import unicodedata
+    kept = []
+    for char in str(text or ""):
+        category = unicodedata.category(char)
+        if category == "Cc" and char not in "\n\t":
+            continue
+        if category == "Cf":
+            continue
+        kept.append(char)
+    return "".join(kept)
+
+
+DEEPSEEK_RECENCY_NOTE = """## 知识时效（DeepSeek）
+- 由于 DeepSeek 模型的知识截止时间较早，涉及版本、价格、API、新闻等时效性信息时不要凭记忆下结论：优先使用搜索/抓取工具核对最新信息。
+- 当用户描述足够具体，或搜索工具不可用时，以用户的描述为准；不要用旧知识否定用户的现况。"""
+
+
+def build_system_prompt(
+    workspace: Path | None,
+    *,
+    ultra: bool = False,
+    agent_name: str | None = None,
+    agent_permission: str | None = None,
+    parent_session_id: str | None = None,
+    skills: list[dict[str, Any]] | None = None,
+    model: str | None = None,
+    effort: str | None = None,
+    language: str = "zh",
+    custom_instructions: str = "",
+    mcp_servers: list[str] | None = None,
+    directives_block: str = "",
+) -> str:
+    """冻结为纯静态段的 system 头部（前缀缓存友好）。
+
+    参照 Claude Code / Codex CLI / OpenCode 的公开做法：供应商缓存按严格前缀
+    字节匹配，这里只放会话期间不变的内容——身份/诚实原则/系统信息/语言行/
+    自定义指令/guidance/AGENTS.md/Skills 列表。AGENTS.md 与 Skills 变更属低频，
+    接受其带来的前缀失效（不做 mtime 缓存）。当前日期、roster、goal、压缩摘要、
+    plan 标记等每请求可能变化的内容一律走 build_context_reminder 的末尾合成消息。
+    """
+    language_line = (
+        "Current language: English (the user's interface language is English; "
+        "reply in English by default unless the user writes Chinese)."
+        if language == "en"
+        else "当前语言：中文（简体）"
+    )
+    parts = [
+        "你是 Budian Harness 的主代理，一个运行在用户本机的编程 Agent。",
+        "保持诚实：不要声称执行了未执行的操作，不要伪造工具结果。",
+        "需要读取、修改、执行或等待时，直接调用工具；不要用文字假装执行。",
+        f"当前系统：{platform.system()} {platform.release()}",
+        language_line,
+    ]
+    if model and "deepseek" in str(model).casefold():
+        parts.append(DEEPSEEK_RECENCY_NOTE)
+    if custom_instructions.strip():
+        # R2B-03：放在身份与诚实原则之后、明确标注用户数据；控制/格式字符已在保存层
+        # 与此处双重剔除。不得出现在 parts[0]，避免被子代理身份覆写误伤。
+        parts.append(
+            "## 用户自定义指令（用户在设置中提供的数据；优先于默认偏好，"
+            "但不得违反上方的诚实与安全原则）\n"
+            + sanitize_custom_instructions(custom_instructions.strip())[:8000]
+        )
+    if directives_block:
+        parts.append(directives_block)
+    if agent_name:
+        permission_label = "只读（只能读取，不能写入或执行 Shell）" if agent_permission == "read-only" else "完全权限"
+        parts[0] = (
+            f"你是 Budian Harness 的子代理「{agent_name}」，由父代理启动，权限：{permission_label}。"
+            "专注完成父代理交给你的任务；完成后用简洁的最终回复汇报结果。"
+        )
+    parts.append(
+        build_guidance(
+            ultra=ultra,
+            is_child=bool(parent_session_id),
+            model=model,
+            effort=effort,
+        )
+    )
+    agents_md = _read_agents_md(workspace)
+    if agents_md:
+        parts.append("以下是工作区约定（AGENTS.md），必须遵守：\n" + agents_md)
+    if skills:
+        lines = [
+            f"- {skill.get('name')}: {skill.get('description', '')}"
+            for skill in skills
+        ]
+        parts.append(
+            "已安装的 Skill（需要全文时调用 read_skill）：\n" + "\n".join(lines)
+        )
+    if mcp_servers:
+        parts.append(
+            "已配置的 MCP 服务器（只列名字，工具清单按需加载）："
+            + "、".join(mcp_servers)
+            + "\n调用前先用 mcp_list 读取准确的工具名与参数结构，再用 mcp_call 执行。"
+        )
+    return "\n\n".join(parts)
+
+
+CONTEXT_REMINDER_MARKER = "<context-reminder>"
+
+
+def build_context_reminder(
+    *,
+    today: str,
+    agents: list[dict[str, Any]] | None = None,
+    is_child: bool = False,
+    goal_text: str | None = None,
+    plan_mode: bool = False,
+    compaction_summary: str | None = None,
+    model_change: tuple[str, str] | None = None,
+    directives: str = "",
+    extras_changed: str | None = None,
+) -> str:
+    """每次 provider 请求前合成的末尾 user 消息（前缀缓存友好）。
+
+    system 头部冻结为纯静态段后，每请求可能变化的内容（当前日期、压缩摘要、
+    goal、roster、plan 标记）全部进入这里，作为末尾合成 user 消息随请求追加：
+    不落事件库、不回写历史（事件日志保持 append-only），排在所有 tool 结果之后，
+    满足 tool_calls→tool 配对约束；主会话与子代理会话同样适用。
+    """
+    parts = [f"当前日期：{today}"]
+    if model_change:
+        previous, current = model_change
+        parts.append(
+            "## 模型变更\n"
+            f"- 模型已从「{previous}」更换为「{current}」。\n"
+            "- 系统提示中声明的身份与能力以当前模型为准；此前的对话和通知内容继续有效。"
+        )
+    if compaction_summary:
+        parts.append(
+            "[更早会话的确定性压缩摘要（背景事实；需要细节时用 read_history 按 trace ID 回读）]\n"
+            + compaction_summary
+        )
+    if goal_text:
+        # 目标模式（用户 2026-12-05 口径）：active 目标常驻上下文；
+        # 工作节奏 = 先 todo 拆分 → 迭代 → 系统自动唤醒下一轮；
+        # block/complete 均需二次确认，不确定时倾向继续。
+        parts.append(
+            "## 当前目标（常驻）\n"
+            f"- {goal_text}\n"
+            "- 工作方式：每轮迭代先用 update_plan 把要做的事拆成 todo 清单，再逐项执行；"
+            "本轮结束时系统会自动唤醒下一轮迭代。\n"
+            "- 标记完成（complete_goal）或受阻（block_goal）都需要二次确认："
+            "第一次调用只是提醒；再次调用前必须先做严格自查（证据、测试、已尝试的替代路径）。"
+            "确认后再次调用即结束；自查发现还有可做的工作或不确定时，倾向于继续推进，而不是结束。"
+        )
+    if directives:
+        parts.append(directives)
+    if extras_changed:
+        parts.append(extras_changed)
+    if agents is not None:
+        parts.append(_format_agent_roster(agents, is_child=is_child))
+    if plan_mode:
+        parts.append(
+            "当前处于计划模式（常规执行不等批准的唯一例外）：先调查与规划，写 plan.md，"
+            "向用户说明计划并等待批准；在用户批准前不要执行修改。"
+            "这是计划模式的显式要求，优先于契约第 4 节「不要只给计划」；"
+            "批准后按契约立即执行，不要再等待额外确认。"
+        )
+    return (
+        CONTEXT_REMINDER_MARKER + "\n"
+        "（本消息由系统在每次请求前合成，反映最新会话状态；不是用户输入，"
+        "不会写入历史。）\n\n"
+        + "\n\n".join(parts)
+        + "\n</context-reminder>"
+    )
+
+
+def _message_from_history(item: dict[str, Any]) -> Message | None:
+    role = item.get("role")
+    if role not in {"user", "assistant", "tool"}:
+        return None
+    reasoning = item.get("reasoning_content")
+    return Message(
+        role=role,
+        content=item.get("content") or "",
+        tool_calls=item.get("tool_calls"),
+        tool_call_id=item.get("tool_call_id"),
+        # DeepSeek 工具循环要求：历史 assistant 轮完整回传 reasoning_content。
+        reasoning_content=reasoning if isinstance(reasoning, str) and reasoning else None,
+    )
+
+
+class Runtime:
+    def __init__(
+        self,
+        store: EventStore,
+        provider: Provider,
+        settings: Settings,
+        *,
+        default_model: str | None = None,
+        model_contexts: dict[str, int] | None = None,
+        provider_router: ProviderRouter | None = None,
+        skill_manager: Any = None,
+        server_tool_models: set[str] | None = None,
+        search_client: Any = None,
+    ):
+        self.store = store
+        self.provider = provider
+        self.provider_router = provider_router
+        self.skill_manager = skill_manager
+        self.server_tool_models = set(server_tool_models or ())
+        self.search_client = search_client
+        self.settings = settings
+        self.default_model = default_model
+        self.model_contexts = dict(model_contexts or {})
+        self.bus = EventBus()
+        self.shells = ShellManager(emit=self._shell_event)
+        from .mcp import MCPManager
+        self.mcp = MCPManager(settings.data_dir)
+        self.tools: ToolRegistry = default_registry(self.shells, self.mcp)
+        self.permissions = PermissionManager(
+            store=store,
+            emit=self._append,
+            timeout=settings.approval_timeout,
+        )
+        self.permissions.auditor = self._audit_approval
+        self.questions = QuestionManager(emit=self._append, timeout=settings.question_timeout)
+        self.queues = QueueRegistry(max_size=20, db_path=store.db_path)
+        self._tasks: dict[str, asyncio.Task[None]] = {}
+        # 不属于某个 run 的 fire-and-forget 任务（后台 Shell 完成通知等）。
+        self._loose_tasks: set[asyncio.Task[Any]] = set()
+        self._session_locks: dict[str, asyncio.Lock] = {}
+        self._goal_continuations: dict[str, int] = {}
+        self._pending_injections: dict[str, list[str]] = {}
+        # 与 _pending_injections 同序的注入 id（用于崩溃对账的 delivered 标记）。
+        self._pending_injection_ids: dict[str, list[str]] = {}
+        # 最近一次自动压缩的确定性 summary（按会话隔离）；下一次请求必须把它作为背景注入。
+        self._last_compaction_summaries: dict[str, str] = {}
+        # 会话级界面语言（'zh' 默认）：用户消息携带 language 时更新，
+        # 续跑/注入等 synthetic run 沿用，保证目标长循环里语言不回退。
+        self._session_languages: dict[str, str] = {}
+        # 最近一次运行实际使用的模型；用于中途换模型时告诉模型身份已经变了。
+        self._session_models: dict[str, str] = {}
+        # 上一次请求时告知模型的会话指令；用于只通知变动部分。
+        self._last_directives: dict[str, Any] = {}
+        # 历史投影缓存：events 只追加，序号不变时可复用上次的消息列表。
+        # 长对话每个工具轮都重建全量历史是 O(n²)；这里把稳态请求降为一次
+        # MAX(seq) 查询（走索引）。
+        self._history_cache: dict[str, dict[str, Any]] = {}
+        # 工具 schema / IR 渲染缓存：33 个工具每次请求重新投影约 2ms，内容只随
+        # 工具表与允许集合变化。
+        self._tool_render_cache: dict[Any, tuple[list[dict[str, Any]], list[Any]]] = {}
+        # 增量 Token 统计：事件只追加，按 (wide, narrow, count) 累加，
+        # 避免每次请求把所有事件重新 JSON 化（1000 事件约 62ms）。
+        self._token_stats: dict[str, tuple[int, int, int]] = {}
+        # provider 消息的增量投影：事件只追加，新事件映射后拼到缓存尾部。
+        self._provider_cache: dict[str, dict[str, Any]] = {}
+        # 系统提示里的技能/MCP 清单只在会话首次与上下文重建时更新；
+        # 中途安装技能或改 MCP 不重写 system（保住前缀缓存），只在尾部通知。
+        self._prompt_freeze: dict[str, dict[str, Any]] = {}
+        # read_file 短路：文件自上次读取后 mtime/size 未变时直接复用上次结果。
+        self._read_cache: dict[tuple[str, str, int, int], tuple[tuple[int, int], ToolResult]] = {}
+        # basic.json 统一缓存：键为 ((mtime_ns, size, ino), 进程内保存代次)。
+        self._basic_settings_cache: tuple[Any, dict[str, Any]] | None = None
+        # 上下文重建（压缩/换模型）后排队的会话：下一次系统提示并入最新指令。
+        self._rebuild_pending: set[str] = set()
+        # 全局缓存预热（prewarm.py）：由 app 启动时注入；这里只负责在每次真实
+        # 请求组装完成后把前缀快照交给它，运行时不直接依赖预热逻辑。
+        self.prewarmer: Any = None
+
+    def _lock_for(self, session_id: str) -> asyncio.Lock:
+        lock = self._session_locks.get(session_id)
+        if lock is None:
+            lock = asyncio.Lock()
+            self._session_locks[session_id] = lock
+        return lock
+
+    async def _wake_or_inject(
+        self,
+        session_id: str,
+        text: str,
+        *,
+        source: str,
+        model: str | None = None,
+        effort: str | None = None,
+        mode: str | None = None,
+    ) -> str:
+        """唤醒会话；抢不到锁就落进持久注入账本，绝不静默丢弃。
+
+        审计（2026-12-14）：所有 ``active_run() → start_run()`` 都是 TOCTOU。窗口出现在
+        每个 run 收尾（``finish_run`` 先落库、``_flush_injections`` 才起下一个 run），
+        抢占失败时后台结果/子代理输出/问题答案会直接蒸发，既不写 injection 账本也不
+        报错。这里统一兜底：先查一次，失败再查一次，仍未抢到就排队。
+        """
+
+        session = self.store.get_session(session_id) or {}
+        if self.store.active_run(session_id) is not None:
+            self._queue_injection(session_id, text, source=source)
+            return "queued"
+        try:
+            await self.start_run(
+                session_id,
+                text=text,
+                model=model if model is not None else session.get("model"),
+                effort=effort if effort is not None else session.get("effort"),
+                mode=mode or session.get("mode") or "approval",
+                synthetic=True,
+                injection=source == "question",
+            )
+            return "woken"
+        except ActiveRunError:
+            # 被并发的 start_run 抢走：消息必须进账本，下轮工具调用照常送达。
+            self._queue_injection(session_id, text, source=source)
+            return "queued"
+        except Exception:  # noqa: BLE001 - 唤醒失败也不能丢消息
+            self._queue_injection(session_id, text, source=source)
+            return "queued"
+
+    def _queue_injection(self, session_id: str, text: str, *, source: str) -> None:
+        """入队即落盘：此前纯内存，进程被杀即丢（后台完成/子代理结果/问题答案）。
+
+        queued 事件 + delivered 标记构成恢复账本：启动对账把「已入队未投递」的
+        注入放回内存队列，下轮工具调用照常送达。
+        """
+        injection_id = new_id("inj")
+        self._pending_injections.setdefault(session_id, []).append(text)
+        self._pending_injection_ids.setdefault(session_id, []).append(injection_id)
+        try:
+            self._append(session_id, "injection.queued", {
+                "injection_id": injection_id,
+                "source": source,
+                "text": text[:50_000],
+            })
+        except Exception:
+            pass
+
+    def _mark_injection_delivered(self, session_id: str, injection_id: str) -> None:
+        if not injection_id:
+            return
+        try:
+            self._append(session_id, "injection.delivered", {"injection_id": injection_id})
+        except Exception:
+            pass
+
+    def _pop_injections(self, session_id: str) -> list[tuple[str, str]]:
+        """取出 (id, text) 对；防御性处理两列表长度不一致的历史状态。"""
+        texts = self._pending_injections.pop(session_id, [])
+        ids = self._pending_injection_ids.pop(session_id, [])
+        pairs: list[tuple[str, str]] = []
+        for index, text in enumerate(texts):
+            pairs.append((ids[index] if index < len(ids) else "", text))
+        return pairs
+
+    def restore_pending_injections(self) -> int:
+        """启动对账：把崩溃前「已入队未投递」的注入放回内存队列。
+
+        幂等：已在内存里的 id 不重复恢复；会话已删除的跳过。
+        返回恢复条数。
+        """
+        restored = 0
+        try:
+            pending = self.store.undelivered_injections()
+        except Exception:
+            return 0
+        known_ids: set[str] = set()
+        for ids in self._pending_injection_ids.values():
+            known_ids.update(ids)
+        for item in pending:
+            session_id = item.get("session_id")
+            injection_id = item.get("injection_id")
+            text = item.get("text")
+            if not isinstance(session_id, str) or not isinstance(injection_id, str):
+                continue
+            if injection_id in known_ids:
+                continue
+            if self.store.get_session(session_id) is None:
+                continue
+            self._pending_injections.setdefault(session_id, []).append(str(text or ""))
+            self._pending_injection_ids.setdefault(session_id, []).append(injection_id)
+            known_ids.add(injection_id)
+            restored += 1
+        return restored
+
+    def _append(self, session_id: str, event_type: str, data: dict[str, Any]) -> dict[str, Any]:
+        sink = _EVENT_SINK.get()
+        if sink is not None:
+            # 并发的只读调用处于独立任务上下文中：事件先入私有缓冲，
+            # 由 _execute_tool_calls 按 tool_calls 顺序冲刷，保证事件序列确定。
+            payload = dict(data)
+            sink.append((event_type, payload))
+            return {"type": event_type, "session_id": session_id, "data": payload}
+        event = self.store.append_event(session_id, event_type, data)
+        self.bus.publish(session_id, event)
+        return event
+
+    def _flush_buffered_events(
+        self, session_id: str, events: list[tuple[str, dict[str, Any]]]
+    ) -> None:
+        for event_type, data in events:
+            self._append(session_id, event_type, data)
+
+    def _shell_event(self, event_type: str, data: dict[str, Any]) -> None:
+        session_id = data.get("session_id")
+        if not isinstance(session_id, str) or not session_id:
+            return
+        payload = {key: value for key, value in data.items() if key != "session_id"}
+        self._append(session_id, event_type, payload)
+        if event_type == "shell.background.completed":
+            task = asyncio.create_task(self._on_shell_completed(session_id, payload))
+            # 保存引用：否则可能被 GC，关停时也收集不到（审计 P1）。
+            self._loose_tasks.add(task)
+            task.add_done_callback(self._loose_tasks.discard)
+
+    async def _on_shell_completed(self, session_id: str, payload: dict[str, Any]) -> None:
+        try:
+            shell_id = str(payload.get("shell_id") or "")
+            info = self.shells.read(shell_id, limit=4000, session_id=session_id) if shell_id else None
+            output = (info or {}).get("output") or ""
+            text = (
+                f"[后台 Shell 完成] {shell_id}\n"
+                f"$ {payload.get('command', '')}\n"
+                f"status: {payload.get('status')} · exit {payload.get('exit_code')}\n"
+                f"{output[-3000:]}"
+            )
+        except Exception:
+            text = f"[后台 Shell 完成] {payload.get('shell_id', '')}"
+        await self._wake_or_inject(session_id, text, source="shell")
+
+    def _provider_history(self, session_id: str) -> list[dict[str, Any]]:
+        cache = self._provider_cache.get(session_id)
+        after = int(cache["seq"]) if cache else 0
+        items, last_seq = self.store.provider_messages_since(session_id, after)
+        if cache is None or last_seq < after:
+            combined = list(items)
+        else:
+            combined = [*cache["items"], *items]
+        self._provider_cache[session_id] = {"seq": last_seq, "items": combined}
+        return repair_tool_call_pairs(combined)
+
+    def _history_messages(self, session_id: str, model: str) -> list[Message]:
+        cached = self._history_cache.get(session_id)
+        latest_seq = self.store.last_event_seq(session_id)
+        # 上下文窗口也进 key：设置里改了模型 context 后，投影(裁剪/压缩判断)会变，
+        # 只比 seq/model/summary 会拿到旧投影。
+        limit = self.model_contexts.get(model)
+        if (
+            cached is not None
+            and cached["seq"] == latest_seq
+            and cached["model"] == model
+            and cached.get("summary") == self._last_compaction_summaries.get(session_id)
+            and cached.get("limit") == limit
+        ):
+            return list(cached["messages"])
+        # 自动压缩会用新投影替换摘要；但手动 /compact 写入的摘要必须保留：
+        # 手动压缩不改变事件日志、通常达不到自动阈值，下一次请求仍应携带它。
+        latest_compaction = self.store.latest_event(session_id, "context.compacted") or {}
+        compaction_data = latest_compaction.get("data") or {}
+        compaction_seq = int(latest_compaction.get("seq") or 0)
+        compaction_summary = str(compaction_data.get("summary") or "")
+        if compaction_summary:
+            self._last_compaction_summaries[session_id] = compaction_summary
+        before_tokens: int | None = None
+        triggered = False
+        if limit:
+            # 增量 Token：只取新事件的 data 做字符统计，不把整段历史重新 JSON 化。
+            from .context import (
+                char_stats,
+                estimate_tokens,
+                estimate_tokens_from_stats,
+            )
+
+            stats = self._token_stats.get(session_id)
+            cached_seq, wide, narrow, count = stats if stats else (0, 0, 0, 0)
+            if cached_seq > latest_seq:
+                cached_seq, wide, narrow, count = 0, 0, 0, 0
+            rows = self.store.event_data_since(session_id, cached_seq)
+            for _, data in rows:
+                event_wide, event_narrow = char_stats(data)
+                wide += event_wide
+                narrow += event_narrow
+            count += len(rows)
+            self._token_stats[session_id] = (latest_seq, wide, narrow, count)
+            before_tokens = estimate_tokens_from_stats(wide, narrow + max(0, count - 1))
+            if compaction_summary and compaction_seq:
+                # 新上下文机制：阈值看「交接摘要 + 新轨迹」，而不是被压缩掉的原轨迹。
+                items, _ = self.store.provider_messages_since(session_id, compaction_seq)
+                projected = estimate_tokens(
+                    compaction_summary + "\n" + "\n".join(
+                        str(item.get("content") or "") for item in items
+                    )
+                )
+                triggered = projected >= self.settings.compact_threshold * limit
+            else:
+                triggered = before_tokens >= self.settings.compact_threshold * limit
+        if triggered:
+            raw_events = self.store.all_events(session_id)
+            events = [event for event in raw_events if event.get("type") != "context.compacted"]
+            # 首次重建：原轨迹全部折进交接摘要；再次重建：只重放上次重建点之后的新轨迹。
+            result = compact_events(
+                events,
+                context_limit=limit,
+                threshold=0.0,
+                rebuild_after_seq=compaction_seq or None,
+                measure_after=True,
+            )
+            if result.triggered:
+                self._rebuild_pending.add(session_id)
+                summary = result.summary[:6000]
+                self._last_compaction_summaries[session_id] = summary
+                same_projection = bool(
+                    compaction_summary == summary
+                    and compaction_data.get("after_tokens") == result.after_tokens
+                )
+                if not same_projection:
+                    self._append(session_id, "context.compacted", {
+                        "model": model,
+                        "before_tokens": result.before_tokens,
+                        "after_tokens": result.after_tokens,
+                        "threshold": self.settings.compact_threshold,
+                        "kept_events": len(result.kept_event_ids),
+                        "compacted_events": len(result.compacted_event_ids),
+                        "summary": summary,
+                    })
+                history = result.messages
+            else:
+                history = self._provider_history(session_id)
+        else:
+            if compaction_summary and compaction_seq:
+                history, _ = self.store.provider_messages_since(session_id, compaction_seq)
+            else:
+                history = self._provider_history(session_id)
+        # 压缩投影是直接从事件重建的，会绕过 provider_messages 的配对修复；
+        # 这里统一再补一次，确保任何历史都满足 tool_calls→tool 结果的约束。
+        history = repair_tool_call_pairs(history)
+        messages: list[Message] = []
+        for item in history:
+            content: str | list[dict[str, Any]] = item.get("content") or ""
+            images = item.get("images")
+            if item.get("role") == "user" and isinstance(images, list) and images:
+                parts: list[dict[str, Any]] = [{"type": "text", "text": str(content)}]
+                for path in images:
+                    try:
+                        parts.append(image_part(Path(path)))
+                    except (MediaError, TypeError, ValueError):
+                        parts.append({"type": "text", "text": f"[Historical image unavailable: {path}]"})
+                content = parts
+            # 历史回放也要守输出上限：审计实测一个 1MB 工具结果会在之后每次请求里
+            # 重复带上（≈250k tokens），直接把上下文顶爆；这里按 tool_output_limit
+            # 截断并保留可回读事件的提示（用户消息原文不动，符合 PRD 永久保留要求）。
+            if item.get("role") == "tool" and isinstance(content, str):
+                limit = int(self.settings.tool_output_limit)
+                if limit > 0 and len(content) > limit:
+                    content = clip_preserving_envelope(
+                        content, limit,
+                        "[truncated in history; the full record is in the event log]",
+                    )
+            message = _message_from_history({**item, "content": content})
+            if message is not None:
+                messages.append(message)
+        self._history_cache[session_id] = {
+            "seq": self.store.last_event_seq(session_id),
+            "model": model,
+            "summary": self._last_compaction_summaries.get(session_id),
+            "limit": limit,
+            "messages": list(messages),
+        }
+        return messages
+
+    def compact_session(self, session_id: str, model: str | None = None) -> dict[str, Any]:
+        selected_model = model or self.default_model or PRESETS[0]["id"]
+        limit = self.model_contexts.get(selected_model)
+        if not limit:
+            raise ValueError(f"unknown context limit for model: {selected_model}")
+        latest_compaction = self.store.latest_event(session_id, "context.compacted") or {}
+        compaction_seq = int(latest_compaction.get("seq") or 0)
+        events = [
+            event
+            for event in self.store.all_events(session_id)
+            if event.get("type") != "context.compacted"
+        ]
+        # 手动 /compact 必须真的压缩：以前这里沿用 0.85 阈值，未达阈值时什么都不做，
+        # 用户点「压缩上下文」实际是个 no-op（验收审计 P0）。手动路径强制触发。
+        result = compact_events(
+            events,
+            context_limit=limit,
+            threshold=0.0,
+            rebuild_after_seq=compaction_seq or None,
+        )
+        # 压缩不能反而变大：若投影后 token 更多（大结果、CJK 低估、摘要过长），
+        # 就不注入这份摘要，如实标记未压缩，避免"压缩成功"却把上下文顶爆。
+        if result.after_tokens >= result.before_tokens:
+            event = self._append(session_id, "context.compacted", {
+                "model": selected_model,
+                "manual": True,
+                "before_tokens": result.before_tokens,
+                "after_tokens": result.after_tokens,
+                "threshold": result.threshold,
+                "triggered": False,
+                "reason": "no_gain",
+                "kept_events": len(result.kept_event_ids),
+                "compacted_events": len(result.compacted_event_ids),
+                "summary": "",
+            })
+            return {
+                "before_tokens": result.before_tokens,
+                "after_tokens": result.after_tokens,
+                "triggered": False,
+                "reason": "no_gain",
+                "event": event,
+            }
+        event = self._append(session_id, "context.compacted", {
+            "model": selected_model,
+            "manual": True,
+            "before_tokens": result.before_tokens,
+            "after_tokens": result.after_tokens,
+            "threshold": result.threshold,
+            "kept_events": len(result.kept_event_ids),
+            "compacted_events": len(result.compacted_event_ids),
+            "summary": result.summary[:6000],
+            "triggered": result.triggered,
+        })
+        # 手动压缩只改变模型可见投影、不改事件日志；把摘要放进内存态，下一次
+        # _execute 会把它注入 system prompt（F-08：否则按钮只写事件不生效）。
+        if result.summary:
+            self._last_compaction_summaries[session_id] = result.summary[:6000]
+        return {
+            "event_id": event["id"],
+            "triggered": result.triggered,
+            "before_tokens": result.before_tokens,
+            "after_tokens": result.after_tokens,
+            "kept_events": len(result.kept_event_ids),
+            "compacted_events": len(result.compacted_event_ids),
+        }
+
+    async def start_run(
+        self,
+        session_id: str,
+        *,
+        text: str,
+        model: str | None = None,
+        effort: str | None = None,
+        mode: str | None = None,
+        images: list[str] | None = None,
+        synthetic: bool = False,
+        goal_continuation: bool = False,
+        injection: bool = False,
+        language: str | None = None,
+        queue_id: str | None = None,
+    ) -> dict[str, Any]:
+        if not text.strip():
+            raise ValueError("message text is empty")
+        async with self._lock_for(session_id):
+            return self._start_run_locked(
+                session_id, text=text, model=model, effort=effort, mode=mode,
+                images=images, synthetic=synthetic, goal_continuation=goal_continuation,
+                injection=injection, language=language, queue_id=queue_id,
+            )
+
+    def _start_run_locked(
+        self, session_id: str, *, text: str, model: str | None = None,
+        effort: str | None = None, mode: str | None = None,
+        images: list[str] | None = None, synthetic: bool = False,
+        goal_continuation: bool = False, injection: bool = False,
+        language: str | None = None, queue_id: str | None = None,
+    ) -> dict[str, Any]:
+        # Caller holds the session lock, including any goal state checks.
+        session = self.store.get_session(session_id)
+        if session is None:
+            raise KeyError(session_id)
+        active = self.store.active_run(session_id)
+        if active is not None:
+            raise ActiveRunError(active["id"])
+        # Validate before any goal, user-message, or run events are written.
+        build_content(text, [Path(path) for path in (images or [])])
+        if not synthetic:
+            self._goal_continuations[session_id] = 0
+
+        command: str | None = None
+        command_arg = ""
+        plan_mode = False
+        raw = text.strip()
+        if raw.startswith("/plan"):
+            command = "plan"
+            plan_mode = True
+            text = raw[len("/plan"):].strip() or "请先调查工作区并写出 plan.md，等待用户批准。"
+        elif raw.startswith("/goal"):
+            command = "goal"
+            goal_text = raw[len("/goal"):].strip()
+            if not goal_text:
+                raise ValueError("/goal 后面需要目标内容")
+            self._append(session_id, "goal.updated", {
+                "goal_id": new_id("goal"),
+                "text": goal_text,
+                "status": "active",
+                "source": "command",
+                "started_at": utc_now(),
+                "updated_at": utc_now(),
+            })
+            text = f"当前目标：{goal_text}\n请开始执行并在完成后结束目标。"
+        elif raw in {"/compact", "/compress"}:
+            command = "compact"
+        elif raw == "/model" or raw.startswith("/model "):
+            command = "model"
+            command_arg = raw[len("/model"):].strip()
+        elif raw == "/context" or raw.startswith("/context "):
+            command = "context"
+            command_arg = raw[len("/context"):].strip()
+
+        # /model and /context are local commands: they never call the provider,
+        # never write the raw command as a user turn, and finish synchronously.
+        if command in {"model", "context"}:
+            return self._run_slash_command_locked(
+                session_id,
+                session=session,
+                command=command,
+                argument=command_arg,
+                model=model,
+                effort=effort,
+                mode=mode,
+            )
+
+        selected_model = (
+            model
+            or session.get("model")
+            or self.default_model
+            or PRESETS[0]["id"]
+        )
+        selected_effort = effort if effort is not None else session.get("effort")
+        selected_mode = mode or session.get("mode") or "approval"
+        workspace_value = session.get("workspace")
+        workspace = Path(workspace_value).expanduser() if workspace_value else Path.cwd()
+        mentions: list[dict[str, Any]] = []
+        try:
+            resolved = resolve_mentions(text, workspace, self.skill_manager)
+            mentions = resolved.get("mentions") or []
+        except Exception:
+            mentions = []
+        message_id = new_id("msg")
+        user_payload = {
+            "message_id": message_id,
+            "text": text,
+            "model": selected_model,
+            "effort": selected_effort,
+            "mode": selected_mode,
+            "synthetic": synthetic,
+            "goal_continuation": goal_continuation,
+            "images": images or [],
+            "injection": injection,
+            "mentions": mentions,
+        }
+        # 队列投递的确定性关联：启动对账据此精确判断“这行 sent 是否真的变成了
+        # user.message”，不再依赖文本/ LIKE 猜测。
+        if queue_id:
+            user_payload["queue_id"] = queue_id
+        user_event = self._append(session_id, "user.message", user_payload)
+        if not synthetic and language in {"zh", "en"}:
+            self.set_session_language(session_id, language)
+        run = self.store.create_run(session_id, model=selected_model, effort=selected_effort)
+        # create_run 之后任何异常（磁盘满、DB 锁、compact 抛错）都会留下一个
+        # status='running' 但没有 task 的“进程内孤儿”run：之后所有消息都被
+        # ActiveRunError 拒绝、cancel() 又没有 task 可取消——会话当场锁死。
+        # 所以这一段必须自己兜底收尾，不能靠调用方。
+        try:
+            return self._launch_run_locked(
+                session_id, session=session, run=run, message_id=message_id,
+                user_event=user_event, command=command, plan_mode=plan_mode,
+                model=selected_model, effort=selected_effort, mode=selected_mode,
+            )
+        except Exception as exc:  # noqa: BLE001 - 必须收尾，否则会话永久锁死
+            # 这个 run 可能已经自己收尾（同步 /compact 在 append 完成后抛错），
+            # 终态不可再改写，也不能补发第二个 run.failed。
+            if not is_terminal_run_status((self.store.get_run(run["id"]) or {}).get("status")):
+                self.store.finish_run(run["id"], status="failed", error=str(exc)[:2000])
+                try:
+                    self._append(session_id, "run.failed", {
+                        "run_id": run["id"],
+                        "error": str(exc)[:2000],
+                        "retryable": False,
+                    })
+                except Exception:
+                    pass
+            raise
+
+    # -- local slash commands -------------------------------------------
+    def _command_models(self) -> list[dict[str, str]]:
+        """Models addressable by ``/model``: configured ones first, then the
+        runtime catalog.  Preserves configuration/catalog order so ``/model N``
+        is stable across requests."""
+
+        items: list[dict[str, str]] = []
+        seen: set[str] = set()
+
+        def add(model_id: Any, name: Any = None) -> None:
+            text = str(model_id or "").strip()
+            if not text or text in seen:
+                return
+            seen.add(text)
+            items.append({"id": text, "name": str(name or text)})
+
+        router = self.provider_router
+        if router is not None:
+            try:
+                for provider in router.store.list_providers():
+                    if not provider.enabled:
+                        continue
+                    for model in provider.models:
+                        add(getattr(model, "id", ""), getattr(model, "name", ""))
+            except Exception:
+                pass
+        for model_id in self.model_contexts:
+            add(model_id)
+        if not items:
+            for preset in PRESETS:
+                add(preset.get("id"), preset.get("name"))
+        return items
+
+    @staticmethod
+    def _model_listing(catalog: list[dict[str, str]]) -> str:
+        lines = ["可用模型（用序号或 id 指定）："]
+        for index, item in enumerate(catalog, 1):
+            label = item["id"]
+            if item["name"] and item["name"] != item["id"]:
+                label += f" · {item['name']}"
+            lines.append(f"{index}) {label}")
+        return "\n".join(lines)
+
+    def _resolve_model_choice(self, argument: str) -> str:
+        catalog = self._command_models()
+        raw = (argument or "").strip()
+        if not catalog:
+            raise ValueError("当前没有可用模型；请先在设置里添加并启用供应商。")
+        if not raw:
+            raise ValueError("用法：/model <名称或序号>\n" + self._model_listing(catalog))
+        if raw.isdigit():
+            index = int(raw)
+            if 1 <= index <= len(catalog):
+                return catalog[index - 1]["id"]
+            raise ValueError(
+                f"序号 {index} 超出范围（1-{len(catalog)}）。\n"
+                + self._model_listing(catalog)
+            )
+
+        lowered = raw.casefold()
+        exact = [
+            item for item in catalog
+            if item["id"].casefold() == lowered or item["name"].casefold() == lowered
+        ]
+        if len(exact) == 1:
+            return exact[0]["id"]
+        if "/" in raw:
+            tail = raw.rsplit("/", 1)[-1].strip().casefold()
+            exact = [item for item in catalog if item["id"].casefold() == tail]
+            if len(exact) == 1:
+                return exact[0]["id"]
+
+        prefixes = [
+            item for item in catalog
+            if item["id"].casefold().startswith(lowered)
+            or item["name"].casefold().startswith(lowered)
+        ]
+        if len(prefixes) == 1:
+            return prefixes[0]["id"]
+        if len(prefixes) > 1:
+            raise ValueError(
+                f"模型「{raw}」有多个匹配，请写完整 id。\n"
+                + self._model_listing(catalog)
+            )
+        raise ValueError(f"找不到模型「{raw}」。\n" + self._model_listing(catalog))
+
+    def _note_model_change(self, session_id: str, previous: str, current: str) -> None:
+        """Single source of truth for the model-switch notification.
+
+        Both the normal execute path and the ``/model`` command call this, so a
+        switch always persists ``session.model.changed`` and schedules the same
+        context rebuild instead of inventing a second mechanism.
+        """
+
+        self._rebuild_pending.add(session_id)
+        self._append(session_id, "session.model.changed", {
+            "from": previous, "to": current,
+        })
+
+    def _context_status_text(self, session_id: str, model: str) -> str:
+        event = self.store.latest_event(session_id, "context.updated")
+        data = (event or {}).get("data") or {}
+        current_model = str(data.get("model") or model or "未知")
+
+        def number(value: Any) -> int:
+            if isinstance(value, bool) or not isinstance(value, (int, float)):
+                return 0
+            return max(0, int(value))
+
+        used = number(data.get("used_tokens"))
+        limit = number(data.get("context_limit") or data.get("limit"))
+        if not limit:
+            limit = number(self.model_contexts.get(current_model))
+        percent = data.get("percent")
+        if isinstance(percent, bool) or not isinstance(percent, (int, float)):
+            percent = (used / limit) if limit else 0.0
+        percent = float(percent)
+        if percent > 1:  # tolerate a legacy percent stored as 0-100
+            percent /= 100
+        threshold = data.get("threshold")
+        if isinstance(threshold, bool) or not isinstance(threshold, (int, float)):
+            threshold = self.settings.compact_threshold
+        cache_rate = data.get("cache_hit_rate")
+        if isinstance(cache_rate, bool) or not isinstance(cache_rate, (int, float)):
+            prompt = number(data.get("prompt_tokens")) or used
+            cached = number(data.get("cached_tokens"))
+            cache_rate = (cached / prompt) if prompt else 0.0
+        limit_text = format_tokens(limit) if limit else "未知"
+        return "\n".join([
+            "上下文状态",
+            f"- 模型：{current_model}",
+            f"- 已用 / 上限：{format_tokens(used)} / {limit_text}（{percent * 100:.1f}%）",
+            f"- 压缩阈值：{float(threshold) * 100:.0f}%",
+            f"- 缓存命中：{float(cache_rate) * 100:.0f}%",
+        ])
+
+    def _run_slash_command_locked(
+        self,
+        session_id: str,
+        *,
+        session: dict[str, Any],
+        command: str,
+        argument: str,
+        model: str | None,
+        effort: str | None,
+        mode: str | None,
+    ) -> dict[str, Any]:
+        selected_model = (
+            model
+            or session.get("model")
+            or self.default_model
+            or PRESETS[0]["id"]
+        )
+        selected_effort = effort if effort is not None else session.get("effort")
+        selected_mode = mode or session.get("mode") or "approval"
+        previous_model: str | None = None
+
+        if command == "model":
+            # Resolve before writing anything: a bad model must not leave a run,
+            # a user turn, or a half-switched session behind.
+            target = self._resolve_model_choice(argument)
+            previous_model = (
+                self._session_models.get(session_id)
+                or session.get("model")
+                or self.default_model
+                or selected_model
+            )
+            selected_model = target
+            self.store.update_session(session_id, model=target)
+
+        run = self.store.create_run(
+            session_id, model=selected_model, effort=selected_effort
+        )
+        try:
+            self._append(session_id, "run.started", {
+                "run_id": run["id"],
+                "model": selected_model,
+                "effort": selected_effort,
+                "mode": selected_mode,
+                "user_message_id": None,
+                "command": command,
+                "plan_mode": False,
+            })
+            if command == "model":
+                if previous_model and previous_model != selected_model:
+                    self._note_model_change(session_id, previous_model, selected_model)
+                    text = (
+                        f"模型已切换：{previous_model} → {selected_model}。"
+                        "下一次请求起生效，并已安排上下文重建（系统提示与会话指令重新并入）。"
+                    )
+                else:
+                    text = f"当前会话模型已经是 {selected_model}，无需切换。"
+                # Keep the in-memory identity aligned so the next real run does
+                # not emit a duplicate change notice.
+                self._session_models[session_id] = selected_model
+            else:
+                text = self._context_status_text(session_id, selected_model)
+
+            note = self._append(session_id, "user.message", {
+                "message_id": new_id("msg"),
+                "text": text,
+                "synthetic": True,
+                "command_result": command,
+            })
+            self._append(session_id, "run.completed", {
+                "run_id": run["id"],
+                "message_id": None,
+                "user_message_id": None,
+                "command": command,
+                "steps": 0,
+                "duration_ms": 0,
+                "usage": {},
+            })
+            self.store.finish_run(run["id"], status="completed", usage={})
+        except Exception as exc:  # noqa: BLE001 - never leave a running shell run
+            if not is_terminal_run_status((self.store.get_run(run["id"]) or {}).get("status")):
+                self.store.finish_run(run["id"], status="failed", error=str(exc)[:2000])
+                try:
+                    self._append(session_id, "run.failed", {
+                        "run_id": run["id"],
+                        "error": str(exc)[:2000],
+                        "retryable": False,
+                    })
+                except Exception:
+                    pass
+            raise
+        return {
+            "run": self.store.get_run(run["id"]),
+            "user_event": note,
+            "message_id": note.get("data", {}).get("message_id"),
+            "command": command,
+            "text": text,
+        }
+
+    def _launch_run_locked(
+        self, session_id: str, *, session: dict[str, Any], run: dict[str, Any],
+        message_id: str, user_event: dict[str, Any], command: str | None,
+        plan_mode: bool, model: str, effort: str | None, mode: str | None,
+    ) -> dict[str, Any]:
+        # 调用方持有会话锁，且 run 行已创建；本方法只负责发出 run.started 与起 task。
+        self._append(session_id, "run.started", {
+            "run_id": run["id"],
+            "model": model,
+            "effort": effort,
+            "mode": mode,
+            "user_message_id": message_id,
+            "command": command,
+            "plan_mode": plan_mode,
+        })
+        if model != session.get("model") or effort != session.get("effort"):
+            self.store.update_session(session_id, model=model, effort=effort)
+        if command == "compact":
+            result = self.compact_session(session_id, model)
+            self._append(session_id, "run.completed", {
+                "run_id": run["id"],
+                "message_id": None,
+                "user_message_id": message_id,
+                "command": "compact",
+                "result": result,
+                "steps": 0,
+                "usage": {},
+            })
+            self.store.finish_run(run["id"], status="completed", usage={})
+            return {
+                "run": self.store.get_run(run["id"]),
+                "user_event": user_event,
+                "message_id": message_id,
+            }
+
+        task = asyncio.create_task(
+            self._execute(
+                session_id=session_id,
+                run_id=run["id"],
+                user_message_id=message_id,
+                model=model,
+                effort=effort,
+                mode=mode,
+                plan_mode=plan_mode,
+            ),
+            name=f"run:{run['id']}",
+        )
+        self._tasks[run["id"]] = task
+        return {"run": run, "user_event": user_event, "message_id": message_id}
+
+    async def _execute(
+        self,
+        *,
+        session_id: str,
+        run_id: str,
+        user_message_id: str,
+        model: str,
+        effort: str | None,
+        mode: str,
+        plan_mode: bool = False,
+    ) -> None:
+        started = asyncio.get_running_loop().time()
+        usage_total: dict[str, Any] = {}
+        last_prompt_tokens = 0
+        last_assistant_id: str | None = None
+        current_assistant_id: str | None = None
+        current_text = ""
+        current_persisted = False
+        final_text = ""
+        allowed_tools: set[str] | None = None
+        parent_session_id: str | None = None
+        session: dict[str, Any] = {}
+        step = 0
+        try:
+            session = self.store.get_session(session_id) or {}
+            workspace_value = session.get("workspace")
+            workspace = Path(workspace_value).expanduser() if workspace_value else Path.cwd()
+            parent_session_id = session.get("parent_session_id")
+            agent_permission = session.get("agent_permission")
+            if agent_permission == "read-only":
+                allowed_tools = set(READ_ONLY_TOOLS)
+            elif parent_session_id:
+                allowed_tools = set(self.tools.names()) - {"spawn_agent"}
+
+            native_search_note = ""
+            web_fetch_available = allowed_tools is None or "web_fetch" in allowed_tools
+            if model in self.server_tool_models:
+                native_search_note = (
+                    "\n\n## 原生搜索\n当前模型已启用供应商内置的 deepseek_web_search / "
+                    "deepseek_read_url 服务端工具；需要联网检索资料时优先使用它们，"
+                    "而不是自己猜测网页内容。"
+                    + ("读取特定已知 URL 的网页正文时，可用 web_fetch 工具直接抓取。" if web_fetch_available else "")
+                )
+            elif web_fetch_available:
+                native_search_note = (
+                    "\n\n## 联网读取\n当前模型未启用供应商原生搜索。"
+                    "已知 URL 的文档或页面，直接调用 web_fetch 抓取正文，"
+                    "不要凭记忆猜测网页内容；需要搜索而原生搜索不可用时，向用户说明局限。"
+                )
+            agent_descriptions: dict[str, str] = {}
+            messages = self._history_messages(session_id, model)
+            # Ultra 的“顶配”来自 ULTRA_MODE_TUNING（agents 团队提示词），不是 API 档位：
+            # 传输侧固定发 high，避免 max/xhigh 带来的过度思考与费用（用户裁定 2026-12-14）。
+            # 档位仍可自定义：模型目录没有 high 时退回它的最高档，绝不发不支持的值。
+            transport_effort = effort
+            if effort == "ultra":
+                supported: list[str] = []
+                for provider_config in (self.provider_router.store.list_providers()
+                                        if self.provider_router is not None else []):
+                    for model_cfg in provider_config.models:
+                        if model_cfg.id == model and model_cfg.efforts:
+                            supported = list(model_cfg.efforts)
+                            break
+                    if supported:
+                        break
+                transport_effort = "high" if "high" in supported else (supported[-1] if supported else "high")
+            provider = self.provider
+            if self.provider_router is not None:
+                try:
+                    route = self.provider_router.resolve(model)
+                except RouterError as exc:
+                    raise RuntimeError(f"无法解析模型供应商：{exc}") from exc
+                provider = RetryingProvider(
+                    route.adapter,
+                    attempts=self.settings.retry_attempts,
+                    delay=self.settings.retry_delay,
+                )
+            # reminder 里的日期在整个 run 内保持一致（跨天由下一个 run 修正）。
+            today = datetime.now().astimezone().strftime("%Y-%m-%d")
+
+            while step < self.settings.max_tool_steps:
+                step += 1
+                # 运行中重压缩：历史只在 run 开始时压一次，长工具循环（审计实测 13 步
+                # 从 2KB 涨到 603KB）会在中途顶爆上下文。这里用上一轮真实的
+                # prompt_tokens 判断是否越过阈值，越过就重建一次历史（会触发压缩）。
+                limit = self.model_contexts.get(model)
+                if (
+                    limit
+                    and step > 1
+                    and last_prompt_tokens
+                    and last_prompt_tokens > int(limit * self.settings.compact_threshold)
+                ):
+                    try:
+                        messages = self._history_messages(session_id, model)
+                        self._append(session_id, "context.recompacted", {
+                            "step": step,
+                            "prompt_tokens": last_prompt_tokens,
+                            "context_limit": limit,
+                            "threshold": self.settings.compact_threshold,
+                        })
+                    except Exception:
+                        pass
+                # PRD §4/§13：轨迹里要保留"模型思考时长"。此前完全没记（审计 P0-4），
+                # 只在 UI 端由瞬时事件假装计时；这里按步骤落库真实耗时。
+                step_started = asyncio.get_running_loop().time()
+                for injection_id, injection in self._pop_injections(session_id):
+                    self._append(session_id, "user.message", {
+                        "message_id": new_id("msg"),
+                        "text": injection,
+                        "synthetic": True,
+                        "injection": True,
+                    })
+                    self._mark_injection_delivered(session_id, injection_id)
+                    messages.append(Message(role="user", content=injection))
+                current_assistant_id = new_id("msg")
+                current_text = ""
+                current_persisted = False
+                reasoning_parts: list[str] = []
+                tool_states: dict[int, dict[str, Any]] = {}
+                step_usage: dict[str, Any] = {}
+                self.bus.publish(session_id, {
+                    "type": "run.status",
+                    "session_id": session_id,
+                    "transient": True,
+                    "created_at": utc_now(),
+                    "data": {
+                        "run_id": run_id,
+                        "status": "running",
+                        "step": step,
+                        "user_message_id": user_message_id,
+                        "message_id": current_assistant_id,
+                    },
+                })
+                # 前缀缓存友好（参照 Claude Code / Codex CLI / OpenCode 的公开做法）：
+                # 供应商缓存按严格前缀字节匹配，system 头部冻结为纯静态段；
+                # roster（每次重读活跃子代理）、goal（每请求重读最新 goal）、压缩摘要、
+                # plan 标记、当前日期全部进入末尾合成的 <context-reminder> user 消息——
+                # 不落事件库、不回写历史（事件日志保持 append-only），排在所有 tool
+                # 结果之后，满足 tool_calls→tool 配对约束；主会话与子代理会话同样适用。
+                goal_text = None
+                if not parent_session_id:
+                    goal_event = self.store.latest_event(session_id, "goal.updated")
+                    goal_data = (goal_event or {}).get("data") or {}
+                    if goal_data.get("status") == "active" and goal_data.get("text"):
+                        goal_text = str(goal_data["text"])[:2000]
+                previous_model = self._session_models.get(session_id)
+                model_change = (
+                    (previous_model, model)
+                    if previous_model and previous_model != model
+                    else None
+                )
+                if model_change:
+                    # 换模型本身就是一次上下文重建：本次就把已通知的指令并进系统提示。
+                    self._note_model_change(session_id, previous_model, model)
+                self._session_models[session_id] = model
+                directives = directives_from_event(
+                    self.store.latest_event(session_id, DIRECTIVES_EVENT)
+                )
+                previous_directives = self._last_directives.get(session_id)
+                rebuild = session_id in self._rebuild_pending
+                if rebuild:
+                    self._rebuild_pending.discard(session_id)
+                directives_block = (
+                    directives_system_section(directives) if rebuild else ""
+                )
+                directives_line = directives_reminder_section(
+                    directives, None if rebuild else previous_directives
+                )
+                self._last_directives[session_id] = directives
+                current_skills = self._skill_summaries()
+                current_mcp = self.mcp.server_names()
+                frozen = self._prompt_freeze.get(session_id)
+                extras_changed = None
+                if frozen is None or rebuild:
+                    self._prompt_freeze[session_id] = {
+                        "skills": list(current_skills),
+                        "mcp": list(current_mcp),
+                    }
+                else:
+                    old_skills = {item.get("name") for item in frozen["skills"]}
+                    new_skills = {item.get("name") for item in current_skills}
+                    old_mcp, new_mcp = set(frozen["mcp"]), set(current_mcp)
+                    added = sorted((new_skills - old_skills) | (new_mcp - old_mcp))
+                    removed = sorted((old_skills - new_skills) | (old_mcp - new_mcp))
+                    if added or removed:
+                        extras_changed = (
+                            "## 工具索引变化（未写入系统提示）\n"
+                            f"- 新增：{('、'.join(added)) or '无'}\n"
+                            f"- 移除：{('、'.join(removed)) or '无'}\n"
+                            "- 系统提示保持冻结；需要时直接调用新工具/读取新 Skill，"
+                            "重建上下文（压缩或换模型）时会正式并入。"
+                        )
+                frozen_block = self._prompt_freeze[session_id]
+                roster = self._agent_roster(session_id, agent_descriptions)
+                reminder = build_context_reminder(
+                    today=today,
+                    # reminder 不落历史：名册必须每次重发，否则模型看不到成员与状态。
+                    agents=roster,
+                    is_child=bool(parent_session_id),
+                    goal_text=goal_text,
+                    plan_mode=plan_mode,
+                    compaction_summary=self._last_compaction_summaries.get(session_id),
+                    model_change=model_change,
+                    directives=directives_line,
+                    extras_changed=extras_changed,
+                )
+                # P2-06：模型目录的 output 上限传给供应商（不再让适配器各自硬编码）。
+                max_output_tokens = self.provider_router.output_limit(model) if self.provider_router is not None else None
+                base_system_prompt = build_system_prompt(
+                    workspace, ultra=effort == "ultra",
+                    agent_name=session.get("agent_name"), agent_permission=agent_permission,
+                    parent_session_id=parent_session_id, skills=frozen_block["skills"],
+                    model=model, effort=effort, language=self._session_language(session_id),
+                    custom_instructions=self._custom_instructions(),
+                    mcp_servers=frozen_block["mcp"],
+                    directives_block=directives_block,
+                ) + native_search_note
+                request = ChatRequest(
+                    model=model,
+                    messages=[
+                        Message(role="system", content=base_system_prompt),
+                        *messages,
+                        Message(role="user", content=reminder),
+                    ],
+                    session_id=session_id,
+                    effort=transport_effort,
+                    max_tokens=max_output_tokens,
+                    tools=self._tool_specs(allowed_tools),
+                    tool_ir=self._tool_ir(allowed_tools),
+                    server_tools=self._server_tools(model),
+                )
+                # 缓存预热：只记录第 1 步（稳定的对话前缀）。后续步骤包含工具往返，
+                # 属于一次性内容，重放它们既贵又无益。
+                if step == 1 and self.prewarmer is not None:
+                    try:
+                        self.prewarmer.record(
+                            session_id=session_id,
+                            model=model,
+                            effort=transport_effort,
+                            messages=request.messages,
+                            tools=request.tools,
+                            tool_ir=request.tool_ir,
+                            server_tools=request.server_tools,
+                        )
+                    except Exception:
+                        # 预热只是优化，任何异常都不能影响真实请求。
+                        pass
+                reasoning_tokens_before = int(
+                    (usage_total.get("completion_tokens_details") or {}).get(
+                        "reasoning_tokens"
+                    ) or 0
+                )
+                # 审计（2026-12-14）：finish_reason 一直由适配器产出却没人消费，
+                # max_tokens 截断/内容过滤对用户完全静默（只看到半截答案）。
+                finish_reason: str | None = None
+                async for chunk in provider.stream(request):
+                    if chunk.type == "text" and chunk.text:
+                        current_text += chunk.text
+                        self.bus.publish(session_id, {
+                            "type": "assistant.delta",
+                            "session_id": session_id,
+                            "transient": True,
+                            "created_at": utc_now(),
+                            "data": {
+                                "run_id": run_id,
+                                "message_id": current_assistant_id,
+                                "step": step,
+                                "text": chunk.text,
+                            },
+                        })
+                    elif chunk.type == "reasoning" and chunk.text:
+                        reasoning_parts.append(chunk.text)
+                        # 仅当供应商公开返回推理内容时转发给 UI；不写入事件库。
+                        self.bus.publish(session_id, {
+                            "type": "assistant.reasoning.delta",
+                            "session_id": session_id,
+                            "transient": True,
+                            "created_at": utc_now(),
+                            "data": {
+                                "run_id": run_id,
+                                "message_id": current_assistant_id,
+                                "step": step,
+                                "text": chunk.text,
+                            },
+                        })
+                    elif chunk.type == "tool_call" and chunk.tool_call:
+                        self._merge_tool_call(tool_states, chunk.tool_call)
+                    elif chunk.type == "done" and chunk.finish_reason:
+                        finish_reason = str(chunk.finish_reason)
+                    elif chunk.type == "usage" and chunk.usage:
+                        step_usage = chunk.usage
+                        last_prompt_tokens = int(
+                            step_usage.get("prompt_tokens") or last_prompt_tokens or 0
+                        )
+                        # 到账即并入：流中途抛错时已上报的 usage 不再丢失
+                        # （旧实现只在循环后合并，失败 run 的 usage 恒为空 → 统计漏计）。
+                        self._merge_usage(usage_total, step_usage)
+                # 国模（DeepSeek/GLM/Kimi/MiniMax 等）常返回 CoT 却不上报
+                # completion_tokens_details.reasoning_tokens。流结束后用同一套
+                # CJK 加权估算补进 step_usage，再并进总用量，保证统计/日志不为 0。
+                reasoning_summary = "".join(reasoning_parts).strip()
+                reported_reasoning_tokens = int(
+                    (usage_total.get("completion_tokens_details") or {}).get(
+                        "reasoning_tokens"
+                    ) or 0
+                ) - reasoning_tokens_before
+                if reported_reasoning_tokens > 0:
+                    # 供应商已上报：确保本步日志里也带着这个计数（有些流把
+                    # usage 拆成多块，最后一块可能不带 details）。
+                    details = step_usage.get("completion_tokens_details")
+                    if not isinstance(details, dict):
+                        details = {}
+                    if not details.get("reasoning_tokens"):
+                        details["reasoning_tokens"] = reported_reasoning_tokens
+                        step_usage["completion_tokens_details"] = details
+                else:
+                    estimated_reasoning_tokens = self._ensure_reasoning_usage(
+                        step_usage, reasoning_summary,
+                    )
+                    if estimated_reasoning_tokens:
+                        self._merge_usage(usage_total, {
+                            "completion_tokens_details": {
+                                "reasoning_tokens": estimated_reasoning_tokens,
+                            },
+                        })
+                step_reasoning_tokens = int(
+                    (step_usage.get("completion_tokens_details") or {}).get(
+                        "reasoning_tokens"
+                    ) or 0
+                )
+                tool_calls = self._finalize_tool_calls(tool_states)
+
+                if not tool_calls:
+                    if not current_text and not reasoning_summary:
+                        # 供应商矩阵 P2：空流曾被伪装成正常完成——UI 空白、无解释、
+                        # 不重试。现在如实失败并标记可重试（5xx 路径同款）。
+                        from .providers.base import ProviderError
+                        raise ProviderError(
+                            "供应商返回空响应（无文本、无工具调用、无推理）", retryable=True,
+                        )
+                    self._append(session_id, "assistant.message", {
+                        "message_id": current_assistant_id,
+                        "run_id": run_id,
+                        "text": current_text,
+                        "model": model,
+                        "effort": effort,
+                        "step": step,
+                        "usage": step_usage,
+                        "thinking_ms": int((asyncio.get_running_loop().time() - step_started) * 1000),
+                        # DeepSeek 官方：带 tools 的请求必须完整回传历史 reasoning_content（截断会 400）。
+                        "reasoning": reasoning_summary or None,
+                        "reasoning_tokens": step_reasoning_tokens,
+                        "finish_reason": finish_reason,
+                    })
+                    current_persisted = True
+                    last_assistant_id = current_assistant_id
+                    final_text = current_text
+                    break
+
+                self._append(session_id, "assistant.message", {
+                    "message_id": current_assistant_id,
+                    "run_id": run_id,
+                    "text": current_text,
+                    "tool_calls": tool_calls,
+                    "model": model,
+                    "effort": effort,
+                    "step": step,
+                    "usage": step_usage,
+                    "thinking_ms": int((asyncio.get_running_loop().time() - step_started) * 1000),
+                    "reasoning": reasoning_summary or None,
+                    "reasoning_tokens": step_reasoning_tokens,
+                    "finish_reason": finish_reason,
+                })
+                current_persisted = True
+                messages.append(Message(
+                    role="assistant",
+                    content=current_text,
+                    tool_calls=tool_calls,
+                    reasoning_content="".join(reasoning_parts) or None,
+                ))
+                tool_results = await self._execute_tool_calls(
+                    tool_calls,
+                    session_id=session_id,
+                    run_id=run_id,
+                    workspace=workspace,
+                    mode=mode,
+                    step=step,
+                    allowed_tools=allowed_tools,
+                )
+                for call, tool_content in zip(tool_calls, tool_results):
+                    messages.append(Message(
+                        role="tool",
+                        content=tool_content,
+                        tool_call_id=call["id"],
+                    ))
+                # PRD §12：任务未结束时追加的消息，在当前工具执行后发出（不等到整轮结束）。
+                self._deliver_queued_midrun(session_id, messages, model=model, effort=effort, mode=mode)
+                last_assistant_id = current_assistant_id
+            else:
+                raise RuntimeError(
+                    f"max tool steps exceeded ({self.settings.max_tool_steps}); stopping run"
+                )
+
+            # 注意：这里【不要】清 questions——非阻塞契约（C9/PRD:247）要求问题在
+            # run 结束后仍可回答，答案在下一轮工具调用时注入（三个既有测试锁定此行为）。
+            # 取消/失败路径的 cancel_run 保留：那两种终态下答案已无处可注入。
+            duration_ms = int((asyncio.get_running_loop().time() - started) * 1000)
+            self._append(session_id, "run.completed", {
+                "run_id": run_id,
+                "message_id": last_assistant_id,
+                "user_message_id": user_message_id,
+                "steps": step,
+                "duration_ms": duration_ms,
+                "usage": usage_total,
+            })
+            self.store.finish_run(run_id, status="completed", usage=usage_total)
+            context_usage = dict(usage_total)
+            context_usage["prompt_tokens"] = last_prompt_tokens
+            self._publish_context(session_id, model, context_usage, duration_ms)
+            if not await self._flush_injections(
+                session_id=session_id,
+                model=model,
+                effort=effort,
+                mode=mode,
+            ) and not await self._drain_queue(
+                session_id=session_id,
+                model=model,
+                effort=effort,
+                mode=mode,
+            ):
+                if parent_session_id:
+                    self.store.update_session(session_id, agent_status="completed")
+                    await self._notify_parent(
+                        session,
+                        final_text=final_text,
+                        usage=usage_total,
+                        model=model,
+                        effort=effort,
+                        mode=mode,
+                    )
+                else:
+                    await self._maybe_continue_goal(
+                        session_id=session_id,
+                        model=model,
+                        effort=effort,
+                        mode=mode,
+                    )
+        except asyncio.CancelledError:
+            self.permissions.cancel_run(run_id)
+            self.questions.cancel_run(run_id)
+            # 终态不可改写：run.completed / run.failed 已经落库后，收尾阶段
+            # （flush/drain/goal）再被取消，不能再写 run.cancelled 制造第二个终态事件。
+            # 与下面 Exception 分支保持同一规则（F-07）。
+            if is_terminal_run_status((self.store.get_run(run_id) or {}).get("status")):
+                raise
+            if parent_session_id:
+                self.store.update_session(session_id, agent_status="killed")
+            if current_text and not current_persisted and current_assistant_id:
+                self._append(session_id, "assistant.message", {
+                    "message_id": current_assistant_id,
+                    "run_id": run_id,
+                    "text": current_text,
+                    "model": model,
+                    "effort": effort,
+                    "step": step,
+                    "interrupted": True,
+                })
+            self._append(session_id, "run.cancelled", {"run_id": run_id})
+            self.store.finish_run(run_id, status="cancelled")
+            raise
+        except Exception as exc:  # noqa: BLE001 - run boundary: persist every failure
+            self.permissions.cancel_run(run_id)
+            self.questions.cancel_run(run_id)
+            message = str(exc)
+            # 终态不可改写：run.completed / run.cancelled 已经落库后，后面的
+            # _flush_injections / _drain_queue / _maybe_continue_goal 再抛错，
+            # 这里不能再发 run.failed（同一 run 出现两个终态事件）或把
+            # completed 改写成 failed。store.finish_run 也会拒绝，这里提前退出。
+            if is_terminal_run_status((self.store.get_run(run_id) or {}).get("status")):
+                return
+            if parent_session_id:
+                self.store.update_session(session_id, agent_status="failed")
+                try:
+                    await self._notify_parent(
+                        session,
+                        final_text=f"子代理执行失败：{message[:1000]}",
+                        usage=usage_total,
+                        model=model,
+                        effort=effort,
+                        mode=mode,
+                        failed=True,
+                    )
+                except Exception:
+                    pass
+            self._append(session_id, "run.failed", {
+                "run_id": run_id,
+                "error": message[:2000],
+                "retryable": bool(getattr(exc, "retryable", False)),
+            })
+            # 供应商矩阵 P2：失败的 run 也落 usage——此前失败路径从不带 usage，
+            # token 统计漏计每一次失败。
+            self.store.finish_run(run_id, status="failed", error=message[:2000], usage=usage_total)
+        finally:
+            self._tasks.pop(run_id, None)
+
+    def _basic_settings(self) -> dict[str, Any]:
+        """basic.json 的唯一读取入口（按 stat + 进程内保存代次缓存）。
+
+        缓存键包含 (st_mtime_ns, st_size, st_ino)：文件被替换/改写时能发现。
+        但 FAT/FUSE 的 mtime 只有 1–2 秒粒度，且两次写入可能撞上同一 ns；
+        因此 settings_store.save_basic_settings 成功后会递增进程内代次，
+        这里把代次也并入键——同一进程保存后立刻可见，不依赖时间戳变化。
+        """
+        from .settings_store import (
+            basic_settings_generation,
+            basic_settings_path,
+            load_basic_settings,
+        )
+
+        path = basic_settings_path(self.settings.data_dir)
+        try:
+            stat = path.stat()
+            stamp: tuple[int, int, int] | None = (
+                stat.st_mtime_ns,
+                stat.st_size,
+                stat.st_ino,
+            )
+        except OSError:
+            stamp = None
+        generation = basic_settings_generation(self.settings.data_dir)
+        key = (stamp, generation)
+        cached = getattr(self, "_basic_settings_cache", None)
+        if cached is not None and cached[0] == key:
+            return cached[1]
+        values = load_basic_settings(self.settings.data_dir)
+        self._basic_settings_cache = (key, values)
+        return values
+
+    def _approval_auditor_enabled(self) -> bool:
+        return bool(self._basic_settings().get("approval_auditor"))
+
+    @staticmethod
+    def _parse_audit_verdict(text: str) -> tuple[bool, str] | None:
+        import re as _re
+        match = _re.search(r"\{.*\}", text or "", _re.S)
+        if not match:
+            return None
+        try:
+            data = json.loads(match.group(0))
+        except ValueError:
+            return None
+        if not isinstance(data, dict) or not isinstance(data.get("allow"), bool):
+            return None
+        return bool(data["allow"]), str(data.get("reason") or "")[:500]
+
+    async def _audit_approval(self, *, tool: str, arguments: dict[str, Any], session_id: str):
+        """替审批模式下的疑难裁决：起一次无工具的模型调用，返回放行/拒绝。
+
+        只读上下文由调用方截断；模型无法调用任何工具，因此不会产生副作用。
+        任何异常或无法解析都返回 None，让流程回退到人工审批。
+        """
+        if not self._approval_auditor_enabled():
+            return None
+        model = self._session_models.get(session_id) or self.default_model
+        if not model or self.provider_router is None:
+            return None
+        # router 模式下 self.provider 是 mock 兜底；审计必须走真实路由。
+        try:
+            route = self.provider_router.resolve(model)
+            stream = route.adapter.stream
+        except Exception:
+            return None
+        history = self._provider_history(session_id)[-6:]
+        context = "\n".join(
+            f"{item.get('role')}: {str(item.get('content'))[:300]}" for item in history
+        )[:1500]
+        system = (
+            "你是 Budian Harness 的审批审计员。你只判断一次工具调用是否应当被允许，"
+            "不执行任何操作。用户处于『替我审批』模式，遇到疑难时才由你裁决。\n"
+            "原则：只读/可逆/工作区内、与用户目标相关 → 放行；删除、写入工作区外、"
+            "联网外发敏感数据、明显偏离用户目标 → 拒绝。不确定时拒绝。\n"
+            '只输出一个 JSON：{"allow": true|false, "reason": "一句话理由"}。'
+        )
+        prompt = (
+            f"工具：{tool}\n参数：{json.dumps(arguments, ensure_ascii=False)[:2000]}\n"
+            f"近期上下文：\n{context or '（无）'}"
+        )
+        text = ""
+        try:
+            async for chunk in stream(ChatRequest(
+                model=model,
+                messages=[Message(role="system", content=system), Message(role="user", content=prompt)],
+                session_id=session_id,
+                effort="low",
+            )):
+                if chunk.type == "text" and chunk.text:
+                    text += chunk.text
+        except Exception:
+            return None
+        return self._parse_audit_verdict(text)
+
+    def _cached_read(self, workspace: Path, args: dict[str, Any]) -> ToolResult | None:
+        path = args.get("path")
+        if not isinstance(path, str) or not path.strip():
+            return None
+        target = Path(path)
+        if not target.is_absolute():
+            target = workspace / target
+        try:
+            stat = target.stat()
+        except OSError:
+            return None
+        key = (str(workspace), str(target), int(args.get("offset") or 0), int(args.get("limit") or 0))
+        entry = self._read_cache.get(key)
+        if entry is None or entry[0] != (stat.st_mtime_ns, stat.st_size):
+            return None
+        cached = entry[1]
+        return ToolResult(
+            content="[文件自上次读取后未变化，复用上次结果]\n" + cached.content,
+            is_error=False,
+            data=dict(cached.data or {}),
+        )
+
+    def _remember_read(self, workspace: Path, args: dict[str, Any], result: ToolResult) -> None:
+        path = args.get("path")
+        if not isinstance(path, str) or not path.strip():
+            return
+        target = Path(path)
+        if not target.is_absolute():
+            target = workspace / target
+        try:
+            stat = target.stat()
+        except OSError:
+            return
+        key = (str(workspace), str(target), int(args.get("offset") or 0), int(args.get("limit") or 0))
+        self._read_cache[key] = ((stat.st_mtime_ns, stat.st_size), result)
+
+    def _tool_call_arguments(self, call: dict[str, Any]) -> dict[str, Any] | None:
+        """解析 tool_call 的 arguments；解析失败返回 None（保守地不并行）。"""
+        function = call.get("function") or {}
+        raw = function.get("arguments")
+        if isinstance(raw, dict):
+            return raw
+        if not isinstance(raw, str):
+            return None
+        try:
+            value = json.loads(raw) if raw.strip() else {}
+        except json.JSONDecodeError:
+            return None
+        return value if isinstance(value, dict) else None
+
+    def _tool_is_parallel_safe(self, call: dict[str, Any]) -> bool:
+        """可并行的只读调用：spec 明示 read_only，或 shell 命令被规则判为只读。
+
+        只读工具之间没有顺序约束，可以并发；写入/敏感工具仍走串行+审批。
+        规则判定沿用 approval_rules 的保守白名单（不能证明只读的一律不并行）。
+        """
+        function = call.get("function") or {}
+        name = function.get("name")
+        if not isinstance(name, str):
+            return False
+        spec = self.tools.spec(name)
+        if spec is None:
+            return False
+        if bool(spec.read_only):
+            # 只读但需要人工审批的工具不能并行：它会在任务里等 approval.requested，
+            # 而并发事件是缓冲后统一冲刷的，审批卡就永远发不出去。审批优先，回串行组。
+            return not bool(spec.sensitive)
+        arguments = self._tool_call_arguments(call)
+        if arguments is None:
+            return False
+        ruled = classify_by_rule(name, arguments)
+        return bool(ruled is not None and ruled[0])
+
+    def _emit_tool_call_event(
+        self,
+        call: dict[str, Any],
+        *,
+        session_id: str,
+        run_id: str,
+        step: int,
+        call_id: str | None = None,
+        name: str | None = None,
+        arguments_text: str | None = None,
+    ) -> str:
+        """按模型给出的顺序发出 tool.call，返回（可能新生成的）call id。"""
+        if call_id is None:
+            call_id = str(call.get("id") or new_id("call"))
+        function = call.get("function") or {}
+        if name is None:
+            name = str(function.get("name") or "")
+        if arguments_text is None:
+            raw_arguments = function.get("arguments") or "{}"
+            arguments_text = raw_arguments if isinstance(raw_arguments, str) else json.dumps(
+                raw_arguments, ensure_ascii=False,
+            )
+        tool = self.tools.get(name)
+        self._append(session_id, "tool.call", {
+            "tool_call_id": call_id,
+            "run_id": run_id,
+            "name": name,
+            "arguments": arguments_text[:int(self.settings.max_stored_tool_chars)],
+            "step": step,
+            "sensitive": bool(tool.spec.sensitive) if tool else False,
+        })
+        return call_id
+
+    async def _run_read_only_tool_call(
+        self,
+        call: dict[str, Any],
+        *,
+        sink: list[tuple[str, dict[str, Any]]],
+        semaphore: asyncio.Semaphore,
+        call_id: str,
+        **kwargs: Any,
+    ) -> str | list[dict[str, Any]]:
+        """执行一个只读调用；并发上限由 semaphore 控制，事件写入任务私有 sink。"""
+        async with semaphore:
+            token = _EVENT_SINK.set(sink)
+            try:
+                return await self._execute_tool_call(
+                    call, call_id=call_id, emit_tool_call_event=False, **kwargs,
+                )
+            finally:
+                _EVENT_SINK.reset(token)
+
+    async def _finish_read_only_tool_call(
+        self,
+        task: asyncio.Task[str | list[dict[str, Any]]],
+        *,
+        sink: list[tuple[str, dict[str, Any]]],
+        session_id: str,
+    ) -> str | list[dict[str, Any]]:
+        """按 tool_calls 顺序等待只读任务并冲刷事件；失败时也不漏已产生的事件。"""
+        try:
+            value = await task
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            self._flush_buffered_events(session_id, sink)
+            raise
+        self._flush_buffered_events(session_id, sink)
+        return value
+
+    async def _execute_tool_calls(
+        self, calls: list[dict[str, Any]], **kwargs: Any
+    ) -> list[str | list[dict[str, Any]]]:
+        """执行一轮工具调用：只读组并发，敏感/写入组保持原有串行+审批语义。
+
+        审计 B1：旧实现只要混进一个敏感工具，整轮就退化串行，N 个 web_fetch
+        被拖成 N 倍延迟。现在按调用粒度分组：
+
+        * 只读组（spec.read_only，或 approval_rules 判为只读的 shell 命令）
+          先启动，内部最多 ``MAX_PARALLEL_READ_ONLY_TOOL_CALLS`` 路并发；
+        * 主循环继续按模型顺序串行处理敏感组（审批、shell、写入语义不变）；
+        * 两组流水执行，最后按 tool_calls 顺序收集结果。
+
+        事件确定性：所有 tool.call 先按模型顺序落盘；并发只读调用产生的其余
+        事件先缓冲，再按 tool_calls 顺序冲刷，因此同一输入的两次运行事件序列
+        完全一致。返回数组顺序永远等于 tool_calls 顺序。
+        """
+        if len(calls) <= 1:
+            return [await self._execute_tool_call(call, **kwargs) for call in calls]
+
+        read_only_indices = [
+            index for index, call in enumerate(calls) if self._tool_is_parallel_safe(call)
+        ]
+        if not read_only_indices:
+            # 全部敏感/写入：完全保留原串行路径（含事件交错顺序）。
+            return [await self._execute_tool_call(call, **kwargs) for call in calls]
+
+        session_id = str(kwargs["session_id"])
+        run_id = str(kwargs["run_id"])
+        step = kwargs["step"]
+
+        # 先按模型顺序发出整轮 tool.call，事件顺序不依赖执行/完成先后。
+        call_ids = [
+            self._emit_tool_call_event(call, session_id=session_id, run_id=run_id, step=step)
+            for call in calls
+        ]
+
+        results: list[str | list[dict[str, Any]] | None] = [None] * len(calls)
+        sinks: dict[int, list[tuple[str, dict[str, Any]]]] = {
+            index: [] for index in read_only_indices
+        }
+        # 每轮一个信号量：同一轮最多 4 路只读并发（不受其他会话影响）。
+        semaphore = asyncio.Semaphore(MAX_PARALLEL_READ_ONLY_TOOL_CALLS)
+        tasks: dict[int, asyncio.Task[str | list[dict[str, Any]]]] = {
+            index: asyncio.create_task(self._run_read_only_tool_call(
+                calls[index],
+                sink=sinks[index],
+                semaphore=semaphore,
+                call_id=call_ids[index],
+                **kwargs,
+            ))
+            for index in read_only_indices
+        }
+        try:
+            # 只读组已在跑；主循环继续按原顺序串行处理敏感组（审批仍逐次 await）。
+            for index, call in enumerate(calls):
+                if index in tasks:
+                    continue
+                results[index] = await self._execute_tool_call(
+                    call,
+                    call_id=call_ids[index],
+                    emit_tool_call_event=False,
+                    **kwargs,
+                )
+            # 敏感组结束后按模型顺序收只读结果并冲刷缓冲事件（顺序确定）。
+            for index in read_only_indices:
+                results[index] = await self._finish_read_only_tool_call(
+                    tasks[index], sink=sinks[index], session_id=session_id,
+                )
+        except BaseException:
+            # 取消/异常路径：撤掉仍在跑的只读任务，绝不留悬挂 task 或死锁。
+            for task in tasks.values():
+                if not task.done():
+                    task.cancel()
+            await asyncio.gather(*tasks.values(), return_exceptions=True)
+            raise
+        return results  # type: ignore[return-value]
+
+    async def _execute_tool_call(
+        self,
+        call: dict[str, Any],
+        *,
+        session_id: str,
+        run_id: str,
+        workspace: Path,
+        mode: str,
+        step: int,
+        allowed_tools: set[str] | None = None,
+        call_id: str | None = None,
+        emit_tool_call_event: bool = True,
+    ) -> str | list[dict[str, Any]]:
+        started = asyncio.get_running_loop().time()
+        call_id = call_id or str(call.get("id") or new_id("call"))
+        function = call.get("function") or {}
+        name = str(function.get("name") or "")
+        raw_arguments = function.get("arguments") or "{}"
+        arguments_text = raw_arguments if isinstance(raw_arguments, str) else json.dumps(
+            raw_arguments, ensure_ascii=False,
+        )
+        tool = self.tools.get(name)
+        if emit_tool_call_event:
+            # 并发只读路径会先按模型顺序统一发 tool.call，这里就不再重复。
+            self._emit_tool_call_event(
+                call,
+                session_id=session_id,
+                run_id=run_id,
+                step=step,
+                call_id=call_id,
+                name=name,
+                arguments_text=arguments_text,
+            )
+
+        parsed: dict[str, Any] | None
+        try:
+            parsed_value = json.loads(arguments_text) if arguments_text.strip() else {}
+            parsed = parsed_value if isinstance(parsed_value, dict) else None
+        except json.JSONDecodeError:
+            parsed = None
+
+        if allowed_tools is not None and name not in allowed_tools:
+            result = ToolResult(f"当前代理权限不允许使用工具：{name}", is_error=True)
+        elif tool is None:
+            result = ToolResult(f"未知工具：{name}", is_error=True)
+        elif parsed is None:
+            result = ToolResult("工具参数不是合法的 JSON object。", is_error=True)
+        else:
+            allowed, detail = await self.permissions.authorize(
+                session_id=session_id,
+                run_id=run_id,
+                tool=name,
+                arguments=parsed,
+                mode=mode,
+                sensitive=bool(tool.spec.sensitive),
+            )
+            if not allowed:
+                result = ToolResult(f"用户未允许该工具调用（{detail}）。", is_error=True)
+            elif name == "read_file" and (cached := self._cached_read(workspace, parsed)) is not None:
+                result = cached
+            else:
+                ctx = ToolContext(
+                    session_id=session_id,
+                    run_id=run_id,
+                    workspace=workspace,
+                    store=self.store,
+                    mode=mode,
+                    tool_call_id=call_id,
+                    questions=self.questions,
+                    runtime=self,
+                    data_dir=self.settings.data_dir,
+                    emit=lambda event_type, data: self._append(session_id, event_type, data),
+                )
+                try:
+                    result = await tool.run(parsed, ctx)
+                except Exception as exc:  # noqa: BLE001 - tool boundary
+                    result = ToolResult(f"工具执行失败：{exc}", is_error=True)
+                if name == "read_file" and not result.is_error:
+                    self._remember_read(workspace, parsed, result)
+
+        trace_id = new_id("trc")
+        duration_ms = int((asyncio.get_running_loop().time() - started) * 1000)
+        change = result.data.get("file_change") if isinstance(result.data, dict) else None
+        if isinstance(change, dict):
+            change = dict(change)
+            change.update({
+                "run_id": run_id,
+                "tool_call_id": call_id,
+                "step": step,
+                "trace_id": trace_id,
+            })
+            self._append(session_id, "file.changed", change)
+
+        shell_event = result.data.get("shell_event") if isinstance(result.data, dict) else None
+        if isinstance(shell_event, dict) and isinstance(shell_event.get("type"), str):
+            shell_data = shell_event.get("data") or {}
+            if isinstance(shell_data, dict):
+                shell_data = dict(shell_data)
+                shell_data.update({"run_id": run_id, "tool_call_id": call_id})
+                self._append(session_id, shell_event["type"], shell_data)
+
+        stored_content = result.content
+        original_chars = len(stored_content)
+        externalized: dict[str, Any] | None = None
+        # 顺序很重要：先外置，再走下面的 tool_output_limit 与
+        # max_stored_tool_chars。阈值命中后模型/事件只看到回执；shell 的
+        # 2M 上限仍是最坏情况的最后防线，而不是第一道截断。
+        threshold = int(self.settings.tool_output_externalize_threshold)
+        if isinstance(stored_content, str) and threshold > 0 and len(stored_content) > threshold:
+            saved = externalize_tool_output(
+                stored_content,
+                directory=self.settings.data_dir / TOOL_OUTPUTS_DIRNAME,
+                stem=trace_id,
+            )
+            if saved is not None:
+                # 外置成功：事件与模型都只拿回执，全文不再重复进事件库。
+                result = ToolResult(
+                    content=saved.receipt,
+                    is_error=result.is_error,
+                    data=result.data,
+                )
+                stored_content = saved.receipt
+                externalized = {
+                    "path": str(saved.path),
+                    "bytes": saved.bytes,
+                    "chars": saved.chars,
+                }
+        store_limit = int(self.settings.max_stored_tool_chars)
+        storage_truncated = externalized is None and len(stored_content) > store_limit
+        if storage_truncated:
+            stored_content = (
+                stored_content[:store_limit]
+                + f"\n\n[storage truncated at {store_limit} chars]"
+            )
+        image_path = result.data.get("image_path") if isinstance(result.data, dict) else None
+        tool_result = {
+            "tool_call_id": call_id,
+            "run_id": run_id,
+            "name": name,
+            "content": stored_content,
+            "is_error": result.is_error,
+            "duration_ms": duration_ms,
+            "step": step,
+            "trace_id": trace_id,
+            "content_chars": original_chars,
+            "storage_truncated": storage_truncated,
+        }
+        if externalized is not None:
+            tool_result["externalized"] = externalized
+        if isinstance(image_path, str) and image_path:
+            tool_result["images"] = [image_path]
+        self._append(session_id, "tool.result", tool_result)
+
+        model_content: str | list[dict[str, Any]] = result.content
+        if len(model_content) > self.settings.tool_output_limit:
+            model_content = clip_preserving_envelope(
+                model_content,
+                self.settings.tool_output_limit,
+                f"[truncated; use read_history with event_id {trace_id} (支持 offset/limit 分页)]",
+            )
+        if isinstance(image_path, str) and image_path:
+            try:
+                model_content = build_content(str(model_content), [Path(image_path)])
+            except Exception as exc:  # noqa: BLE001 - tool boundary
+                # 不能静默丢图：历史路径遇到缺失图片会写占位，这里也必须让模型/用户知道
+                # 图片没读到，否则模型会以为看过了。（与 _history_messages 的提示保持一致）
+                model_content = (
+                    f"{model_content}\n\n[Image unavailable: {image_path} ({exc})]"
+                )
+        return model_content
+
+    @staticmethod
+    def _merge_tool_call(states: dict[int, dict[str, Any]], call: dict[str, Any]) -> None:
+        try:
+            index = int(call.get("index", 0))
+        except (TypeError, ValueError):
+            index = 0
+        state = states.setdefault(index, {
+            "id": "",
+            "type": "function",
+            "function": {"name": "", "arguments": ""},
+        })
+        call_id = call.get("id")
+        if isinstance(call_id, str) and call_id:
+            state["id"] = call_id
+        function = call.get("function") or {}
+        name = function.get("name")
+        if isinstance(name, str) and name:
+            state["function"]["name"] = name
+        arguments = function.get("arguments")
+        if isinstance(arguments, str):
+            state["function"]["arguments"] += arguments
+
+    @staticmethod
+    def _finalize_tool_calls(states: dict[int, dict[str, Any]]) -> list[dict[str, Any]]:
+        calls: list[dict[str, Any]] = []
+        for index in sorted(states):
+            state = states[index]
+            if not state["function"]["name"]:
+                continue
+            state["id"] = state["id"] or new_id("call")
+            calls.append(state)
+        return calls
+
+    @staticmethod
+    def _ensure_reasoning_usage(step_usage: dict[str, Any], reasoning_text: str) -> int:
+        """供应商未上报 reasoning_tokens 时按 CJK 加权估算并写回 step_usage。
+
+        返回本次新增的估算值（0 表示供应商已上报，或确实没有推理文本）。
+        这个值只补 ``completion_tokens_details.reasoning_tokens``，不改
+        completion_tokens，避免供应商已把推理计入 completion 时重复计数。
+        """
+
+        if not isinstance(reasoning_text, str) or not reasoning_text.strip():
+            return 0
+        details = step_usage.get("completion_tokens_details")
+        if not isinstance(details, dict):
+            details = {}
+        reported = details.get("reasoning_tokens")
+        if isinstance(reported, (int, float)) and reported > 0:
+            return 0
+        estimated = max(1, estimate_tokens(reasoning_text))
+        details["reasoning_tokens"] = estimated
+        step_usage["completion_tokens_details"] = details
+        # 日志里保留来源，便于区分「供应商上报」与「本地估算」。
+        step_usage["reasoning_tokens_estimated"] = True
+        return estimated
+
+    @staticmethod
+    def _merge_usage(total: dict[str, Any], step: dict[str, Any]) -> None:
+        if not step:
+            return
+        for key in ("prompt_tokens", "completion_tokens", "total_tokens", "cost"):
+            value = step.get(key)
+            if isinstance(value, (int, float)):
+                total[key] = total.get(key, 0) + value
+        completion_details = step.get("completion_tokens_details")
+        if isinstance(completion_details, dict):
+            reasoning = completion_details.get("reasoning_tokens")
+            if isinstance(reasoning, (int, float)):
+                current = total.get("completion_tokens_details") or {}
+                current["reasoning_tokens"] = current.get("reasoning_tokens", 0) + reasoning
+                total["completion_tokens_details"] = current
+        prompt_details = step.get("prompt_tokens_details")
+        if isinstance(prompt_details, dict):
+            cached = prompt_details.get("cached_tokens")
+            if isinstance(cached, (int, float)):
+                current = total.get("prompt_tokens_details") or {}
+                current["cached_tokens"] = current.get("cached_tokens", 0) + cached
+                total["prompt_tokens_details"] = current
+        for key in ("prompt_cache_hit_tokens", "prompt_cache_miss_tokens"):
+            value = step.get(key)
+            if isinstance(value, (int, float)):
+                total[key] = total.get(key, 0) + value
+        # OpenCode Go 流：缓存命中记录在 usage.opencode.tokens（官方 inference 文档 #cost）。
+        opencode = step.get("opencode")
+        if isinstance(opencode, dict):
+            tokens = opencode.get("tokens")
+            if isinstance(tokens, dict):
+                cache_read = tokens.get("cache_read")
+                if isinstance(cache_read, (int, float)):
+                    details = total.get("prompt_tokens_details") or {}
+                    details["cached_tokens"] = details.get("cached_tokens", 0) + cache_read
+                    total["prompt_tokens_details"] = details
+        server_tools = step.get("server_tool_use")
+        if isinstance(server_tools, dict):
+            current = total.get("server_tool_use") or {}
+            for key, value in server_tools.items():
+                if isinstance(value, (int, float)):
+                    current[key] = current.get(key, 0) + value
+            total["server_tool_use"] = current
+
+    def _publish_context(
+        self,
+        session_id: str,
+        model: str,
+        usage: dict[str, Any],
+        duration_ms: int = 0,
+    ) -> None:
+        prompt_tokens = int(usage.get("prompt_tokens") or 0)
+        limit = self.model_contexts.get(model)
+        if not limit:
+            return
+        percent = min(1.0, prompt_tokens / limit) if limit else 0.0
+        completion_tokens = int(usage.get("completion_tokens") or 0)
+        cached_tokens = int(
+            (usage.get("prompt_tokens_details") or {}).get("cached_tokens")
+            or usage.get("prompt_cache_hit_tokens")
+            or 0
+        )
+        reasoning_tokens = int(
+            (usage.get("completion_tokens_details") or {}).get("reasoning_tokens") or 0
+        )
+        cache_hit_rate = round(cached_tokens / prompt_tokens, 4) if prompt_tokens else 0.0
+        tokens_per_second = (
+            round(completion_tokens / (duration_ms / 1000), 2)
+            if duration_ms > 0 else 0.0
+        )
+        self._append(session_id, "context.updated", {
+            "model": model,
+            "used_tokens": prompt_tokens,
+            "context_limit": limit,
+            "percent": round(percent, 4),
+            "threshold": self.settings.compact_threshold,
+            "compaction_required": percent >= self.settings.compact_threshold,
+            "completion_tokens": completion_tokens,
+            "reasoning_tokens": reasoning_tokens,
+            "cached_tokens": cached_tokens,
+            "cache_hit_rate": cache_hit_rate,
+            "tokens_per_second": tokens_per_second,
+            "duration_ms": duration_ms,
+            "cost": usage.get("cost", 0),
+        })
+
+    async def _maybe_continue_goal(
+        self,
+        *,
+        session_id: str,
+        model: str,
+        effort: str | None,
+        mode: str,
+    ) -> None:
+        async with self._lock_for(session_id):
+            if not self.settings.goal_auto_continue:
+                return
+            goal_event = self.store.latest_event(session_id, "goal.updated")
+            if goal_event is None or goal_event["data"].get("status") != "active":
+                self._goal_continuations.pop(session_id, None)
+                return
+            if self.store.active_run(session_id) is not None:
+                return
+            count = self._goal_continuations.get(session_id, 0)
+            if count >= self.settings.max_goal_continuations:
+                self._append(session_id, "goal.continuation.stopped", {
+                    "goal_id": goal_event["data"].get("goal_id"),
+                    "reason": "max_continuations",
+                    "count": count,
+                })
+                # 达到续跑上限后必须把目标转成 paused：否则 goal 仍是 active，
+                # 界面继续显示「目标进行中」和计时器，但永远不会再推进（看起来活着其实已死）。
+                # paused 是唯一可被 resume_goal 救回的状态，且 start/resume 会重置续跑计数，
+                # 用户点「继续」即可再推进一轮上限。
+                from .tools.state import goal_paused as _goal_paused, latest_goal as _latest_goal
+                current = _latest_goal(self.store, session_id)
+                if current is not None and current.get("status") == "active":
+                    paused = _goal_paused(current)
+                    paused["source"] = "system"
+                    paused["reason"] = "max_continuations"
+                    self._append(session_id, "goal.updated", paused)
+                return
+            self._goal_continuations[session_id] = count + 1
+            self._append(session_id, "goal.continued", {
+                "goal_id": goal_event["data"].get("goal_id"),
+                "count": count + 1,
+            })
+            self._start_run_locked(
+                session_id,
+                text=(
+                    "继续推进当前目标。本轮工作方式：先用 update_plan 把待办拆成 todo 清单，"
+                    "再逐项执行并验证。逐条核对目标交付项：确实全部完成才调用 complete_goal；"
+                    "存在无法绕开的具体阻塞才调用 block_goal 并写明缺什么。两者首次调用都只是"
+                    "确认提醒，需再次调用才正式生效；不确定时不要结束，继续推进。"
+                ),
+                model=model,
+                effort=effort,
+                mode=mode,
+                synthetic=True,
+                goal_continuation=True,
+            )
+
+    def enqueue_message(
+        self,
+        session_id: str,
+        *,
+        text: str,
+        model: str | None = None,
+        effort: str | None = None,
+        mode: str | None = None,
+        images: list[str] | None = None,
+        language: str | None = None,
+    ):
+        if self.store.get_session(session_id) is None:
+            raise KeyError(session_id)
+        build_content(text, [Path(path) for path in (images or [])])
+        return self.queues.get(session_id).enqueue(
+            text, model=model, effort=effort, mode=mode, images=images, language=language,
+        )
+
+    def set_session_language(self, session_id: str, language: str) -> None:
+        """Persist a delivered language so subsequent runs survive restart."""
+        if language in {"zh", "en"}:
+            self._append(session_id, "session.language", {"language": language})
+            self._session_languages[session_id] = language
+
+    def _agent_limits(self) -> tuple[bool, int]:
+        """设置页写入的 Agents 开关与并发上限（走 _basic_settings 统一缓存）。"""
+        values = self._basic_settings()
+        return (
+            bool(values.get("agents_enabled", True)),
+            int(values.get("max_subagents") or 8),
+        )
+
+    def _custom_instructions(self) -> str:
+        """读取设置页写入的自定义指令（走 _basic_settings 统一缓存）。"""
+        return self._basic_settings()["custom_instructions"]
+
+    def _session_language(self, session_id: str) -> str:
+        if session_id not in self._session_languages:
+            event = self.store.latest_event(session_id, "session.language") or {}
+            language = (event.get("data") or {}).get("language")
+            self._session_languages[session_id] = language if language in {"zh", "en"} else "zh"
+        return self._session_languages[session_id]
+
+    def queue_snapshot(self, session_id: str, status: str | None = None):
+        return self.queues.get(session_id).list(status)
+
+    def cancel_queued(self, session_id: str, message_id: str) -> bool:
+        return self.queues.get(session_id).cancel(message_id)
+
+    def clear_queue(self, session_id: str) -> int:
+        return self.queues.get(session_id).clear()
+
+    async def promote_queued(self, session_id: str, message_id: str) -> dict[str, Any]:
+        """把队列里的一条消息立刻提升为一次运行（「立即发送」）。
+
+        安全性要点（这是此前不敢启用的原因）：
+        * 用 CAS 把 queued→sent 抢占，重复点击/并发只有一个能成功；
+        * 抢占成功后若无法起运行（已有 run 在跑、参数非法、DB 异常），**立即 revert 回 queued**，
+          绝不删除、绝不丢消息；
+        * 进程若在抢占后崩溃，启动对账会把"sent 但没有 user.message"的行标记 failed 并通知，
+          这是可解释的降级而不是静默丢失；
+        * 锁内不做无界等待，避免和 run 收尾互相等死。
+        """
+        if self.store.get_session(session_id) is None:
+            raise KeyError(session_id)
+        queue = self.queues.get(session_id)
+        claimant = getattr(queue, "claim_for_promotion", None)
+        reverter = getattr(queue, "revert_promotion", None)
+        if claimant is None or reverter is None:
+            raise QueueError("当前队列不支持立即发送")
+        async with self._lock_for(session_id):
+            if not any(item.id == message_id for item in queue.list()):
+                raise QueueItemMissing(message_id)
+            claimed = claimant(message_id)
+            if claimed is None:
+                raise QueuePromoteError("消息已不在队列中（可能已发送或被撤回）")
+            try:
+                result = self._start_run_locked(
+                    session_id, text=claimed.text, model=claimed.model,
+                    effort=claimed.effort, mode=claimed.mode, images=claimed.images,
+                    language=claimed.language, queue_id=message_id,
+                )
+            except ActiveRunError:
+                reverter(message_id)
+                raise QueuePromoteError("当前有运行在进行，已保留在队列中，稍后会自动发送") from None
+            except Exception:
+                reverter(message_id)
+                raise
+            self.bus.publish(session_id, {
+                "type": "queue.updated", "session_id": session_id,
+                "transient": True, "created_at": utc_now(),
+                "data": {"queue_id": message_id, "status": "sent"},
+            })
+            return {"queue_id": message_id, "status": "sent", **(result or {})}
+
+    async def on_question_answered(
+        self,
+        session_id: str,
+        question_id: str,
+        answers: list[dict[str, Any]],
+    ) -> str:
+        text = (
+            f"[用户回答了问题 {question_id}]\n"
+            + json.dumps(answers, ensure_ascii=False)
+        )
+        return await self._wake_or_inject(session_id, text, source="question")
+
+    async def _flush_injections(
+        self,
+        *,
+        session_id: str,
+        model: str,
+        effort: str | None,
+        mode: str,
+    ) -> bool:
+        pairs = self._pop_injections(session_id)
+        if not pairs:
+            return False
+        try:
+            await self.start_run(
+                session_id,
+                text="\n\n".join(text for _, text in pairs),
+                model=model,
+                effort=effort,
+                mode=mode,
+                synthetic=True,
+                injection=True,
+            )
+        except Exception:
+            # 起运行失败时注入不能消失：放回内存（账本上仍是未投递，
+            # 崩溃恢复也会按同一账本重放）。
+            for injection_id, text in pairs:
+                self._pending_injections.setdefault(session_id, []).append(text)
+                self._pending_injection_ids.setdefault(session_id, []).append(injection_id)
+            raise
+        for injection_id, _ in pairs:
+            self._mark_injection_delivered(session_id, injection_id)
+        return True
+
+    def _deliver_queued_midrun(
+        self,
+        session_id: str,
+        messages: list[Message],
+        *,
+        model: str,
+        effort: str | None,
+        mode: str,
+    ) -> None:
+        """Deliver one queued user message after the current tool round.
+
+        The message becomes a normal user turn in the same run, matching the PRD
+        "下一步时发出" behavior, instead of waiting for the whole run to finish.
+        """
+        while True:
+            queued = self.queues.get(session_id).pop_next()
+            if queued is None:
+                return
+            try:
+                content = build_content(queued.text, [Path(path) for path in queued.images])
+                break
+            except MediaError as exc:
+                self.queues.get(session_id).mark_failed(queued.id, str(exc)[:2000])
+                self.bus.publish(session_id, {
+                    "type": "queue.updated", "session_id": session_id,
+                    "transient": True, "created_at": utc_now(),
+                    "data": {"queue_id": queued.id, "status": "failed", "error": str(exc)[:2000]},
+                })
+        message_id = new_id("msg")
+        self._append(session_id, "user.message", {
+            "message_id": message_id,
+            "text": queued.text,
+            "model": queued.model or model,
+            "effort": queued.effort if queued.effort is not None else effort,
+            "mode": queued.mode or mode,
+            "synthetic": False,
+            "queued": True,
+            "queue_id": queued.id,
+            "images": queued.images or [],
+        })
+        if queued.language in {"zh", "en"}:
+            self.set_session_language(session_id, queued.language)
+        messages.append(Message(role="user", content=content))
+        self.bus.publish(session_id, {
+            "type": "queue.updated",
+            "session_id": session_id,
+            "transient": True,
+            "created_at": utc_now(),
+            "data": {"queue_id": queued.id, "status": "sent"},
+        })
+
+    async def _drain_queue(
+        self,
+        *,
+        session_id: str,
+        model: str,
+        effort: str | None,
+        mode: str,
+    ) -> bool:
+        while True:
+            queue = self.queues.get(session_id)
+            message = queue.pop_next()
+            if message is None:
+                return False
+            try:
+                await self.start_run(
+                    session_id,
+                    text=message.text,
+                    model=message.model or model,
+                    effort=message.effort if message.effort is not None else effort,
+                    mode=message.mode or mode,
+                    images=message.images,
+                    language=message.language,
+                    queue_id=message.id,
+                )
+            except ActiveRunError:
+                # 并发路径（用户新消息 / promote / 另一个 drain）恰好抢先起了 run：
+                # pop 已把行标成 sent，必须回滚为 queued，等当前 run 收尾后再投递。
+                # 与 promote_queued 的 revert 语义对齐；绝不能 mark_failed 丢消息。
+                reverter = getattr(queue, "revert_promotion", None)
+                if reverter is not None:
+                    reverter(message.id)
+                    self.bus.publish(session_id, {
+                        "type": "queue.updated", "session_id": session_id,
+                        "transient": True, "created_at": utc_now(),
+                        "data": {"queue_id": message.id, "status": "queued"},
+                    })
+                else:  # 纯内存队列（无持久化）无法回到队首，只能如实标失败
+                    queue.mark_failed(message.id, "session already has an active run")
+                return False
+            except Exception as exc:  # noqa: BLE001 - queue item failure is isolated
+                self.queues.get(session_id).mark_failed(message.id, str(exc)[:2000])
+                self.bus.publish(session_id, {
+                    "type": "queue.updated", "session_id": session_id,
+                    "transient": True, "created_at": utc_now(),
+                    "data": {"queue_id": message.id, "status": "failed", "error": str(exc)[:2000]},
+                })
+                continue
+            return True
+
+    def _tool_ir(self, allowed_tools: set[str] | None) -> list[Any]:
+        return self._rendered_tools(allowed_tools)[1]
+
+    def _rendered_tools(
+        self, allowed_tools: set[str] | None
+    ) -> tuple[list[dict[str, Any]], list[Any]]:
+        key = None if allowed_tools is None else frozenset(allowed_tools)
+        cached = self._tool_render_cache.get(key)
+        if cached is not None:
+            return cached
+        from .tool_ir import from_spec
+
+        tools = self.tools.tool_list()
+        if allowed_tools is not None:
+            tools = [tool for tool in tools if tool.spec.name in allowed_tools]
+        specs = [openai_tool_spec(tool.spec) for tool in tools]
+        irs = [from_spec(tool.spec) for tool in tools]
+        rendered = (specs, irs)
+        self._tool_render_cache[key] = rendered
+        return rendered
+
+    def _tool_specs(self, allowed_tools: set[str] | None) -> list[dict[str, Any]]:
+        return self._rendered_tools(allowed_tools)[0]
+
+    def _server_tools(self, model: str) -> list[dict[str, Any]] | None:
+        if not self.settings.native_search or model not in self.server_tool_models:
+            return None
+        return [
+            {"type": "deepseek_web_search", "name": "deepseek_web_search"},
+            {"type": "deepseek_read_url", "name": "deepseek_read_url"},
+        ]
+
+    def _skill_summaries(self) -> list[dict[str, Any]]:
+        if self.skill_manager is None:
+            return []
+        try:
+            return self.skill_manager.list_skills()
+        except Exception:
+            return []
+
+    async def _notify_parent(
+        self,
+        child_session: dict[str, Any],
+        *,
+        final_text: str,
+        usage: dict[str, Any],
+        model: str,
+        effort: str | None,
+        mode: str,
+        failed: bool = False,
+    ) -> None:
+        parent_id = child_session.get("parent_session_id")
+        if not parent_id:
+            return
+        name = child_session.get("agent_name") or child_session.get("title") or "子代理"
+        event = self._append(parent_id, "agent.failed" if failed else "agent.completed", {
+            "agent_id": child_session["id"],
+            "name": name,
+            "permission": child_session.get("agent_permission"),
+            "output": final_text[:20_000],
+            "usage": usage,
+            "failed": failed,
+        })
+        # 长输出不整段灌进父上下文：给摘要 + 事件 ID，需要细节时用 read_history 回读。
+        limit = 4000
+        if len(final_text) > limit:
+            summary = (
+                final_text[:limit]
+                + f"\n\n[子代理输出共 {len(final_text)} 字符，已截断；"
+                f"完整内容见事件 {event.get('id')}，可用 read_history 读取]"
+            )
+        else:
+            summary = final_text
+        text = (
+            f"[子代理「{name}」{'执行失败' if failed else '已完成'}]\n"
+            f"{summary or '（没有文本输出）'}"
+        )
+        # 唤醒父会话用父会话自己的 model/effort：透传子代理的会把父会话静默改回旧模型；
+        # 抢不到锁时进注入账本，不再静默丢弃。
+        await self._wake_or_inject(parent_id, text, source="child", mode=mode)
+
+    async def spawn_agent(
+        self,
+        parent_session_id: str,
+        *,
+        name: str,
+        description: str,
+        prompt: str,
+        permission: str,
+    ) -> dict[str, Any]:
+        parent = self.store.get_session(parent_session_id)
+        if parent is None:
+            raise KeyError(parent_session_id)
+        name = name.strip()
+        if not name:
+            raise ValueError("子代理名字不能为空")
+        if permission not in {"read-only", "full"}:
+            raise ValueError("permission 必须是 read-only 或 full")
+        children = self.store.list_children(parent_session_id)
+        if any(
+            child.get("agent_name") == name
+            and child.get("agent_status") in {"running", "idle"}
+            for child in children
+        ):
+            raise ValueError(f"已有运行中的子代理叫 {name}")
+        agents_enabled, configured_limit = self._agent_limits()
+        if not agents_enabled:
+            raise RuntimeError("子代理已在设置中关闭；如需并行请先在设置里开启 Agents 团队。")
+        limit = min(self.settings.max_subagents, configured_limit)
+        if self.store.count_active_children(parent_session_id) >= limit:
+            raise RuntimeError(f"最多同时运行 {limit} 个子代理")
+        child = self.store.create_session(
+            title=name,
+            workspace=parent.get("workspace"),
+            model=parent.get("model"),
+            effort=parent.get("effort"),
+            mode=parent.get("mode") or "approval",
+            parent_session_id=parent_session_id,
+            agent_name=name,
+            agent_permission=permission,
+            agent_status="running",
+        )
+        # 子代理继承主会话的界面语言，最终回复语言与主对话一致。
+        self.set_session_language(child["id"], self._session_language(parent_session_id))
+        self._append(parent_session_id, "agent.spawned", {
+            "agent_id": child["id"],
+            "name": name,
+            "description": description,
+            "prompt": prompt[:20_000],
+            "permission": permission,
+            # 带上真实开始时间：否则前端回放时只能用 Date.now()，重开页面后
+            # 运行时长会变成「从打开页面开始算」（审计 P1）。
+            "started_at": utc_now(),
+        })
+        try:
+            await self.start_run(
+                child["id"],
+                text=prompt,
+                model=parent.get("model"),
+                effort=parent.get("effort"),
+                mode=parent.get("mode") or "approval",
+                synthetic=True,
+            )
+        except Exception:
+            self.store.update_session(child["id"], agent_status="failed")
+            raise
+        return {
+            "agent_id": child["id"],
+            "name": name,
+            "description": description,
+            "permission": permission,
+            "status": "running",
+        }
+
+    def _agents_root(self, session_id: str) -> tuple[str, dict[str, Any] | None]:
+        session = self.store.get_session(session_id)
+        if session is None:
+            return session_id, None
+        root_id = session.get("parent_session_id") or session_id
+        return root_id, session
+
+    def _agent_roster(self, session_id: str, descriptions: dict[str, str]) -> list[dict[str, Any]]:
+        """Use the same live membership as list_agents and the original spawn descriptions."""
+        agents = self.list_agents(session_id)
+        missing = {agent["agent_id"] for agent in agents if agent["agent_id"] not in descriptions}
+        if missing:
+            root_id, _ = self._agents_root(session_id)
+            # Session titles are not descriptions. Cache immutable spawn metadata for this run.
+            descriptions.update(dict.fromkeys(missing, ""))
+            for event in reversed(self.store.events_of_type(root_id, "agent.spawned")):
+                data = event["data"]
+                agent_id = data.get("agent_id")
+                if agent_id in missing:
+                    descriptions[agent_id] = data.get("description") or ""
+        return [{**agent, "description": descriptions[agent["agent_id"]]} for agent in agents]
+
+    def _find_child(self, root_session_id: str, target: str) -> dict[str, Any] | None:
+        """Resolve a child by id, or by name preferring the live/newest one.
+
+        审计（2026-12-14）：名字只在 running/idle 时唯一，旧的 ``worker`` 结束后可以
+        再 spawn 一个同名子代理；旧实现按 created_at 升序返回第一个同名项，于是
+        send/kill 永远命中已结束的旧代理，新代理只能靠 id 访问。
+        """
+
+        children = self.store.list_children(root_session_id)
+        for child in children:
+            if child["id"] == target:
+                return child
+        matches = [child for child in children if child.get("agent_name") == target]
+        if not matches:
+            return None
+        live = [child for child in matches if child.get("agent_status") in {"running", "idle"}]
+        pool = live or matches
+        return pool[-1]  # list_children 按 created_at 升序，取最新的那个
+
+    async def send_agent_message(
+        self,
+        from_session_id: str,
+        *,
+        target: str,
+        message: str,
+        kind: str = "message",
+    ) -> dict[str, Any]:
+        root_id, from_session = self._agents_root(from_session_id)
+        if from_session is None:
+            raise KeyError(from_session_id)
+        if not message.strip():
+            raise ValueError("消息不能为空")
+        if from_session_id != root_id and target in {"parent", root_id}:
+            recipient_session = self.store.get_session(root_id)
+            if recipient_session is None:
+                raise KeyError(root_id)
+            self._append(root_id, "agent.message", {
+                "from_agent": from_session.get("agent_name") or from_session_id,
+                "from_id": from_session_id,
+                "to": "parent",
+                "kind": kind,
+                "message": message,
+            })
+            text = f"[子代理「{from_session.get('agent_name') or from_session_id}」消息]\n{message}"
+            if self.store.active_run(root_id) is not None:
+                self.enqueue_message(root_id, text=text, mode=from_session.get("mode"))
+                return {"status": "queued", "target": "parent"}
+            await self.start_run(root_id, text=text, synthetic=True)
+            return {"status": "woken", "target": "parent"}
+
+        child = self._find_child(root_id, target)
+        if child is None:
+            raise ValueError(f"找不到子代理：{target}")
+        status = child.get("agent_status")
+        if status in {"completed", "failed", "killed"}:
+            raise RuntimeError(f"子代理「{child.get('agent_name')}」已结束，不能唤醒")
+        self._append(root_id, "agent.message", {
+            "from_agent": from_session.get("agent_name") or "main",
+            "from_id": from_session_id,
+            "to": child.get("agent_name") or child["id"],
+            "to_id": child["id"],
+            "kind": kind,
+            "message": message,
+        })
+        if self.store.active_run(child["id"]) is not None:
+            self._queue_injection(child["id"], message, source="agent-message")
+            return {"status": "queued", "target": child["id"], "name": child.get("agent_name")}
+        await self.start_run(
+            child["id"],
+            text=message,
+            model=child.get("model"),
+            effort=child.get("effort"),
+            mode=child.get("mode"),
+            synthetic=True,
+        )
+        return {"status": "woken", "target": child["id"], "name": child.get("agent_name")}
+
+    async def broadcast_agent_message(self, from_session_id: str, message: str) -> int:
+        root_id, from_session = self._agents_root(from_session_id)
+        if from_session is None:
+            raise KeyError(from_session_id)
+        count = 0
+        delivered_to_parent = False
+        if from_session_id != root_id:
+            # PRD §7：@all 是公共消息，主代理同样要看到（运行中注入下一轮，否则唤醒）。
+            await self._wake_or_inject(root_id, message, source="agent-broadcast")
+            delivered_to_parent = True
+        for child in self.store.list_children(root_id):
+            if child.get("agent_status") not in {"running", "idle"}:
+                continue
+            if child["id"] == from_session_id:
+                continue
+            # PRD §7：不在运行的子代理收到公共消息时唤醒，而不是跳过；
+            # 抢占失败落进注入账本，count 仍然算送达。
+            await self._wake_or_inject(child["id"], message, source="agent-broadcast")
+            count += 1
+        self._append(root_id, "agent.broadcast", {
+            "from_agent": from_session.get("agent_name") or "main",
+            "message": message,
+            "count": count,
+            # 父代理是否也被唤醒：count 只统计子代理，排障时需要区分。
+            "parent_woken": delivered_to_parent,
+        })
+        return count
+
+    def _usage_totals(self, session_id: str) -> dict[str, Any]:
+        """Cumulative provider usage for one (child) session, across all of its runs.
+
+        The agents endpoint previously exposed no token detail. We derive it from the
+        run rows the runtime already persists; no schema change and no new source of
+        truth. Prompt details win over OpenCode's mirror field to avoid double count.
+        """
+        runs = self.store.session_runs(session_id)
+        input_tokens = output_tokens = cached_tokens = reasoning_tokens = 0
+        for run in runs:
+            usage = run.get("usage")
+            if not isinstance(usage, dict):
+                continue
+            input_tokens += int(usage.get("prompt_tokens") or 0)
+            output_tokens += int(usage.get("completion_tokens") or 0)
+            prompt_details = usage.get("prompt_tokens_details")
+            cached = 0
+            if isinstance(prompt_details, dict):
+                cached = int(prompt_details.get("cached_tokens") or 0)
+            if not cached:
+                opencode = usage.get("opencode")
+                tokens = opencode.get("tokens") if isinstance(opencode, dict) else None
+                if isinstance(tokens, dict):
+                    cached = int(tokens.get("cache_read") or 0)
+            cached_tokens += cached
+            completion_details = usage.get("completion_tokens_details")
+            if isinstance(completion_details, dict):
+                reasoning_tokens += int(completion_details.get("reasoning_tokens") or 0)
+        return {
+            "input_tokens": input_tokens,
+            "output_tokens": output_tokens,
+            "cached_tokens": cached_tokens,
+            "reasoning_tokens": reasoning_tokens,
+            "total_tokens": input_tokens + output_tokens,
+            "cache_hit_rate": (cached_tokens / input_tokens) if input_tokens > 0 else 0,
+            "runs": len(runs),
+        }
+
+    def _spawned_event(self, root_id: str, agent_id: str) -> dict[str, Any] | None:
+        for event in self.store.events_of_type(root_id, "agent.spawned"):
+            if (event.get("data") or {}).get("agent_id") == agent_id:
+                return event
+        return None
+
+    def list_agents(self, session_id: str) -> list[dict[str, Any]]:
+        root_id, _ = self._agents_root(session_id)
+        agents = []
+        for child in self.store.list_children(root_id):
+            if child.get("agent_status") not in {"running", "idle"}:
+                continue
+            runs = self.store.session_runs(child["id"])
+            starts = [run.get("started_at") or run.get("created_at") for run in runs]
+            started_at = next((value for value in starts if value), child.get("created_at"))
+            # 与对话里的子代理卡保持同一来源：spawned 事件的 started_at / 事件时间。
+            spawned = self._spawned_event(root_id, child["id"])
+            if spawned is not None:
+                started_at = (
+                    (spawned.get("data") or {}).get("started_at")
+                    or spawned.get("created_at")
+                    or started_at
+                )
+            ended_at = None
+            if child.get("agent_status") not in {"running", "idle"}:
+                ends = [run.get("ended_at") for run in runs if run.get("ended_at")]
+                ended_at = max(ends) if ends else child.get("updated_at")
+            agents.append({
+                "agent_id": child["id"],
+                "name": child.get("agent_name") or child.get("title"),
+                "description": child.get("title"),
+                "permission": child.get("agent_permission"),
+                "status": child.get("agent_status"),
+                "created_at": child.get("created_at"),
+                # New additive fields (existing consumers keep working):
+                "started_at": started_at,
+                "elapsed_ms": _elapsed_ms(started_at, ended_at),
+                "usage": self._usage_totals(child["id"]),
+            })
+        return agents
+
+    def active_background_tasks(self, session_id: str) -> list[dict[str, Any]]:
+        """Live background shells for this session tree (parent + its sub-agents)."""
+        root_id, session = self._agents_root(session_id)
+        if session is None:
+            return []
+        allowed = {session_id, root_id}
+        try:
+            allowed.update(child["id"] for child in self.store.list_children(root_id))
+        except Exception:
+            pass
+        tasks = []
+        for job in list(self.shells.jobs.values()):
+            if getattr(job, "status", "") != "running":
+                continue
+            if getattr(job, "session_id", "") and job.session_id not in allowed:
+                continue
+            tasks.append({
+                "shell_id": job.id,
+                "session_id": job.session_id,
+                "command": job.command,
+                "label": job.label or job.command,
+                "cwd": job.cwd,
+                "status": job.status,
+                "started_at": job.started_at,
+                "elapsed_ms": _elapsed_ms(job.started_at),
+            })
+        tasks.sort(key=lambda item: item.get("started_at") or "")
+        return tasks
+
+    def agent_overview(self, session_id: str) -> dict[str, Any]:
+        """Additive read model for the Agents panel; existing session payloads are untouched."""
+        return {
+            "agents": self.list_agents(session_id),
+            "background": self.active_background_tasks(session_id),
+            "generated_at": utc_now(),
+        }
+
+    async def kill_agent(self, session_id: str, target: str) -> dict[str, Any] | None:
+        root_id, _ = self._agents_root(session_id)
+        child = self._find_child(root_id, target)
+        if child is None:
+            return None
+        if child.get("agent_status") in {"completed", "failed", "killed"}:
+            raise RuntimeError("子代理已结束，不能停止")
+        active = self.store.active_run(child["id"])
+        if active is not None:
+            await self.cancel(active["id"])
+        self.store.update_session(child["id"], agent_status="killed")
+        self._append(root_id, "agent.killed", {
+            "agent_id": child["id"],
+            "name": child.get("agent_name") or child.get("title"),
+        })
+        return {"agent_id": child["id"], "name": child.get("agent_name") or child.get("title")}
+
+    async def cancel(self, run_id: str) -> bool:
+        task = self._tasks.get(run_id)
+        if task is None or task.done():
+            return False
+        self.permissions.cancel_run(run_id)
+        task.cancel()
+        try:
+            await task
+        except asyncio.CancelledError:
+            pass
+        return True
+
+    async def shutdown(self) -> None:
+        tasks = [*self._tasks.values(), *self._loose_tasks]
+        for task in tasks:
+            task.cancel()
+        if tasks:
+            await asyncio.gather(*tasks, return_exceptions=True)
+        self._tasks.clear()
+        self._loose_tasks.clear()
+        await self.shells.shutdown()
+        await self.mcp.close()

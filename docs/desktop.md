@@ -112,6 +112,15 @@ Windows `msi/`+`nsis/`，macOS `dmg/`）。
 target triple 后缀的名字），或用 `BUDIAN_BACKEND_BIN` 指定路径。
 
 - 打包机需要 Python 3.12+；PyInstaller 与后端依赖在打包时安装，不进仓库。
+- **Linux 打包机还需要 `objdump`**（`apt-get install binutils`）：PyInstaller 6.x 用它
+  分析二进制依赖，缺失会直接报 `On Linux, objdump is required` 并中断构建。
+- 脚本用 `--add-data "<repo>/dist:dist"` 把前端一并塞进可执行文件；冻结后
+  `sidecar_entry.py` 会把 `BUDIAN_UI_DIR` 指向解包目录里的 `dist/`，`config.resolve_ui_dir()`
+  也会在读不到环境变量时回退到 `sys._MEIPASS/dist`。缺这一步的表现是：后端起来了，
+  但窗口一片空白、`GET /` 返回 404。
+- 若本机有 `rustc`，脚本会额外复制一份带目标三元组后缀的名字
+  （`budian-harness-sidecar-x86_64-unknown-linux-gnu`），这是 Tauri `externalBin`
+  打包时找的文件名；没有 `rustc` 时脚本会提示手工改名。
 - 必须在目标平台各自构建（macOS 上出 macOS 二进制）。
 - 尚未在本仓库开发容器验证（无 Rust、也无目标平台环境）；脚本只做了
   `bash -n` 与入口文件 `py_compile` 检查。

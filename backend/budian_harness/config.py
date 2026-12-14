@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import os
+import sys
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -17,6 +18,28 @@ def _env_int(name: str, default: int) -> int:
     if value is None or not value.strip():
         return default
     return int(value)
+
+
+def resolve_ui_dir() -> Path | None:
+    """Locate the static UI (`dist/`) for source checkouts and frozen builds.
+
+    PyInstaller one-file sets ``sys._MEIPASS`` to the extraction dir and
+    ``__file__`` lives inside it, so the source-relative default points at
+    ``/tmp/.../dist`` which does not exist. ``build-sidecar.sh`` bundles the UI
+    as ``dist/`` next to the extracted package, and ``sidecar_entry.py`` also
+    exports ``BUDIAN_UI_DIR``; this helper keeps the CLI/dev path unchanged.
+    """
+
+    explicit = os.getenv("BUDIAN_UI_DIR")
+    if explicit:
+        return Path(explicit).expanduser()
+    bundle = getattr(sys, "_MEIPASS", None)
+    if bundle:
+        bundled = Path(bundle) / "dist"
+        if (bundled / "index.html").is_file():
+            return bundled
+    source = Path(__file__).resolve().parents[2] / "dist"
+    return source
 
 
 @dataclass(slots=True)
@@ -89,9 +112,7 @@ class Settings:
         "BUDIAN_CACHE_PREWARM_MAX_TOKENS", 1
     ))
     serve_ui: bool = field(default_factory=lambda: _env_bool("BUDIAN_SERVE_UI", True))
-    ui_dir: Path | None = field(default_factory=lambda: Path(
-        os.getenv("BUDIAN_UI_DIR", str(Path(__file__).resolve().parents[2] / "dist"))
-    ))
+    ui_dir: Path | None = field(default_factory=resolve_ui_dir)
 
     @property
     def db_path(self) -> Path:

@@ -830,6 +830,12 @@ def create_app(
             "compact_threshold": settings.compact_threshold,
             # 启动对账发现「已标记发送但从未落库」的队列消息条数（静默丢消息的指标）。
             "lost_queue_items": int(getattr(app.state, "lost_queue_items", 0) or 0),
+            # 桌面端最常见的故障是「后端起来了但找不到 dist/」→ 白屏，这里直接暴露。
+            "ui_available": bool(
+                settings.serve_ui
+                and settings.ui_dir
+                and (settings.ui_dir / "index.html").is_file()
+            ),
         }
 
     @app.get("/api/cache-prewarm", dependencies=[Depends(auth)])
