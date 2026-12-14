@@ -27,6 +27,7 @@ One script installs on first run, starts the backend and opens the browser (defa
 - **Observability** — a 统计 floating panel from the top bar: duration, steps, files, input/output/reasoning/cached tokens, context level and threshold, compaction count, tokens/second, cache hit rate and rounds.
 - **Slash commands** — five commands: `/plan` `/goal` `/compact` `/model` (by id or index) and `/context`; receipts render as system notes and never pollute the user history.
 - **Teams** — sub-agent roster, concurrency cap, completion summaries and token stats; background jobs expose name, runtime and usage.
+- **Automation** — `schedule_task` runs a prompt on an interval or at a daily time (optional weekdays, pause/resume, missed runs collapse to the latest); `present_files` registers deliverables, renders download cards in the conversation, and the download endpoint re-validates the path against the recorded event on every request.
 - **Lightweight** — FastAPI plus a zero-build static frontend; no Node build chain, no system browser or sandbox dependency.
 
 ## Performance
@@ -40,7 +41,7 @@ One script installs on first run, starts the backend and opens the browser (defa
 | Skill directory per step | 109 ms | ~10 ms | 10x |
 | First-screen transfer | 642 KB | 170 KB | 3.8x |
 | Mixed round (3 read-only + 1 sensitive) | 6.25 s | 2.03 s | 3.1x |
-| Full test suite | 16:14 | 3:34 | 4.5x |
+| Full test suite | 16:14 | 3:43 | 4.4x |
 
 87% of end-to-end time is model generation plus network; zeroing all local work yields only 1.147x, so we do not promise 100x — we promise to push every local layer down to the floor. Details: [`docs/optimization-report.md`](docs/optimization-report.md).
 

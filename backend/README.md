@@ -2,7 +2,7 @@
 
 Python 本地运行时。前端 `dist/` 保持冻结，本目录通过 REST + WebSocket 对接现有 UI；启动时可直接把 `../dist` 挂到 `/`。
 
-当前状态：核心运行时和前端桥接已实现。2026-11-29 本环境全量测试 **278 passed**；浏览器使用脚本化供应商验证了带令牌的附件、审批、提问、子代理及文件预览。Go 三种协议和工具回环已离线测试；本轮未使用真实供应商密钥。
+当前状态：核心运行时和前端桥接已实现。2026-12-14 本环境全量测试 **890 passed**（223s）；浏览器使用脚本化供应商验证了带令牌的附件、审批、提问、子代理及文件预览。Go 三种协议和工具回环已离线测试；本轮未使用真实供应商密钥。
 
 逐页实现情况与缺口见 [`docs/prd-coverage.md`](docs/prd-coverage.md)；前端接入契约见 [`docs/frontend-integration.md`](docs/frontend-integration.md)。
 
@@ -104,6 +104,8 @@ sh scripts/test.sh -k goal       # 追加参数透传给 pytest
 | `list_agents` / `kill_agent` | 运行中列表、停止 |
 | `search_history` / `read_history` | 当前会话历史检索/按 ID 回读 |
 | `read_skill` | 读取已安装 Skill 全文 |
+| `present_files` | 登记工作区内交付文件（≤20 个、单个 ≤50 MB），推送 `deliverables.presented`，对话里出下载卡片 |
+| `schedule_task` | 定时任务：间隔（`30m`/`2h`/`1d`）或每天 `HH:MM` + 可选星期；`list`/`pause`/`resume`/`cancel`，到点投递 prompt |
 | `web_search` / `web_fetch` | DeepSeek Search/Fetch API；实时网页搜索与正文读取 |
 
 ### 权限
@@ -169,6 +171,9 @@ sh scripts/test.sh -k goal       # 追加参数透传给 pytest
 | POST | `/api/approvals/{id}` | 允许/始终允许/拒绝 |
 | GET | `/api/questions` | 待回答问题 |
 | POST | `/api/questions/{id}/answer` | 回答 |
+| GET/POST | `/api/schedules` | 定时任务列表/新建（`every` 或 `at`+`days` 二选一） |
+| PATCH/DELETE | `/api/schedules/{id}` | 暂停恢复/删除 |
+| GET | `/api/sessions/{id}/deliverables/{item_id}` | 下载 `present_files` 登记的交付文件（按事件重校验路径） |
 | GET/POST | `/api/skills` | 列表/上传安装 |
 | GET/DELETE | `/api/skills/{name}` | 读取/卸载 |
 | GET | `/api/files?path=` | 本地文件/图片预览 |
@@ -181,7 +186,7 @@ sh scripts/test.sh -k goal       # 追加参数透传给 pytest
 | GET | `/api/remote` | 远程控制占位，固定 `501 {"detail":"此功能开发中"}` |
 | WS | `/ws/sessions/{id}?after=0` | 历史回放 + 实时事件 |
 
-事件类型：`session.created`、`user.message`、`run.started`、`assistant.message`、`tool.call`、`tool.result`、`file.changed`、`shell.completed`、`shell.background.*`、`approval.*`、`question.*`、`plan.updated`、`goal.updated`、`goal.continued`、`context.updated`、`context.compacted`、`agent.spawned`、`agent.message`、`agent.completed`、`agent.failed`、`agent.killed`、`run.completed`、`run.failed`、`run.cancelled`。
+事件类型：`session.created`、`user.message`、`run.started`、`assistant.message`、`tool.call`、`tool.result`、`file.changed`、`shell.completed`、`shell.background.*`、`approval.*`、`question.*`、`plan.updated`、`goal.updated`、`goal.continued`、`context.updated`、`context.compacted`、`agent.spawned`、`agent.message`、`agent.completed`、`agent.failed`、`agent.killed`、`deliverables.presented`、`schedule.fired`、`run.completed`、`run.failed`、`run.cancelled`。
 
 流式 `assistant.delta`、`run.status` 是瞬态事件，不落库。
 
