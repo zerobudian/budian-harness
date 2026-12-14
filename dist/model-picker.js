@@ -134,11 +134,23 @@ function pickerProviders() {
   }];
 }
 
+// GLM / MiniMax 的预设能力：上下文与输出按官方文档（2026-12），两家都支持图片输入、
+// reasoning_effort 调档，但都没有原生联网搜索，所以 native_search 一律 false。
+const glmPresetMetadata={
+  'glm-5.4':{context:1000000,output:131072,image:true,search:false,efforts:['low','high','max'],protocol:'OpenAI Chat'},
+  'glm-5.3-flash':{context:1000000,output:131072,image:true,search:false,efforts:['low','high','max'],protocol:'OpenAI Chat'}
+};
+const minimaxPresetMetadata={
+  'MiniMax-M4':{context:1000000,output:131072,image:true,search:false,efforts:['low','medium','high','max'],protocol:'OpenAI Chat'}
+};
+
 function presetModelCapability(preset,id) {
   if(preset==='deepseek'&&id==='deepseek-flash'){
     return {context:1048576,output:null,image:true,native_search:true,efforts:['low','high','max'],default_effort:'high',protocol:'openai-chat'};
   }
-  const config=preset==='opencode-go'&&Object.hasOwn(opencodeGoModelMetadata,id)?opencodeGoModelMetadata[id]:null;
+  const presetTable=preset==='glm'?glmPresetMetadata:preset==='minimax'?minimaxPresetMetadata:
+    preset==='opencode-go'?opencodeGoModelMetadata:null;
+  const config=presetTable&&Object.hasOwn(presetTable,id)?presetTable[id]:null;
   if(!config)return null;
   return {
     context:config.context,output:null,image:config.image,native_search:false,efforts:[...config.efforts],default_effort:'high',

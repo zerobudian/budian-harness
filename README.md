@@ -27,7 +27,7 @@ cd budian-harness
 - **工具** — 文件读写与 diff、Shell（前台/后台/中断）、图片理解、网页搜索与抓取、内置浏览器（`agent-browser` 源码入仓，Apache-2.0）、MCP 客户端。
 - **控制** — 三态审批、只读规则短路、自动审批、随时中断、运行中命令一键转后台；所有事件落库可回放。
 - **上下文** — 85% 自动压缩并交接，旧轨迹不再重放；大输出外置；第三方内容统一加不可信信封。
-- **模型** — DeepSeek、OpenCode Go、任意 OpenAI / Anthropic 兼容端点；Key 只在本机；中途换模型重建上下文并明确标注。
+- **模型** — DeepSeek、OpenCode Go、GLM（国内 bigmodel / 国外 z.ai）、MiniMax（国内 minimax.cn / 国外 minimax.io）预设，以及任意 OpenAI / Anthropic 兼容端点；预设模型 GLM-5.4、GLM-5.3-Flash、MiniMax-M4；Key 只在本机；中途换模型重建上下文并明确标注。
 - **可观测** — 顶栏「统计」浮窗：用时、步骤、改动文件、输入/输出/思考/缓存 token、上下文水位与阈值、压缩次数、tokens/秒、命中率、轮次。
 - **快捷命令** — 5 个斜杠命令：`/plan` `/goal` `/compact` `/model`（按 id 或序号换模型）`/context`（当前上下文），回执以系统提示呈现、不污染用户历史。
 - **团队** — 子代理名册、并发上限、完成摘要与 token 统计；后台任务可查看名字、运行时间与用量。

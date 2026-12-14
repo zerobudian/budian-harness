@@ -35,6 +35,7 @@ if (typeof i18nRegister === 'function') i18nRegister({
   '下一步时发出':'Sends with next turn','立即发送':'Send now','撤回':'Remove','引用':'Quote',
   '追加消息':'Queue message','停止运行':'Stop run','发送消息':'Send message','完全权限':'Full permissions','自动审批':'Auto-approve',
   '交付文件':'Delivered files','下载':'Download','下载 {name}':'Download {name}',
+  '选择站点':'Choose region','国内站':'Domestic','国外站':'International',
   '定时任务':'Scheduled tasks','暂停':'Pause','恢复':'Resume','删除':'Delete','关闭':'Close','未命名':'Untitled',
   '每 {n} 天':'Every {n} days','每 {n} 小时':'Every {n} hours','每 {n} 分钟':'Every {n} minutes',
   '每天 {at}':'Daily at {at}','每 {n} 小时（{time}）':'Every {n} hours at {time}','每周{days} {at}':'Weekly on {days} at {at}','下次 {time}':'Next {time}',
@@ -392,7 +393,7 @@ function compressContext() {
   toast(t('上下文已压缩'));
 }
 
-let providers=[{id:'deepseek',name:'DeepSeek',url:'https://api.deepseek.com',protocol:'OpenAI Chat',models:['deepseek-flash'],context:1000000,image:true,search:true},{id:'opencode',name:'OpenCode Go',preset:'opencode-go',url:'https://opencode.ai/inference/go',protocol:'按模型自动',models:[...openCodeGoPresetModels],context:1000000,image:true,search:true}];
+let providers=[{id:'deepseek',name:'DeepSeek',url:'https://api.deepseek.com',protocol:'OpenAI Chat',models:['deepseek-flash'],context:1000000,image:true,search:true},{id:'opencode',name:'OpenCode Go',preset:'opencode-go',url:'https://opencode.ai/inference/go',protocol:'按模型自动',models:[...openCodeGoPresetModels],context:1000000,image:true,search:true},{id:'glm',name:'GLM',preset:'glm',url:'https://open.bigmodel.cn/api/paas/v4',protocol:'OpenAI Chat',models:['glm-5.4','glm-5.3-flash'],context:1000000,image:true,search:false},{id:'minimax',name:'MiniMax',preset:'minimax',url:'https://api.minimax.cn/v1',protocol:'OpenAI Chat',models:['MiniMax-M4'],context:1000000,image:true,search:false}];
 let providerIndex=0, settingsTab='基础', efforts=['low','high','max'];
 const current=()=>sessions.find(s=>s.id===active);
 function toast(text) { $('toast').textContent=text; $('toast').hidden=false; clearTimeout(toast.timer); toast.timer=setTimeout(()=>$('toast').hidden=true,2600); }

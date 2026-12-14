@@ -75,6 +75,8 @@
   `matchMedia` 主题监听(641-644)；**window capture 的 submit 拦截**(606)（并 `stopImmediatePropagation`）；
   `DOMContentLoaded` + 立即 `loadBasicSettingsFromBackend()`(724-725) → `/api/settings/basic`。
 - 关键校验：每供应商 ≤5 模型、上下文/档位校验、`ultra` 档只存在于 UI 不落库(597-598)。
+- **预设供应商**：`providerPresetDefinitions`(120) 里 deepseek / opencode-go / GLM / MiniMax / 自定义；GLM 与 MiniMax 各带
+  `sites`（国内站 / 国外站），点预设后先选站，`startProviderPresetDraft` 只把站点换成 base_url，模型列表共用。
 - **与 bridge 重叠**：api-bridge 也在 document capture 同步 `providerForm`(2696)，被这里的 window capture 提前终止 →
   providerForm 实际只走本文件的 `saveSettingsProvider`(473)；modelForm 才是桥的路径。
 

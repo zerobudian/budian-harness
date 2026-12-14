@@ -120,12 +120,20 @@ let tokenUsage={state:'unavailable'};
 const providerPresetDefinitions={
   deepseek:{name:'DeepSeek',base_url:'https://api.deepseek.com',models:['deepseek-flash'],keyUrl:'https://platform.deepseek.com/api_keys'},
   'opencode-go':{name:'OpenCode Go',base_url:'https://opencode.ai/inference/go',models:[...openCodeGoPresetModels],keyUrl:'https://opencode.ai/go'},
+  // 国内站/国外站是同一家供应商的两套端点，Key 也各自申请；站点不同不建两个供应商，
+  // 选站后只决定 base_url，模型列表共用。
+  glm:{name:'GLM',models:['glm-5.4','glm-5.3-flash'],keyUrl:'https://bigmodel.cn/usercenter/proj-mgmt/apikeys',
+    sites:[{id:'cn',label:'国内站',base_url:'https://open.bigmodel.cn/api/paas/v4'},
+           {id:'global',label:'国外站',base_url:'https://api.z.ai/api/paas/v4'}]},
+  minimax:{name:'MiniMax',models:['MiniMax-M4'],keyUrl:'https://platform.minimaxi.com/user-center/basic-information/interface-key',
+    sites:[{id:'cn',label:'国内站',base_url:'https://api.minimax.cn/v1'},
+           {id:'global',label:'国外站',base_url:'https://api.minimax.io/v1'}]},
   custom:{name:'',base_url:'',models:[]}
 };
 const settingsProtocols={'openai-chat':'OpenAI Chat','openai-responses':'OpenAI Responses','anthropic-messages':'Anthropic Messages'};
 
 function openProviderPresetMenu(anchor){
-  menu(anchor,'<div class="provider-preset-menu"><div class="preset-caption">'+t('添加供应商')+'</div>'+[['deepseek','DeepSeek',t('预设')],['opencode-go','OpenCode Go',t('预设')],['custom',t('自定义供应商'),'']].map(([id,name,tag])=>button('choose-preset','<span>'+name+'</span><small>'+tag+'</small>',id,'preset-option')).join('')+'</div>');
+  menu(anchor,'<div class="provider-preset-menu"><div class="preset-caption">'+t('添加供应商')+'</div>'+[['deepseek','DeepSeek',t('预设')],['opencode-go','OpenCode Go',t('预设')],['glm','GLM',t('预设')],['minimax','MiniMax',t('预设')],['custom',t('自定义供应商'),'']].map(([id,name,tag])=>button('choose-preset','<span>'+name+'</span><small>'+tag+'</small>',id,'preset-option')).join('')+'</div>');
 }
 const ECONOMY_CONTEXT_LIMIT=384_000;
 
@@ -156,12 +164,27 @@ function modelRowMarkup(model,index){
   return '<div class="model-settings-row"><strong>'+escapeHTML(model.id)+'</strong>'+modelContextMarkup(model)+modelEconomyMarkup(model,index)+button('edit-model',t('设置'),index,'secondary')+button('delete-model',icon('x'),index,'icon-btn')+note+'</div>';
 }
 
-function beginProviderPreset(kind){
+function beginProviderPreset(kind,anchor){
   if(!Object.hasOwn(providerPresetDefinitions,kind)||!providerData.configured||settingsBusy)return;
-  const preset=providerPresetDefinitions[kind],id='provider-'+crypto.randomUUID();
+  const preset=providerPresetDefinitions[kind];
+  // 国内站/国外站只差 base_url：先让用户选站，再生成草稿，避免同一个供应商出现两份重复配置。
+  if(Array.isArray(preset.sites)&&preset.sites.length){
+    const where=anchor||document.querySelector('[data-do="add-provider"]');
+    menu(where,'<div class="provider-preset-menu"><div class="preset-caption">'+t('选择站点')+' · '+escapeHTML(preset.name)+'</div>'+
+      preset.sites.map(site=>button('choose-preset-site','<span>'+t(site.label)+'</span><small>'+escapeHTML(new URL(site.base_url).host)+'</small>',kind+':'+site.id,'preset-option')).join('')+'</div>');
+    return;
+  }
+  startProviderPresetDraft(kind,null);
+}
+
+function startProviderPresetDraft(kind,siteId){
+  const preset=providerPresetDefinitions[kind];
+  if(!preset)return;
+  const site=(preset.sites||[]).find(item=>item.id===siteId)||null;
+  const id='provider-'+crypto.randomUUID();
   settingsSelectedProviderId=id;
-  settingsDraft={id,preset:kind,name:preset.name,base_url:preset.base_url,protocol:'openai-chat',enabled:true,
-    models:preset.models.map(id=>({id,name:id,economy_context:false,...presetModelCapability(kind,id)}))};
+  settingsDraft={id,preset:kind,name:preset.name,base_url:site?site.base_url:preset.base_url,protocol:'openai-chat',enabled:true,
+    models:preset.models.map(model=>({id:model,name:model,economy_context:false,...presetModelCapability(kind,model)}))};
   closeMenu();renderSettings();
   $('providerForm').elements[kind==='custom'?'name':'key'].focus();
 }
@@ -511,7 +534,8 @@ function handleSettingsPageAction(action,value,element) {
   if(action==='toggle-cache-prewarm'){toggleCachePrewarm();return true;}
   if(action==='about-website'){openAboutWebsite();return true;}
   if(action==='install-skill'){const input=$('skillFile');if(input)input.click();return true;}
-  if(action==='choose-preset'){beginProviderPreset(value);return true;}
+  if(action==='choose-preset'){beginProviderPreset(value,element);return true;}
+  if(action==='choose-preset-site'){const [kind,site]=String(value||'').split(':');startProviderPresetDraft(kind,site);return true;}
   if(action==='settings-provider'){if(!settingsBusy&&settingsSelectedProviderId!==value){selectSettingsProvider(value);renderSettings();}return true;}
   if(action==='provider-row-menu'){
     if(settingsBusy)return true;
@@ -547,7 +571,7 @@ function handleSettingsPageAction(action,value,element) {
     setupProviderEditing=true;settingsDraft=null;renderSetupProvider();return true;
   }
   if(action==='setup-retry'){loadProviderData(true);showApiSetup();return true;}
-  if(action==='setup-preset'){beginProviderPreset(value);return true;}
+  if(action==='setup-preset'){beginProviderPreset(value,element);return true;}
   if(action==='setup-back'){setupProviderEditing=false;settingsDraft=null;settingsSelectedProviderId=null;showApiSetup();return true;}
   if(action==='about-agreement'){dialog(t('用户协议 · 草案'),'<div class="agreement-copy"><h3>'+t('协议要点')+'</h3><p><strong>'+t('合法使用')+'</strong> '+t('请合法使用本产品，并遵守适用的法律法规及第三方服务条款。你需要确认自己有权访问和处理所选择的文件、工作区与账号。')+'</p><p><strong>'+t('后果自负')+'</strong> '+t('后果自负：你对授权代理执行的操作与使用生成结果的方式负责；本产品按现状提供，不保证模型输出准确完整。')+'</p><details class="agreement-full"><summary>'+t('完整条款草案')+'</summary><p>'+t('本协议为 budian harness 的草案，正式发布前将进一步完善。')+'</p><h3>'+t('使用与责任')+'</h3><p>'+t('请合法使用本产品，并遵守适用的法律法规及第三方服务条款。你需要确认自己有权访问和处理所选择的文件、工作区与账号。')+'</p><h3>'+t('代理与工具')+'</h3><p>'+t('代理可能读取或修改文件、执行命令和访问网络。请根据任务选择权限，并检查重要操作及生成结果；你应对自己授权的操作负责。')+'</p><h3>'+t('模型与第三方服务')+'</h3><p>'+t('你可以连接自己的模型供应商。相关服务、使用额度和数据处理受对应供应商的条款约束；请妥善管理 API Key 与登录凭据。')+'</p><h3>'+t('适用法律与用户权利')+'</h3><p>'+t('本产品的使用应遵守你所在地适用的法律法规。若本协议与适用法律中的强制性规定冲突，以该规定为准；本协议不排除或限制法律赋予你的消费者、隐私及其他不可放弃的权利。')+'</p><h3>'+t('免责声明与责任限制')+'</h3><p>'+t('在法律允许的最大范围内，本产品按“现状”和“可用状态”提供，不保证模型输出准确完整、工具执行持续可用或适合特定用途。对于模型生成内容、你授权的文件与命令操作、第三方服务、网络或系统故障及不可抗力造成的损失，我们在法律允许免责的范围内概不负责；依法不得免除或限制的责任除外。')+'</p><h3>'+t('反馈与联系')+'</h3><p>'+t('如有使用体验建议、问题或疑问，可通过关于页面提供的邮箱联系我们。')+'</p></details></div>');return true;}
   if(action==='language-menu'){menu(element,'<div class="language-menu">'+['简体中文','English'].map(name=>button('choose-language','<span>'+escapeHTML(name)+'</span>'+(name===basicSettings.language?icon('check'):''),name,'language-option')).join('')+'</div>');return true;}
