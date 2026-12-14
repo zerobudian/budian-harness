@@ -7,7 +7,7 @@
 
 | 关键位置 | 内容 |
 |---|---|
-| `index.html:9-11` | 三个 CSS：ui.css / model-picker.css / session-stats.css（均 `?v=20261214c`） |
+| `index.html:9-11` | 三个 CSS：ui.css（`?v=20261214g`）/ model-picker.css（`?v=20261214u`）/ session-stats.css（`?v=20261214c`）——三者各自独立版本号，改哪个 bump 哪个 |
 | `index.html:12-20` | **defer 顺序即依赖顺序**：i18n → slash-commands → session-stats → app.js → api-bridge → model-picker → greeting → settings-page → xiaolan-ui |
 | `index.html:23-88` | `.app`：侧栏(24)、顶栏(38)、stage/feed(49-50)、home(51-53)、composer-area(54-77)、右栏 inspector(80-86)、scrim(87) |
 | `index.html:89-92` | `#settingsPage` 整页视图（与 `.app` 互斥隐藏） |

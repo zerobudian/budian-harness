@@ -7,7 +7,7 @@
 全量后端测试 **782 passed / 3:57**；真实模型 E2E 功能矩阵 **14/14 PASS**。
 
 > 之后又叠了多轮审计修复。**最新实测（2026-12-14）**：`main` = `dbb138e`，
-> 全量测试 **842 passed / 4:28**（新增审批 argv、跨会话 shell 隔离、桌面打包链等回归）。
+> 全量测试 **871 passed / 3:48**（12-14 收工前只读验收复跑；新增自动审批策略、选模型、第三方推广拦截等回归）。
 > 本表下方各条的实现位置仍是有效索引；测试数字以上面这行为准。
 
 ## 一、原始 7 条要求
@@ -61,7 +61,7 @@
 
 ```sh
 cd backend
-python3 -m pytest -q                       # 842 passed（2026-12-14）
+python3 -m pytest -q                       # 871 passed（2026-12-14）
 python3 scripts/bench.py --runs 3
 python3 scripts/tool_bench.py --runs 15
 python3 scripts/e2e_bench.py --runs 10
