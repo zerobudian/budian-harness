@@ -373,6 +373,103 @@ class EventStore:
             conn.close()
         return int(row["seq"])
 
+    # -- schedules --------------------------------------------------------
+    _SCHEDULE_FIELDS = {
+        "title", "prompt", "kind", "interval_seconds", "at_time", "days",
+        "session_id", "workspace", "model", "effort", "enabled",
+        "next_run_at", "last_run_at", "last_event_seq",
+    }
+
+    def create_schedule(
+        self,
+        *,
+        title: str,
+        prompt: str,
+        kind: str,
+        next_run_at: str,
+        interval_seconds: int | None = None,
+        at_time: str | None = None,
+        days: str = "",
+        session_id: str | None = None,
+        workspace: str | None = None,
+        model: str | None = None,
+        effort: str | None = None,
+        schedule_id: str | None = None,
+    ) -> dict[str, Any]:
+        schedule_id = schedule_id or new_id("sch")
+        now = utc_now()
+        conn = connect(self.db_path)
+        try:
+            with conn:
+                conn.execute(
+                    "INSERT INTO schedules(id,title,prompt,kind,interval_seconds,at_time,days,"
+                    "session_id,workspace,model,effort,enabled,created_at,updated_at,next_run_at,"
+                    "last_run_at,last_event_seq) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                    (
+                        schedule_id, title, prompt, kind, interval_seconds, at_time, days,
+                        session_id, workspace, model, effort, 1, now, now, next_run_at,
+                        None, 0,
+                    ),
+                )
+        finally:
+            conn.close()
+        return self.get_schedule(schedule_id) or {}
+
+    def get_schedule(self, schedule_id: str) -> dict[str, Any] | None:
+        conn = connect(self.db_path)
+        try:
+            row = conn.execute("SELECT * FROM schedules WHERE id=?", (schedule_id,)).fetchone()
+        finally:
+            conn.close()
+        return dict(row) if row else None
+
+    def list_schedules(self) -> list[dict[str, Any]]:
+        conn = connect(self.db_path)
+        try:
+            rows = conn.execute(
+                "SELECT * FROM schedules ORDER BY enabled DESC, next_run_at ASC"
+            ).fetchall()
+        finally:
+            conn.close()
+        return [dict(row) for row in rows]
+
+    def update_schedule(self, schedule_id: str, **fields: Any) -> dict[str, Any] | None:
+        updates = {key: value for key, value in fields.items() if key in self._SCHEDULE_FIELDS}
+        if updates:
+            updates["updated_at"] = utc_now()
+            assignments = ", ".join(f"{key}=?" for key in updates)
+            conn = connect(self.db_path)
+            try:
+                with conn:
+                    conn.execute(
+                        f"UPDATE schedules SET {assignments} WHERE id=?",
+                        (*updates.values(), schedule_id),
+                    )
+            finally:
+                conn.close()
+        return self.get_schedule(schedule_id)
+
+    def delete_schedule(self, schedule_id: str) -> bool:
+        conn = connect(self.db_path)
+        try:
+            with conn:
+                row = conn.execute("DELETE FROM schedules WHERE id=?", (schedule_id,))
+                return row.rowcount > 0
+        finally:
+            conn.close()
+
+    def due_schedules(self, now_iso: str, limit: int = 20) -> list[dict[str, Any]]:
+        conn = connect(self.db_path)
+        try:
+            rows = conn.execute(
+                "SELECT * FROM schedules WHERE enabled=1 AND next_run_at<=? "
+                "ORDER BY next_run_at ASC LIMIT ?",
+                (now_iso, max(1, int(limit))),
+            ).fetchall()
+        finally:
+            conn.close()
+        return [dict(row) for row in rows]
+
     # -- runs -------------------------------------------------------------
     def list_runs(self, status: str | None = None) -> list[dict[str, Any]]:
         """All runs, optionally filtered by status (used for startup reconciliation)."""

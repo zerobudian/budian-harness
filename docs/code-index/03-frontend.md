@@ -122,7 +122,8 @@
 `renderMessageTurns()`(1045)：按 `role==='user'` 切 turn，非 user 归上一 turn →
 user 三态（`commandResult` 胶囊 1059 / `synthetic|injection` 系统行 1060 / 普通气泡 1063）→
 assistant 段把本 turn 所有 `tools` 合并成一条轨迹：`renderRunTrace({...},traceKey)`(1071) →
-`answerMarkup`(1026)+`finishReasonNote`(1015) 逐条答案(1072-1075) → 子代理卡 `mergeTurnAgents`(251)+`turnAgentCards`(264)。
+`answerMarkup`(1026)+`finishReasonNote`(1015) 逐条答案(1072-1075) → 交付物卡 `deliverableCards`(新增)：从本 turn 各 step 的 `step.deliverables` 汇总，插在答案与运行状态之间，卡片整行是 `<a download>`，指向 `GET /api/sessions/{id}/deliverables/{item}`；大小格式由 `formatFileSize` 处理（B/KB/MB/GB）。
+→ 子代理卡 `mergeTurnAgents`(251)+`turnAgentCards`(264)。
 
 `renderRunTrace()`(632)：逐 step 渲染 —— thinking 块（可展开 `reasoning`，自动展开受 `cotCollapsedSteps` 抑制，641-660）/
 tool 行（`toolLabelParts`(735) 拆路径、状态四态 `失败·已停止·等待结果·完成`(657)、`deltaMarkup`(599)、
@@ -189,6 +190,7 @@ shell 卡 `renderShellBackground`(503)、运行中 shell 首次自动展开(673)
 | `assistant.message`(1561) | `message.text/usage/reasoning/_tokens/finishReason`、`tool_calls`→`upsertCallStep`、`meta.stream.delete` | `scheduleRender(20)` |
 | `tool.call`(1604) | `ensureAssistant`(1179) + `upsertCallStep`(1138)，`stepIndex` 索引 | `scheduleRender(20)` |
 | `tool.result`(1614) | `step.status/durationMs/output`（截断 20000 字符） | `scheduleRender(20)` |
+| `deliverables.presented`(1641) | `step.deliverables`（按 `tool_call_id` 挂到步骤）+ `session.deliverables` | `scheduleRender(20)` |
 | `file.changed`(1629) | `files[path]={path,plus,minus,lines}`；`step.kind='modify'+diff` 或补一条 modify step | `scheduleRender(20)` |
 | `context.updated`(1679) | `contextTokens`、`session.contextTokens/contextDetails` | `renderStripSafe`(353) |
 | `context.compacted`(1694) | — | `renderStripSafe` + toast |

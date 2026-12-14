@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import datetime as dt
 import json
 import mimetypes
 import os
@@ -156,6 +157,19 @@ class MessageCreate(BaseModel):
     language: Literal["zh", "en"] | None = None
 
 
+class ScheduleCreate(BaseModel):
+    title: str = Field(min_length=1, max_length=200)
+    prompt: str = Field(min_length=1, max_length=20_000)
+    every: str | None = Field(default=None, max_length=40)
+    at: str | None = Field(default=None, max_length=5)
+    days: list[int] = Field(default_factory=list, max_length=7)
+    session_id: str | None = None
+
+
+class SchedulePatch(BaseModel):
+    enabled: bool | None = None
+
+
 class ApprovalDecision(BaseModel):
     decision: Literal["allow", "allow_always", "deny"]
     remember: bool = False
@@ -247,6 +261,28 @@ def _provider_payload(
 
 _STATS_ACCUMULATOR_LIMIT = 24
 _STATS_FEED_BATCH = 2000
+
+
+def _find_deliverable(store: EventStore, session_id: str, item_id: str) -> dict[str, Any] | None:
+    """在事件流里找登记的交付物（分页扫描，命中即返回）。"""
+    cursor = 0
+    while True:
+        batch = store.list_events(session_id, after_seq=cursor, limit=2000)
+        if not batch:
+            return None
+        for event in batch:
+            if event.get("type") != "deliverables.presented":
+                cursor = max(cursor, int(event.get("seq") or 0))
+                continue
+            data = event.get("data") or {}
+            items = data.get("items") if isinstance(data, dict) else None
+            if isinstance(items, list):
+                for item in items:
+                    if isinstance(item, dict) and item.get("id") == item_id:
+                        return item
+            cursor = max(cursor, int(event.get("seq") or 0))
+        if len(batch) < 2000:
+            return None
 
 
 def _session_stats_accumulator(
@@ -457,6 +493,13 @@ def create_app(
         )
         app.state.store = store
         app.state.runtime = runtime
+        # 定时任务：到点把 prompt 投进会话；停机期间错过的只补最近一次。
+        from .schedules import ScheduleRunner
+
+        scheduler = ScheduleRunner(store, runtime)
+        runtime.scheduler = scheduler
+        app.state.scheduler = scheduler
+        scheduler.start()
         # 全局缓存预热：后台按间隔重放最近请求的前缀，刷新供应商侧 KV 缓存 TTL。
         # 只影响延迟/费用，不影响对话内容；关闭后完全不发任何后台请求。
         stored_prewarm = True
@@ -551,6 +594,10 @@ def create_app(
             if prewarm_task is not None:
                 prewarm_task.cancel()
                 await asyncio.gather(prewarm_task, return_exceptions=True)
+            try:
+                await scheduler.stop()
+            except Exception:
+                pass
             await runtime.shutdown()
             # 审计 A4：关闭共享连接池，避免解释器退出时留下未关闭的传输层。
             await router.aclose()
@@ -1332,6 +1379,81 @@ def create_app(
             raise HTTPException(status_code=404, detail="skill not found")
         return {"removed": True, "name": name}
 
+    # -- 定时任务 ---------------------------------------------------------
+    @app.get("/api/schedules", dependencies=[Depends(auth)])
+    async def list_schedules() -> dict[str, Any]:
+        store: EventStore = app.state.store
+        return {"schedules": store.list_schedules()}
+
+    @app.post("/api/schedules", dependencies=[Depends(auth)])
+    async def create_schedule(body: ScheduleCreate) -> dict[str, Any]:
+        from .schedules import ScheduleError, next_occurrence, parse_at_time, parse_days, parse_interval
+
+        store: EventStore = app.state.store
+        if bool(body.every) == bool(body.at):
+            raise HTTPException(status_code=400, detail="every 和 at 二选一")
+        if body.session_id and store.get_session(body.session_id) is None:
+            raise HTTPException(status_code=404, detail="session not found")
+        try:
+            if body.every:
+                kind = "interval"
+                interval_seconds: int | None = parse_interval(body.every)
+                at_time = None
+                days = ""
+            else:
+                kind = "daily"
+                interval_seconds = None
+                parse_at_time(body.at)
+                at_time = str(body.at).strip()
+                days = parse_days(body.days)
+        except ScheduleError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from None
+        now = dt.datetime.now(dt.timezone.utc)
+        upcoming = next_occurrence(
+            {"kind": kind, "interval_seconds": interval_seconds, "at_time": at_time, "days": days},
+            now,
+        )
+        session = store.get_session(body.session_id) if body.session_id else None
+        created = store.create_schedule(
+            title=body.title.strip(),
+            prompt=body.prompt,
+            kind=kind,
+            next_run_at=upcoming.isoformat(timespec="seconds"),
+            interval_seconds=interval_seconds,
+            at_time=at_time,
+            days=days,
+            session_id=body.session_id,
+            workspace=(session or {}).get("workspace"),
+            model=(session or {}).get("model"),
+            effort=(session or {}).get("effort"),
+        )
+        return created
+
+    @app.patch("/api/schedules/{schedule_id}", dependencies=[Depends(auth)])
+    async def patch_schedule(schedule_id: str, body: SchedulePatch) -> dict[str, Any]:
+        from .schedules import next_occurrence
+
+        store: EventStore = app.state.store
+        row = store.get_schedule(schedule_id)
+        if row is None:
+            raise HTTPException(status_code=404, detail="schedule not found")
+        if body.enabled is None:
+            return row
+        updated = store.update_schedule(schedule_id, enabled=1 if body.enabled else 0) or row
+        if body.enabled:
+            upcoming = next_occurrence(updated, dt.datetime.now(dt.timezone.utc))
+            updated = store.update_schedule(
+                schedule_id, next_run_at=upcoming.isoformat(timespec="seconds")
+            ) or updated
+        return updated
+
+    @app.delete("/api/schedules/{schedule_id}", dependencies=[Depends(auth)])
+    async def delete_schedule(schedule_id: str) -> dict[str, Any]:
+        store: EventStore = app.state.store
+        if not store.delete_schedule(schedule_id):
+            raise HTTPException(status_code=404, detail="schedule not found")
+        return {"deleted": schedule_id}
+
     @app.get("/api/providers", dependencies=[Depends(auth)])
     async def list_providers() -> dict[str, Any]:
         store: SettingsStore = app.state.settings_store
@@ -1723,6 +1845,48 @@ def create_app(
             raise HTTPException(status_code=413, detail="file too large to preview")
         media_type = mimetypes.guess_type(file_path.name)[0] or "application/octet-stream"
         return FileResponse(file_path, media_type=media_type)
+
+    @app.get("/api/sessions/{session_id}/deliverables/{item_id}", dependencies=[Depends(auth)])
+    async def get_deliverable(session_id: str, item_id: str) -> FileResponse:
+        """交付物下载：只认该会话 `deliverables.presented` 事件里登记过的工作区文件。
+
+        不能复用 `/api/files?path=`——那接受任意路径。这里按事件里的相对路径重新
+        拼回工作区并再做一次边界校验，路径穿越、登记后文件被移出工作区都拒绝。
+        """
+        store: EventStore = app.state.store
+        session = store.get_session(session_id)
+        if session is None:
+            raise HTTPException(status_code=404, detail="session not found")
+        item = _find_deliverable(store, session_id, item_id)
+        if item is None:
+            raise HTTPException(status_code=404, detail="deliverable not found")
+        workspace_value = session.get("workspace")
+        try:
+            workspace = Path(workspace_value).expanduser().resolve(strict=True) if workspace_value else Path.cwd().resolve(strict=True)
+        except (OSError, RuntimeError) as exc:
+            raise HTTPException(status_code=404, detail="deliverable not found") from exc
+        relative = item.get("path")
+        if not isinstance(relative, str) or not relative:
+            raise HTTPException(status_code=404, detail="deliverable not found")
+        try:
+            target = (workspace / relative).resolve(strict=True)
+        except (OSError, RuntimeError) as exc:
+            raise HTTPException(status_code=404, detail="deliverable not found") from exc
+        if not target.is_relative_to(workspace) or not target.is_file():
+            raise HTTPException(status_code=404, detail="deliverable not found")
+        data_dir = settings.data_dir.resolve()
+        if target.is_relative_to(data_dir) and not target.is_relative_to((data_dir / "uploads").resolve()):
+            raise HTTPException(status_code=403, detail="file is inside the app data directory")
+        try:
+            size = target.stat().st_size
+        except OSError as exc:
+            raise HTTPException(status_code=404, detail="deliverable not found") from exc
+        if size > 50_000_000:
+            raise HTTPException(status_code=413, detail="file too large to download")
+        name = item.get("name") if isinstance(item.get("name"), str) else target.name
+        media_type = item.get("mime") if isinstance(item.get("mime"), str) else None
+        media_type = media_type or mimetypes.guess_type(target.name)[0] or "application/octet-stream"
+        return FileResponse(target, media_type=media_type, filename=name)
 
     @app.get("/play")
     async def playground() -> FileResponse:

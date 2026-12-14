@@ -62,31 +62,20 @@
 - 手机端 Escape 可收起左侧抽屉（原来只能点背板）。
 - 测试 824 → **871 passed**（12-14 收工前实测）。
 
-## 明天的任务清单（2026-12-15，按优先级）
+## 2026-12-14 晚 · B 类全部完成（等 A 类拍板）
 
-编号 A 类需要你拍板，B 类我可以直接做。验收子代理的结论先看，再决定先后。
+原「明天的任务清单」里 B 类 5 项已全部落地，A 类仍等你决定。
 
-### A · 需要你点头
+| # | 事项 | 结果 | 验证 |
+| --- | --- | --- | --- |
+| 5 | 定时任务 | `schedules` 表 + `ScheduleRunner`（20s tick，停机只补最近一次）+ `schedule_task` 工具 + `GET/POST/PATCH/DELETE /api/schedules`；触发链 `schedule.fired → user.message → run` 落库可回放 | `test_schedules.py` 10 条；真机 60s 间隔实测 09:53:19 自动建会话并跑完 mock 回复 |
+| 6 | 交付物 | `present_files` 工具（限工作区、去重、50MB 上限）+ `deliverables.presented` 事件 + `GET /api/sessions/{id}/deliverables/{item}`（按事件记录重新校验，拒绝 `../`、data_dir、已删除文件）+ 对话卡片（名称/大小/说明/下载） | `test_deliverables.py` 7 条 + 卡片契约；Playwright 实测卡片 780×60、下载 200 `attachment; filename="report.md"` |
+| 7 | 免责小字 | 输入框下「AI 可能有误，请注意甄别」，`data-i18n-text` 中英切换 | 11px、对比度 5.48–5.72（浅）/7.49–7.56（深），1440/390/360/320 均可见，首页与对话态居中未破（+9.9px / +19.8px 抬升） |
+| 8 | 重放二阶验证 | 12,000 事件冷开：回填 49.4s、最长任务 906ms、总阻塞 20.0s；6,000 对照：17.3s / 349ms / 4.7s。结论：先做渲染合批，暂不上虚拟化 | 数据写进 `performance-tuning.md` §7 |
+| 9 | code-index | 补 `test_frontend_race_contracts.py`、`test_approval_auditor.py`（n=6）与调度/交付物新文件 | 索引与 `.py` 计数一致 |
 
-1. **字体决定（P2-10）**：`--font` 首选 Inter 但没随包（`fc-list | grep -ci inter` = 0、
-   `dist/*.woff2` 为空），跨设备字宽会变。三条路：自带 woff2 / 改系统字体栈 / 删掉 Inter 引用。
-2. **深色 composer 边框 1.39:1**：需要一档可见的 border token，属视觉语言，先量后定。
-3. **360/320 模型控件截断**：冻结区遗留，等你确认后再动。
-4. **桌面分发方向**：安装包未签名、无自动更新、构建未在本机实测。要么把「仅本地运行」
-   写进产品定义、这周发内测；要么补签名与更新链，之后再谈公开。
-
-### B · 我可以直接做
-
-5. **定时任务（schedule）**：SQLite 调度表 + 后台 tick 循环 + REST API + agent 工具
-   （创建/列出/取消），支持周期与暂停、错过只补最近一次。落库可回放。
-6. **交付物（present）**：`present_files` 工具 + `deliverables.presented` 事件 +
-   限工作区的下载接口 + 对话内卡片（文件大小、点开下载）。
-7. **输入框下方免责小字**：「AI 可能有误，请注意甄别」。注意别破坏输入框居中
-   （首页 `margin-bottom:9vh` 与对话态位置都要复测），11–12px 文字要过 4.5:1 对比度，
-   中英双语走 i18n 字典。
-8. **重放性能二阶验证**：先量 12000 事件再决定要不要窗口化渲染；6000 事件时最长任务已 375ms。
-9. **code-index 补齐**：`test_frontend_race_contracts.py`（8 条契约）、
-   `test_approval_auditor.py` 新增的选模型与策略用例。
+A 类仍是四个待拍板项（字体、深色 composer 边框 token、360/320 模型控件截断、桌面分发方向），
+没有你的确认不动。
 
 ## 已完成（2026-12-14 · 严苛审计批次）
 

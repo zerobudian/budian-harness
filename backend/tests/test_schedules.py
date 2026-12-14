@@ -1,0 +1,242 @@
+from __future__ import annotations
+
+import datetime as dt
+
+import pytest
+from fastapi.testclient import TestClient
+
+from budian_harness.app import create_app
+from budian_harness.config import Settings
+from budian_harness.providers.mock import MockProvider
+from budian_harness.runtime import ActiveRunError
+from budian_harness.schedules import (
+    ScheduleError,
+    ScheduleRunner,
+    local_tz,
+    next_occurrence,
+    parse_at_time,
+    parse_days,
+    parse_interval,
+)
+from budian_harness.settings_store import MemorySecretStore
+from budian_harness.store import EventStore
+from budian_harness.tools.base import ToolContext
+from budian_harness.tools.schedule import ScheduleTaskTool
+
+
+@pytest.fixture()
+def store(tmp_path):
+    return EventStore(tmp_path / "harness.sqlite3")
+
+
+class FakeRuntime:
+    def __init__(self, busy: bool = False):
+        self.started: list[tuple[str, str]] = []
+        self.queued: list[tuple[str, str]] = []
+        self.busy = busy
+
+    async def start_run(self, session_id: str, *, text: str, **_: object) -> dict:
+        if self.busy:
+            raise ActiveRunError("会话正在运行")
+        self.started.append((session_id, text))
+        return {"run": {"id": "run_fake"}}
+
+    def enqueue_message(self, session_id: str, *, text: str, **_: object) -> dict:
+        self.queued.append((session_id, text))
+        return {"queued": True}
+
+
+def test_parse_interval_and_days():
+    assert parse_interval("30m") == 1800
+    assert parse_interval("2h") == 7200
+    assert parse_interval("1d") == 86400
+    assert parse_interval(120) == 120
+    for bad in ("30s", "abc", 0, -5, 400 * 86400):
+        with pytest.raises(ScheduleError):
+            parse_interval(bad)
+    assert parse_days(["一", "三"]) == "1,3"
+    assert parse_days("1, 7") == "1,7"
+    assert parse_days([]) == ""
+    with pytest.raises(ScheduleError):
+        parse_days([9])
+    assert parse_at_time("08:30") == (8, 30)
+    with pytest.raises(ScheduleError):
+        parse_at_time("8:30")
+
+
+def test_next_occurrence_interval_and_daily():
+    now = dt.datetime(2026, 12, 15, 10, 0, tzinfo=dt.timezone.utc)
+    interval = next_occurrence({"kind": "interval", "interval_seconds": 1800}, now)
+    assert interval == now + dt.timedelta(minutes=30)
+
+    tz = local_tz()
+    local_now = now.astimezone(tz)
+    later_same_day = next_occurrence({"kind": "daily", "at_time": "23:59"}, local_now)
+    assert later_same_day.astimezone(tz).strftime("%H:%M") == "23:59"
+    assert later_same_day.date() == local_now.date()
+
+    already_passed = next_occurrence({"kind": "daily", "at_time": "00:01"}, local_now)
+    assert already_passed > later_same_day
+    assert already_passed.astimezone(tz).day == (local_now + dt.timedelta(days=1)).day
+
+
+def test_next_occurrence_respects_weekdays():
+    tz = local_tz()
+    # 2026-12-15 是周二；只允许周一 ⇒ 下一次是 12-21。
+    after = dt.datetime(2026, 12, 15, 12, 0, tzinfo=tz)
+    nxt = next_occurrence({"kind": "daily", "at_time": "09:00", "days": "1"}, after)
+    assert nxt.astimezone(tz).isoweekday() == 1
+    assert nxt.astimezone(tz).date() == dt.date(2026, 12, 21)
+
+
+def test_store_schedule_crud(store):
+    created = store.create_schedule(
+        title="晨报", prompt="汇总今天的日程", kind="daily",
+        at_time="08:30", days="1,3,5", next_run_at="2026-12-15T00:30:00+00:00",
+    )
+    assert created["id"].startswith("sch_")
+    assert [row["id"] for row in store.list_schedules()] == [created["id"]]
+
+    updated = store.update_schedule(created["id"], enabled=0)
+    assert updated["enabled"] == 0
+    assert store.due_schedules("2026-12-16T00:00:00+00:00") == []
+
+    store.update_schedule(created["id"], enabled=1)
+    assert [row["id"] for row in store.due_schedules("2026-12-16T00:00:00+00:00")] == [created["id"]]
+    assert store.delete_schedule(created["id"]) is True
+    assert store.delete_schedule(created["id"]) is False
+
+
+async def test_runner_fires_once_and_advances(store):
+    runtime = FakeRuntime()
+    runner = ScheduleRunner(store, runtime)
+    created = store.create_schedule(
+        title="提醒", prompt="该喝水了", kind="interval", interval_seconds=600,
+        next_run_at="2026-12-14T00:00:00+00:00",
+    )
+
+    fired = await runner.tick(dt.datetime(2026, 12, 15, 12, 0, tzinfo=dt.timezone.utc))
+    assert [item["schedule_id"] for item in fired] == [created["id"]]
+    assert runtime.started and runtime.started[0][1] == "该喝水了"
+    row = store.get_schedule(created["id"])
+    assert row["next_run_at"] > "2026-12-15T12:00:00+00:00"
+    events = store.list_events(row["session_id"])
+    assert any(event["type"] == "schedule.fired" for event in events)
+
+    # 同一时刻再 tick 不会重复触发。
+    assert await runner.tick(dt.datetime(2026, 12, 15, 12, 0, tzinfo=dt.timezone.utc)) == []
+
+
+async def test_runner_collapses_missed_runs(store):
+    runtime = FakeRuntime()
+    runner = ScheduleRunner(store, runtime)
+    created = store.create_schedule(
+        title="每小时", prompt="ping", kind="interval", interval_seconds=3600,
+        next_run_at="2026-12-01T00:00:00+00:00",
+    )
+    fired = await runner.tick(dt.datetime(2026, 12, 15, 12, 0, tzinfo=dt.timezone.utc))
+    assert len(fired) == 1
+    row = store.get_schedule(created["id"])
+    assert row["next_run_at"] == "2026-12-15T13:00:00+00:00"
+
+
+async def test_runner_creates_session_and_queues_when_busy(store):
+    runner = ScheduleRunner(store, FakeRuntime())
+    created = store.create_schedule(
+        title="新建会话的任务", prompt="做点什么", kind="interval", interval_seconds=600,
+        next_run_at="2026-12-14T00:00:00+00:00",
+    )
+    await runner.tick(dt.datetime(2026, 12, 15, 12, 0, tzinfo=dt.timezone.utc))
+    row = store.get_schedule(created["id"])
+    assert row["session_id"], "没有指定会话时应新建一个"
+    assert store.get_session(row["session_id"])["title"] == "新建会话的任务"
+
+    busy = FakeRuntime(busy=True)
+    busy_runner = ScheduleRunner(store, busy)
+    created2 = store.create_schedule(
+        title="忙线任务", prompt="排队吧", kind="interval", interval_seconds=600,
+        next_run_at="2026-12-14T00:00:00+00:00",
+    )
+    await busy_runner.tick(dt.datetime(2026, 12, 15, 12, 0, tzinfo=dt.timezone.utc))
+    assert busy.queued and busy.queued[0][1] == "排队吧"
+    assert store.get_schedule(created2["id"])["last_run_at"] is not None
+
+
+async def test_schedule_tool_create_list_pause_cancel(store, tmp_path):
+    ctx = ToolContext(session_id="ses_x", run_id="run_x", workspace=tmp_path, store=store)
+
+    created = await ScheduleTaskTool().run(
+        {"action": "create", "title": "日报", "prompt": "写日报", "every": "2h"}, ctx
+    )
+    assert not created.is_error, created.content
+    listed = await ScheduleTaskTool().run({"action": "list"}, ctx)
+    assert "日报" in listed.content
+    schedule_id = store.list_schedules()[0]["id"]
+
+    paused = await ScheduleTaskTool().run({"action": "pause", "id": schedule_id}, ctx)
+    assert "已暂停" in paused.content
+    assert store.get_schedule(schedule_id)["enabled"] == 0
+    resumed = await ScheduleTaskTool().run({"action": "resume", "id": schedule_id}, ctx)
+    assert "已恢复" in resumed.content
+
+    cancelled = await ScheduleTaskTool().run({"action": "cancel", "id": schedule_id}, ctx)
+    assert "已删除" in cancelled.content
+    assert store.list_schedules() == []
+
+    bad = await ScheduleTaskTool().run(
+        {"action": "create", "title": "x", "prompt": "y", "every": "30s"}, ctx
+    )
+    assert bad.is_error
+    both = await ScheduleTaskTool().run(
+        {"action": "create", "title": "x", "prompt": "y", "every": "2h", "at": "08:00"}, ctx
+    )
+    assert both.is_error
+
+
+@pytest.fixture()
+def schedule_client(tmp_path):
+    settings = Settings(data_dir=tmp_path / "data", provider="mock", serve_ui=False)
+    app = create_app(settings, provider=MockProvider(), secrets=MemorySecretStore())
+    with TestClient(app) as client:
+        yield client
+
+
+def test_schedule_rest_lifecycle(schedule_client):
+    created = schedule_client.post("/api/schedules", json={
+        "title": "晨间提醒", "prompt": "看看今天的日程", "every": "30m",
+    })
+    assert created.status_code == 200, created.text
+    schedule_id = created.json()["id"]
+
+    listed = schedule_client.get("/api/schedules").json()["schedules"]
+    assert [row["id"] for row in listed] == [schedule_id]
+
+    paused = schedule_client.patch(f"/api/schedules/{schedule_id}", json={"enabled": False})
+    assert paused.status_code == 200 and paused.json()["enabled"] == 0
+    resumed = schedule_client.patch(f"/api/schedules/{schedule_id}", json={"enabled": True})
+    assert resumed.json()["enabled"] == 1
+
+    assert schedule_client.delete(f"/api/schedules/{schedule_id}").status_code == 200
+    assert schedule_client.get("/api/schedules").json()["schedules"] == []
+    assert schedule_client.delete(f"/api/schedules/{schedule_id}").status_code == 404
+
+
+def test_schedule_rest_validation(schedule_client):
+    both = schedule_client.post("/api/schedules", json={
+        "title": "x", "prompt": "y", "every": "2h", "at": "08:00",
+    })
+    assert both.status_code == 400
+    neither = schedule_client.post("/api/schedules", json={"title": "x", "prompt": "y"})
+    assert neither.status_code == 400
+    bad_interval = schedule_client.post("/api/schedules", json={
+        "title": "x", "prompt": "y", "every": "30s",
+    })
+    assert bad_interval.status_code == 400
+    bad_time = schedule_client.post("/api/schedules", json={
+        "title": "x", "prompt": "y", "at": "8:00",
+    })
+    assert bad_time.status_code == 400
+    missing_session = schedule_client.post("/api/schedules", json={
+        "title": "x", "prompt": "y", "every": "2h", "session_id": "ses_missing",
+    })
+    assert missing_session.status_code == 404

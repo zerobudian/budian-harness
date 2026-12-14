@@ -314,3 +314,47 @@ def test_permission_menu_uses_auto_approval_copy():
     assert "自动审批" in app
     assert "替我审批" not in app
     assert "明显恶意时拦截，其余自动放行" in app
+
+
+def test_composer_ai_disclaimer_contract():
+    """输入框下方免责小字（用户 2026-12-14 要求）。
+
+    中文正文 + 英文 data-i18n-text（本仓约定：属性写英文、正文写中文），11px，
+    用 --muted-strong 这个「次级文字 ≥4.5:1」token，且 home/chat 两种模式都不许隐藏。
+    """
+    html = (DIST / "index.html").read_text(encoding="utf-8")
+    note = re.search(r'<p class="composer-note" data-i18n-text="([^"]+)">([^<]+)</p>', html)
+    assert note, "输入框下方免责小字缺失"
+    english, chinese = note.group(1).strip(), note.group(2).strip()
+    assert chinese == "AI 可能有误，请注意甄别"
+    assert "mistake" in english.lower(), "英文文案没给全"
+    assert html.index("composer-note") > html.index("composer-foot"), "小字应在输入框下方"
+
+    ui = _css("ui.css")
+    assert "--muted-strong" in ui, "依赖的次级文字 token 不见了"
+    rule = re.search(r"\.composer-note\s*\{([^}]*)\}", ui)
+    assert rule, "ui.css 缺少 .composer-note 规则"
+    body = rule.group(1).replace(" ", "")
+    size = re.search(r"font-size:(\d+(?:\.\d+)?)px", body)
+    assert size and 11 <= float(size.group(1)) <= 12, "小字必须是 11–12px"
+    assert "color:var(--muted-strong)" in body, "小字必须用 ≥4.5:1 的次级文字 token"
+    assert "text-align:center" in body, "小字应居中"
+
+    for stylesheet in ("ui.css", "model-picker.css"):
+        assert not re.search(
+            r"\.(?:home|chat)-mode\s+\.composer-note\s*\{[^}]*display\s*:\s*none",
+            _css(stylesheet),
+        ), f"{stylesheet} 把免责小字隐藏了"
+
+
+def test_deliverable_card_contract():
+    """交付物卡片（present_files）：前端要能渲染并指向会话级下载接口。"""
+    app = (DIST / "app.js").read_text(encoding="utf-8")
+    bridge = (DIST / "api-bridge.js").read_text(encoding="utf-8")
+    ui = _css("ui.css")
+    assert 'case "deliverables.presented"' in bridge
+    assert "deliverableCards(" in app
+    assert "/deliverables/" in app, "卡片下载应走会话级交付物接口"
+    for selector in (".deliverable-cards", ".deliverable-card", ".deliverable-name", ".deliverable-meta"):
+        assert selector in ui, f"缺少样式：{selector}"
+    assert "下载 {name}" in app

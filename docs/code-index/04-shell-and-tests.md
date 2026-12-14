@@ -129,7 +129,7 @@ third_party/
 
 ## 4. 测试矩阵
 
-**规模实测：`tests/` 下 107 个 `.py`，其中 106 个 `test_*.py` + 1 个 `conftest.py`；`test_` 函数共 663 个。**（若别处写「451 个后端测试」，那是旧数字。）
+**规模实测（2026-12-14 晚）：`tests/` 下 116 个 `.py`，其中 115 个 `test_*.py` + 1 个 `conftest.py`；`pytest` 收集 **890 条**，全量 `890 passed`（223s）。**（若别处写「451 / 663 / 824 / 871 个后端测试」，都是旧数字。）
 
 ### 4.1 共享夹具（tests/conftest.py）
 
@@ -159,7 +159,7 @@ third_party/
 | `test_api.py` | 会话/消息基础往返与持久化 | tmp,TC | 时序敏感 |
 | `test_api_m1.py` | 供应商 CRUD + 密钥隔离（M1） | tmp,TC | — |
 | `test_approval_argv.py` | 只读白名单**参数级**校验（`uniq`/`date -s`/`rg --pre` 等绕过） | tmp | 安全回归 |
-| `test_approval_auditor.py` | 自动审批裁决与选模型规则（未经审查换人） | tmp | sleep=3 |
+| `test_approval_auditor.py` | 自动审批：裁决 JSON 解析、**选模型规则**（未经审查模型换同组 Flash → 同组 → 他组 → 当前模型）、系统提示只拦明显恶意 | tmp | n=6，sleep=3 |
 | `test_attachment_content.py` | 附件引用/图片到达 provider，不可信路径拒绝 | tmp,TC | sleep=4，偏慢 |
 | `test_browser_auth.py` | 浏览器会话鉴权覆盖 REST/upload/files/WS | 端口,tmp,WS,TC | 真端口 |
 | `test_browser_tool.py` | `browser` 工具，缺 CLI 时报可操作错误 | tmp,env | 不依赖真 CLI |
@@ -169,6 +169,8 @@ third_party/
 | `test_compaction_quality.py` | 压缩率与恢复准确率定量实测 | 无 | 手工构造历史 |
 | `test_compaction_stress.py` | 长轨迹压缩不改写历史 | tmp | 偏慢 |
 | `test_context.py` | 上下文估算与压缩触发条件 | 无 | — |
+| `test_deliverables.py` | 交付物：`present_files` 限工作区/去重/50MB、`deliverables.presented` 事件、下载接口按事件重校验（`../`、data_dir、已删除文件一律 404） | 7 | 真 store + TestClient |
+| `test_schedules.py` | 调度：间隔/每天/星期解析、store CRUD、tick 错过只补最近一次、忙线转排队、REST 生命周期与参数校验 | 10 | 真 store + 假 runtime |
 | `test_css_contract.py` | `dist/ui.css` 关键选择器契约守卫（防 333 行误删） | 无 | 读真实 dist |
 | `test_custom_instructions.py` | 设置里「自定义指令」真正生效 | tmp,TC | — |
 | `test_directives.py` | 指令限额与可操作报错 | tmp | n=11 |
@@ -178,6 +180,7 @@ third_party/
 | `test_extra_adapters.py` | Anthropic/Gemini 等适配器契约与 SSE 解析 | MT | 离线 |
 | `test_files_api.py` | 文件预览（图片/文本） | tmp,TC | n=1 |
 | `test_finish_reason.py` | `finish_reason=length` 被消费并持久化 | tmp | — |
+| `test_frontend_race_contracts.py` | 前端四处竞态源码契约：回切运行中会话、按 queue_id 撤回、本地队列与权威 id 同步、网络错误保留 pending、重放不重复播报、失败事件回滚 seq | 无 | 读 `dist/app.js` 源码 |
 | `test_gap_fixes.py` | 审计 GAP-2/3/4/6 最小修复 | tmp,TC | — |
 | `test_goal_actions.py` | 目标 pause/resume 保持身份 | tmp | — |
 | `test_goal_api.py` | 目标 REST 生命周期 | tmp,TC | n=12 |

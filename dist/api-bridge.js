@@ -1677,6 +1677,19 @@
           break;
         }
 
+        case "deliverables.presented": {
+          // 交付物挂在 present_files 那次工具调用上：重开会话时事件顺序仍是
+          // tool.call → tool.result → deliverables.presented，stepIndex 已经建好。
+          const items = Array.isArray(data.items) ? data.items : [];
+          if (!items.length) break;
+          const record = data.tool_call_id ? meta.stepIndex.get(data.tool_call_id) : null;
+          if (record) record.step.deliverables = items;
+          const session = localSession(sid);
+          if (session) session.deliverables = items;
+          if (isCurrent) scheduleRender(20);
+          break;
+        }
+
         case "file.changed": {
           const path = data.path || data.absolute_path;
           if (!path) break;

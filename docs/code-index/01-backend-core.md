@@ -210,7 +210,7 @@
 
 职责：SQLite schema + 每线程连接池。
 
-- `SCHEMA_VERSION` 7=4（**只写不校验**，见 R11）；`SCHEMA` 9-88：sessions 10、events 27（PK `(session_id,seq)`、id UNIQUE）、索引 37/39、runs 42、queue_messages 58（`UNIQUE(session_id,dedup_key)`）、meta 77、auto_approvals 82。
+- `SCHEMA_VERSION` 7=4（**只写不校验**，见 R11）；`SCHEMA` 9-109：sessions 10、events 27（PK `(session_id,seq)`、id UNIQUE）、索引 37/39、runs 42、queue_messages 58（`UNIQUE(session_id,dedup_key)`）、schedules 77（`next_run_at` 存 UTC ISO，字符串比较排序）、meta 99、auto_approvals 104。
 - `_PooledConnection` 91-145：`close()` 先 rollback 再归还池 118-126；`__exit__` 委托真连接 115（保留 `with conn` 原子语义）；显式转发 execute/commit/rollback/cursor 129-145。
 - `_local` 148 / `_pool` 151（线程本地 `dict[str,Conn]`）；`_open` 159（timeout=30、Row factory、foreign_keys=ON、busy_timeout=30000、`BUDIAN_SQLITE_SYNC=normal|off` 169-171）。
 - `connect` 175-190：取池连接→`SELECT 1` 探活 181→坏连接丢弃重开；`close_pool` 193（测试/关停用，**app 从未调用**）。

@@ -1535,6 +1535,11 @@ body { font-size:var(--fs-14); line-height:1.6; }
 .send.is-stop svg { width:15px; height:15px; stroke-width:2.4; stroke-linejoin:round; }
 .composer-foot { margin:8px 4px 0; font-size:var(--fs-11); color:var(--muted); }
 .composer-foot kbd { font-size:10px; }
+/* 输入框下方免责提示：11px 仍需 ≥4.5:1，用既有次级文字 token，不新增色板 */
+.composer-note {
+  margin:5px 0 0; text-align:center; font-size:11px; line-height:1.35;
+  color:var(--muted-strong); letter-spacing:0; user-select:none;
+}
 
 /* ---------- 5. 排队：输入框右上方胶囊（用户裁定位置，语言不改） ---------- */
 :root .queue { margin:0 0 10px; gap:6px; }
@@ -2122,3 +2127,22 @@ body:has(.app.home-mode), body:has(.app.chat-mode) { background: var(--bg); }
 .answer-note-icon { display: inline-flex; flex: none; margin-top: 2px; }
 .answer-note-icon svg { width: 13px; height: 13px; }
 :root[data-theme="dark"] .answer-note { color: #e0b062; }
+
+/* ---------- 交付文件卡片（present_files）---------- */
+.deliverable-cards { display:flex; flex-direction:column; gap:8px; margin:14px 0 2px; }
+.deliverable-card {
+  display:flex; align-items:center; gap:10px; min-height:52px; padding:9px 12px;
+  background:var(--panel); border:1px solid var(--line); border-radius:var(--radius-sm);
+  text-decoration:none; color:var(--ink); box-shadow:var(--shadow-hair);
+  transition:border-color var(--dur-fast) ease, background var(--dur-fast) ease;
+}
+.deliverable-card:hover { border-color:var(--accent); background:var(--accent-bg); }
+.deliverable-icon {
+  display:inline-grid; place-items:center; width:30px; height:30px; flex:none;
+  border-radius:8px; background:var(--soft); color:var(--muted);
+}
+.deliverable-icon svg { width:16px; height:16px; }
+.deliverable-text { display:flex; flex-direction:column; gap:2px; min-width:0; flex:1; }
+.deliverable-name { font-size:13px; font-weight:600; color:var(--ink); overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.deliverable-meta { font-size:11px; color:var(--muted-strong); overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.deliverable-action { flex:none; font-size:12px; font-weight:600; color:var(--accent-text); }

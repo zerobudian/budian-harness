@@ -1,0 +1,175 @@
+from __future__ import annotations
+
+from pathlib import Path
+
+import pytest
+from fastapi.testclient import TestClient
+
+from budian_harness.app import create_app
+from budian_harness.config import Settings
+from budian_harness.providers.mock import MockProvider
+from budian_harness.settings_store import MemorySecretStore
+from budian_harness.tools.base import ToolContext
+from budian_harness.tools.present import PresentFilesTool
+
+
+def _ctx(tmp_path: Path, events: list[tuple[str, dict]]) -> ToolContext:
+    workspace = tmp_path / "ws"
+    workspace.mkdir(exist_ok=True)
+    data_dir = tmp_path / "data"
+    data_dir.mkdir(exist_ok=True)
+    return ToolContext(
+        session_id="ses_test",
+        run_id="run_test",
+        workspace=workspace,
+        store=None,
+        tool_call_id="call_present",
+        data_dir=data_dir,
+        emit=lambda event_type, data: events.append((event_type, data)),
+    )
+
+
+async def test_present_files_emits_deliverables_for_workspace_file(tmp_path):
+    ctx = _ctx(tmp_path, events := [])
+    report = ctx.workspace / "out" / "report.md"
+    report.parent.mkdir()
+    report.write_text("# 报告\n", encoding="utf-8")
+
+    result = await PresentFilesTool().run({"files": [{"path": "out/report.md", "description": "周报"}]}, ctx)
+
+    assert not result.is_error
+    assert "report.md" in result.content
+    assert len(events) == 1
+    event_type, data = events[0]
+    assert event_type == "deliverables.presented"
+    assert data["tool_call_id"] == "call_present"
+    item = data["items"][0]
+    assert item["path"] == "out/report.md"
+    assert item["name"] == "report.md"
+    assert item["size"] == report.stat().st_size
+    assert item["mime"].startswith("text/markdown")
+    assert item["description"] == "周报"
+
+
+async def test_present_files_rejects_paths_outside_workspace(tmp_path):
+    ctx = _ctx(tmp_path, events := [])
+    outside = tmp_path / "outside.txt"
+    outside.write_text("secret", encoding="utf-8")
+    ctx.workspace.joinpath("inside.txt").write_text("ok", encoding="utf-8")
+    (ctx.workspace / "sub").mkdir()
+
+    for raw in ("../outside.txt", str(outside), ".", "sub", "missing.txt"):
+        result = await PresentFilesTool().run({"files": [{"path": raw}]}, ctx)
+        assert result.is_error, raw
+    assert events == []
+
+
+async def test_present_files_rejects_data_dir_and_oversized(tmp_path, monkeypatch):
+    ctx = _ctx(tmp_path, events := [])
+    secret = ctx.data_dir / "secrets.json"
+    secret.write_text("{}", encoding="utf-8")
+    big = ctx.workspace / "big.bin"
+    big.write_bytes(b"0" * 64)
+
+    result = await PresentFilesTool().run({"files": [{"path": str(secret)}]}, ctx)
+    assert result.is_error
+    assert events == []
+
+    monkeypatch.setattr("budian_harness.tools.present.MAX_PRESENTED_BYTES", 32)
+    result = await PresentFilesTool().run({"files": [{"path": str(big)}]}, ctx)
+    assert result.is_error
+    assert events == []
+
+
+async def test_present_files_dedupes_and_requires_files(tmp_path):
+    ctx = _ctx(tmp_path, events := [])
+    ctx.workspace.joinpath("a.txt").write_text("a", encoding="utf-8")
+
+    empty = await PresentFilesTool().run({"files": []}, ctx)
+    assert empty.is_error
+
+    result = await PresentFilesTool().run({"files": ["a.txt", {"path": "a.txt"}]}, ctx)
+    assert not result.is_error
+    assert len(events[0][1]["items"]) == 1
+
+
+@pytest.fixture()
+def deliverable_client(tmp_path):
+    settings = Settings(data_dir=tmp_path / "data", provider="mock", serve_ui=False)
+    app = create_app(settings, provider=MockProvider(), secrets=MemorySecretStore())
+    with TestClient(app) as client:
+        yield client
+
+
+def _register_deliverable(client: TestClient, workspace: Path, item: dict) -> str:
+    store = client.app.state.store
+    session = store.create_session(title="交付物", workspace=str(workspace))
+    store.append_event(session["id"], "deliverables.presented", {
+        "tool_call_id": "call_present",
+        "items": [item],
+    })
+    return session["id"]
+
+
+def test_deliverable_download_serves_registered_file(deliverable_client, tmp_path):
+    workspace = tmp_path / "ws"
+    workspace.mkdir()
+    target = workspace / "report.md"
+    target.write_text("# hello deliverable\n", encoding="utf-8")
+    session_id = _register_deliverable(deliverable_client, workspace, {
+        "id": "dlv_test1", "path": "report.md", "name": "report.md",
+        "size": target.stat().st_size, "mime": "text/markdown",
+    })
+
+    response = deliverable_client.get(f"/api/sessions/{session_id}/deliverables/dlv_test1")
+    assert response.status_code == 200, response.text
+    assert response.text == "# hello deliverable\n"
+    assert "attachment" in response.headers.get("content-disposition", "")
+
+
+def test_deliverable_download_rejects_unknown_and_traversal(deliverable_client, tmp_path):
+    workspace = tmp_path / "ws"
+    workspace.mkdir()
+    inside = workspace / "ok.txt"
+    inside.write_text("ok", encoding="utf-8")
+    outside = tmp_path / "outside.txt"
+    outside.write_text("secret", encoding="utf-8")
+
+    session_id = _register_deliverable(deliverable_client, workspace, {
+        "id": "dlv_ok", "path": "ok.txt", "name": "ok.txt", "size": 2,
+        "mime": "text/plain",
+    })
+    assert deliverable_client.get(
+        f"/api/sessions/{session_id}/deliverables/dlv_missing"
+    ).status_code == 404
+
+    # 登记后把事件里的路径改成穿越路径，下载时必须重新校验并拒绝。
+    store = deliverable_client.app.state.store
+    store.append_event(session_id, "deliverables.presented", {
+        "tool_call_id": "call_present",
+        "items": [{"id": "dlv_evil", "path": "../outside.txt", "name": "outside.txt",
+                   "size": 6, "mime": "text/plain"}],
+    })
+    assert deliverable_client.get(
+        f"/api/sessions/{session_id}/deliverables/dlv_evil"
+    ).status_code == 404
+
+    # 会话不存在时同样 404，不泄露 id 是否存在。
+    assert deliverable_client.get(
+        "/api/sessions/ses_missing/deliverables/dlv_ok"
+    ).status_code == 404
+
+
+def test_deliverable_download_404_when_file_removed(deliverable_client, tmp_path):
+    workspace = tmp_path / "ws"
+    workspace.mkdir()
+    target = workspace / "temp.txt"
+    target.write_text("bye", encoding="utf-8")
+    session_id = _register_deliverable(deliverable_client, workspace, {
+        "id": "dlv_gone", "path": "temp.txt", "name": "temp.txt", "size": 3,
+        "mime": "text/plain",
+    })
+    target.unlink()
+    assert deliverable_client.get(
+        f"/api/sessions/{session_id}/deliverables/dlv_gone"
+    ).status_code == 404

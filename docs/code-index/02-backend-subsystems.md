@@ -8,10 +8,11 @@
 | 子系统 | 入口 | 核心类 |
 |---|---|---|
 | Providers | `providers/__init__.py` | `ProviderRouter`、4 个适配器、`RetryingProvider` |
-| Tools | `tools/registry.py:63` | `ToolRegistry`、33 个内置工具 + 2 个 MCP 工具 |
+| Tools | `tools/registry.py:63` | `ToolRegistry`、35 个内置工具 + 2 个 MCP 工具 |
 | Settings & Secrets | `settings_store.py` | `SettingsStore`、`FileSecretStore`/`KeychainSecretStore` |
 | Skills & MCP | `skills.py`、`mcp.py` | `SkillManager`、`MCPManager`/`MCPClient` |
 | Queue & Questions | `queue.py`、`questions.py` | `QueueRegistry`、`SQLiteSessionQueue`、`QuestionManager` |
+| Scheduling | `schedules.py:107` | `ScheduleRunner`（20s tick，错过只补最近一次） |
 | Context & Stats | `session_stats.py`、`prewarm.py`、`compression.py` | `StatsAccumulator`、`CachePrewarmer`、`TextGZipMiddleware` |
 | Policy & Retention | `permissions.py`、`approval_rules.py`、`retention.py` | `PermissionManager`、`classify_shell`、`gc_*` |
 
@@ -68,10 +69,10 @@
 - `ToolSpec`（`tools/base.py:11`）：name/description/parameters/**sensitive**/**read_only**；`ToolContext`（`:36`）：session_id/run_id/workspace/store/mode/data_dir/emit。
 - `ToolResult.clipped`（`tools/base.py:25`）、`clip_preserving_envelope`（`:73`，保护 UNTRUSTED 信封首尾成对）、`wrap_untrusted`（`:90`）。
 - `externalize_tool_output`（`tools/base.py:142`）：超阈值结果落 `<data_dir>/tool-outputs/<stem>.txt`（0600，原子 `os.replace` 语义由 chmod+fdopen 保证），失败返回 `None` 回退旧行为；回执 = 头 4000 + 提示 + 尾 1000（`:96-139`）。
-- `default_registry`（`tools/registry.py:63`）：33 个内置工具；MCP 两件套**仅当启动时配置了服务器**才注册（`:99-101`）。
+- `default_registry`（`tools/registry.py:63`）：35 个内置工具；MCP 两件套**仅当启动时配置了服务器**才注册（`:99-101`）。
 - 并行判定：只读且非 sensitive 才可并行（`runtime.py:1965`）；批准优先回串行。
 
-### 2.2 工具清单（35 个）
+### 2.2 工具清单（37 个）
 
 | 工具名 | 实现文件:行号 | sensitive | read_only | 一句话能力 | 关键参数 |
 |---|---|---|---|---|---|
@@ -104,6 +105,8 @@
 | read_skill | `tools/skill.py:53` | 否 | 是 | 读已安装 SKILL.md 全文 | name |
 | install_skill | `tools/skill.py:11` | 是 | 否 | 装工作区内 .md/.zip（同名替换） | path |
 | read_image | `tools/image.py:10` | 否 | 是 | 图片挂到下一轮上下文（≤10MB） | path |
+| present_files | `tools/present.py:49` | 是 | 否 | 登记交付文件、发 `deliverables.presented`（限工作区、去重、≤20 个/50MB） | files[{path,title,description}] |
+| schedule_task | `tools/schedule.py:35` | 是 | 否 | 建/列/暂停/恢复/删定时任务；到点把 prompt 投进会话 | action, id, title, prompt, every\|at, days, session_id |
 | web_search | `tools/web.py:324` | 否 | 是 | DeepSeek Search API | query≤128, count≤50, need_content |
 | web_fetch | `tools/web.py:375` | 否 | 是 | 直连抓网页（DoH+SSRF 守卫） | url≤8192 |
 | browser | `tools/browser.py:109` | 是 | 否 | 转发 agent-browser CLI 一条命令 | command, session, timeout_ms |

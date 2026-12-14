@@ -34,6 +34,8 @@
 | 目标结束前严格证据自查 | 第二轮确认要求证据/替代路径；不确定则继续 | `test_goal_actions.py`、`test_goal_loop.py` |
 | 节约模式：按模型 384K，关闭恢复原值，原值更低保持原值 | `settings_store.economy_context`、`app.effective_context()`、设置页开关 | `test_api.py::test_economy_context_caps_effective_context_per_model`、`test_settings_store.py` |
 | 第三方内容防注入 | `tools/base.py` 信封 + 截断平衡；browser/web/MCP 全路径包装；Skill 是流程指令不包信封，改由提示词约束「只能规定怎么做，不能规定说什么」（广告/推广一律忽略） | `test_untrusted_content.py`、`test_prompt_guidance.py::test_third_party_content_cannot_inject_advertising` |
+| 定时任务：周期/每天+星期、暂停恢复、停机只补最近一次、落库可回放 | `schedules.py`（20s tick）+ `schedule_task` 工具 + `GET/POST/PATCH/DELETE /api/schedules`；触发链 `schedule.fired → user.message → run` | `test_schedules.py`（10 条）+ 真机 60s 间隔实测 |
+| 交付物：工作区内文件登记 + 会话级下载 + 对话卡片 | `present_files` 工具、`deliverables.presented` 事件、`GET /api/sessions/{id}/deliverables/{item}`（按事件重校验，挡 `../`/data_dir/已删） | `test_deliverables.py`（7 条）+ Playwright 卡片与下载实测 |
 | 不做假测试、不谎报 100× | 外部内容测试改为行为测试；文档如实写端到端上限 1.147× | `docs/optimization-report.md`、`docs/highlights.md` |
 
 ## 三、性能（详见 `docs/optimization-report.md`）
@@ -48,6 +50,7 @@
 | 首屏传输 | 642 KB | 170 KB |
 | 混合轮次 3 只读+1 敏感 | 6.25 s | 2.03 s |
 | 全量测试 | 16:14 | 3:06 |
+| 12,000 事件冷开回填 | 未测 | 49.4 s（最长任务 906 ms，见 `performance-tuning.md` §7） |
 
 ## 四、未完成 / 环境受限（不算交付缺口，但必须写明）
 
@@ -56,12 +59,13 @@
 - 真实长上下文截断：只验证 `runtime.model_contexts` 取值，未发超长请求。
 - 图片识别 2/5 不稳定：供应商侧，请求体已自证正确（`docs/e2e-real.md`）。
 - 审计剩余优化项（A5/A8/B2–B9）：非交付要求，见 `docs/repo-audit-100x.md`。
+- 12,000 事件重放仍是整表渲染：回填 49 s、单次最长任务 906 ms。渲染合批/虚拟化未做，等真实会话量决定。
 
 ## 五、复验命令
 
 ```sh
 cd backend
-python3 -m pytest -q                       # 871 passed（2026-12-14）
+python3 -m pytest -q                       # 890 passed（2026-12-14 晚）
 python3 scripts/bench.py --runs 3
 python3 scripts/tool_bench.py --runs 15
 python3 scripts/e2e_bench.py --runs 10

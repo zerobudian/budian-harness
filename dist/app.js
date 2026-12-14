@@ -34,6 +34,7 @@ if (typeof i18nRegister === 'function') i18nRegister({
   '输入提示… / 命令 · @ 引用':'Type a prompt… / commands · @ refs','输入提示…':'Type a prompt…',
   '下一步时发出':'Sends with next turn','立即发送':'Send now','撤回':'Remove','引用':'Quote',
   '追加消息':'Queue message','停止运行':'Stop run','发送消息':'Send message','完全权限':'Full permissions','自动审批':'Auto-approve',
+  '交付文件':'Delivered files','下载':'Download','下载 {name}':'Download {name}',
   '目标进行中':'Goal in progress','目标待开始':'Goal pending','已暂停的目标':'Goal paused','目标已阻塞':'Goal blocked','目标已暂停':'Goal paused','目标已结束':'Goal ended','尚未设定目标':'No goal set','目标已完成':'Goal completed',
   '{n} 个文件':'{n} file(s)','子代理 {n} 运行中':'{n} sub-agent(s) running','子代理 {n}':'Sub-agents ({n})',
   '任务 {n}/{total}':'Task {n}/{total}','当前工作':'Current work','查看当前工作状态':'View current status','查看当前工作状态：{label}':'View current status: {label}',
@@ -1058,6 +1059,31 @@ function formatTurnTime(value){
   if(date.getFullYear()===now.getFullYear())return monthDay+' '+hm;
   return date.getFullYear()+'-'+monthDay+' '+hm;
 }
+function formatFileSize(bytes){
+  const value=Number(bytes);
+  if(!Number.isFinite(value)||value<0)return '';
+  if(value<1024)return value+' B';
+  if(value<1024*1024)return (value/1024).toFixed(value<10240?1:0)+' KB';
+  if(value<1024*1024*1024)return (value/1048576).toFixed(1)+' MB';
+  return (value/1073741824).toFixed(1)+' GB';
+}
+// 交付物卡片：只渲染本会话登记过的文件，下载走 /api/sessions/{id}/deliverables/{item}。
+function deliverableCards(items,sessionId){
+  if(!Array.isArray(items)||!items.length||!sessionId)return '';
+  const rows=items.map(item=>{
+    if(!item||typeof item.id!=='string')return '';
+    const name=String(item.title||item.name||'');
+    const href='/api/sessions/'+encodeURIComponent(sessionId)+'/deliverables/'+encodeURIComponent(item.id);
+    const size=formatFileSize(item.size);
+    const desc=typeof item.description==='string'&&item.description?item.description:'';
+    return '<a class="deliverable-card" href="'+href+'" download="'+escapeHTML(String(item.name||name))+'" title="'+escapeHTML(t('下载 {name}',{name:name}))+'">'
+      +'<span class="deliverable-icon" aria-hidden="true">'+icon('file')+'</span>'
+      +'<span class="deliverable-text"><span class="deliverable-name">'+escapeHTML(name)+'</span>'
+      +'<span class="deliverable-meta">'+escapeHTML(size)+(desc?' · '+escapeHTML(desc):'')+'</span></span>'
+      +'<span class="deliverable-action">'+t('下载')+'</span></a>';
+  }).join('');
+  return rows?'<div class="deliverable-cards" role="group" aria-label="'+escapeHTML(t('交付文件'))+'">'+rows+'</div>':'';
+}
 function renderMessageTurns(){
   const messages=current().messages||[];
   const turns=[];
@@ -1093,8 +1119,12 @@ function renderMessageTurns(){
     // P16-1 父回合子代理卡片：合并本回合各消息 msg.agents；无真实 agents 不渲染空块。
     const turnAgents=mergeTurnAgents(turn.assistants);
     const agentCards=turnAgents.length?turnAgentCards(turnAgents):'';
+    // 交付文件：本回合任一步骤登记过 deliverables 就渲染下载卡片。
+    const turnDeliverables=turn.assistants.flatMap(entry=>(Array.isArray(entry.message.tools)?entry.message.tools:[])
+      .flatMap(step=>Array.isArray(step.deliverables)?step.deliverables:[]));
+    const deliverableBlock=turnDeliverables.length?deliverableCards(turnDeliverables,current().id):'';
     // 有轨迹时状态已并入轨迹头，不再额外渲染一条 active-line（视觉重复）。
-    return html+'<div class="turn" id="msg'+first.index+'">'+trace+answers+(trace?'':renderRunStatus(last.message))+agentCards+'</div>';
+    return html+'<div class="turn" id="msg'+first.index+'">'+trace+answers+deliverableBlock+(trace?'':renderRunStatus(last.message))+agentCards+'</div>';
   }).join('');
 }
 function renderFeed() {

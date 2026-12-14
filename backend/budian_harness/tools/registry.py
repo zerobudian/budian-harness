@@ -16,6 +16,8 @@ from .directives import UpdateDirectivesTool
 from .files import EditFileTool, ListDirTool, ReadFileTool, WriteFileTool
 from .history import ReadHistoryTool, SearchHistoryTool
 from .image import ReadImageTool
+from .present import PresentFilesTool
+from .schedule import ScheduleTaskTool
 from .skill import InstallSkillTool, ReadSkillTool
 from .web import WebFetchTool, WebSearchTool
 from .shell import (
@@ -91,6 +93,8 @@ def default_registry(shells: ShellManager, mcp_manager=None) -> ToolRegistry:
         ReadSkillTool(),
         InstallSkillTool(),
         ReadImageTool(),
+        PresentFilesTool(),
+        ScheduleTaskTool(),
         WebSearchTool(),
         WebFetchTool(),
         BrowserTool(),
