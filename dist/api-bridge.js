@@ -211,6 +211,8 @@
     reconnectDelay: 1200,
     watcher: null,
     renderTimer: null,
+    replaying: false,
+    replayIdleTimer: null,
     paintTimer: null,
     paintMessage: null,
     models: [],
@@ -355,10 +357,14 @@
 
   function scheduleRender(delay) {
     if (bridge.renderTimer) return;
+    // 回填期间合批：历史事件是连续灌进来的，按 20ms 一次全表重绘会让 DOM 越大越慢
+    // （12k 事件实测 93 个长任务、最长 906ms）。回填时统一拉到 140ms 批一次。
+    let wait = delay === undefined ? 50 : delay;
+    if (bridge.replaying) wait = Math.max(wait, 140);
     bridge.renderTimer = setTimeout(() => {
       bridge.renderTimer = null;
       renderNow();
-    }, delay === undefined ? 50 : delay);
+    }, wait);
   }
 
   function renderNow() {
@@ -632,12 +638,29 @@
 
     ws.onopen = function () {
       bridge.reconnectDelay = 1200;
+      // after=0 表示整段回填；回填事件会连续到达，先进入合批模式。
+      bridge.replaying = /[?&]after=0(&|$)/.test(url);
       refreshInteractions(id);
     };
     ws.onmessage = function (event) {
       let payload;
       try { payload = JSON.parse(event.data); } catch (_) { return; }
       if (!payload || typeof payload !== "object" || payload.type === "pong") return;
+      if (payload.type === "replay.completed") {
+        // 服务端只在回填超过一页时发这帧；收到即回填结束，补一次完整渲染。
+        bridge.replaying = false;
+        clearTimeout(bridge.replayIdleTimer);
+        scheduleRender(0);
+        return;
+      }
+      if (bridge.replaying) {
+        // 小会话没有 replay.completed：连续 500ms 没有新事件就认为回填结束。
+        clearTimeout(bridge.replayIdleTimer);
+        bridge.replayIdleTimer = setTimeout(function () {
+          bridge.replaying = false;
+          scheduleRender(0);
+        }, 500);
+      }
       handleEvent(id, payload);
     };
     ws.onclose = function (event) {

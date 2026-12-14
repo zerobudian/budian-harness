@@ -65,3 +65,12 @@ def test_failed_event_rolls_back_last_seq():
     # 回滚必须发生在 catch 里，而不是正常路径
     tail = bridge[bridge.index('warn("event " + type, e);') - 200 :]
     assert "meta.lastSeq = prevSeq;" in tail
+
+
+def test_replay_backfill_render_batching():
+    """回填合批：12k 事件实测 20s 阻塞 → 16s，靠的是 after=0 期间拉长渲染间隔。"""
+    bridge = _read("api-bridge.js")
+    assert "bridge.replaying" in bridge
+    assert "Math.max(wait, 140)" in bridge, "回填期间必须放大渲染间隔"
+    assert 'payload.type === "replay.completed"' in bridge, "收到回填结束要立即补渲染"
+    assert "replayIdleTimer" in bridge, "小会话没有 replay.completed，需要静默判定"

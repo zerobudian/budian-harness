@@ -1,10 +1,27 @@
+/* 随包 Inter（变量字体，latin 子集 48KB + italic 52KB）：跨设备拉丁字宽一致。
+   CJK 仍走 PingFang / 雅黑 / Noto，不重复打包。100 900 覆盖 450/550/650 这些半档。 */
+@font-face {
+  font-family:"Inter Bundled";
+  font-style:normal;
+  font-weight:100 900;
+  font-display:swap;
+  src:url("assets/fonts/inter-latin-wght-normal.woff2") format("woff2-variations");
+}
+@font-face {
+  font-family:"Inter Bundled";
+  font-style:italic;
+  font-weight:100 900;
+  font-display:swap;
+  src:url("assets/fonts/inter-latin-wght-italic.woff2") format("woff2-variations");
+}
+
 :root {
   color-scheme: light;
   --bg:#fbfbfe; --panel:#fff; --nav:#f5f5fa; --ink:#1b1c29; --muted:#64667a; --hint:#707286;
   --line:#e9e9f1; --soft:#f5f5fa; --hover:#ededf5; --accent:#4b45c9; --accent-bg:#ecebfb;
   --green:#287654; --green-bg:#e9f6ee; --red:#aa3b4d; --red-bg:#fbecef;
   --mono:"IBM Plex Mono","SFMono-Regular",Consolas,monospace;
-  --font:Inter,"PingFang SC","Microsoft YaHei","Noto Sans CJK SC",system-ui,sans-serif;
+  --font:"Inter Bundled",Inter,"PingFang SC","Microsoft YaHei","Noto Sans CJK SC",system-ui,sans-serif;
   /* 设计 token：字号 11/12/13/14/15 + 标题 20–24；间距 4/8/12/16/20/24；圆角 8/10/14 */
   --fs-11:11px; --fs-12:12px; --fs-13:13px; --fs-14:14px; --fs-15:15px;
   --sp-1:4px; --sp-2:8px; --sp-3:12px; --sp-4:16px; --sp-5:20px; --sp-6:24px;
@@ -539,7 +556,7 @@ dialog::backdrop { background:#00000028;backdrop-filter:none; }
   --red:#ad5260;
   --left:240px;
   --right:336px;
-  --font:Inter,-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei","Noto Sans CJK SC",sans-serif;
+  --font:"Inter Bundled",Inter,-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei","Noto Sans CJK SC",sans-serif;
 }
 :root[data-theme="dark"] {
   --bg:#181b21;
