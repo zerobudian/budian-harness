@@ -29,8 +29,11 @@
 - **Kimi K3.1 Pro**：100 万上下文、支持文本/图片/视频输入（视频用 `ms://` 文件 ID），官方视觉文档明确
   `kimi-k3.1-pro` 与 `kimi-k3` 支持视频：<https://platform.kimi.com/docs/guide/use-kimi-vision-model>
   （阿里云页面说视频"不支持"，那是百炼托管版的限制，不代表 Kimi 官方 API）
-- **GLM-5.4**：1M 上下文、128K 输出、输入 图片/视频/文件/文本，`reasoning_effort: max` 推荐。
-  <https://docs.bigmodel.cn/cn/guide/models/glm-5.4>；价格见 <https://bigmodel.cn/pricing>
+- **GLM-5.4**：1M 上下文、128K 输出、输入 图片/视频/文件/文本，`reasoning_effort: max` 推荐，
+  `thinking.clear_thinking` 标准端点默认 false。API 于 2026-12-02 正式上线开放平台，价格与上代持平
+  （输入 8 元 / 输出 28 元 / 缓存命中 2 元，缓存存储限时免费），同时支持 OpenAI Chat/Response 与
+  Anthropic Message 协议。<https://docs.bigmodel.cn/cn/guide/models/glm-5.4>、
+  <https://docs.bigmodel.cn/cn/update/new-releases>、<https://bigmodel.cn/pricing>
 - **GLM-5.3-Flash**：1M 上下文、128K 输出、原生多模态（视频/图像/文本/文件）。
   <https://docs.bigmodel.cn/cn/guide/models/vlm/glm-5.3-flash>；价格 0.8 元 / 2.8 元每百万。
 - **GLM-5.3**：1M 上下文、128K 输出、纯文本旗舰（Bedrock 模型卡），支持 reasoning effort。
@@ -43,6 +46,18 @@
   <https://platform.claude.com/docs/zh-CN/models/haiku-5-5/overview>
 - **GPT-6 Luna**：1,050,000 上下文、128,000 输出、输入只有 text / image（不支持 PDF），
   Responses API 支持 image_generation 工具。<https://developers.openai.com/api/docs/models/gpt-6-luna>
+
+## 可选协议：Anthropic 兼容端点
+
+两家都同时提供 OpenAI 与 Anthropic 两种兼容协议。预设默认走 OpenAI Chat（与现有路由器一致），
+需要 prompt cache 或 Anthropic SDK 时可在供应商表单里改成 Anthropic Messages 并换 Base URL：
+
+| 供应商 | Anthropic 兼容 Base URL |
+| --- | --- |
+| GLM 国内 | `https://open.bigmodel.cn/api/anthropic` |
+| GLM 国外 | `https://api.z.ai/api/anthropic` |
+| MiniMax 国内 | `https://api.minimax.cn/anthropic` |
+| MiniMax 国外 | `https://api.minimax.io/anthropic` |
 
 ## 本项目里的三处特殊约定
 
