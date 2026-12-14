@@ -25,8 +25,9 @@ Tauri 插件或自定义命令。脚手架位于 [`src-tauri/`](../src-tauri/)�
 开发构建保持"后端先启动"的契约。
 
 打包时需要把后端做成名为 `budian-harness-sidecar` 的可执行文件放到主程序同目录
-（Windows 加 `.exe`），参数为 `--host 127.0.0.1 --port 8787`。本仓库尚未提供该
-打包脚本，也未在本机编译过 Rust（见下）。
+（Windows 加 `.exe`），参数为 `--host 127.0.0.1 --port 8787`。仓库已提供
+`desktop/build-sidecar.sh`（见文末「Sidecar 打包」）；本机未编译过 Rust，
+Rust 侧只经 CI 校验。
 
 ```sh
 # 先起后端（任选一种，详见根 README）
@@ -35,8 +36,9 @@ cd backend
 # 或 BUDIAN_PROVIDER=router .venv/bin/budian-harness --data-dir .runtime
 ```
 
-后续项（不做任何承诺）：连接等待页 / 自动重试、把后端打包成 sidecar 随应用
-启动、tray 菜单。当前版本刻意保持最小。
+后续项（不做任何承诺）：连接等待页 / 自动重试、tray 菜单。sidecar 打包脚本
+已存在，但 `tauri.conf.json` 还没有把 sidecar 声明成 `externalBin`、也没把
+`dist/` 打进可执行文件（见 `docs/code-index/04-shell-and-tests.md` 的待办）。
 
 ## 构建路径 A：GitHub Actions 一键（推荐）
 
@@ -94,7 +96,7 @@ Windows `msi/`+`nsis/`，macOS `dmg/`）。
 
 ## CI 上线后需要你做的
 
-1. 把本目录提交推送（仓库当前未提交任何桌面端文件，需要一次 commit+push）。
+1. 桌面端文件已在仓库内；改动后照常 commit+push 即可。
 2. Actions 页确认 `desktop-build` 出现，先手动 Run workflow 跑一次 dispatch，
    看三平台是否全绿；红了把日志贴回来修。
 3. 全绿后按上面的验收清单 2–7 在三台真机上过一遍。

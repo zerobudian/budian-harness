@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import random
 from typing import AsyncIterator
 
 from .base import ChatRequest, Chunk, Provider, ProviderError
@@ -21,7 +22,6 @@ class RetryingProvider:
     async def stream(self, request: ChatRequest) -> AsyncIterator[Chunk]:
         import httpx  # deferred: only the retry path needs transport exceptions
 
-        last_error: Exception | None = None
         for attempt in range(1, self.attempts + 1):
             emitted = False
             try:
@@ -30,16 +30,17 @@ class RetryingProvider:
                     yield chunk
                 return
             except ProviderError as exc:
-                last_error = exc
                 if emitted or not exc.retryable or attempt >= self.attempts:
                     raise
             except (httpx.TimeoutException, httpx.TransportError) as exc:
-                last_error = exc
                 if emitted or attempt >= self.attempts:
                     raise ProviderError(
                         f"network error after {attempt} attempt(s): {exc}",
                         retryable=True,
                     ) from exc
-            if self.delay:
-                await asyncio.sleep(self.delay)
-        raise ProviderError(f"provider failed after {self.attempts} attempts: {last_error}", retryable=True)
+            # PRD P12 规定「最多 5 次、每次间隔 5 秒」，所以不做指数退避（会把等待
+            # 从 20s 抬到 65s）；但加上 ±20% 抖动，避免大量客户端在过载时同步重试。
+            if self.delay and attempt < self.attempts:
+                jitter = 0.8 + 0.4 * random.random()
+                await asyncio.sleep(self.delay * jitter)
+        raise ProviderError(f"provider failed after {self.attempts} attempts", retryable=True)
