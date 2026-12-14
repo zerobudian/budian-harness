@@ -1601,7 +1601,13 @@ function renderInspector() {
   };
   const statusButton=document.querySelector('.top-task');
   statusButton.dataset.value=statusTab;
-  const triggerLabel=statusTab==='task'?t('任务 {n}/{total}',{n:count,total:planItems.length}):statusTab==='goal'?goalStatusLabel():statusTab==='agents'?t('子代理 {n} 运行中',{n:runningAgents}):statusTab==='stats'?t('统计'):statusByTab[statusTab]?.label||t('当前工作');
+  // 手机顶栏只有 34vw：子代理标签带“运行中”必被裁成「…」，窄屏只留数量（运行态由脉冲点表达）；
+  // 没有运行中的子代理时也不再显示“0 运行中”。
+  const compactLabel=window.innerWidth<=650;
+  const agentsLabel=runningAgents
+    ? (compactLabel?t('子代理 {n}',{n:runningAgents}):t('子代理 {n} 运行中',{n:runningAgents}))
+    : t('子代理 {n}',{n:agents.length});
+  const triggerLabel=statusTab==='task'?t('任务 {n}/{total}',{n:count,total:planItems.length}):statusTab==='goal'?goalStatusLabel():statusTab==='agents'?agentsLabel:statusTab==='stats'?t('统计'):statusByTab[statusTab]?.label||t('当前工作');
   statusButton.querySelector('.top-task-label').textContent=triggerLabel;
   statusButton.classList.toggle('is-running',busy||runningAgents>0||(Boolean(current()?.demo)&&goalActive&&!goalPaused));
   statusButton.classList.toggle('is-empty',isHome&&statusTab==='task'&&!count&&!planItems.length);
