@@ -135,7 +135,7 @@ python3 -m pytest -q tests/test_prompt_guidance.py tests/test_prefix_cache.py \
 - `test_each_tier_forbids_speed_over_quality` / `test_old_quality_sacrificing_wording_is_gone`：
   每档都有质量底线，旧反质量措辞消失。
 - 运行时链路：`test_system_prompt_reaches_model_request_with_delegation_policy` 与
-  `test_ultra_effort_request_carries_full_ultra_tuning_and_max_transport` 捕获真实
+  `test_ultra_effort_request_carries_full_ultra_tuning_and_high_transport` 捕获真实
   `ChatRequest.messages[0]`，确认契约与 Ultra 原文确实进入模型请求。
 
 ## 6. 风险与限制

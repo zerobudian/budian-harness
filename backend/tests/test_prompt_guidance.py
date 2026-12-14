@@ -81,7 +81,7 @@ def test_ultra_prompt_injects_full_tuning_and_model_note(tmp_path: Path):
     assert hashlib.sha256(ULTRA_MODE_TUNING.encode()).hexdigest() == ULTRA_SHA256
     assert "无须等待用户明确要求，主动创建和调度子智能体" in prompt
     assert "不得盲目信任子智能体的完成报告" in prompt
-    assert "实际传输值：max" in prompt
+    assert "实际传输值：high" in prompt
     assert "Ultra 档表示最高投入" in prompt
 
 
@@ -104,10 +104,10 @@ def test_child_prompt_is_task_scoped_and_cannot_spawn(tmp_path: Path):
     assert "档位与质量" not in prompt
 
 
-def test_model_effort_guidance_maps_ultra_to_max():
+def test_model_effort_guidance_maps_ultra_to_high():
     guidance = build_guidance(model="kimi-k3.1-pro", effort="ultra")
     assert "当前模型：kimi-k3.1-pro" in guidance
-    assert "实际传输值：max" in guidance
+    assert "实际传输值：high" in guidance
     assert "不是新的 API 参数字段" in guidance
     # 普通档位不出现 Ultra 说明
     guidance_high = build_guidance(model="kimi-k3.1-pro", effort="high")
@@ -376,7 +376,7 @@ def test_system_prompt_reaches_model_request_with_delegation_policy(tmp_path: Pa
     assert not _missing(system.content)
 
 
-def test_ultra_effort_request_carries_full_ultra_tuning_and_max_transport(tmp_path: Path):
+def test_ultra_effort_request_carries_full_ultra_tuning_and_high_transport(tmp_path: Path):
     provider = _CapturingProvider()
     with _client(tmp_path, provider) as client:
         session = client.post("/api/sessions", json={"title": "ultra"}).json()
@@ -386,10 +386,10 @@ def test_ultra_effort_request_carries_full_ultra_tuning_and_max_transport(tmp_pa
         )
         _wait_completed(client, session["id"])
     request = provider.requests[0]
-    assert request.effort == "max", "ultra must be transported as the native top effort"
+    assert request.effort == "high", "Ultra 是行为档：API 侧只发 high，避免过度思考与超支"
     system = request.messages[0]
     assert "主动多智能体协作" in system.content
     assert "不得盲目信任子智能体的完成报告" in system.content
-    assert "实际传输值：max" in system.content
+    assert "实际传输值：high" in system.content
     assert ULTRA_MODE_TUNING in system.content
     assert not _missing(system.content)

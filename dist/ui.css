@@ -528,6 +528,11 @@ dialog::backdrop { background:#00000028;backdrop-filter:none; }
   --soft:#f3f5f8;
   --hover:#eceff4;
   --accent:#3479e3;
+  /* 对比度补强（暗色见下）：次级文字在灰底上也要 ≥4.5:1，操作色单独一档。 */
+  --muted-strong:#5f6773;
+  --accent-text:#2b66c9;
+  --danger-text:#a05a3c;
+  --border-strong:#cfd6e0;
   --accent-bg:#eaf1fc;
   --green:#36805c;
   --red:#ad5260;
@@ -546,6 +551,10 @@ dialog::backdrop { background:#00000028;backdrop-filter:none; }
   --soft:#252b34;
   --hover:#2c3440;
   --accent:#81adf3;
+  --muted-strong:#a1a9b6;
+  --accent-text:#a8c6fb;
+  --danger-text:#d8a793;
+  --border-strong:#3f4655;
   --accent-bg:#253750;
 }
 body { font-family:var(--font);font-size:var(--fs-14);-webkit-font-smoothing:antialiased; }

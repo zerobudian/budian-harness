@@ -2847,3 +2847,32 @@ button.agent-runtime-row:hover { background:var(--hover); }
 .inspector .inspector-tab:focus-visible { outline-offset: -2px; }
 /* 空输入时的发送键：保留样式只降透明度，明确“暂不可用”。 */
 .composer .send:disabled, .home-mode .send:disabled { opacity: .45; cursor: default; box-shadow: none; }
+
+/* ==========================================================================
+   对比度收口（UI 审查 P1-5/P1-6）
+   --------------------------------------------------------------------------
+   只把已存在的次级灰/操作色换到更深一档的 token（同一色相），不新造色板；
+   浅色目标 ≥4.5:1（11–12px 小字），深色补上一直缺失的覆盖。
+   ========================================================================== */
+.inspector .inspector-tab { color: var(--muted-strong); }
+.session > .icon-btn { color: var(--muted-strong); }
+.session > .icon-btn:hover { color: var(--ink); }
+.goal-panel-meta,
+.goal-panel-state strong { color: var(--muted-strong); }
+.goal-panel-actions button { color: var(--muted-strong); }
+.goal-panel-actions .goal-remove-action { color: var(--danger-text); }
+/* #permission.danger 的原规则把橙色混进灰里，小字只剩 4.2:1；换成同一色系更深一档。 */
+#permission.danger { color: var(--danger-text); }
+.todo-plan-link .panel-row { color: var(--muted-strong); }
+.agent-state.running,
+.agent-state-running,
+.agent-card-state.running { color: var(--accent-text); }
+.permission { color: var(--danger-text); }
+.home-mode .reveal-left,
+.hide-left .reveal-left { color: var(--muted-strong); }
+
+/* 输入框边界：浅色 1.28:1 / 深色 1.39:1 与底色几乎分不开，提一档但保持克制。 */
+.chat-mode .composer,
+.home-mode .composer { border-color: var(--border-strong); }
+:root[data-theme="dark"] .chat-mode .composer,
+:root[data-theme="dark"] .home-mode .composer { border-color: var(--border-strong) !important; }

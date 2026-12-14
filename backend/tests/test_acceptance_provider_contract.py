@@ -2,7 +2,7 @@
 
 Every assertion runs through httpx.MockTransport, so no real network request is
 made. Covers the identity headers (User-Agent / x-opencode-session), protocol
-specific bodies, and the runtime's ``ultra`` -> transport ``max`` mapping.
+specific bodies, and the runtime's ``ultra`` -> transport ``high`` mapping.
 """
 
 from __future__ import annotations
@@ -218,7 +218,7 @@ class _RecordingProvider:
             yield chunk
 
 
-async def test_runtime_ultra_transports_max_with_session_headers(tmp_path):
+async def test_runtime_ultra_transports_high_with_session_headers(tmp_path):
     captured: dict = {"sse": CHAT_SSE}
     store = EventStore(tmp_path / "harness.sqlite3")
     session = store.create_session(
@@ -259,17 +259,17 @@ async def test_runtime_ultra_transports_max_with_session_headers(tmp_path):
             await runtime.shutdown()
 
     request = provider.requests[0]
-    assert request.effort == "max"  # UI tier mapped before the transport
+    assert request.effort == "high"  # Ultra 是行为档，API 侧只发 high（避免过度思考/超支）
     headers = captured["headers"]
     body = captured["body"]
     assert headers["user-agent"] == "budian-harness/1.0"
     assert headers["x-opencode-session"] == session["id"]
     assert headers["authorization"] == "Bearer key-1"
     assert body["model"] == "deepseek-v4.1-flash"
-    assert body["reasoning_effort"] == "max"
+    assert body["reasoning_effort"] == "high"
     system = next(message for message in request.messages if message.role == "system")
     assert "Ultra" in system.content
-    assert "实际传输值：max" in system.content
+    assert "实际传输值：high" in system.content
 
     events = store.all_events(session["id"])
     assert [e["data"].get("effort") for e in events if e["type"] == "user.message"] == ["ultra"]

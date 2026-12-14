@@ -1346,21 +1346,21 @@ class Runtime:
                 )
             agent_descriptions: dict[str, str] = {}
             messages = self._history_messages(session_id, model)
-            # PRD:146：档位可自定义。ultra 是 UI 顶档，传输时映射到该模型目录的最高档
-            #（efforts 末项），不再硬编码 max。
+            # Ultra 的“顶配”来自 ULTRA_MODE_TUNING（agents 团队提示词），不是 API 档位：
+            # 传输侧固定发 high，避免 max/xhigh 带来的过度思考与费用（用户裁定 2026-12-14）。
+            # 档位仍可自定义：模型目录没有 high 时退回它的最高档，绝不发不支持的值。
             transport_effort = effort
             if effort == "ultra":
-                # 从已配置供应商的模型目录拿该模型最高档（efforts 末项）；未配置时回退 max。
-                top = None
+                supported: list[str] = []
                 for provider_config in (self.provider_router.store.list_providers()
                                         if self.provider_router is not None else []):
                     for model_cfg in provider_config.models:
                         if model_cfg.id == model and model_cfg.efforts:
-                            top = model_cfg.efforts[-1]
+                            supported = list(model_cfg.efforts)
                             break
-                    if top:
+                    if supported:
                         break
-                transport_effort = top or "max"
+                transport_effort = "high" if "high" in supported else (supported[-1] if supported else "high")
             provider = self.provider
             if self.provider_router is not None:
                 try:

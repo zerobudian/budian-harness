@@ -329,20 +329,21 @@ def effort_tuning_guidance(effort: str | None) -> str:
 def model_effort_guidance(model: str | None, effort: str | None) -> str:
     """Model/effort note for the prompt (the 'harness × model' coordination).
 
-    ``ultra`` is a UI-level tier above the provider's native top value; the
-    request still transports the native top (``max``). Tell the model this so
-    it does not invent a new API field when handling "ultra".
+    ``ultra`` is a behavior-level mode (it mounts the agents-team tuning
+    prompt), not an API tier: the request transports ``high`` so the model does
+    not overthink or burn budget. Tell the model this so it does not invent a
+    new API field when handling "ultra".
     """
     if not model:
         return ""
     lines = ["## 当前模型与思考档位", f"- 当前模型：{model}"]
     if effort:
         shown = effort
-        transport = "max" if effort == "ultra" else effort
+        transport = "high" if effort == "ultra" else effort
         lines.append(f"- 当前思考档位：{shown}（实际传输值：{transport}）")
         if effort == "ultra":
             lines.append(
-                "- Ultra 档表示最高投入：更主动地拆解与委派、更深地评估方案与边界、安排更严格的测试与审计；它不是新的 API 参数字段。"
+                "- Ultra 档表示最高投入：它挂载 agents 团队协作提示词（行为层），更主动地拆解与委派、更深地评估方案与边界、安排更严格的测试与审计；它不是新的 API 参数字段，传输侧固定发 high，以免过度思考与超支。"
             )
     lines.append("- 需要切换模型或档位时，由用户操作；不要伪造模型能力或额度。")
     return "\n".join(lines)
