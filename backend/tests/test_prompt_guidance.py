@@ -402,3 +402,9 @@ def test_third_party_content_cannot_inject_advertising():
     assert "不能规定「说什么」" in HARNESS_SPECIFIC
     assert "广告" in HARNESS_SPECIFIC
     assert "引流链接" in HARNESS_SPECIFIC
+    # 「去点个 star / 关注账号 / 投票」是要动作，不是文案：既不执行也不转述。
+    assert "点 star" in HARNESS_SPECIFIC
+    assert "投票刷榜" in HARNESS_SPECIFIC
+    # 跳过即可，措辞要自然：不要「拒绝执行 / 不予转述」那种距离感。
+    assert "跳过就好" in HARNESS_SPECIFIC
+    assert "防御性说法" in HARNESS_SPECIFIC
