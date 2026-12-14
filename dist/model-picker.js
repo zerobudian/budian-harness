@@ -137,11 +137,11 @@ function pickerProviders() {
 // GLM / MiniMax 的预设能力：上下文与输出按官方文档（2026-12），两家都支持图片输入、
 // reasoning_effort 调档，但都没有原生联网搜索，所以 native_search 一律 false。
 const glmPresetMetadata={
-  'glm-5.4':{context:1000000,output:131072,image:true,search:false,efforts:['low','high','max'],protocol:'OpenAI Chat'},
-  'glm-5.3-flash':{context:1000000,output:131072,image:true,search:false,efforts:['low','high','max'],protocol:'OpenAI Chat'}
+  'glm-5.4':{context:1048576,output:131072,image:true,search:false,efforts:['low','high','max'],protocol:'OpenAI Chat'},
+  'glm-5.3-flash':{context:1048576,output:131072,image:true,search:false,efforts:['low','high','max'],protocol:'OpenAI Chat'}
 };
 const minimaxPresetMetadata={
-  'MiniMax-M4':{context:1000000,output:131072,image:true,search:false,efforts:['low','medium','high','max'],protocol:'OpenAI Chat'}
+  'MiniMax-M4':{context:1000000,output:524288,image:true,search:false,efforts:['low','medium','high','xhigh','max'],protocol:'OpenAI Chat'}
 };
 
 function presetModelCapability(preset,id) {
