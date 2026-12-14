@@ -80,7 +80,9 @@ CREATE TABLE IF NOT EXISTS schedules (
     prompt TEXT NOT NULL,
     kind TEXT NOT NULL,
     interval_seconds INTEGER,
+    interval_hours INTEGER,
     at_time TEXT,
+    at_minute INTEGER,
     days TEXT NOT NULL DEFAULT '',
     session_id TEXT,
     workspace TEXT,
@@ -237,6 +239,10 @@ def init_db(db_path: Path) -> None:
         ):
             if column not in existing:
                 conn.execute(f"ALTER TABLE sessions ADD COLUMN {column} {ddl}")
+        schedule_columns = {row["name"] for row in conn.execute("PRAGMA table_info(schedules)")}
+        for column, ddl in (("interval_hours", "INTEGER"), ("at_minute", "INTEGER")):
+            if column not in schedule_columns:
+                conn.execute(f"ALTER TABLE schedules ADD COLUMN {column} {ddl}")
         conn.execute(
             "INSERT INTO meta(key, value) VALUES('schema_version', ?) "
             "ON CONFLICT(key) DO UPDATE SET value=excluded.value",

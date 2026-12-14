@@ -3051,6 +3051,11 @@
   }
 
   function scheduleCadence(row) {
+    if (row.kind === "hourly") {
+      const hours = Number(row.interval_hours) || 1;
+      const minute = Number(row.at_minute) || 0;
+      return t("每 {n} 小时（{time}）", { n: hours, time: ":" + String(minute).padStart(2, "0") });
+    }
     if (row.kind === "interval") {
       const seconds = Number(row.interval_seconds) || 0;
       if (seconds % 86400 === 0) return t("每 {n} 天", { n: seconds / 86400 });

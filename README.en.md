@@ -31,7 +31,7 @@ One script installs on first run, starts the backend and opens the browser (defa
 - **Observability** — a 统计 floating panel from the top bar: duration, steps, files, input/output/reasoning/cached tokens, context level and threshold, compaction count, tokens/second, cache hit rate and rounds.
 - **Slash commands** — five commands: `/plan` `/goal` `/compact` `/model` (by id or index) and `/context`; receipts render as system notes and never pollute the user history.
 - **Teams** — sub-agent roster, concurrency cap, completion summaries and token stats; background jobs expose name, runtime and usage.
-- **Automation** — `schedule_task` runs a prompt on an interval or at a daily time (optional weekdays, missed runs collapse to the latest); the agent can create tasks and edit existing ones (title, prompt, trigger, target session), and the sidebar **Scheduled tasks** panel pauses, resumes or deletes them. `present_files` registers deliverables, renders download cards in the conversation, and the download endpoint re-validates the path against the recorded event on every request.
+- **Automation** — `schedule_task` runs a prompt on an interval (30m/2h/1d), every N hours aligned to the hour, or at a daily time with optional weekdays (missed runs collapse to the latest); the agent can create tasks and edit existing ones (title, prompt, trigger, target session), and the sidebar **Scheduled tasks** panel pauses, resumes or deletes them. `present_files` registers deliverables, renders download cards in the conversation, and the download endpoint re-validates the path against the recorded event on every request.
 - **Lightweight** — FastAPI plus a zero-build static frontend; no Node build chain, no system browser or sandbox dependency.
 
 ## Performance

@@ -16,7 +16,9 @@ from budian_harness.schedules import (
     next_occurrence,
     parse_at_time,
     parse_days,
+    parse_every_hours,
     parse_interval,
+    parse_minute,
 )
 from budian_harness.settings_store import MemorySecretStore
 from budian_harness.store import EventStore
@@ -299,3 +301,87 @@ def test_schedule_rest_edit(schedule_client):
     assert schedule_client.patch(
         f"/api/schedules/{schedule_id}", json={"session_id": "ses_missing"}
     ).status_code == 404
+
+
+def test_parse_every_hours_and_minute():
+    assert parse_every_hours(2) == 2
+    assert parse_every_hours("6") == 6
+    for bad in (0, 25, "x", True, 1.5 and "1h"):
+        with pytest.raises(ScheduleError):
+            parse_every_hours(bad)
+    assert parse_minute(None) == 0
+    assert parse_minute(30) == 30
+    assert parse_minute("05") == 5
+    for bad in (60, -1, "x", True):
+        with pytest.raises(ScheduleError):
+            parse_minute(bad)
+
+
+def test_next_occurrence_hourly_aligned():
+    tz = local_tz()
+    row = {"kind": "hourly", "interval_hours": 2, "at_minute": 0}
+    start = dt.datetime(2026, 12, 14, 10, 17, tzinfo=tz)
+    first = next_occurrence(row, start).astimezone(tz)
+    assert (first.hour % 2, first.minute) == (0, 0) and first > start
+    assert first == dt.datetime(2026, 12, 14, 12, 0, tzinfo=tz)
+
+    exact = dt.datetime(2026, 12, 14, 12, 0, tzinfo=tz)
+    assert next_occurrence(row, exact).astimezone(tz) == dt.datetime(2026, 12, 14, 14, 0, tzinfo=tz)
+
+    quarter = {"kind": "hourly", "interval_hours": 3, "at_minute": 30}
+    got = next_occurrence(quarter, dt.datetime(2026, 12, 14, 12, 45, tzinfo=tz)).astimezone(tz)
+    assert got.minute == 30 and got.hour % 3 == 0 and got > dt.datetime(2026, 12, 14, 12, 45, tzinfo=tz)
+
+    hourly = {"kind": "hourly", "interval_hours": 1, "at_minute": 15}
+    got = next_occurrence(hourly, dt.datetime(2026, 12, 14, 12, 16, tzinfo=tz)).astimezone(tz)
+    assert got == dt.datetime(2026, 12, 14, 13, 15, tzinfo=tz)
+
+
+async def test_schedule_tool_hourly(store, tmp_path):
+    ctx = ToolContext(session_id="ses_x", run_id="run_x", workspace=tmp_path, store=store)
+    created = await ScheduleTaskTool().run({
+        "action": "create", "title": "整点巡检", "prompt": "看看日志", "every_hours": 6,
+    }, ctx)
+    assert not created.is_error, created.content
+    row = store.list_schedules()[0]
+    assert row["kind"] == "hourly" and row["interval_hours"] == 6 and row["at_minute"] == 0
+    assert "每 6 小时" in created.content
+
+    edited = await ScheduleTaskTool().run({
+        "action": "update", "id": row["id"], "every_hours": 2, "minute": 30,
+    }, ctx)
+    assert not edited.is_error, edited.content
+    row = store.get_schedule(row["id"])
+    assert (row["interval_hours"], row["at_minute"]) == (2, 30)
+    assert row["kind"] == "hourly"
+
+    clash = await ScheduleTaskTool().run({
+        "action": "update", "id": row["id"], "every_hours": 2, "at": "08:00",
+    }, ctx)
+    assert clash.is_error
+    bad = await ScheduleTaskTool().run({"action": "create", "title": "x", "prompt": "y",
+                                        "every_hours": 25}, ctx)
+    assert bad.is_error
+    none = await ScheduleTaskTool().run({"action": "create", "title": "x", "prompt": "y"}, ctx)
+    assert none.is_error
+
+
+def test_schedule_rest_hourly(schedule_client):
+    created = schedule_client.post("/api/schedules", json={
+        "title": "整点", "prompt": "跑", "every_hours": 4, "minute": 5,
+    })
+    assert created.status_code == 200, created.text
+    row = created.json()
+    assert row["kind"] == "hourly" and row["interval_hours"] == 4 and row["at_minute"] == 5
+
+    edited = schedule_client.patch(f"/api/schedules/{row['id']}", json={
+        "every_hours": 1, "minute": 0,
+    })
+    assert edited.status_code == 200 and edited.json()["at_minute"] == 0
+
+    assert schedule_client.post("/api/schedules", json={
+        "title": "x", "prompt": "y", "every_hours": 0,
+    }).status_code == 422
+    assert schedule_client.post("/api/schedules", json={
+        "title": "x", "prompt": "y", "every": "2h", "every_hours": 2,
+    }).status_code == 400

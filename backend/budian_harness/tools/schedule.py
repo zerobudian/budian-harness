@@ -8,13 +8,19 @@ from ..schedules import (
     next_occurrence,
     parse_at_time,
     parse_days,
+    parse_every_hours,
     parse_interval,
+    parse_minute,
 )
 from .base import ToolContext, ToolResult, ToolSpec
 
 
 def _describe(row: dict[str, Any]) -> str:
-    if row.get("kind") == "interval":
+    if row.get("kind") == "hourly":
+        hours = int(row.get("interval_hours") or 1)
+        minute = int(row.get("at_minute") or 0)
+        cadence = f"每 {hours} 小时（:{minute:02d}）"
+    elif row.get("kind") == "interval":
         seconds = int(row.get("interval_seconds") or 0)
         if seconds % 86400 == 0:
             cadence = f"每 {seconds // 86400} 天"
@@ -37,7 +43,8 @@ class ScheduleTaskTool:
         name="schedule_task",
         description=(
             "定时任务：到点自动把一段 prompt 发进会话（没有指定会话就新建）。"
-            "action=create 建一条（every=\"30m\"/\"2h\"/\"1d\" 或 at=\"08:30\" 加可选 days=[1,3,5]，周一=1）；"
+            "action=create 建一条：every=\"30m\"/\"2h\"/\"1d\" 表示从创建时刻起的间隔；"
+            "every_hours=2（可加 minute=0）表示每 2 小时对齐整点；at=\"08:30\" 加可选 days=[1,3,5] 表示每天/每周，周一=1；"
             "update 改已有任务（title/prompt/every/at/days/session_id 任选，改触发条件会按现在重算下次时间）；"
             "list 列出；pause/resume 暂停恢复；cancel 删除。机器停机期间错过的只补最近一次。"
         ),
@@ -48,7 +55,19 @@ class ScheduleTaskTool:
                 "id": {"type": "string", "description": "目标任务 id（update/pause/resume/cancel 必填）"},
                 "title": {"type": "string", "description": "任务名（create 必填，update 可选）"},
                 "prompt": {"type": "string", "description": "到点发给会话的内容（create 必填，update 可选）"},
-                "every": {"type": "string", "description": "间隔：30m / 2h / 1d"},
+                "every": {"type": "string", "description": "间隔：30m / 2h / 1d（从创建时刻起算）"},
+                "every_hours": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 24,
+                    "description": "每 N 小时整点触发（0 点起算），与 every / at 三选一",
+                },
+                "minute": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 59,
+                    "description": "配合 every_hours：在第几分钟触发，默认 0",
+                },
                 "at": {"type": "string", "description": "每天的时间：HH:MM"},
                 "days": {
                     "type": "array",
@@ -117,11 +136,16 @@ class ScheduleTaskTool:
             now = dt.datetime.now(dt.timezone.utc)
             every = args.get("every")
             at = args.get("at")
-            if every is not None or at is not None:
-                if bool(every) == bool(at):
-                    return ToolResult("every（间隔）和 at（每天时间）二选一。", is_error=True)
+            every_hours = args.get("every_hours")
+            if sum([every is not None, at is not None, every_hours is not None]) > 1:
+                return ToolResult("every、every_hours、at 只能给一个。", is_error=True)
+            if every is not None or at is not None or every_hours is not None:
                 try:
-                    if every:
+                    if every_hours is not None:
+                        merged = {"kind": "hourly", "interval_hours": parse_every_hours(every_hours),
+                                  "at_minute": parse_minute(args.get("minute")),
+                                  "interval_seconds": None, "at_time": None, "days": ""}
+                    elif every:
                         merged = {"kind": "interval", "interval_seconds": parse_interval(every),
                                   "at_time": None, "days": ""}
                     else:
@@ -161,10 +185,18 @@ class ScheduleTaskTool:
             return ToolResult("创建定时任务需要 title 和 prompt。", is_error=True)
         every = args.get("every")
         at = args.get("at")
-        if bool(every) == bool(at):
-            return ToolResult("every（间隔）和 at（每天时间）二选一。", is_error=True)
+        every_hours = args.get("every_hours")
+        modes = [every is not None, at is not None, every_hours is not None]
+        if sum(modes) != 1:
+            return ToolResult("every（间隔）、every_hours（每几小时整点）、at（每天时间）三选一。", is_error=True)
         try:
-            if every:
+            if every_hours is not None:
+                hours = parse_every_hours(every_hours)
+                minute = parse_minute(args.get("minute"))
+                kind = "hourly"
+                interval_seconds = None
+                row = {"kind": kind, "interval_hours": hours, "at_minute": minute}
+            elif every:
                 kind = "interval"
                 interval_seconds = parse_interval(every)
                 row = {"kind": kind, "interval_seconds": interval_seconds}
@@ -186,7 +218,9 @@ class ScheduleTaskTool:
             kind=kind,
             next_run_at=upcoming.isoformat(timespec="seconds"),
             interval_seconds=interval_seconds,
+            interval_hours=row.get("interval_hours"),
             at_time=row.get("at_time"),
+            at_minute=row.get("at_minute"),
             days=row.get("days") or "",
             session_id=session_id,
             workspace=str(ctx.workspace) if ctx.workspace else None,

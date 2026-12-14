@@ -161,6 +161,8 @@ class ScheduleCreate(BaseModel):
     title: str = Field(min_length=1, max_length=200)
     prompt: str = Field(min_length=1, max_length=20_000)
     every: str | None = Field(default=None, max_length=40)
+    every_hours: int | None = Field(default=None, ge=1, le=24)
+    minute: int | None = Field(default=None, ge=0, le=59)
     at: str | None = Field(default=None, max_length=5)
     days: list[int] = Field(default_factory=list, max_length=7)
     session_id: str | None = None
@@ -171,6 +173,8 @@ class SchedulePatch(BaseModel):
     title: str | None = Field(default=None, max_length=200)
     prompt: str | None = Field(default=None, max_length=20_000)
     every: str | None = Field(default=None, max_length=40)
+    every_hours: int | None = Field(default=None, ge=1, le=24)
+    minute: int | None = Field(default=None, ge=0, le=59)
     at: str | None = Field(default=None, max_length=5)
     days: list[int] | None = None
     session_id: str | None = None
@@ -1393,15 +1397,33 @@ def create_app(
 
     @app.post("/api/schedules", dependencies=[Depends(auth)])
     async def create_schedule(body: ScheduleCreate) -> dict[str, Any]:
-        from .schedules import ScheduleError, next_occurrence, parse_at_time, parse_days, parse_interval
+        from .schedules import (
+            ScheduleError,
+            next_occurrence,
+            parse_at_time,
+            parse_days,
+            parse_every_hours,
+            parse_interval,
+            parse_minute,
+        )
 
         store: EventStore = app.state.store
-        if bool(body.every) == bool(body.at):
-            raise HTTPException(status_code=400, detail="every 和 at 二选一")
+        modes = [bool(body.every), bool(body.at), body.every_hours is not None]
+        if sum(modes) != 1:
+            raise HTTPException(status_code=400, detail="every、every_hours、at 三选一")
         if body.session_id and store.get_session(body.session_id) is None:
             raise HTTPException(status_code=404, detail="session not found")
+        interval_hours = None
+        at_minute = None
         try:
-            if body.every:
+            if body.every_hours is not None:
+                kind = "hourly"
+                interval_seconds = None
+                interval_hours = parse_every_hours(body.every_hours)
+                at_minute = parse_minute(body.minute)
+                at_time = None
+                days = ""
+            elif body.every:
                 kind = "interval"
                 interval_seconds: int | None = parse_interval(body.every)
                 at_time = None
@@ -1416,7 +1438,8 @@ def create_app(
             raise HTTPException(status_code=400, detail=str(exc)) from None
         now = dt.datetime.now(dt.timezone.utc)
         upcoming = next_occurrence(
-            {"kind": kind, "interval_seconds": interval_seconds, "at_time": at_time, "days": days},
+            {"kind": kind, "interval_seconds": interval_seconds, "interval_hours": interval_hours,
+             "at_time": at_time, "at_minute": at_minute, "days": days},
             now,
         )
         session = store.get_session(body.session_id) if body.session_id else None
@@ -1426,7 +1449,9 @@ def create_app(
             kind=kind,
             next_run_at=upcoming.isoformat(timespec="seconds"),
             interval_seconds=interval_seconds,
+            interval_hours=interval_hours,
             at_time=at_time,
+            at_minute=at_minute,
             days=days,
             session_id=body.session_id,
             workspace=(session or {}).get("workspace"),
@@ -1442,7 +1467,9 @@ def create_app(
             next_occurrence,
             parse_at_time,
             parse_days,
+            parse_every_hours,
             parse_interval,
+            parse_minute,
         )
 
         store: EventStore = app.state.store
@@ -1460,10 +1487,17 @@ def create_app(
             fields["prompt"] = body.prompt
         now = dt.datetime.now(dt.timezone.utc)
         try:
-            if body.every is not None or body.at is not None:
-                if bool(body.every) == bool(body.at):
-                    raise ScheduleError("every 和 at 二选一")
-                if body.every:
+            if (body.every is not None or body.at is not None
+                    or body.every_hours is not None):
+                if sum([body.every is not None, body.at is not None,
+                        body.every_hours is not None]) > 1:
+                    raise ScheduleError("every、every_hours、at 只能给一个")
+                if body.every_hours is not None:
+                    merged = {"kind": "hourly",
+                              "interval_hours": parse_every_hours(body.every_hours),
+                              "at_minute": parse_minute(body.minute),
+                              "interval_seconds": None, "at_time": None, "days": ""}
+                elif body.every:
                     merged = {"kind": "interval", "interval_seconds": parse_interval(body.every),
                               "at_time": None, "days": ""}
                 else:

@@ -106,7 +106,7 @@
 | install_skill | `tools/skill.py:11` | 是 | 否 | 装工作区内 .md/.zip（同名替换） | path |
 | read_image | `tools/image.py:10` | 否 | 是 | 图片挂到下一轮上下文（≤10MB） | path |
 | present_files | `tools/present.py:49` | 是 | 否 | 登记交付文件、发 `deliverables.presented`（限工作区、去重、≤20 个/50MB） | files[{path,title,description}] |
-| schedule_task | `tools/schedule.py:35` | 是 | 否 | 建/改/列/暂停/恢复/删定时任务；改触发条件会按现在重算下次时间 | action, id, title, prompt, every\|at, days, session_id |
+| schedule_task | `tools/schedule.py:35` | 是 | 否 | 建/改/列/暂停/恢复/删定时任务；改触发条件会按现在重算下次时间；支持每 N 小时对齐整点 | action, id, title, prompt, every, every_hours, minute, at, days, session_id |
 | web_search | `tools/web.py:324` | 否 | 是 | DeepSeek Search API | query≤128, count≤50, need_content |
 | web_fetch | `tools/web.py:375` | 否 | 是 | 直连抓网页（DoH+SSRF 守卫） | url≤8192 |
 | browser | `tools/browser.py:109` | 是 | 否 | 转发 agent-browser CLI 一条命令 | command, session, timeout_ms |

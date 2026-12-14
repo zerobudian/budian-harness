@@ -105,7 +105,7 @@ sh scripts/test.sh -k goal       # 追加参数透传给 pytest
 | `search_history` / `read_history` | 当前会话历史检索/按 ID 回读 |
 | `read_skill` | 读取已安装 Skill 全文 |
 | `present_files` | 登记工作区内交付文件（≤20 个、单个 ≤50 MB），推送 `deliverables.presented`，对话里出下载卡片 |
-| `schedule_task` | 定时任务：间隔（`30m`/`2h`/`1d`）或每天 `HH:MM` + 可选星期；`create`/`update`（改标题、prompt、触发条件、目标会话）/`list`/`pause`/`resume`/`cancel`，到点投递 prompt |
+| `schedule_task` | 定时任务：间隔（`30m`/`2h`/`1d`）、每 N 小时对齐整点（`every_hours`+`minute`）或每天 `HH:MM` + 可选星期；`create`/`update`（改标题、prompt、触发条件、目标会话）/`list`/`pause`/`resume`/`cancel`，到点投递 prompt |
 | `web_search` / `web_fetch` | DeepSeek Search/Fetch API；实时网页搜索与正文读取 |
 
 ### 权限

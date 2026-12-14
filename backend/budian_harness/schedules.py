@@ -10,6 +10,7 @@ logger = logging.getLogger(__name__)
 
 TIME_RE = re.compile(r"^([01]\d|2[0-3]):([0-5]\d)$")
 MIN_INTERVAL_SECONDS = 60
+MAX_HOURLY_HOURS = 24
 DEFAULT_TICK_SECONDS = 20.0
 
 
@@ -78,10 +79,43 @@ def parse_days(value: Any) -> str:
     return ",".join(str(day) for day in sorted(days))
 
 
+def parse_every_hours(value: Any) -> int:
+    """整点型：每 N 小时（1–24），从本地 0 点起算对齐。"""
+
+    if isinstance(value, bool):
+        raise ScheduleError("每几小时要写成 1–24 的整数。")
+    if isinstance(value, (int, float)):
+        hours = int(value)
+    elif isinstance(value, str) and value.strip().isdigit():
+        hours = int(value.strip())
+    else:
+        raise ScheduleError("每几小时要写成 1–24 的整数。")
+    if not 1 <= hours <= MAX_HOURLY_HOURS:
+        raise ScheduleError("每几小时要写成 1–24 的整数。")
+    return hours
+
+
+def parse_minute(value: Any) -> int:
+    if value in (None, ""):
+        return 0
+    if isinstance(value, bool):
+        raise ScheduleError("分钟要写成 0–59。")
+    if isinstance(value, (int, float)):
+        minute = int(value)
+    elif isinstance(value, str) and value.strip().isdigit():
+        minute = int(value.strip())
+    else:
+        raise ScheduleError("分钟要写成 0–59。")
+    if not 0 <= minute <= 59:
+        raise ScheduleError("分钟要写成 0–59。")
+    return minute
+
+
 def next_occurrence(row: dict[str, Any], after: dt.datetime) -> dt.datetime:
     """下一次触发时间（UTC）。
 
-    间隔型从「现在」往后推，日/周型按本地时区的 HH:MM 对齐。都从 after 而不是
+    间隔型从「现在」往后推，整点型对齐本地整点（0 点起算每次隔 N 小时），日/周型按本地
+    时区的 HH:MM 对齐。都从 after 而不是
     上一次的 next_run_at 起算——机器停过一段时间后只补最近一次，不补历史欠账。
     """
 
@@ -90,6 +124,18 @@ def next_occurrence(row: dict[str, Any], after: dt.datetime) -> dt.datetime:
         after = after.replace(tzinfo=tz)
     if row.get("kind") == "interval":
         return after + dt.timedelta(seconds=int(row.get("interval_seconds") or MIN_INTERVAL_SECONDS))
+    if row.get("kind") == "hourly":
+        hours = max(1, min(MAX_HOURLY_HOURS, int(row.get("interval_hours") or 1)))
+        minute = int(row.get("at_minute") or 0)
+        local = after.astimezone(tz)
+        candidate = local.replace(minute=minute, second=0, microsecond=0)
+        if candidate <= local:
+            candidate += dt.timedelta(hours=1)
+        for _ in range(MAX_HOURLY_HOURS):
+            if candidate.hour % hours == 0:
+                break
+            candidate += dt.timedelta(hours=1)
+        return candidate.astimezone(dt.timezone.utc)
     hour, minute = parse_at_time(row.get("at_time"))
     local = after.astimezone(tz)
     candidate = local.replace(hour=hour, minute=minute, second=0, microsecond=0)

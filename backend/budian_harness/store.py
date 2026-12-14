@@ -375,7 +375,8 @@ class EventStore:
 
     # -- schedules --------------------------------------------------------
     _SCHEDULE_FIELDS = {
-        "title", "prompt", "kind", "interval_seconds", "at_time", "days",
+        "title", "prompt", "kind", "interval_seconds", "interval_hours", "at_time",
+        "at_minute", "days",
         "session_id", "workspace", "model", "effort", "enabled",
         "next_run_at", "last_run_at", "last_event_seq",
     }
@@ -388,7 +389,9 @@ class EventStore:
         kind: str,
         next_run_at: str,
         interval_seconds: int | None = None,
+        interval_hours: int | None = None,
         at_time: str | None = None,
+        at_minute: int | None = None,
         days: str = "",
         session_id: str | None = None,
         workspace: str | None = None,
@@ -402,11 +405,13 @@ class EventStore:
         try:
             with conn:
                 conn.execute(
-                    "INSERT INTO schedules(id,title,prompt,kind,interval_seconds,at_time,days,"
+                    "INSERT INTO schedules(id,title,prompt,kind,interval_seconds,interval_hours,"
+                    "at_time,at_minute,days,"
                     "session_id,workspace,model,effort,enabled,created_at,updated_at,next_run_at,"
-                    "last_run_at,last_event_seq) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                    "last_run_at,last_event_seq) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                     (
-                        schedule_id, title, prompt, kind, interval_seconds, at_time, days,
+                        schedule_id, title, prompt, kind, interval_seconds, interval_hours,
+                        at_time, at_minute, days,
                         session_id, workspace, model, effort, 1, now, now, next_run_at,
                         None, 0,
                     ),

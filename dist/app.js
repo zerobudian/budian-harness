@@ -37,7 +37,7 @@ if (typeof i18nRegister === 'function') i18nRegister({
   '交付文件':'Delivered files','下载':'Download','下载 {name}':'Download {name}',
   '定时任务':'Scheduled tasks','暂停':'Pause','恢复':'Resume','删除':'Delete','关闭':'Close','未命名':'Untitled',
   '每 {n} 天':'Every {n} days','每 {n} 小时':'Every {n} hours','每 {n} 分钟':'Every {n} minutes',
-  '每天 {at}':'Daily at {at}','每周{days} {at}':'Weekly on {days} at {at}','下次 {time}':'Next {time}',
+  '每天 {at}':'Daily at {at}','每 {n} 小时（{time}）':'Every {n} hours at {time}','每周{days} {at}':'Weekly on {days} at {at}','下次 {time}':'Next {time}',
   '已暂停':'Paused','还没有定时任务':'No scheduled tasks yet','正在读取…':'Reading…','读取失败，请稍后重试':'Could not load, try again later',
   '目标进行中':'Goal in progress','目标待开始':'Goal pending','已暂停的目标':'Goal paused','目标已阻塞':'Goal blocked','目标已暂停':'Goal paused','目标已结束':'Goal ended','尚未设定目标':'No goal set','目标已完成':'Goal completed',
   '{n} 个文件':'{n} file(s)','子代理 {n} 运行中':'{n} sub-agent(s) running','子代理 {n}':'Sub-agents ({n})',
