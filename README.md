@@ -1,5 +1,9 @@
 # budian harness
 
+<p align="center">
+  <img src="dist/assets/xiaolan.svg" width="96" alt="budian harness 吉祥物小蓝" />
+</p>
+
 轻量、把 Agent 与底层一起优化到极致的本地运行时。
 
 - **模型效率** — 系统提示冻结只发差量、压缩即交接（原轨迹不保留）、按模型节约模式 384K，同样任务更少 token。

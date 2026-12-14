@@ -1,5 +1,9 @@
 # budian harness
 
+<p align="center">
+  <img src="dist/assets/xiaolan.svg" width="96" alt="budian harness mascot" />
+</p>
+
 A lightweight local runtime that optimizes the agent and the substrate together.
 
 - **Model efficiency** — a frozen system prompt with delta-only updates, handoff compaction (the old trajectory is dropped), per-model economy mode at 384K: fewer tokens for the same work.
