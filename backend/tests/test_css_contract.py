@@ -306,3 +306,11 @@ def test_light_theme_secondary_text_meets_aa_on_tinted_surfaces():
         assert f"{name}:{value}" in css, f"{name} 不是预期的 {value}，改动后需重新测对比度"
         ratio = _contrast(value, soft)
         assert ratio >= 4.5, f"{name} {value} 在 {soft} 上只有 {ratio:.2f}:1"
+
+
+def test_permission_menu_uses_auto_approval_copy():
+    """2026-12-14：权限入口改叫「自动审批」（默认放行，只拦明显恶意）。"""
+    app = (DIST / "app.js").read_text(encoding="utf-8")
+    assert "自动审批" in app
+    assert "替我审批" not in app
+    assert "明显恶意时拦截，其余自动放行" in app

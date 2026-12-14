@@ -159,7 +159,7 @@ third_party/
 | `test_api.py` | 会话/消息基础往返与持久化 | tmp,TC | 时序敏感 |
 | `test_api_m1.py` | 供应商 CRUD + 密钥隔离（M1） | tmp,TC | — |
 | `test_approval_argv.py` | 只读白名单**参数级**校验（`uniq`/`date -s`/`rg --pre` 等绕过） | tmp | 安全回归 |
-| `test_approval_auditor.py` | 审批 AI 审计员自动放行/拒绝 | tmp | sleep=3 |
+| `test_approval_auditor.py` | 自动审批裁决与选模型规则（未经审查换人） | tmp | sleep=3 |
 | `test_attachment_content.py` | 附件引用/图片到达 provider，不可信路径拒绝 | tmp,TC | sleep=4，偏慢 |
 | `test_browser_auth.py` | 浏览器会话鉴权覆盖 REST/upload/files/WS | 端口,tmp,WS,TC | 真端口 |
 | `test_browser_tool.py` | `browser` 工具，缺 CLI 时报可操作错误 | tmp,env | 不依赖真 CLI |

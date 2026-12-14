@@ -33,7 +33,7 @@ if (typeof i18nRegister === 'function') i18nRegister({
   '还没有消息':'No messages yet','从下方输入提示，开始这段对话。':'Type a prompt below to start this conversation.',
   '输入提示… / 命令 · @ 引用':'Type a prompt… / commands · @ refs','输入提示…':'Type a prompt…',
   '下一步时发出':'Sends with next turn','立即发送':'Send now','撤回':'Remove','引用':'Quote',
-  '追加消息':'Queue message','停止运行':'Stop run','发送消息':'Send message','完全权限':'Full permissions','替我审批':'Ask me first',
+  '追加消息':'Queue message','停止运行':'Stop run','发送消息':'Send message','完全权限':'Full permissions','自动审批':'Auto-approve',
   '目标进行中':'Goal in progress','目标待开始':'Goal pending','已暂停的目标':'Goal paused','目标已阻塞':'Goal blocked','目标已暂停':'Goal paused','目标已结束':'Goal ended','尚未设定目标':'No goal set','目标已完成':'Goal completed',
   '{n} 个文件':'{n} file(s)','子代理 {n} 运行中':'{n} sub-agent(s) running','子代理 {n}':'Sub-agents ({n})',
   '任务 {n}/{total}':'Task {n}/{total}','当前工作':'Current work','查看当前工作状态':'View current status','查看当前工作状态：{label}':'View current status: {label}',
@@ -76,7 +76,7 @@ if (typeof i18nRegister === 'function') i18nRegister({
   '已停止运行，输入框中的草稿已保留':'Run stopped; your draft is kept','计划已写入，等待批准。':'Plan saved, awaiting approval.','修改计划':'Revise plan','批准并执行':'Approve & run','按 plan.md 执行':'Follow plan.md',
   '请先处理输入框中的草稿':'Clear the draft in the composer first','请先停止当前运行，再新建会话':'Stop the current run before creating a new session','请先停止当前运行，再切换会话':'Stop the current run before switching sessions',
   '子代理已停止 · 主代理已收到通知':'Sub-agent stopped · the main agent was notified','子代理已停止':'Sub-agent stopped','停止失败：{message}':'Stop failed: {message}',
-  '已切换为完全权限':'Switched to full permissions','已切换为替我审批':'Switched to ask-me-first','目标已暂停，运行仍在进行':'Goal paused; the run is still in progress',
+  '已切换为完全权限':'Switched to full permissions','已切换为自动审批':'Switched to auto-approve','目标已暂停，运行仍在进行':'Goal paused; the run is still in progress',
   '添加工作区':'Add workspace','新建文件夹':'New folder','新建工作区文件夹':'New workspace folder','目录绝对路径':'Absolute directory path',
   '目录不存在时会自动创建（含父目录）；已存在则直接使用。':'The directory is created if missing (including parents); an existing one is used as-is.','创建并使用':'Create & use',
   '会话操作':'Session actions','重命名':'Rename','置顶 / 取消置顶':'Pin / Unpin','归档':'Archive','重命名会话':'Rename session','会话名称':'Session name','会话已归档':'Session archived',
@@ -1309,7 +1309,7 @@ function shortModelName(id){
 }
 
 function renderStrip() {
-  $('permission').innerHTML=icon(permission==='full'?'shieldAlert':'shield')+t(permission==='full'?'完全权限':'替我审批')+icon('down');
+  $('permission').innerHTML=icon(permission==='full'?'shieldAlert':'shield')+t(permission==='full'?'完全权限':'自动审批')+icon('down');
   $('permission').classList.toggle('danger',permission==='full');
   const effortLabelForStrip=effort==='ultra'?'Ultra':(effort?effort.charAt(0).toUpperCase()+effort.slice(1):'');
   $('modelControl').innerHTML='<span class="model-name" title="'+escapeHTML(model)+'">'+escapeHTML(shortModelName(model))+'</span><span class="mono">'+escapeHTML(effortLabelForStrip)+'</span>'+icon('down');
@@ -2057,7 +2057,7 @@ function contextMetricBox(){
   return html;
 }
 function openMenu(kind,anchor) {
-  if(kind==='permission') menu(anchor,'<div class="permission-menu" role="group" aria-label="'+t('执行权限')+'">'+[['ask','shield',t('替我审批'),t('仅在部分敏感工具时审批')],['full','shieldAlert',t('完全权限'),t('允许代理执行工具并联网，无需逐次确认')]].map(([value,symbol,title,description])=>'<button type="button" aria-label="'+title+t('，')+description+'" class="permission-option '+(value==='full'?'permission-full':'')+'" data-do="permission" data-value="'+value+'" aria-pressed="'+(permission===value)+'">'+icon(symbol)+'<span class="permission-copy"><strong>'+title+'</strong><small>'+description+'</small></span>'+(permission===value?icon('check'):'')+'</button>').join('')+'</div>');
+  if(kind==='permission') menu(anchor,'<div class="permission-menu" role="group" aria-label="'+t('执行权限')+'">'+[['ask','shield',t('自动审批'),t('明显恶意时拦截，其余自动放行')],['full','shieldAlert',t('完全权限'),t('允许代理执行工具并联网，无需逐次确认')]].map(([value,symbol,title,description])=>'<button type="button" aria-label="'+title+t('，')+description+'" class="permission-option '+(value==='full'?'permission-full':'')+'" data-do="permission" data-value="'+value+'" aria-pressed="'+(permission===value)+'">'+icon(symbol)+'<span class="permission-copy"><strong>'+title+'</strong><small>'+description+'</small></span>'+(permission===value?icon('check'):'')+'</button>').join('')+'</div>');
   if(kind==='model') openModelPicker(anchor);
   if(kind==='context') menu(anchor,contextMetricBox());
 }
@@ -2302,7 +2302,7 @@ document.addEventListener('click', event=>{
       break;
     }
     case 'menu': openMenu(value,el);break;
-    case 'permission': permission=value;renderStrip();if(value==='ask')document.querySelector('[data-do="approval"]')?.click();toast(value==='full'?t('已切换为完全权限'):t('已切换为替我审批'));break;
+    case 'permission': permission=value;renderStrip();if(value==='ask')document.querySelector('[data-do="approval"]')?.click();toast(value==='full'?t('已切换为完全权限'):t('已切换为自动审批'));break;
     case 'model': { const [p,m]=value.split('|');model=m;providerIndex=Math.max(0,providers.findIndex(v=>v.name===p));efforts=[...configFor(m).efforts];if(!efforts.includes(effort))effort=efforts.at(-1);renderStrip();break; }
     case 'effort': effort=value;renderStrip();break;
     case 'compress': compressContext();break;

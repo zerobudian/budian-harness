@@ -115,3 +115,102 @@ async def test_auditor_uses_router_adapter_not_the_mock_provider(tmp_path: Path)
     verdict = await runtime._audit_approval(tool="write_file", arguments={"path": "a"}, session_id=sid)
     assert verdict == (True, "ok")
     assert seen and "write_file" in seen[0]
+
+
+def _audit_model_runtime(tmp_path: Path, providers, *, current: str) -> Runtime:
+    """构造一个只用来选审批模型的 Runtime（router.store 提供供应商分组）。"""
+    from types import SimpleNamespace
+
+    store = EventStore(tmp_path / "h.sqlite3")
+    runtime = Runtime(store, MockProvider(), Settings(data_dir=tmp_path, provider="mock", serve_ui=False),
+                      default_model=current)
+    sid = store.create_session(title="s")["id"]
+    runtime._session_models[sid] = current
+    catalog = [
+        SimpleNamespace(
+            id=item["id"],
+            enabled=True,
+            models=[SimpleNamespace(id=m["id"], name=m.get("name", "")) for m in item["models"]],
+        )
+        for item in providers
+    ]
+    runtime.provider_router = SimpleNamespace(store=SimpleNamespace(list_providers=lambda: catalog))
+    return runtime, sid
+
+
+def test_uncensored_model_is_replaced_by_same_group_flash(tmp_path: Path):
+    runtime, sid = _audit_model_runtime(
+        tmp_path,
+        [
+            {"id": "go", "models": [
+                {"id": "u1", "name": "DeepSeek V4.1 Flash 未经审查"},
+                {"id": "plain", "name": "Other"},
+                {"id": "f1", "name": "Fast Flash"},
+            ]},
+            {"id": "ds", "models": [{"id": "ds-flash", "name": "DeepSeek Flash"}]},
+        ],
+        current="u1",
+    )
+    # 同供应商组内的 Flash 优先于其它供应商。
+    assert runtime._approval_audit_model(sid) == "f1"
+
+
+def test_uncensored_prefers_same_group_even_without_flash(tmp_path: Path):
+    runtime, sid = _audit_model_runtime(
+        tmp_path,
+        [
+            {"id": "go", "models": [
+                {"id": "u1", "name": "X 未经审查"},
+                {"id": "plain", "name": "Other"},
+            ]},
+            {"id": "ds", "models": [{"id": "ds-flash", "name": "DeepSeek Flash"}]},
+        ],
+        current="u1",
+    )
+    assert runtime._approval_audit_model(sid) == "plain"
+
+
+def test_uncensored_falls_back_to_other_provider_then_to_current(tmp_path: Path):
+    runtime, sid = _audit_model_runtime(
+        tmp_path,
+        [
+            {"id": "go", "models": [{"id": "u1", "name": "X 未经审查"}]},
+            {"id": "ds", "models": [{"id": "ds-flash", "name": "DeepSeek Flash"}]},
+        ],
+        current="u1",
+    )
+    assert runtime._approval_audit_model(sid) == "ds-flash"
+
+    runtime, sid = _audit_model_runtime(
+        tmp_path / "only",
+        [{"id": "go", "models": [{"id": "u1", "name": "X 未经审查"}]}],
+        current="u1",
+    )
+    assert runtime._approval_audit_model(sid) == "u1"
+
+
+def test_regular_model_is_used_for_audit_unchanged(tmp_path: Path):
+    runtime, sid = _audit_model_runtime(
+        tmp_path,
+        [
+            {"id": "go", "models": [
+                {"id": "v41", "name": "DeepSeek V4.1 Flash"},
+                {"id": "f1", "name": "Fast Flash"},
+            ]},
+        ],
+        current="v41",
+    )
+    assert runtime._approval_audit_model(sid) == "v41"
+
+
+def test_auditor_prompt_only_blocks_obvious_malice(tmp_path: Path):
+    """策略（2026-12-14）：自动审批默认放行，只拦明显恶意，不再按「工作区外」拒绝。"""
+    source = Path(__file__).resolve().parent.parent / "budian_harness" / "runtime.py"
+    text = source.read_text(encoding="utf-8")
+    start = text.index("你是 Budian Harness 的自动审批员")
+    prompt = text[start:start + 1200]
+    assert "明显恶意" in prompt
+    assert "默认放行" in prompt
+    assert "拿不准时放行" in prompt
+    # 旧的「写入工作区外 → 拒绝」硬规则必须消失，否则与用户要求冲突。
+    assert "写入工作区外、联网外发" not in prompt

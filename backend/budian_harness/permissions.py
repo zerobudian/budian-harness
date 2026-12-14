@@ -33,7 +33,7 @@ NON_SENSITIVE_TOOLS = frozenset({
 class PermissionManager:
     """Approval gate for sensitive tools.
 
-    "替我审批" only intercepts tools marked sensitive; "完全权限" bypasses the
+    "自动审批" only intercepts tools marked sensitive; "完全权限" bypasses the
     gate. The request/response pair is persisted as events so the UI can render
     and resolve it even after a reconnect.
     """
@@ -48,7 +48,7 @@ class PermissionManager:
         self.store = store
         self.emit = emit
         self.timeout = timeout
-        # 可选：替审批模式下的「AI 审计员」。返回 (是否放行, 理由) 或 None 表示
+        # 可选：自动审批模式的裁决员。返回 (是否放行, 理由) 或 None 表示
         # 无法判断（此时回退到询问用户）。
         self.auditor: Callable[..., Any] | None = None
         self._pending: dict[str, asyncio.Future[tuple[str, bool]]] = {}
@@ -67,7 +67,7 @@ class PermissionManager:
     ) -> tuple[bool, str]:
         if mode == "full":
             return True, "full"
-        # PRD：替我审批只拦截“部分敏感工具”。工具自身的 sensitive 标记是权威来源。
+        # PRD：自动审批只拦截“部分敏感工具”。工具自身的 sensitive 标记是权威来源。
         if sensitive is False:
             return True, "non-sensitive"
         if sensitive is None and tool in NON_SENSITIVE_TOOLS:
@@ -84,7 +84,7 @@ class PermissionManager:
                 "reason": str(reason)[:200],
             })
             return bool(allowed), "rule"
-        # 疑难情况交给一个新起的 AI 审计员：只看工具、参数与近期上下文，
+        # 疑难情况交给一个新起的裁决模型：只看工具、参数与近期上下文，
         # 不给它工具，避免它自己产生副作用；失败就回退到人工审批。
         if self.auditor is not None:
             try:

@@ -15,7 +15,7 @@ BUDIAN_SQLITE_SYNC=normal budian-harness --data-dir .runtime
 - 代价：**机器断电或内核崩溃**可能丢最近若干次提交（进程崩溃不会丢，也不会损坏数据库）。
 - 取舍由你决定；生产环境如果在意断电一致性，保持默认。
 
-## 2. 审批「AI 审计员」
+## 2. 审批「自动审批」
 
 `basic.json`：
 

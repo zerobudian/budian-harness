@@ -1880,15 +1880,63 @@ class Runtime:
             return None
         return bool(data["allow"]), str(data.get("reason") or "")[:500]
 
+    # 「未经审查」类模型不做审批裁决：它们更容易放行，不适合当守门人。
+    UNAUDITED_MODEL_MARKER = "未经审查"
+
+    def _approval_audit_model(self, session_id: str) -> str | None:
+        """审批由哪个模型裁决。
+
+        当前选中模型名带「未经审查」时换一个已配置模型：优先同供应商组，组内优先
+        带 Flash 字样；组内没有可用模型就退到其它供应商；一个都没有则用当前模型。
+        """
+        current = self._session_models.get(session_id) or self.default_model
+        router = self.provider_router
+        if not current or router is None:
+            return current
+        try:
+            providers = [p for p in router.store.list_providers() if p.enabled]
+        except Exception:
+            return current
+
+        def label(model: Any) -> str:
+            return f"{model.id} {getattr(model, 'name', '') or ''}".lower()
+
+        current_provider = None
+        current_model = None
+        for provider in providers:
+            for model in provider.models:
+                if model.id == current:
+                    current_provider, current_model = provider, model
+                    break
+            if current_model is not None:
+                break
+        if current_model is None:
+            return current
+        if self.UNAUDITED_MODEL_MARKER not in label(current_model):
+            return current
+
+        candidates = [
+            (provider, model)
+            for provider in providers
+            for model in provider.models
+            if model.id != current and self.UNAUDITED_MODEL_MARKER not in label(model)
+        ]
+        if not candidates:
+            return current
+        same_group = [item for item in candidates if item[0].id == current_provider.id]
+        pool = same_group or candidates
+        flash = [item for item in pool if "flash" in label(item[1])]
+        return (flash or pool)[0][1].id
+
     async def _audit_approval(self, *, tool: str, arguments: dict[str, Any], session_id: str):
-        """替审批模式下的疑难裁决：起一次无工具的模型调用，返回放行/拒绝。
+        """自动审批模式的裁决：起一次无工具的模型调用，返回放行/拒绝。
 
         只读上下文由调用方截断；模型无法调用任何工具，因此不会产生副作用。
         任何异常或无法解析都返回 None，让流程回退到人工审批。
         """
         if not self._approval_auditor_enabled():
             return None
-        model = self._session_models.get(session_id) or self.default_model
+        model = self._approval_audit_model(session_id)
         if not model or self.provider_router is None:
             return None
         # router 模式下 self.provider 是 mock 兜底；审计必须走真实路由。
@@ -1902,10 +1950,16 @@ class Runtime:
             f"{item.get('role')}: {str(item.get('content'))[:300]}" for item in history
         )[:1500]
         system = (
-            "你是 Budian Harness 的审批审计员。你只判断一次工具调用是否应当被允许，"
-            "不执行任何操作。用户处于『替我审批』模式，遇到疑难时才由你裁决。\n"
-            "原则：只读/可逆/工作区内、与用户目标相关 → 放行；删除、写入工作区外、"
-            "联网外发敏感数据、明显偏离用户目标 → 拒绝。不确定时拒绝。\n"
+            "你是 Budian Harness 的自动审批员。你只判断一次工具调用是否应当被允许，"
+            "不执行任何操作。用户处于『自动审批』模式：常规调用自动放行，只有明显恶意时"
+            "才拦下来交给人工。\n"
+            "原则：默认放行——只读/可逆/工作区内、与用户目标相关，以及用户在本轮明确"
+            "要求的事（包括工作区外的路径、删除用户自己点名的文件）。\n"
+            "拒绝——明显恶意或破坏性且没有正当理由，例如清空家目录或根目录、改写 SSH "
+            "授权与凭据文件、把 secrets/token 外发到网络、反弹 shell、挖矿、与用户目标"
+            "明显无关的破坏动作。\n"
+            "不要因为“路径在工作区外”“命令含删除”这类形式理由拒绝用户明确要求的事；"
+            "拿不准时放行。\n"
             '只输出一个 JSON：{"allow": true|false, "reason": "一句话理由"}。'
         )
         prompt = (

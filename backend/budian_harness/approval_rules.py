@@ -1,6 +1,6 @@
 """Deterministic approval rules for obviously read-only shell commands.
 
-审计 A3：替审批模式下每一次敏感调用都要走一次 AI 审计（真实模型一次往返
+审计 A3：自动审批模式下每一次敏感调用都要走一次模型裁决（真实模型一次往返
 2–5 秒）。其中很大一部分是 ``ls``/``cat``/``git status`` 这种可证明只读的命令，
 让规则直接放行既不用等模型，也不降低安全性。
 

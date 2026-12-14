@@ -105,7 +105,7 @@ FastAPI 的标准错误体：
 | --- | --- |
 | `workspace` | 工具的工作目录；`null` 时后端使用自己的当前目录 |
 | `model` / `effort` | 可为 `null`，运行时回退到会话默认值或后端默认模型 |
-| `mode` | `approval`（替我审批）或 `full`（完全权限） |
+| `mode` | `approval`（自动审批）或 `full`（完全权限） |
 | `archived` / `pinned` | SQLite 投影，值为 `0`/`1`，前端用 `Boolean(...)` 归一化 |
 | `parent_session_id` | 主会话为 `null`；子代理会话指向父会话 |
 | `agent_name` / `agent_permission` / `agent_status` | 子代理元数据；主会话通常全为 `null` |

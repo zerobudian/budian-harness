@@ -28,7 +28,8 @@
 | --- | --- | --- |
 | 依赖与开源源码都在仓库里 | `third_party/agent-browser` 全量入仓；`third_party/README.md` 记录来源/许可证 | — |
 | Token 节省但不牺牲能力/精度 | 工具描述精简 −9.8%；MCP 冷索引；大输出外置；子代理摘要；提示冻结 | `test_token_stats.py`、`test_tool_output_externalize.py`、`test_prefix_cache.py` |
-| 审批模式：规则 + AI 审计员 | `approval_rules.py` 只读命令短路；`runtime.py` 审计员（无工具、JSON 裁决、失败回落人工） | `test_permissions.py`、`test_approval_auditor.py` |
+| 审批模式：规则 + 自动审批 | `approval_rules.py` 只读命令短路；`runtime.py` 自动审批员（无工具、JSON 裁决、失败回落人工），策略为「默认放行、只拒明显恶意」 | `test_permissions.py`、`test_approval_auditor.py` |
+| 自动审批换人裁决 | 当前模型名带「未经审查」时不参与裁决：优先同供应商组、组内优先 Flash，没有候选则沿用当前模型 | `test_approval_auditor.py`（4 条选模型用例） |
 | 运行中手动「移至后台」 | 后端 `POST /api/runs/{id}/shells/{call}/background`；前端按钮与回执 | `test_shell_background.py`、`test_gap_fixes.py` |
 | 目标结束前严格证据自查 | 第二轮确认要求证据/替代路径；不确定则继续 | `test_goal_actions.py`、`test_goal_loop.py` |
 | 节约模式：按模型 384K，关闭恢复原值，原值更低保持原值 | `settings_store.economy_context`、`app.effective_context()`、设置页开关 | `test_api.py::test_economy_context_caps_effective_context_per_model`、`test_settings_store.py` |

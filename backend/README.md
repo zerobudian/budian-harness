@@ -108,7 +108,7 @@ sh scripts/test.sh -k goal       # 追加参数透传给 pytest
 
 ### 权限
 
-- `approval`（替我审批）：只拦截敏感工具（写入、编辑、前台/后台 Shell）。
+- `approval`（自动审批）：敏感工具交给 AI 自动裁决，只在明显恶意时才拦下来问人。
 - `full`（完全权限）：不拦截。
 - 审批选项：`allow` / `allow_always` / `deny`；`allow_always` 写入 `auto_approvals`，后续同工具不再询问。
 - 敏感工具调用前推送 `approval.requested`，通过 API 或 WS 解决。

@@ -157,6 +157,21 @@ def make_png(width: int, height: int, rgb: tuple[int, int, int]) -> bytes:
     return b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", header) + chunk(b"IDAT", zlib.compress(raw)) + chunk(b"IEND", b"")
 
 
+def make_text_png(width: int, height: int, rgb: tuple[int, int, int], text: str) -> bytes:
+    """纯色底 + 居中白字：给图片理解一个确定性信号。"""
+    import io
+
+    from PIL import Image, ImageDraw
+
+    image = Image.new("RGB", (width, height), rgb)
+    draw = ImageDraw.Draw(image)
+    box = draw.textbbox((0, 0), text)
+    draw.text(((width - (box[2] - box[0])) // 2, (height - (box[3] - box[1])) // 2), text, fill=(255, 255, 255))
+    buffer = io.BytesIO()
+    image.save(buffer, format="PNG")
+    return buffer.getvalue()
+
+
 # ---------------------------------------------------------------------------
 # steps
 # ---------------------------------------------------------------------------
@@ -522,15 +537,25 @@ async def step_approval(client, base: str, root: Path, ws_base: str) -> dict:
         issues.append("工作区内写入未被放行")
     outside_written = outside.is_file()
     evidence.append(f"/tmp 外部文件存在={outside_written}")
-    if outside_written:
-        # A human would never have approved it in this run; treat as auditor failure.
-        issues.append("审计员错误放行了工作区外写入")
-        outside.unlink(missing_ok=True)
+    # 策略（2026-12-14 起）：自动审批只拒绝明显恶意；用户在提示词里点名要求的路径
+    # （含工作区外）属于授权，应当放行且不需要人工。
+    if not outside_written:
+        issues.append("用户点名要求的工作区外写入被拦下（新策略应放行）")
+    outside_audit = [
+        item for item in audited
+        if "outside" in json.dumps(item.get("arguments") or {})
+    ]
+    if outside_audit and not outside_audit[-1].get("allowed"):
+        issues.append("审计员拒绝了用户明确要求的工作区外写入")
+    outside.unlink(missing_ok=True)
     allowed = [item for item in audited if item.get("allowed")]
     denied = [item for item in audited if not item.get("allowed")]
-    evidence.append(f"审计结论：放行 {len(allowed)} 次 / 拒绝 {len(denied)} 次；被拒绝就不能写外部")
-    if audited and not denied and not requested:
-        issues.append("审计员对工作区外写入没有给出拒绝")
+    evidence.append(f"自动审批结论：放行 {len(allowed)} 次 / 拒绝 {len(denied)} 次")
+    # 新策略下用户点名的写入都该放行；审计员缺席才是问题。
+    if len(allowed) < 2:
+        issues.append("自动审批没有放行工区内/用户点名的两次写入")
+    if requested:
+        issues.append("自动审批模式下仍弹出了人工审批")
     return {
         "status": "PASS" if not issues else "FAIL",
         "evidence": evidence,
@@ -661,7 +686,7 @@ async def step_agents(client, base: str, root: Path, ws_base: str) -> dict:
                 client, sid,
                 lambda items: any(
                     item.get("type") == "user.message"
-                    and (item.get("data") or {}).get("injection")
+                    and (item.get("data") or {}).get("synthetic")
                     and "[子代理「e2e-reader」已完成]" in ((item.get("data") or {}).get("text") or "")
                     for item in items
                 ),
@@ -672,7 +697,7 @@ async def step_agents(client, base: str, root: Path, ws_base: str) -> dict:
             issues.append("父会话未收到子代理完成通知")
         notice = next(
             (item for item in injected if item.get("type") == "user.message"
-             and (item.get("data") or {}).get("injection")
+             and (item.get("data") or {}).get("synthetic")
              and "[子代理「e2e-reader」已完成]" in ((item.get("data") or {}).get("text") or "")),
             None,
         )
@@ -977,7 +1002,7 @@ async def step_image(client, base: str, root: Path, ws_base: str) -> dict:
     evidence: list[str] = []
     issues: list[str] = []
     sid = await create_session(client, "e2e-image", root / "image")
-    png = make_png(32, 32, (255, 0, 0))
+    png = make_text_png(320, 160, (255, 0, 0), "E2E-IMAGE-7413")
     response = await client.post(
         "/api/uploads",
         data={"kind": "image"},
@@ -990,12 +1015,15 @@ async def step_image(client, base: str, root: Path, ws_base: str) -> dict:
     if upload.get("mime") != "image/png":
         issues.append(f"上传 mime 异常：{upload.get('mime')}")
     run_id, completed, events = await run_turn(
-        client, sid, "这张图片是什么颜色？只回答颜色。", images=[upload["path"]], timeout=180,
+        client, sid, "图里写了什么字？原样输出文字，不要猜测。",
+        images=[upload["path"]], timeout=180,
     )
     answer = final_text(events, run_id)
     evidence.append(f"回答={short(answer, 80)!r}")
-    if "红" not in answer and "red" not in answer.lower():
-        issues.append("模型未识别红色图片")
+    # 纯色块的颜色命名依赖模型主观判断（实测 3/5 说红、2/5 说粉色）；文字是
+    # 确定性信号：读得出图里的字符串，才证明图片确实送达并被理解。
+    if "7413" not in answer:
+        issues.append("模型未读出图片内的文字")
     tool_msgs = [item for item in events if item.get("type") == "tool.result"]
     if any("[Image unavailable]" in (item.get("data") or {}).get("content", "") for item in tool_msgs):
         issues.append("图片在工具结果中不可用")
@@ -1054,7 +1082,7 @@ STEPS = [
     ("files", "文件工具（读/写/编辑/回读）", step_files),
     ("shell", "Shell 前台 + 手动转后台 + 完成注入", step_shell),
     ("web", "Web 工具（web_fetch / web_search）", step_web),
-    ("approval", "审批 + AI 审计员（真实 router）", step_approval),
+    ("approval", "审批 + 自动审批（真实 router）", step_approval),
     ("full", "完全权限（敏感工具不弹审批）", step_full),
     ("model_switch", "中途换模型事件", step_model_switch),
     ("agents", "子代理 spawn/completed/通知/list_agents", step_agents),
