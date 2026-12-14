@@ -648,7 +648,7 @@ class Runtime:
     async def _on_shell_completed(self, session_id: str, payload: dict[str, Any]) -> None:
         try:
             shell_id = str(payload.get("shell_id") or "")
-            info = self.shells.read(shell_id, limit=4000) if shell_id else None
+            info = self.shells.read(shell_id, limit=4000, session_id=session_id) if shell_id else None
             output = (info or {}).get("output") or ""
             text = (
                 f"[后台 Shell 完成] {shell_id}\n"
@@ -674,16 +674,19 @@ class Runtime:
     def _history_messages(self, session_id: str, model: str) -> list[Message]:
         cached = self._history_cache.get(session_id)
         latest_seq = self.store.last_event_seq(session_id)
+        # 上下文窗口也进 key：设置里改了模型 context 后，投影(裁剪/压缩判断)会变，
+        # 只比 seq/model/summary 会拿到旧投影。
+        limit = self.model_contexts.get(model)
         if (
             cached is not None
             and cached["seq"] == latest_seq
             and cached["model"] == model
             and cached.get("summary") == self._last_compaction_summaries.get(session_id)
+            and cached.get("limit") == limit
         ):
             return list(cached["messages"])
         # 自动压缩会用新投影替换摘要；但手动 /compact 写入的摘要必须保留：
         # 手动压缩不改变事件日志、通常达不到自动阈值，下一次请求仍应携带它。
-        limit = self.model_contexts.get(model)
         latest_compaction = self.store.latest_event(session_id, "context.compacted") or {}
         compaction_data = latest_compaction.get("data") or {}
         compaction_seq = int(latest_compaction.get("seq") or 0)
@@ -792,6 +795,7 @@ class Runtime:
             "seq": self.store.last_event_seq(session_id),
             "model": model,
             "summary": self._last_compaction_summaries.get(session_id),
+            "limit": limit,
             "messages": list(messages),
         }
         return messages

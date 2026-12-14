@@ -111,3 +111,14 @@ def test_shell_refuses_app_secret_file(tmp_path):
     start = asyncio.run(ShellStartTool(manager).run(
         {"command": f"head -c 100 {data_dir}/secrets.json"}, ctx))
     assert start.is_error and "密钥" in start.content
+
+
+def test_read_file_refuses_pseudo_filesystems(tmp_path):
+    """README/环境变量注入的 Key 会出现在 /proc/self/environ，read_file 必须拒绝。"""
+    from budian_harness.tools.files import ReadFileTool
+
+    ctx = _ctx(tmp_path, tmp_path / ".budian-harness")
+    for path in ("/proc/self/environ", "/proc/self/cmdline", "/sys/kernel/hostname", "/dev/null"):
+        result = asyncio.run(ReadFileTool().run({"path": path}, ctx))
+        assert result.is_error, path
+        assert "伪文件系统" in result.content

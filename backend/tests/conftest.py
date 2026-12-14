@@ -16,9 +16,11 @@ _ENV_PREFIX = "BUDIAN_"
 
 
 @pytest.fixture(autouse=True)
-def isolated_env(monkeypatch):
+def isolated_env(monkeypatch, tmp_path_factory):
     for name in [key for key in os.environ if key.startswith(_ENV_PREFIX)]:
         monkeypatch.delenv(name, raising=False)
+    # 裸 Settings() 也不能落到开发机真实数据目录（里面有 secrets.json 与事件库）。
+    monkeypatch.setenv("BUDIAN_DATA_DIR", str(tmp_path_factory.mktemp("budian-data")))
     yield
 
 

@@ -91,10 +91,13 @@ async def test_anthropic_messages_contract_and_sse_parsing():
     assert [c.text for c in chunks if c.type == "reasoning"] == ["内部思考"]
 
     usage = [c.usage for c in chunks if c.type == "usage"][-1]
-    assert usage["prompt_tokens"] == 5
+    # Anthropic 的 input_tokens 不含缓存；统计口径的 prompt_tokens 是「全部输入」，
+    # 所以 = 5 + cache_read 2 = 7（缓存命中率才不会被算错）。
+    assert usage["prompt_tokens"] == 7
     assert usage["completion_tokens"] == 2
-    assert usage["total_tokens"] == 7
+    assert usage["total_tokens"] == 9
     assert usage["cache_read_input_tokens"] == 2
+    assert usage["prompt_tokens_details"]["cached_tokens"] == 2
 
     assert chunks[-1].type == "done"
     assert chunks[-1].finish_reason == "end_turn"

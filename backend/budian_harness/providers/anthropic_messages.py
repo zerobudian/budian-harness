@@ -17,12 +17,26 @@ def _normalize_usage(usage: dict[str, Any]) -> dict[str, Any]:
     normalized = dict(usage)
     input_tokens = usage.get("input_tokens")
     output_tokens = usage.get("output_tokens")
-    if isinstance(input_tokens, int):
-        normalized["prompt_tokens"] = input_tokens
-    if isinstance(output_tokens, int):
+    # Anthropic 的 input_tokens 不含缓存：缓存读写单独上报。统计面板的
+    # prompt_tokens 口径是「全部输入」，所以这里要补上，否则缓存命中率会算错，
+    # 而且面板上缓存永远是 0（审计 2026-12-14）。
+    cache_read = usage.get("cache_read_input_tokens")
+    cache_write = usage.get("cache_creation_input_tokens")
+    read_tokens = cache_read if isinstance(cache_read, int) and not isinstance(cache_read, bool) else 0
+    write_tokens = cache_write if isinstance(cache_write, int) and not isinstance(cache_write, bool) else 0
+    if isinstance(input_tokens, int) and not isinstance(input_tokens, bool):
+        prompt_tokens = input_tokens + read_tokens + write_tokens
+        normalized["prompt_tokens"] = prompt_tokens
+        if read_tokens or write_tokens:
+            details = dict(normalized.get("prompt_tokens_details") or {})
+            details["cached_tokens"] = read_tokens
+            normalized["prompt_tokens_details"] = details
+    if isinstance(output_tokens, int) and not isinstance(output_tokens, bool):
         normalized["completion_tokens"] = output_tokens
     if isinstance(input_tokens, int) and isinstance(output_tokens, int):
-        normalized["total_tokens"] = input_tokens + output_tokens
+        normalized["total_tokens"] = (
+            normalized.get("prompt_tokens", input_tokens) + output_tokens
+        )
     return normalized
 
 

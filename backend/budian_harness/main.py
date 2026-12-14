@@ -14,7 +14,7 @@ def main() -> None:
     parser.add_argument("--host", default=None)
     parser.add_argument("--port", type=int, default=None)
     parser.add_argument("--data-dir", type=Path, default=None)
-    parser.add_argument("--mock", action="store_true", help="use the offline mock provider")
+    parser.add_argument("--mock", action="store_true", help="use the offline mock provider (never upgrades to a real provider)")
     parser.add_argument("--no-ui", action="store_true", help="do not serve ../dist")
     parser.add_argument(
         "--open", action="store_true",
@@ -31,6 +31,7 @@ def main() -> None:
         settings.data_dir = args.data_dir.expanduser()
     if args.mock:
         settings.provider = "mock"
+        settings.mock_only = True
     if args.no_ui:
         settings.serve_ui = False
 

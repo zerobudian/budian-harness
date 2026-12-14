@@ -27,6 +27,9 @@ class Settings:
     host: str = field(default_factory=lambda: os.getenv("BUDIAN_HOST", "127.0.0.1"))
     port: int = field(default_factory=lambda: _env_int("BUDIAN_PORT", 8787))
     api_token: str | None = field(default_factory=lambda: os.getenv("BUDIAN_API_TOKEN") or None)
+    # --mock 明确要求离线：即使本机配了带 Key 的供应商，也不要自动升级成 router
+    # （否则「离线体验」会悄悄产生真实计费请求）。
+    mock_only: bool = field(default_factory=lambda: _env_bool("BUDIAN_MOCK_ONLY", False))
 
     provider: str = field(default_factory=lambda: os.getenv("BUDIAN_PROVIDER", "mock"))
     opencode_api_key: str | None = field(default_factory=lambda: os.getenv("BUDIAN_OPENCODE_API_KEY") or None)

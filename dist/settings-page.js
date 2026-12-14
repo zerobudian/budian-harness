@@ -590,7 +590,7 @@ function handleSettingsPageSubmit(form,data) {
     const previous=settingsDraft.models[index];
     const config={id,name:previous?.id===id?previous.name:id,context,output:previous?.output??null,
       image:data.has('image'),native_search:nativeSearchAllowed(settingsDraft)&&data.has('search'),
-      // ultra 是 UI 专属档（传输时降为 max），不能写进供应商配置。
+      // ultra 是行为档（API 侧固定发 high），不能写进供应商配置。
       efforts:[...modelEditLevels].filter(level=>level!=='ultra'),default_effort:(()=>{const kept=modelEditLevels.filter(level=>level!=='ultra');return kept.includes(previous?.default_effort)?previous.default_effort:kept[0]||'high';})(),
       protocol:data.get('protocol')||null,economy_context:data.has('economy')};
     if(index===-1)settingsDraft.models.push(config);else settingsDraft.models[index]=config;

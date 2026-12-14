@@ -203,7 +203,7 @@ def test_shell_tool_runs_and_emits_event(tmp_path):
         client.__exit__(None, None, None)
 
 
-def test_ultra_mode_maps_to_max_and_injects_prompt(tmp_path):
+def test_ultra_mode_maps_to_high_and_injects_prompt(tmp_path):
     provider = ScriptedProvider([[("text", "ok")]])
     client, session = _run(tmp_path, provider)
     try:
@@ -213,14 +213,15 @@ def test_ultra_mode_maps_to_max_and_injects_prompt(tmp_path):
         )
         _wait_for(client, session["id"], "run.completed")
         request = provider.requests[0]
-        assert request.effort == "max"
+        # Ultra 是行为档（挂载 agents 团队提示词），API 侧固定 high，避免过度思考与超支。
+        assert request.effort == "high"
         system = next(message for message in request.messages if message.role == "system")
         # 2026-12-05：Ultra 由单句注入升级为用户提供的 Ultra Mode 调优全文，
         # 断言随之收紧到全文关键段落（不是放宽）。
         assert "# Ultra Mode" in system.content
         assert "主动多智能体协作" in system.content
         assert "不得盲目信任子智能体的完成报告" in system.content
-        assert "实际传输值：max" in system.content
+        assert "实际传输值：high" in system.content
         user = next(
             event for event in _events(client, session["id"])
             if event["type"] == "user.message"

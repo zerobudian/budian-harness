@@ -1023,10 +1023,12 @@ function finishReasonNote(reason){
   }
   return '';
 }
-function answerMarkup(text,streaming){
+function answerMarkup(text,streaming,messageId){
   // 必须是 div：回答里会出现 <pre> / VisualUI <div> 等块级内容；用 <p> 会被 HTML
   // 解析器提前闭合，后续 Markdown 与行内代码落到 .answer 之外，既丢样式又横向溢出。
-  return '<div class="answer '+(streaming?'streaming-answer':'')+'" '+(streaming?'data-stream-answer="true"':'')+'>'+answerInnerHTML(text)+'</div>';
+  // data-msg-id 供流式渲染直接定位节点（一条 turn 里有多个 assistant 时 index 对不上）。
+  const mark=messageId?' data-msg-id="'+escapeHTML(String(messageId))+'"':'';
+  return '<div class="answer '+(streaming?'streaming-answer':'')+'" '+(streaming?'data-stream-answer="true"':'')+mark+'>'+answerInnerHTML(text)+'</div>';
 }
 window.answerInnerHTML=answerInnerHTML;
 // 用户消息时间戳：今天只显示时分，跨天补日期，跨年补年份；无效时间返回空串。
@@ -1072,7 +1074,7 @@ function renderMessageTurns(){
     const answers=turn.assistants.map(entry=>{
       const text=String(entry.message.text??'');
       if(!text&&!entry.message.streaming)return '';
-      return answerMarkup(text,entry.message.streaming)+finishReasonNote(entry.message.finishReason);
+      return answerMarkup(text,entry.message.streaming,entry.message.id||('msg'+entry.index))+finishReasonNote(entry.message.finishReason);
     }).join('');
     // P16-1 父回合子代理卡片：合并本回合各消息 msg.agents；无真实 agents 不渲染空块。
     const turnAgents=mergeTurnAgents(turn.assistants);

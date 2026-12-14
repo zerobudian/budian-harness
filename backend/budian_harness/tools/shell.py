@@ -628,9 +628,14 @@ class ShellManager:
                 "ended_at": job.ended_at,
             })
 
-    def read(self, shell_id: str, *, offset: int = 0, limit: int = 20_000) -> dict[str, Any] | None:
+    def read(
+        self, shell_id: str, *, offset: int = 0, limit: int = 20_000,
+        session_id: str | None = None,
+    ) -> dict[str, Any] | None:
         job = self.jobs.get(shell_id)
-        if job is None:
+        # 审计（2026-12-14）：read/stop 只按 shell_id 查表，任何会话都能读别人的命令
+        # 输出或杀进程（shell_read/shell_stop 不是敏感工具，连审批都不走）。
+        if job is None or (session_id and job.session_id and job.session_id != session_id):
             return None
         text = job.output.decode("utf-8", errors="replace")
         offset = max(0, offset)
@@ -651,9 +656,9 @@ class ShellManager:
             "dropped_bytes": job.dropped_bytes,
         }
 
-    async def stop(self, shell_id: str) -> dict[str, Any] | None:
+    async def stop(self, shell_id: str, *, session_id: str | None = None) -> dict[str, Any] | None:
         job = self.jobs.get(shell_id)
-        if job is None:
+        if job is None or (session_id and job.session_id and job.session_id != session_id):
             return None
         if job.status == "running":
             job.status = "stopped"
@@ -668,7 +673,7 @@ class ShellManager:
             # leader 已退出（例如 `npm run dev &`）但后代可能还占着进程组：
             # 此时 stop 必须能兜底清掉它们，而不是因为状态不是 running 就空转。
             self._kill_group_id(job.pgid, job.process)
-        return self.read(shell_id, limit=0)
+        return self.read(shell_id, limit=0, session_id=session_id)
 
     async def shutdown(self) -> None:
         # Foreground runs are owned by run tasks the caller is cancelling; kill
@@ -859,6 +864,7 @@ class ShellReadTool:
             str(args["shell_id"]),
             offset=int(args.get("offset", 0) or 0),
             limit=int(args.get("limit", 20_000) or 20_000),
+            session_id=ctx.session_id,
         )
         if info is None:
             return ToolResult(f"后台任务不存在：{args['shell_id']}", is_error=True)
@@ -884,7 +890,7 @@ class ShellStopTool:
         self.manager = manager
 
     async def run(self, args: dict[str, Any], ctx: ToolContext) -> ToolResult:
-        info = await self.manager.stop(str(args["shell_id"]))
+        info = await self.manager.stop(str(args["shell_id"]), session_id=ctx.session_id)
         if info is None:
             return ToolResult(f"后台任务不存在：{args['shell_id']}", is_error=True)
         return ToolResult(

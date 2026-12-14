@@ -12,7 +12,12 @@ def test_no_ambient_budian_env_leaks_into_tests():
     suite would call live providers, so results differed between machines.
     """
     leaked = sorted(key for key in os.environ if key.startswith("BUDIAN_"))
-    assert leaked == []
+    # conftest 会把 BUDIAN_DATA_DIR 指到临时目录，避免裸 Settings() 读到真实密钥库；
+    # 其余任何 BUDIAN_*（尤其 Key）都不允许泄漏进测试。
+    assert leaked in ([], ["BUDIAN_DATA_DIR"])
+    if leaked:
+        assert os.environ["BUDIAN_DATA_DIR"].startswith("/")
+        assert "budian-data" in os.environ["BUDIAN_DATA_DIR"]
 
 
 def test_settings_default_to_mock_without_env():

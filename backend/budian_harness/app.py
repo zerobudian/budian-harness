@@ -358,6 +358,7 @@ def create_app(
         effective_provider = settings.provider
         if (
             provider is None
+            and not settings.mock_only
             and effective_provider == "mock"
             and any(
                 configured_provider.enabled
@@ -519,13 +520,16 @@ def create_app(
             app.state.injected_restored = runtime.restore_pending_injections()
         except Exception:
             app.state.injected_restored = 0
+        # 启动对账：pop→建 run 之间被杀的队列行收尾为 failed，并累计条数供监控
+        # （之前用 getattr(...,0) 从不累加，静默丢消息在指标上恒为 0）。
+        app.state.lost_queue_items = 0
         try:
             for lost in store.reconcile_sent_queue():
                 event = store.append_event(lost["session_id"], "queue.updated", {
                     "queue_id": lost["id"], "status": "failed", "error": lost["error"],
                 })
                 runtime.bus.publish(lost["session_id"], {**event, "transient": True})
-            app.state.lost_queue_items = getattr(app.state, "lost_queue_items", 0)
+                app.state.lost_queue_items += 1
         except Exception:
             pass
         # 上传附件回收：uploads 目录以前只增不减，长期使用会吃满磁盘。
@@ -809,7 +813,8 @@ def create_app(
         else:
             key_configured = bool(active_api_key(settings))
         effective = settings.provider
-        if effective == "mock" and provider is None:
+        # --mock 是显式离线：与 create_app 的自动升级保持同一口径，否则健康检查会谎报 router。
+        if effective == "mock" and provider is None and not settings.mock_only:
             try:
                 effective = "router" if any(
                     p.enabled and p.api_key_ref and app.state.settings_store.secrets.get(p.api_key_ref)
@@ -823,6 +828,8 @@ def create_app(
             "provider": effective,
             "api_key_configured": bool(key_configured),
             "compact_threshold": settings.compact_threshold,
+            # 启动对账发现「已标记发送但从未落库」的队列消息条数（静默丢消息的指标）。
+            "lost_queue_items": int(getattr(app.state, "lost_queue_items", 0) or 0),
         }
 
     @app.get("/api/cache-prewarm", dependencies=[Depends(auth)])

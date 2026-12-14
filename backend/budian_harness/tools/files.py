@@ -28,12 +28,20 @@ def _denied_path(ctx: ToolContext, path: Path) -> str | None:
     真实 Key 因此可能进入事件库、上下文和供应商请求。这里在工具层统一拦掉。
     """
 
+    try:
+        target = path.resolve()
+    except OSError:
+        return None
+    # 伪文件系统：/proc/self/environ 里就有供应商 Key（环境变量注入是受支持的配置方式），
+    # 只挡 data_dir 不够（审计 2026-12-14）。/sys、/dev 同理没有读取价值。
+    parts = target.parts
+    if len(parts) > 1 and parts[0] == "/" and parts[1] in {"proc", "sys", "dev"}:
+        return f"拒绝访问伪文件系统：{target}"
     data_dir = getattr(ctx, "data_dir", None)
     if not data_dir:
         return None
     try:
         base = Path(data_dir).resolve()
-        target = path.resolve()
     except OSError:
         return None
     if target == base or base in target.parents:

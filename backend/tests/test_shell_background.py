@@ -380,3 +380,23 @@ async def test_background_stop_uses_saved_pgid(tmp_path):
     else:
         pytest.fail("process group still alive after stop()")
     await manager.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_background_jobs_are_session_scoped(tmp_path):
+    """后台任务只能被自己的会话读到/停掉（审计 2026-12-14）。
+
+    修复前 read/stop 只按 shell_id 查表，而 shell_read/shell_stop 不是敏感工具：
+    任何会话都能读别的会话命令输出，或直接杀掉别人的进程。
+    """
+    manager = ShellManager()
+    job = await manager.start_background("sleep 60", cwd=tmp_path, session_id="ses_owner")
+
+    assert manager.read(job.id, session_id="ses_other") is None
+    assert await manager.stop(job.id, session_id="ses_other") is None
+    assert job.status == "running"  # 别人的 stop 不能生效
+
+    assert manager.read(job.id, session_id="ses_owner") is not None
+    stopped = await manager.stop(job.id, session_id="ses_owner")
+    assert stopped is not None and stopped["status"] == "stopped"
+    await manager.shutdown()

@@ -746,7 +746,7 @@ class SettingsStore:
         else:
             raise SettingsError("config must be a ProviderConfig")
 
-        # ultra 是 UI 专属档位（传输时降为 max），不允许落进供应商配置。
+        # ultra 是行为档（挂载 agents 团队提示词；API 侧固定发 high），不落进供应商配置。
         for model in candidate.models:
             if "ultra" in model.efforts:
                 kept = [level for level in model.efforts if level != "ultra"]

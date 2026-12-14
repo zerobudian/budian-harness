@@ -295,10 +295,26 @@ function quotaPercent(value) {
     ? Number(value):null;
 }
 
+// 额度缓存的键：api-bridge 用后端 provider.id 写入（可能是 'opencode' 或自定义 id），
+// 这里以前硬编码 'opencode-go'，id 对不上时永远读不到记录（额度条一直「正在读取」）。
+function goQuotaKey(){
+  const list=providerData.configured||[];
+  const hit=list.find(p=>p&&p.enabled!==false&&(/opencode/i.test(String(p.id||''))||p.preset==='opencode-go'));
+  const id=hit&&hit.id?String(hit.id):'';
+  return id||'opencode-go';
+}
+function goQuotaRecord(){
+  const direct=quotaCache.get(goQuotaKey());
+  if(direct)return direct;
+  for(const [key,value] of quotaCache){
+    if(key==='opencode-go'||/opencode/i.test(String(key)))return value;
+  }
+  return undefined;
+}
 function quotaMarkup() {
   if(providerData.mode!=='opencode-go')return '<div class="quota-footer">'+t('此运行模式不提供 Go 额度')+'</div>';
   if(!providerData.hasKey)return '<div class="quota-footer">'+t('后端未配置 OpenCode Go API Key')+'</div>';
-  const record=quotaCache.get('opencode-go');
+  const record=goQuotaRecord();
   const windows=[['rolling',t('5h 窗口')],['weekly',t('周额度')],['monthly',t('月额度')]];
   const hasUsage=windows.some(([id])=>quotaPercent(record?.usage?.[id]?.percent)!==null);
   const rows=hasUsage?windows.map(([id,label])=>{
@@ -318,7 +334,7 @@ function renderQuota() {
 
 async function requestGoUsage(force=false) {
   if(providerData.mode!=='opencode-go'||!providerData.hasKey)return;
-  const id='opencode-go',cached=quotaCache.get(id);
+  const id=goQuotaKey(),cached=quotaCache.get(id);
   if(cached?.status==='loading'||(!force&&Date.now()-cached?.updatedAt<60000))return;
   quotaCache.set(id,{status:'loading'});renderQuota();
   let record={status:'error',message:t('暂时无法读取 Go 额度')};

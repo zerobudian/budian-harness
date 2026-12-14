@@ -1316,8 +1316,14 @@
       if (!session) return;
       const index = session.messages.indexOf(message);
       if (index < 0) return;
-      const turn = document.getElementById("msg" + index);
-      const answer = turn && turn.querySelector(".answer");
+      // 一条 turn 的 DOM id 是「首个 assistant 的下标」，第 2 条起 index 对不上，
+      // 旧写法会退化成每次 delta 全量重渲（长任务时代码区闪烁）。按 message id 找节点。
+      const messageId = message.id || ("msg" + index);
+      let answer = document.querySelector('[data-msg-id="' + messageId + '"]');
+      if (!answer) {
+        const turn = document.getElementById("msg" + index);
+        answer = turn && turn.querySelector(".answer");
+      }
       if (answer) {
         if (typeof window.answerInnerHTML === "function") answer.innerHTML = window.answerInnerHTML(message.text);
         else answer.textContent = message.text;
@@ -2502,7 +2508,7 @@
           search: Boolean(item.native_search),
           efforts: (() => {
             const list = Array.isArray(item.efforts) && item.efforts.length ? item.efforts.map(String) : ["high"];
-            // PRD P5：滑杆在 Max 之上再加一档 Ultra；传输仍由 runtime 降为 max
+            // PRD P5：滑杆在 Max 之上再加一档 Ultra；API 侧由 runtime 固定发 high
             if (list.includes("max") && !list.includes("ultra")) list.push("ultra");
             return list;
           })(),
