@@ -1135,7 +1135,7 @@
     }
   }
 
-  function upsertCallStep(meta, message, call) {
+  function upsertCallStep(meta, message, call, seq) {
     if (!call) return null;
     const callId = call.id || call.tool_call_id || ("call-" + Math.random().toString(36).slice(2, 9));
     const fn = call.function || {};
@@ -1158,6 +1158,9 @@
       const data = argsObject(args);
       if (typeof data.command === "string" && data.command) step.command = data.command;
       if (typeof call.run_id === "string" && call.run_id) step.runId = call.run_id;
+      // 记住 tool.call 的 seq：重开会话后要回到这个位置找 tool.result，
+      // 不能从「当前尾巴」往后找（见 app.js fetchShellOutput）。
+      if (typeof seq === "number") step.eventSeq = seq;
       message.tools.push(step);
       record = { msg: message, step: step };
       meta.stepIndex.set(callId, record);
@@ -1171,6 +1174,7 @@
       const data = argsObject(args);
       if (typeof data.command === "string" && data.command) step.command = data.command;
       if (typeof call.run_id === "string" && call.run_id) step.runId = call.run_id;
+      if (typeof seq === "number") step.eventSeq = seq;
       step.status = "running";
     }
     return record;
@@ -1612,7 +1616,7 @@
           if (!session) return;
           const message = ensureAssistant(session, meta);
           finishThinking(message);
-          upsertCallStep(meta, message, data);
+          upsertCallStep(meta, message, data, event.seq);
           if (isCurrent) scheduleRender(20);
           break;
         }
@@ -1627,6 +1631,15 @@
             record.step.output = data.content.length > cap
               ? data.content.slice(0, cap) + "\n…[已截断]"
               : data.content;
+          }
+          // 重开会话时恢复「已转入后台」状态：事件里带的是有界标记，不是输出。
+          // 有了它，展开卡片才会按 eventSeq 回查 shell.completed 取全文。
+          const bg = data.background;
+          if (bg && typeof bg === "object" && bg.status === "backgrounded") {
+            record.step.background = {
+              status: "done",
+              shellId: String(bg.shell_id || "")
+            };
           }
           if (isCurrent) scheduleRender(20);
           break;

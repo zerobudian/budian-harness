@@ -2294,6 +2294,14 @@ class Runtime:
             "content_chars": original_chars,
             "storage_truncated": storage_truncated,
         }
+        # 后台化标记：只记 id 和状态，不重复输出。前端重开会话后靠它恢复
+        # 「已转入后台」卡片与展开取全文的能力（否则只剩一句回执文本）。
+        shell_result = result.data.get("shell") if isinstance(result.data, dict) else None
+        if isinstance(shell_result, dict) and shell_result.get("status") == "backgrounded":
+            tool_result["background"] = {
+                "shell_id": str(shell_result.get("shell_id") or ""),
+                "status": "backgrounded",
+            }
         if externalized is not None:
             tool_result["externalized"] = externalized
         if isinstance(image_path, str) and image_path:

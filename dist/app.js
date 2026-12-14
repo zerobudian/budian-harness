@@ -519,22 +519,33 @@ function renderShellBackground(step,{demo,live,running}) {
   return '<div class="shell-background"><button type="button" class="shell-bg-btn" data-do="background-shell" data-value="'+escapeHTML(step.id)+'">'+t('移至后台')+'</button></div>';
 }
 async function fetchShellOutput(sid,step,callId) {
+  // 审计（2026-12-14）：这里原来只从「当前回合尾巴」往后找事件，重开会话后
+  // 后台任务的 tool.result 早就在前面了，于是永远取不到、展开是空的。
+  // 现在优先用 bridge 记下的 tool.call 的 seq 精确回查；拿不到再从尾巴往后找。
   const context=sessionRunContext.get(sid);
   const session=current();
-  const after=context&&Number.isFinite(context.afterSeq)&&context.afterSeq>0
+  const fromTail=context&&Number.isFinite(context.afterSeq)&&context.afterSeq>0
     ?Math.max(0,context.afterSeq-1)
     :Math.max(0,latestEventSeq(session&&session.id===sid?session:{})-1);
-  try{
-    const res=await fetch('/api/sessions/'+encodeURIComponent(sid)+'/events?after='+after+'&limit=1000',{headers:{Accept:'application/json'}});
-    if(!res.ok)return '';
-    const payload=await res.json().catch(()=>({}));
-    for(const event of Array.isArray(payload.events)?payload.events:[]){
-      const data=event&&event.data&&typeof event.data==='object'?event.data:{};
-      if(String(data.tool_call_id||'')!==callId)continue;
-      if(event.type==='tool.result'&&typeof data.content==='string'&&data.content)return data.content;
-      if(event.type==='shell.completed'&&typeof data.output==='string'&&data.output)return data.output;
-    }
-  }catch(error){}
+  const candidates=[];
+  if(Number.isFinite(step&&step.eventSeq)&&step.eventSeq>0)candidates.push(Math.max(0,step.eventSeq-1));
+  if(!candidates.includes(fromTail))candidates.push(fromTail);
+  for(const after of candidates){
+    try{
+      const res=await fetch('/api/sessions/'+encodeURIComponent(sid)+'/events?after='+after+'&limit=200',{headers:{Accept:'application/json'}});
+      if(!res.ok)continue;
+      const payload=await res.json().catch(()=>({}));
+      let receipt='';
+      for(const event of Array.isArray(payload.events)?payload.events:[]){
+        const data=event&&event.data&&typeof event.data==='object'?event.data:{};
+        if(String(data.tool_call_id||'')!==callId)continue;
+        // shell.completed 才是最终全文；tool.result 对后台任务只是「已转入后台」的回执。
+        if(event.type==='shell.completed'&&typeof data.output==='string'&&data.output)return data.output;
+        if(event.type==='tool.result'&&typeof data.content==='string'&&data.content&&!receipt)receipt=data.content;
+      }
+      if(receipt)return receipt;
+    }catch(error){}
+  }
   return '';
 }
 function refreshBackgroundOutput(sid,step,callId,attempt) {
@@ -2625,14 +2636,19 @@ document.addEventListener('toggle',event=>{
   if(!node||!node.classList||!node.classList.contains('run-tool')||!node.open)return;
   const entry=findToolStep(node.dataset.stepId);
   if(!entry||!entry.step.background||entry.step.background.status!=='done')return;
-  if(typeof entry.step.output==='string'&&entry.step.output)return;
+  // 不能因为 step.output 已有内容就跳过：后台任务的 tool.result 只是「已转入后台」
+  // 的回执，全文在 shell.completed 里。用 outputFetched 标记是否取过全文。
+  if(entry.step.background.outputFetched)return;
   if(entry.step.background.outputLoading)return;
   const session=current();
   if(!session||!session.id)return;
   entry.step.background.outputLoading=true;
   fetchShellOutput(session.id,entry.step,toolCallId(entry.step)).then(output=>{
     entry.step.background.outputLoading=false;
-    if(output&&current()===session){entry.step.output=output;renderFeed();}
+    if(output&&output.length>(typeof entry.step.output==='string'?entry.step.output.length:0)){
+      entry.step.background.outputFetched=true;
+      if(current()===session){entry.step.output=output;renderFeed();}
+    }
   });
 },true);
 $('app').classList.add('hide-right');
