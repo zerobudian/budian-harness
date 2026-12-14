@@ -6,6 +6,7 @@ import mimetypes
 import os
 import secrets as secure_random
 import tempfile
+from collections import OrderedDict
 from contextlib import asynccontextmanager
 from dataclasses import asdict
 from pathlib import Path
@@ -54,7 +55,7 @@ from .directives import (
     merge_update as merge_directives,
 )
 from .questions import QuestionError
-from .session_stats import collect_session_stats
+from .session_stats import StatsAccumulator, collect_session_stats
 from .skills import SkillError, SkillManager
 from .store import EventStore, utc_now
 from .tools.state import (
@@ -242,6 +243,45 @@ def _provider_payload(
             for model in provider.models
         ],
     }
+
+
+_STATS_ACCUMULATOR_LIMIT = 24
+_STATS_FEED_BATCH = 2000
+
+
+def _session_stats_accumulator(
+    app: FastAPI, store: EventStore, session_id: str
+) -> StatsAccumulator:
+    """Per-session incremental stats, fed only with events appended since last call.
+
+    The log is append-only, so a panel poll that finds no new events costs one
+    ``MAX(seq)`` query.  ``last_seq`` going backwards means the database was
+    rebuilt under us: start over rather than report stale numbers.
+    """
+
+    cache: OrderedDict[str, StatsAccumulator] | None = getattr(
+        app.state, "stats_accumulators", None
+    )
+    if cache is None:
+        cache = OrderedDict()
+        app.state.stats_accumulators = cache
+    latest = store.last_seq(session_id)
+    accumulator = cache.pop(session_id, None)
+    if accumulator is None or accumulator.last_seq > latest:
+        accumulator = StatsAccumulator()
+        accumulator.feed(store.all_events(session_id))
+    else:
+        while accumulator.last_seq < latest:
+            batch = store.list_events(
+                session_id, after_seq=accumulator.last_seq, limit=_STATS_FEED_BATCH
+            )
+            if not batch:
+                break
+            accumulator.feed(batch)
+    cache[session_id] = accumulator
+    while len(cache) > _STATS_ACCUMULATOR_LIMIT:
+        cache.popitem(last=False)
+    return accumulator
 
 
 def make_provider(settings: Settings) -> Provider:
@@ -491,10 +531,15 @@ def create_app(
         # 上传附件回收：uploads 目录以前只增不减，长期使用会吃满磁盘。
         # 只清理超过保留期且未被排队消息引用的文件（见 retention.py）。
         try:
-            from .retention import gc_uploads
+            from .retention import gc_tool_outputs, gc_uploads
             app.state.upload_gc = gc_uploads(store, settings)
         except Exception:
             app.state.upload_gc = {"deleted": 0, "freed_bytes": 0}
+        try:
+            from .retention import gc_tool_outputs
+            app.state.tool_output_gc = gc_tool_outputs(store, settings)
+        except Exception:
+            app.state.tool_output_gc = {"deleted": 0, "freed_bytes": 0}
         try:
             yield
         finally:
@@ -946,6 +991,9 @@ def create_app(
             "last_seq": store.last_seq(session_id),
         }
 
+    # 事件日志只追加，统计可以“喂尾巴”而不是每次全扫（2 万事件约 150 ms，
+    # 面板每 3 s 轮询一次）。缓存按最近使用淘汰；seq 对不上说明库被重建，
+    # 直接从头重算，绝不返回陈旧数字。
     @app.get("/api/sessions/{session_id}/messages", dependencies=[Depends(auth)])
     async def list_messages(session_id: str) -> dict[str, Any]:
         store: EventStore = app.state.store
@@ -960,8 +1008,8 @@ def create_app(
         if session is None:
             raise HTTPException(status_code=404, detail="session not found")
         runtime: Runtime = app.state.runtime
-        stats = collect_session_stats(
-            store.all_events(session_id),
+        accumulator = _session_stats_accumulator(app, store, session_id)
+        stats = accumulator.result(
             model_contexts=runtime.model_contexts,
             compact_threshold=settings.compact_threshold,
             session_model=session.get("model"),

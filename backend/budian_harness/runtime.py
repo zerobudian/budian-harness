@@ -461,6 +461,8 @@ class Runtime:
         self.questions = QuestionManager(emit=self._append, timeout=settings.question_timeout)
         self.queues = QueueRegistry(max_size=20, db_path=store.db_path)
         self._tasks: dict[str, asyncio.Task[None]] = {}
+        # 不属于某个 run 的 fire-and-forget 任务（后台 Shell 完成通知等）。
+        self._loose_tasks: set[asyncio.Task[Any]] = set()
         self._session_locks: dict[str, asyncio.Lock] = {}
         self._goal_continuations: dict[str, int] = {}
         self._pending_injections: dict[str, list[str]] = {}
@@ -506,6 +508,47 @@ class Runtime:
             lock = asyncio.Lock()
             self._session_locks[session_id] = lock
         return lock
+
+    async def _wake_or_inject(
+        self,
+        session_id: str,
+        text: str,
+        *,
+        source: str,
+        model: str | None = None,
+        effort: str | None = None,
+        mode: str | None = None,
+    ) -> str:
+        """唤醒会话；抢不到锁就落进持久注入账本，绝不静默丢弃。
+
+        审计（2026-12-14）：所有 ``active_run() → start_run()`` 都是 TOCTOU。窗口出现在
+        每个 run 收尾（``finish_run`` 先落库、``_flush_injections`` 才起下一个 run），
+        抢占失败时后台结果/子代理输出/问题答案会直接蒸发，既不写 injection 账本也不
+        报错。这里统一兜底：先查一次，失败再查一次，仍未抢到就排队。
+        """
+
+        session = self.store.get_session(session_id) or {}
+        if self.store.active_run(session_id) is not None:
+            self._queue_injection(session_id, text, source=source)
+            return "queued"
+        try:
+            await self.start_run(
+                session_id,
+                text=text,
+                model=model if model is not None else session.get("model"),
+                effort=effort if effort is not None else session.get("effort"),
+                mode=mode or session.get("mode") or "approval",
+                synthetic=True,
+                injection=source == "question",
+            )
+            return "woken"
+        except ActiveRunError:
+            # 被并发的 start_run 抢走：消息必须进账本，下轮工具调用照常送达。
+            self._queue_injection(session_id, text, source=source)
+            return "queued"
+        except Exception:  # noqa: BLE001 - 唤醒失败也不能丢消息
+            self._queue_injection(session_id, text, source=source)
+            return "queued"
 
     def _queue_injection(self, session_id: str, text: str, *, source: str) -> None:
         """入队即落盘：此前纯内存，进程被杀即丢（后台完成/子代理结果/问题答案）。
@@ -597,7 +640,10 @@ class Runtime:
         payload = {key: value for key, value in data.items() if key != "session_id"}
         self._append(session_id, event_type, payload)
         if event_type == "shell.background.completed":
-            asyncio.create_task(self._on_shell_completed(session_id, payload))
+            task = asyncio.create_task(self._on_shell_completed(session_id, payload))
+            # 保存引用：否则可能被 GC，关停时也收集不到（审计 P1）。
+            self._loose_tasks.add(task)
+            task.add_done_callback(self._loose_tasks.discard)
 
     async def _on_shell_completed(self, session_id: str, payload: dict[str, Any]) -> None:
         try:
@@ -612,21 +658,7 @@ class Runtime:
             )
         except Exception:
             text = f"[后台 Shell 完成] {payload.get('shell_id', '')}"
-        if self.store.active_run(session_id) is not None:
-            self._queue_injection(session_id, text, source="shell")
-            return
-        session = self.store.get_session(session_id) or {}
-        try:
-            await self.start_run(
-                session_id,
-                text=text,
-                model=session.get("model") or self.default_model,
-                effort=session.get("effort"),
-                mode=session.get("mode") or "approval",
-                synthetic=True,
-            )
-        except Exception:
-            pass
+        await self._wake_or_inject(session_id, text, source="shell")
 
     def _provider_history(self, session_id: str) -> list[dict[str, Any]]:
         cache = self._provider_cache.get(session_id)
@@ -1515,6 +1547,9 @@ class Runtime:
                         "reasoning_tokens"
                     ) or 0
                 )
+                # 审计（2026-12-14）：finish_reason 一直由适配器产出却没人消费，
+                # max_tokens 截断/内容过滤对用户完全静默（只看到半截答案）。
+                finish_reason: str | None = None
                 async for chunk in provider.stream(request):
                     if chunk.type == "text" and chunk.text:
                         current_text += chunk.text
@@ -1547,6 +1582,8 @@ class Runtime:
                         })
                     elif chunk.type == "tool_call" and chunk.tool_call:
                         self._merge_tool_call(tool_states, chunk.tool_call)
+                    elif chunk.type == "done" and chunk.finish_reason:
+                        finish_reason = str(chunk.finish_reason)
                     elif chunk.type == "usage" and chunk.usage:
                         step_usage = chunk.usage
                         last_prompt_tokens = int(
@@ -1610,6 +1647,7 @@ class Runtime:
                         # DeepSeek 官方：带 tools 的请求必须完整回传历史 reasoning_content（截断会 400）。
                         "reasoning": reasoning_summary or None,
                         "reasoning_tokens": step_reasoning_tokens,
+                        "finish_reason": finish_reason,
                     })
                     current_persisted = True
                     last_assistant_id = current_assistant_id
@@ -1628,6 +1666,7 @@ class Runtime:
                     "thinking_ms": int((asyncio.get_running_loop().time() - step_started) * 1000),
                     "reasoning": reasoning_summary or None,
                     "reasoning_tokens": step_reasoning_tokens,
+                    "finish_reason": finish_reason,
                 })
                 current_persisted = True
                 messages.append(Message(
@@ -2148,6 +2187,7 @@ class Runtime:
                     tool_call_id=call_id,
                     questions=self.questions,
                     runtime=self,
+                    data_dir=self.settings.data_dir,
                     emit=lambda event_type, data: self._append(session_id, event_type, data),
                 )
                 try:
@@ -2552,11 +2592,7 @@ class Runtime:
             f"[用户回答了问题 {question_id}]\n"
             + json.dumps(answers, ensure_ascii=False)
         )
-        if self.store.active_run(session_id) is not None:
-            self._queue_injection(session_id, text, source="question")
-            return "queued"
-        await self.start_run(session_id, text=text, synthetic=True, injection=True)
-        return "woken"
+        return await self._wake_or_inject(session_id, text, source="question")
 
     async def _flush_injections(
         self,
@@ -2767,20 +2803,9 @@ class Runtime:
             f"[子代理「{name}」{'执行失败' if failed else '已完成'}]\n"
             f"{summary or '（没有文本输出）'}"
         )
-        if self.store.active_run(parent_id) is not None:
-            self._queue_injection(parent_id, text, source="child")
-        else:
-            try:
-                await self.start_run(
-                    parent_id,
-                    text=text,
-                    model=model,
-                    effort=effort,
-                    mode=mode,
-                    synthetic=True,
-                )
-            except Exception:
-                pass
+        # 唤醒父会话用父会话自己的 model/effort：透传子代理的会把父会话静默改回旧模型；
+        # 抢不到锁时进注入账本，不再静默丢弃。
+        await self._wake_or_inject(parent_id, text, source="child", mode=mode)
 
     async def spawn_agent(
         self,
@@ -2875,10 +2900,23 @@ class Runtime:
         return [{**agent, "description": descriptions[agent["agent_id"]]} for agent in agents]
 
     def _find_child(self, root_session_id: str, target: str) -> dict[str, Any] | None:
-        for child in self.store.list_children(root_session_id):
-            if child["id"] == target or child.get("agent_name") == target:
+        """Resolve a child by id, or by name preferring the live/newest one.
+
+        审计（2026-12-14）：名字只在 running/idle 时唯一，旧的 ``worker`` 结束后可以
+        再 spawn 一个同名子代理；旧实现按 created_at 升序返回第一个同名项，于是
+        send/kill 永远命中已结束的旧代理，新代理只能靠 id 访问。
+        """
+
+        children = self.store.list_children(root_session_id)
+        for child in children:
+            if child["id"] == target:
                 return child
-        return None
+        matches = [child for child in children if child.get("agent_name") == target]
+        if not matches:
+            return None
+        live = [child for child in matches if child.get("agent_status") in {"running", "idle"}]
+        pool = live or matches
+        return pool[-1]  # list_children 按 created_at 升序，取最新的那个
 
     async def send_agent_message(
         self,
@@ -2946,41 +2984,17 @@ class Runtime:
         delivered_to_parent = False
         if from_session_id != root_id:
             # PRD §7：@all 是公共消息，主代理同样要看到（运行中注入下一轮，否则唤醒）。
-            if self.store.active_run(root_id) is not None:
-                self._queue_injection(root_id, message, source="agent-broadcast")
-            else:
-                parent = self.store.get_session(root_id) or {}
-                try:
-                    await self.start_run(
-                        root_id, text=message,
-                        model=parent.get("model"), effort=parent.get("effort"),
-                        mode=parent.get("mode") or "approval", synthetic=True,
-                    )
-                except Exception:
-                    pass
+            await self._wake_or_inject(root_id, message, source="agent-broadcast")
             delivered_to_parent = True
         for child in self.store.list_children(root_id):
             if child.get("agent_status") not in {"running", "idle"}:
                 continue
             if child["id"] == from_session_id:
                 continue
-            if self.store.active_run(child["id"]) is not None:
-                self._queue_injection(child["id"], message, source="agent-broadcast")
-                count += 1
-            else:
-                # PRD §7：不在运行的子代理收到公共消息时唤醒，而不是跳过。
-                try:
-                    await self.start_run(
-                        child["id"],
-                        text=message,
-                        model=child.get("model"),
-                        effort=child.get("effort"),
-                        mode=child.get("mode"),
-                        synthetic=True,
-                    )
-                    count += 1
-                except Exception:
-                    pass
+            # PRD §7：不在运行的子代理收到公共消息时唤醒，而不是跳过；
+            # 抢占失败落进注入账本，count 仍然算送达。
+            await self._wake_or_inject(child["id"], message, source="agent-broadcast")
+            count += 1
         self._append(root_id, "agent.broadcast", {
             "from_agent": from_session.get("agent_name") or "main",
             "message": message,
@@ -3122,11 +3136,12 @@ class Runtime:
         return True
 
     async def shutdown(self) -> None:
-        tasks = list(self._tasks.values())
+        tasks = [*self._tasks.values(), *self._loose_tasks]
         for task in tasks:
             task.cancel()
         if tasks:
             await asyncio.gather(*tasks, return_exceptions=True)
         self._tasks.clear()
+        self._loose_tasks.clear()
         await self.shells.shutdown()
         await self.mcp.close()

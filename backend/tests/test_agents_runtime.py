@@ -305,3 +305,38 @@ def test_read_only_child_can_update_plan(tmp_path):
         assert results, "子代理应产生 tool.result"
         assert all(result["data"]["is_error"] is False for result in results)
         assert not (tmp_path / "child.txt").exists()
+
+
+@pytest.mark.asyncio
+async def test_same_name_child_prefers_the_live_one(tmp_path):
+    """同名子代理：旧的那个结束后，按名字必须命中新的活代理。
+
+    审计（2026-12-14）：名字只在 running/idle 时唯一，旧实现按 created_at 升序
+    返回第一个同名项，send/kill 永远打在已结束的旧代理上。
+    """
+    from budian_harness.config import Settings
+    from budian_harness.providers.mock import MockProvider
+    from budian_harness.runtime import Runtime
+    from budian_harness.store import EventStore
+
+    store = EventStore(tmp_path / "h.sqlite3")
+    runtime = Runtime(
+        store, MockProvider(), Settings(data_dir=tmp_path, provider="mock", serve_ui=False),
+        default_model="m", model_contexts={"m": 100_000},
+    )
+    parent = store.create_session(title="p", workspace=str(tmp_path), mode="full")
+    old = store.create_session(
+        title="old", workspace=str(tmp_path), mode="full",
+        parent_session_id=parent["id"], agent_name="worker",
+    )
+    store.update_session(old["id"], agent_status="completed")
+    new = store.create_session(
+        title="new", workspace=str(tmp_path), mode="full",
+        parent_session_id=parent["id"], agent_name="worker",
+    )
+    store.update_session(new["id"], agent_status="running")
+
+    found = runtime._find_child(parent["id"], "worker")
+    assert found is not None and found["id"] == new["id"]
+    # 按 id 仍然精确命中旧的
+    assert runtime._find_child(parent["id"], old["id"])["id"] == old["id"]

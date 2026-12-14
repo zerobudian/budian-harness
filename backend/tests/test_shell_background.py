@@ -330,3 +330,53 @@ def test_api_backgrounds_only_current_run_foreground(tmp_path):
         assert result["shell_id"] == body["shell_id"]
         assert "API" in manager.read(body["shell_id"])["output"]
         client.portal.call(manager.stop, body["shell_id"])
+
+
+@pytest.mark.asyncio
+async def test_background_job_completes_when_leader_exits_despite_open_pipe(tmp_path):
+    """`sh -c 'sleep 30 &'`：sh 已退出但后代占着 stdout，任务必须立即完成。
+
+    审计（2026-12-14）：旧实现先等 stdout EOF 再等进程退出，这种命令会永远
+    running（不发完成事件、stop 也杀不到）。
+    """
+    manager = ShellManager()
+    events: list[tuple[str, dict]] = []
+    manager._emit = lambda kind, data: events.append((kind, data))  # type: ignore[assignment]
+
+    job = await manager.start_background("sleep 30 &", cwd=tmp_path)
+    deadline = time.time() + 5
+    completed: list[dict] = []
+    while time.time() < deadline:
+        completed = [data for kind, data in events if kind == "shell.background.completed"]
+        if completed:
+            break
+        await asyncio.sleep(0.05)
+
+    assert job.status == "completed", f"job stuck in {job.status}"
+    assert job.exit_code == 0
+    assert completed and completed[-1]["shell_id"] == job.id
+    # 收尾：leader 已退出，但 stop 仍要能清掉后代 sleep
+    await manager.stop(job.id)
+    await asyncio.sleep(0.1)
+    await manager.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_background_stop_uses_saved_pgid(tmp_path):
+    """leader 已被 reap 后 stop 仍能按保存的进程组清理（getpgid 会失败）。"""
+    manager = ShellManager()
+    job = await manager.start_background("sleep 60", cwd=tmp_path)
+    assert job.pgid
+    await manager.stop(job.id)
+    assert job.status == "stopped"
+    # 进程组里的 sleep 必须已经不在
+    deadline = time.time() + 5
+    while time.time() < deadline:
+        try:
+            os.killpg(job.pgid, 0)
+        except ProcessLookupError:
+            break
+        await asyncio.sleep(0.05)
+    else:
+        pytest.fail("process group still alive after stop()")
+    await manager.shutdown()

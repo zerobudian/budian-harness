@@ -20,6 +20,27 @@ def _read_text(path: Path) -> str:
     return path.read_text(encoding="utf-8", errors="replace")
 
 
+def _denied_path(ctx: ToolContext, path: Path) -> str | None:
+    """应用数据目录（密钥/设置/事件库）对 agent 一律不可见。
+
+    审计（2026-12-14）：``/api/files`` 早就拒绝 data_dir，但 ``read_file`` 接受任意
+    绝对路径且不是敏感工具，``cat <data_dir>/secrets.json`` 还能命中只读白名单——
+    真实 Key 因此可能进入事件库、上下文和供应商请求。这里在工具层统一拦掉。
+    """
+
+    data_dir = getattr(ctx, "data_dir", None)
+    if not data_dir:
+        return None
+    try:
+        base = Path(data_dir).resolve()
+        target = path.resolve()
+    except OSError:
+        return None
+    if target == base or base in target.parents:
+        return f"拒绝访问应用数据目录：{target}（密钥与设置不属于工作区内容）"
+    return None
+
+
 def _safe_rel(ctx: ToolContext, path: Path) -> str:
     try:
         return str(path.relative_to(ctx.workspace.resolve()))
@@ -66,6 +87,9 @@ class ReadFileTool:
 
     async def run(self, args: dict[str, Any], ctx: ToolContext) -> ToolResult:
         path = _resolve(ctx, str(args["path"]))
+        denied = _denied_path(ctx, path)
+        if denied:
+            return ToolResult(denied, is_error=True)
         max_bytes = 10_000_000
         try:
             initial = path.stat()
@@ -122,6 +146,9 @@ class WriteFileTool:
 
     async def run(self, args: dict[str, Any], ctx: ToolContext) -> ToolResult:
         path = _resolve(ctx, str(args["path"]))
+        denied = _denied_path(ctx, path)
+        if denied:
+            return ToolResult(denied, is_error=True)
         content = str(args["content"])
         path.parent.mkdir(parents=True, exist_ok=True)
         old = _read_text(path) if path.exists() and path.is_file() else ""
@@ -162,6 +189,9 @@ class EditFileTool:
 
     async def run(self, args: dict[str, Any], ctx: ToolContext) -> ToolResult:
         path = _resolve(ctx, str(args["path"]))
+        denied = _denied_path(ctx, path)
+        if denied:
+            return ToolResult(denied, is_error=True)
         if not path.exists() or not path.is_file():
             return ToolResult(f"文件不存在：{path}", is_error=True)
         old = _read_text(path)
@@ -213,6 +243,9 @@ class ListDirTool:
 
     async def run(self, args: dict[str, Any], ctx: ToolContext) -> ToolResult:
         root = _resolve(ctx, str(args.get("path", ".")))
+        denied = _denied_path(ctx, root)
+        if denied:
+            return ToolResult(denied, is_error=True)
         if not root.exists() or not root.is_dir():
             return ToolResult(f"目录不存在：{root}", is_error=True)
         depth = min(3, max(1, int(args.get("depth", 1) or 1)))

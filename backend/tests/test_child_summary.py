@@ -56,3 +56,35 @@ async def test_short_child_output_is_passed_through(tmp_path: Path):
         effort="high", mode="full",
     )
     assert "短结论" in captured[-1] and "已截断" not in captured[-1]
+
+
+@pytest.mark.asyncio
+async def test_child_completion_keeps_parent_model(tmp_path: Path):
+    """子代理完成不得改父会话的 model/effort（审计 P1）。
+
+    修复前 `_notify_parent` 把子代理的 model 传给 `start_run`，而 `_launch_run_locked`
+    会把它写回父会话行：父代理换过模型后，子代理一完成就被改回旧模型。
+    """
+    store, runtime, parent, child = _runtime(tmp_path)
+    store.update_session(parent["id"], model="model-parent", effort="low")
+    store.update_session(child["id"], model="model-child", effort="high")
+    captured: dict[str, object] = {}
+
+    async def fake_start(session_id, text, **kwargs):
+        captured.update(kwargs)
+        captured["session_id"] = session_id
+        return {"run": {"id": "r"}}
+
+    runtime.start_run = fake_start  # type: ignore[method-assign]
+    await runtime._notify_parent(
+        child_session=store.get_session(child["id"]) or child,
+        final_text="子代理完成", usage={}, model="model-child", effort="high", mode="full",
+    )
+
+    assert captured["session_id"] == parent["id"]
+    assert captured["model"] == "model-parent"
+    assert captured["effort"] == "low"
+    assert captured["mode"] == "full"  # 父会话自己没有 mode 时回退到原来的入参
+    # 父会话行本身没有被改动
+    row = store.get_session(parent["id"]) or {}
+    assert row["model"] == "model-parent" and row["effort"] == "low"

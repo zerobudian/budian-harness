@@ -2094,3 +2094,13 @@ body:has(.app.home-mode), body:has(.app.chat-mode) { background: var(--bg); }
   .answer .md-code-wrap pre.md-code { font-size: 12px; padding: 10px; }
   .answer .md-code-copy { min-height: 32px; padding: 4px 10px; }
 }
+
+/* 回答被 max_tokens / 内容策略截断时的提示行：与正文同宽，低对比但不隐形。 */
+.answer-note {
+  display: flex; align-items: flex-start; gap: 6px;
+  margin: 6px 0 2px; color: var(--warn-ink);
+  font-size: var(--fs-12); line-height: 1.6;
+}
+.answer-note-icon { display: inline-flex; flex: none; margin-top: 2px; }
+.answer-note-icon svg { width: 13px; height: 13px; }
+:root[data-theme="dark"] .answer-note { color: #e0b062; }

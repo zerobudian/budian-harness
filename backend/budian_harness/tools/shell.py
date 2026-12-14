@@ -49,6 +49,8 @@ class BackgroundJob:
     ended_at: str | None = None
     dropped_bytes: int = 0
     task: asyncio.Task[None] | None = None
+    # leader 退出后 os.getpgid(pid) 会失败；停止时要靠开跑时记下的进程组。
+    pgid: int | None = None
 
 
 async def _drain_capped(
@@ -207,6 +209,10 @@ class ShellManager:
         ended_at = _now()
         duration_ms = int((time.monotonic() - started_monotonic) * 1000)
 
+        try:
+            pgid = os.getpgid(process.pid)
+        except OSError:
+            pgid = process.pid
         job = BackgroundJob(
             id=self._new_id(),
             command=command,
@@ -496,6 +502,19 @@ class ShellManager:
         except (ProcessLookupError, OSError):
             pass
 
+    def _kill_group_id(self, pgid: int, process: asyncio.subprocess.Process) -> None:
+        """按保存的进程组 ID 杀（leader 可能已被 reap，os.getpgid 会失败）。"""
+
+        try:
+            os.killpg(pgid, signal.SIGKILL)
+            return
+        except (ProcessLookupError, PermissionError, OSError):
+            pass
+        try:
+            process.kill()
+        except (ProcessLookupError, OSError):
+            pass
+
     async def _terminate_foreground(self, process: asyncio.subprocess.Process) -> None:
         """Kill a foreground process group and await the reap (bounded)."""
         self._kill_group(process)
@@ -537,6 +556,10 @@ class ShellManager:
             stderr=asyncio.subprocess.STDOUT,
             start_new_session=True,
         )
+        try:
+            pgid = os.getpgid(process.pid)
+        except OSError:
+            pgid = process.pid
         job = BackgroundJob(
             id=self._new_id(),
             command=command,
@@ -544,6 +567,7 @@ class ShellManager:
             process=process,
             label=label,
             session_id=session_id,
+            pgid=pgid,
         )
         self.jobs[job.id] = job
         job.task = asyncio.create_task(self._drain(job), name=f"shell:{job.id}")
@@ -558,24 +582,39 @@ class ShellManager:
         self._prune()
         return job
 
-    async def _drain(self, job: BackgroundJob) -> None:
+    async def _pump_output(self, job: BackgroundJob) -> None:
         assert job.process.stdout is not None
+        while True:
+            chunk = await job.process.stdout.read(4096)
+            if not chunk:
+                return
+            job.output.extend(chunk)
+            if len(job.output) > self.MAX_BUFFER:
+                excess = len(job.output) - self.MAX_BUFFER
+                del job.output[:excess]
+                job.dropped_bytes += excess
+
+    async def _drain(self, job: BackgroundJob) -> None:
+        # 审计（2026-12-14）：旧实现先等 stdout EOF 再等进程退出。`npm run dev &`
+        # 这类命令里 sh 已经退出，但后代仍占着管道，EOF 永远不来，任务就会一直
+        # running（不发完成事件、stop 也杀不到）。现在以进程退出为准，EOF 只负责
+        # 收尾输出。
+        reader = asyncio.create_task(self._pump_output(job))
         try:
-            while True:
-                chunk = await job.process.stdout.read(4096)
-                if not chunk:
-                    break
-                job.output.extend(chunk)
-                if len(job.output) > self.MAX_BUFFER:
-                    excess = len(job.output) - self.MAX_BUFFER
-                    del job.output[:excess]
-                    job.dropped_bytes += excess
-            exit_code = await job.process.wait()
+            exit_code = await _wait_process_exit(job.process, poll=0.2)
             if job.status == "running":
                 job.status = "completed" if exit_code == 0 else "failed"
             job.exit_code = exit_code
             job.ended_at = _now()
+            # leader 已退出：给输出最后 2 秒收尾（后代可能还握着管道）。
+            try:
+                await asyncio.wait_for(asyncio.shield(reader), timeout=2)
+            except (asyncio.TimeoutError, asyncio.CancelledError):
+                pass
         finally:
+            if not reader.done():
+                reader.cancel()
+            await asyncio.gather(reader, return_exceptions=True)
             if job.ended_at is None:
                 job.ended_at = _now()
             self._emit("shell.background.completed", {
@@ -618,13 +657,17 @@ class ShellManager:
             return None
         if job.status == "running":
             job.status = "stopped"
-            await self._kill(job.process)
+            self._kill_group_id(job.pgid or job.process.pid, job.process)
             try:
                 await asyncio.wait_for(job.process.wait(), timeout=3)
             except asyncio.TimeoutError:
                 pass
             job.exit_code = job.process.returncode
             job.ended_at = _now()
+        elif job.pgid:
+            # leader 已退出（例如 `npm run dev &`）但后代可能还占着进程组：
+            # 此时 stop 必须能兜底清掉它们，而不是因为状态不是 running 就空转。
+            self._kill_group_id(job.pgid, job.process)
         return self.read(shell_id, limit=0)
 
     async def shutdown(self) -> None:
@@ -655,6 +698,42 @@ class ShellManager:
             self.jobs.pop(job.id, None)
 
 
+_SECRET_FILES = ("secrets.json",)
+
+
+def _clip_shell_output(text: str, limit: int = 8000) -> str:
+    """事件里的 shell 输出摘要：保留头尾，中间标出省略量。"""
+
+    if len(text) <= limit:
+        return text
+    head = limit * 3 // 5
+    tail = limit - head
+    dropped = len(text) - limit
+    return f"{text[:head]}\n…[中间 {dropped} 字符见 tool.result / read_history]\n{text[-tail:]}"
+
+
+def _secret_command(command: str, data_dir: Any) -> str | None:
+    """应用自己的密钥文件永远不交给 shell。
+
+    审计（2026-12-14）：``cat <data_dir>/secrets.json`` 既命中只读白名单，又会把真实
+    Key 带进事件库与供应商请求。这里在工具入口硬拦（不是只降级成审批）；工作区里
+    同名的普通文件不受影响。
+    """
+
+    lowered = command.lower()
+    if not any(name in lowered for name in _SECRET_FILES):
+        return None
+    markers = [".budian-harness"]
+    if data_dir:
+        try:
+            markers.append(str(Path(data_dir).resolve()).lower())
+        except OSError:
+            pass
+    if any(marker and marker in lowered for marker in markers):
+        return "拒绝执行：命令指向应用密钥文件（secrets.json），它不属于工作区内容。"
+    return None
+
+
 class ShellTool:
     spec = ToolSpec(
         name="shell",
@@ -674,6 +753,9 @@ class ShellTool:
         self.manager = manager
 
     async def run(self, args: dict[str, Any], ctx: ToolContext) -> ToolResult:
+        blocked = _secret_command(str(args["command"]), getattr(ctx, "data_dir", None))
+        if blocked:
+            return ToolResult(blocked, is_error=True)
         timeout = min(900, max(1, int(args.get("timeout_seconds", 120) or 120)))
         result = await self.manager.run_foreground(
             str(args["command"]), cwd=ctx.workspace, timeout=timeout,
@@ -696,10 +778,18 @@ class ShellTool:
             f"status: {result['status']} · exit {result['exit_code']} · {result['duration_ms']}ms\n"
             f"{output}"
         )
+        # 审计（2026-12-14）：`shell.completed` 曾把整段输出（最多 2M）再写一遍事件库，
+        # 而 tool.result 已经带同样内容——DB 双份、WS 订阅者还要收 2MB 事件。
+        # 事件里只保留有界摘要，全文仍由 tool.result / 外置文件承担。
+        shell_event = {
+            **result,
+            "output": _clip_shell_output(str(result.get("output") or "")),
+            "output_chars": len(str(result.get("output") or "")),
+        }
         return ToolResult(
             summary,
             is_error=result["status"] not in {"completed"},
-            data={"shell": result, "shell_event": {"type": "shell.completed", "data": result}},
+            data={"shell": result, "shell_event": {"type": "shell.completed", "data": shell_event}},
         )
 
 
@@ -722,6 +812,9 @@ class ShellStartTool:
         self.manager = manager
 
     async def run(self, args: dict[str, Any], ctx: ToolContext) -> ToolResult:
+        blocked = _secret_command(str(args["command"]), getattr(ctx, "data_dir", None))
+        if blocked:
+            return ToolResult(blocked, is_error=True)
         job = await self.manager.start_background(
             str(args["command"]),
             cwd=ctx.workspace,

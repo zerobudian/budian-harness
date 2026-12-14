@@ -2817,3 +2817,9 @@ button.agent-runtime-row:hover { background:var(--hover); }
 /* 右栏只有 336px：5 个 tab 各 63px，徽标会把「子代理」挤成「子…」，
    数量改由顶栏胶囊与右栏内容承担。 */
 .inspector .inspector-tab small { display: none; }
+
+/* 对齐：正文列内容宽 = 列宽 - 两侧 gutter（820-40=780），输入框却按整列 820 画，
+   于是桌面端输入框比正文左右各多出 20px；手机端两者本来同宽。这里统一到正文列。 */
+@media (min-width: 651px) {
+  .chat-mode .composer-inner { max-width: calc(var(--chat-column) - 2 * var(--chat-gutter)); }
+}

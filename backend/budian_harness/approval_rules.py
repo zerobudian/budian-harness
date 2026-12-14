@@ -36,6 +36,91 @@ _READ_ONLY_GIT_SUBCOMMANDS = frozenset({
 # 这些参数会把结果写进文件，白名单命令里也要拦。
 _WRITING_FLAGS = ("--output", "-exec", "-execdir", "-delete", "-ok", "-fprint", "-fls", "-o")
 
+# 审计（2026-12-14）：只按“命令名”放行不够。下列参数仍能写文件、改系统时钟，
+# 或让工具执行任意子命令——白名单里必须逐个命令按 argv 拦掉。
+_DENY_FLAGS: dict[str, tuple[str, ...]] = {
+    "date": ("-s", "--set"),
+    "rg": ("--pre", "--pre-glob", "--search-zip"),
+    "sort": ("-o", "--output", "--compress-program"),
+    "find": ("-exec", "-execdir", "-ok", "-okdir", "-delete", "-fprint", "-fprintf", "-fls"),
+    "git": ("-O", "--open-files-in-pager"),
+}
+
+# 短参数可以合写（-sz、-ro），按包含判定。
+_DENY_BUNDLE: dict[str, str] = {"date": "s", "rg": "z", "sort": "o"}
+
+# 带值的参数：数位置参数时它们后面的值不算位置参数。
+_VALUE_FLAGS: dict[str, frozenset[str]] = {
+    "date": frozenset({"-d", "--date", "-f", "--file", "-r", "--reference"}),
+    "uniq": frozenset({"-f", "--skip-fields", "-s", "--skip-chars", "-w", "--check-chars"}),
+    "sort": frozenset({"-k", "--key", "-t", "--field-separator", "-T", "--temporary-directory",
+                       "-S", "--buffer-size", "--parallel"}),
+    "rg": frozenset({"-e", "--regexp", "-f", "--file", "-g", "--glob", "-t", "--type",
+                     "-T", "--type-not", "-A", "-B", "-C", "-m", "--max-count", "--color",
+                     "--context", "--replace", "-r", "--max-depth", "--threads", "-j"}),
+}
+
+# 位置参数上限：uniq 的第二个位置参数是输出文件；date 的位置参数会改系统时间。
+_POSITIONAL_LIMITS: dict[str, int] = {"uniq": 1, "date": 0}
+
+# 应用自己的密钥/状态目录：任何命令都不该被“只读”规则自动放行。
+_SECRET_MARKERS = (
+    "secrets.json",
+    "/.budian-harness/",
+    ".budian-harness",
+    "harness.sqlite3",
+    "/settings.json",
+)
+
+
+def _positionals(verb: str, args: list[str]) -> list[str]:
+    """Positional operands, skipping options and the values of value-taking flags."""
+
+    value_flags = _VALUE_FLAGS.get(verb, frozenset())
+    out: list[str] = []
+    index = 0
+    while index < len(args):
+        arg = args[index]
+        if arg == "--":
+            out.extend(args[index + 1:])
+            break
+        if arg.startswith("-") and arg != "-":
+            name = arg.split("=", 1)[0]
+            if name in value_flags and "=" not in arg:
+                index += 1
+            index += 1
+            continue
+        out.append(arg)
+        index += 1
+    return out
+
+
+def _denied_by_argv(verb: str, args: list[str]) -> bool:
+    for arg in args:
+        for prefix in _DENY_FLAGS.get(verb, ()):
+            if arg == prefix or arg.startswith(prefix + "="):
+                return True
+        if arg.startswith("-") and not arg.startswith("--") and len(arg) > 1:
+            letters = _DENY_BUNDLE.get(verb)
+            if letters and letters in arg[1:]:
+                return True
+    limit = _POSITIONAL_LIMITS.get(verb)
+    if limit is not None:
+        operands = _positionals(verb, args)
+        if verb == "date":
+            # `date +%s` 只是格式化，安全；其余位置参数都是“设置时间”的操作数。
+            operands = [item for item in operands if not item.startswith("+")]
+        if len(operands) > limit:
+            return True
+    return False
+
+
+def _touches_secrets(command: str, argv: list[str]) -> bool:
+    lowered = command.lower()
+    if any(marker in lowered for marker in _SECRET_MARKERS):
+        return True
+    return any(marker.strip("/") in arg.lower() for arg in argv for marker in _SECRET_MARKERS)
+
 
 def classify_shell(command: Any) -> tuple[bool, str] | None:
     """Return ``(True, reason)`` for a provably read-only command, else ``None``."""
@@ -53,18 +138,22 @@ def classify_shell(command: Any) -> tuple[bool, str] | None:
     verb = argv[0].rsplit("/", 1)[-1]
     args = argv[1:]
 
+    if _touches_secrets(command, argv):
+        return None
+
     if verb == "git":
         if not args or args[0] not in _READ_ONLY_GIT_SUBCOMMANDS:
             return None
         if any(arg.startswith(_WRITING_FLAGS) for arg in args):
+            return None
+        if _denied_by_argv(verb, args):
             return None
         return True, f"read-only git {args[0]}"
 
     if verb in _READ_ONLY_COMMANDS:
         if any(arg.startswith(_WRITING_FLAGS) for arg in args):
             return None
-        # `sort -o file` / `uniq` with output arg 会写文件。
-        if verb == "sort" and "-o" in args:
+        if _denied_by_argv(verb, args):
             return None
         return True, f"read-only {verb}"
 

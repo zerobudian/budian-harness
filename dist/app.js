@@ -80,7 +80,7 @@ if (typeof i18nRegister === 'function') i18nRegister({
   '添加工作区':'Add workspace','新建文件夹':'New folder','新建工作区文件夹':'New workspace folder','目录绝对路径':'Absolute directory path',
   '目录不存在时会自动创建（含父目录）；已存在则直接使用。':'The directory is created if missing (including parents); an existing one is used as-is.','创建并使用':'Create & use',
   '会话操作':'Session actions','重命名':'Rename','置顶 / 取消置顶':'Pin / Unpin','归档':'Archive','重命名会话':'Rename session','会话名称':'Session name','会话已归档':'Session archived',
-  '开启':'Enable','复制':'Copy','复制代码':'Copy code','已复制':'Copied','复制失败':'Copy failed','关闭':'Disable','关闭文件':'Close file','已运行 {d}':'Running {d}','输入 {n}':'In {n}','输出 {n}':'Out {n}','缓存 {n}':'Cache {n}','后台命令':'background command','已 {d}':'{d} elapsed','Goal 待开始':'Goal pending','Goal 已暂停':'Goal paused','Goal 已阻塞':'Goal blocked','删除':'Delete','远程控制 · 实验性':'Remote control · experimental','此功能开发中。':'Under development.','知道了':'Got it',
+  '开启':'Enable','复制':'Copy','复制代码':'Copy code','已复制':'Copied','复制失败':'Copy failed','输出达到长度上限被截断；回复「继续」可以让它接着写。':'Output hit the length limit and was cut off; reply “continue” to keep going.','输出被供应商的内容策略中断。':'Output was interrupted by the provider content policy.','关闭':'Disable','关闭文件':'Close file','已运行 {d}':'Running {d}','输入 {n}':'In {n}','输出 {n}':'Out {n}','缓存 {n}':'Cache {n}','后台命令':'background command','已 {d}':'{d} elapsed','Goal 待开始':'Goal pending','Goal 已暂停':'Goal paused','Goal 已阻塞':'Goal blocked','删除':'Delete','远程控制 · 实验性':'Remote control · experimental','此功能开发中。':'Under development.','知道了':'Got it',
   '允许执行 Shell？':'Allow Shell?','python3 check_layout.py · 检查工作区布局':'python3 check_layout.py · checks workspace layout','拒绝':'Deny','允许本次':'Allow once',
   '工具已获准':'Tool approved','工具请求已拒绝':'Tool request denied','已提交选择，代理继续工作':'Choice submitted; the agent continues',
   '工作区绝对路径':'Absolute workspace path','会话将在该目录下运行；路径需已存在。':'Sessions run in this directory; the path must already exist.','使用此工作区':'Use this workspace',
@@ -1011,6 +1011,18 @@ function messageReasoningTokens(message){
   const value=Number((nested&&nested.reasoning_tokens)??usage.reasoning_tokens);
   return Number.isFinite(value)&&value>0?value:0;
 }
+// 供应商因 max_tokens/内容策略提前结束：给出可见提示，避免半截答案被当成正常完成。
+function finishReasonNote(reason){
+  const value=String(reason||'').toLowerCase();
+  if(!value)return '';
+  if(value==='length'||value==='max_tokens'||value==='max_output_tokens'){
+    return '<div class="answer-note"><span class="answer-note-icon">'+icon('warn')+'</span><span>'+escapeHTML(t('输出达到长度上限被截断；回复「继续」可以让它接着写。'))+'</span></div>';
+  }
+  if(value==='content_filter'||value==='content-filter'){
+    return '<div class="answer-note"><span class="answer-note-icon">'+icon('warn')+'</span><span>'+escapeHTML(t('输出被供应商的内容策略中断。'))+'</span></div>';
+  }
+  return '';
+}
 function answerMarkup(text,streaming){
   // 必须是 div：回答里会出现 <pre> / VisualUI <div> 等块级内容；用 <p> 会被 HTML
   // 解析器提前闭合，后续 Markdown 与行内代码落到 .answer 之外，既丢样式又横向溢出。
@@ -1060,7 +1072,7 @@ function renderMessageTurns(){
     const answers=turn.assistants.map(entry=>{
       const text=String(entry.message.text??'');
       if(!text&&!entry.message.streaming)return '';
-      return answerMarkup(text,entry.message.streaming);
+      return answerMarkup(text,entry.message.streaming)+finishReasonNote(entry.message.finishReason);
     }).join('');
     // P16-1 父回合子代理卡片：合并本回合各消息 msg.agents；无真实 agents 不渲染空块。
     const turnAgents=mergeTurnAgents(turn.assistants);

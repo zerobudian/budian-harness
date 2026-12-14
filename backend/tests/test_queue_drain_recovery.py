@@ -149,8 +149,8 @@ async def test_drain_queue_reverts_queued_message_on_active_run_race(tmp_path):
     await runtime.shutdown()
 
 
-def _seed_sent_row(db_path, session_id, text):
-    row_id = f"msg_{abs(hash(text)) % 1_000_000:06d}"
+def _seed_sent_row(db_path, session_id, text, row_id=None):
+    row_id = row_id or f"msg_{abs(hash(text)) % 1_000_000:06d}"
     conn = connect(db_path)
     try:
         with conn:
@@ -379,3 +379,36 @@ def test_ws_replay_dedupes_live_events_written_during_replay(tmp_path):
             )
             assert seqs.count(raced["seq"]) == 1, f"{name} raced 事件应恰好收到 1 次"
             assert set(seqs) == set(range(1, raced["seq"] + 1)), f"{name} 回放不完整"
+
+
+def test_reconcile_duplicate_text_claims_one_row_each(tmp_path):
+    """重复文本：一条历史消息只能认领一条队列行，否则真丢失的行会停在 sent。
+
+    审计（2026-12-14）：用户先后两次发送完全相同文本时，第一条已投递的消息会让
+    第二条丢失行也被判定为“已投递”——既不失败也不重试，UI 永远显示已发送。
+    """
+    store = EventStore(tmp_path / "harness.sqlite3")
+    session_id = store.create_session(title="recon-dup")["id"]
+    delivered_id = _seed_sent_row(store.db_path, session_id, "重试一下", row_id="msg_dup_first")
+    lost_id = _seed_sent_row(store.db_path, session_id, "重试一下", row_id="msg_dup_second")
+    store.append_event(session_id, "user.message", {"text": "重试一下"})
+
+    lost = store.reconcile_sent_queue()
+
+    assert [row["id"] for row in lost] == [lost_id]
+    rows = {row["id"]: row for row in _db_queue_rows(store.db_path, session_id)}
+    assert rows[delivered_id]["status"] == "sent"
+    assert rows[lost_id]["status"] == "failed"
+
+
+def test_reconcile_text_fallback_disabled_once_queue_id_exists(tmp_path):
+    """会话里已经出现 queue_id 投递记录时，不再用文本猜测（防止重复文本误判）。"""
+    store = EventStore(tmp_path / "harness.sqlite3")
+    session_id = store.create_session(title="recon-mixed")["id"]
+    lost_id = _seed_sent_row(store.db_path, session_id, "同一句话")
+    # 另一个队列行已经用 queue_id 精确投递过
+    store.append_event(session_id, "user.message", {"text": "同一句话", "queue_id": "q_other"})
+
+    lost = store.reconcile_sent_queue()
+
+    assert [row["id"] for row in lost] == [lost_id]

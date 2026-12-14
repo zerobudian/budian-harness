@@ -90,3 +90,59 @@ def test_formatters():
     assert format_duration(48 * 60_000 + 21_000) == "48:21"
     assert format_tokens(369_560_000) == "369.56M"
     assert format_tokens(1_500) == "1.5K"
+
+
+def _incremental_log() -> list[dict]:
+    """一段带 step 去重、孤儿 usage、压缩、文件与上下文事件的真实形状日志。"""
+
+    return [
+        _event("run.started", {"run_id": "r1"}, "2026-12-13T10:00:00.000Z", "e1"),
+        _event("assistant.message", {"run_id": "r1", "step": 1, "usage": {
+            "prompt_tokens": 100, "completion_tokens": 10,
+            "prompt_tokens_details": {"cached_tokens": 60},
+        }}, "2026-12-13T10:00:01.000Z", "e2"),
+        # 同一步重试：只算最后一次
+        _event("assistant.message", {"run_id": "r1", "step": 1, "usage": {
+            "prompt_tokens": 120, "completion_tokens": 12,
+            "prompt_tokens_details": {"cached_tokens": 90},
+        }}, "2026-12-13T10:00:02.000Z", "e3"),
+        _event("tool.call", {"run_id": "r1", "tool_call_id": "c1"}, "2026-12-13T10:00:03.000Z", "e4"),
+        _event("file.changed", {"run_id": "r1", "path": "a.py"}, "2026-12-13T10:00:04.000Z", "e5"),
+        _event("file.changed", {"run_id": "r1", "path": "a.py"}, "2026-12-13T10:00:05.000Z", "e6"),
+        _event("context.compacted", {"run_id": "r1"}, "2026-12-13T10:00:06.000Z", "e7"),
+        # 无 run_id 的孤儿 usage：逐条相加
+        _event("assistant.message", {"usage": {"prompt_tokens": 7, "completion_tokens": 3}},
+               "2026-12-13T10:00:07.000Z", "e8"),
+        _event("run.completed", {"run_id": "r1", "duration_ms": 4000, "usage": {
+            "prompt_tokens": 200, "completion_tokens": 40,
+            "prompt_tokens_details": {"cached_tokens": 150},
+            "completion_tokens_details": {"reasoning_tokens": 9},
+        }}, "2026-12-13T10:00:08.000Z", "e9"),
+        _event("context.updated", {"used_tokens": 5000, "context_limit": 20000, "percent": 0.25},
+               "2026-12-13T10:00:09.000Z", "e10"),
+    ]
+
+
+def test_accumulator_matches_full_scan_when_fed_in_batches():
+    from budian_harness.session_stats import StatsAccumulator
+
+    events = _incremental_log()
+    full = collect_session_stats(events, model_contexts={"m": 20000}, session_model="m")
+    accumulator = StatsAccumulator()
+    for chunk in (events[:1], events[1:4], events[4:7], events[7:]):
+        accumulator.feed(chunk)
+    incremental = accumulator.result(model_contexts={"m": 20000}, session_model="m")
+    assert incremental == full
+    # seq 追踪取最大值，供接口判断“还有没有新事件”
+    assert accumulator.last_seq == 0  # 这些测试事件没有 seq 字段
+    assert accumulator._seen == len(events)
+
+
+def test_accumulator_tracks_last_seq():
+    from budian_harness.session_stats import StatsAccumulator
+
+    accumulator = StatsAccumulator()
+    accumulator.feed([{"id": "x", "seq": 3, "type": "tool.call", "data": {"run_id": "r"}}])
+    accumulator.feed([{"id": "y", "seq": 7, "type": "tool.call", "data": {"run_id": "r"}}])
+    assert accumulator.last_seq == 7
+    assert accumulator.result()["steps"] == 2

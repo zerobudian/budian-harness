@@ -43,6 +43,8 @@ class ToolContext:
     agent_id: str | None = None
     questions: Any = None
     runtime: Any = None
+    # 应用自己的数据目录（密钥、设置、事件库）。工具层禁止读写这里。
+    data_dir: Path | None = None
     emit: Callable[[str, dict[str, Any]], dict[str, Any]] | None = None
 
     def event(self, event_type: str, data: dict[str, Any]) -> None:

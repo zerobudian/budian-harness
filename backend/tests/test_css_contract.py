@@ -219,3 +219,17 @@ def test_code_block_copy_contract():
     for selector in (".md-code-wrap", ".md-code-head", ".md-code-copy", ".md-code-lang"):
         assert selector in css, f"code block stylesheet missing {selector}"
     assert "font-size: 12.5px" in css
+
+
+def test_truncated_answer_note_contract():
+    """finish_reason=length 必须有可见提示（审计：截断曾被当成正常完成）。"""
+    app = (DIST / "app.js").read_text(encoding="utf-8")
+    bridge = (DIST / "api-bridge.js").read_text(encoding="utf-8")
+    root = Path(__file__).resolve().parents[2]
+    runtime_py = (root / "backend" / "budian_harness" / "runtime.py").read_text(encoding="utf-8")
+
+    assert 'chunk.type == "done" and chunk.finish_reason' in runtime_py
+    assert '"finish_reason": finish_reason' in runtime_py
+    assert "message.finishReason" in bridge
+    assert "finishReasonNote" in app and "answer-note" in app
+    assert ".answer-note" in _css("ui.css")

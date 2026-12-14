@@ -123,4 +123,40 @@ def gc_uploads(store: Any, settings: Any) -> dict[str, int]:
     return {"deleted": deleted, "freed_bytes": freed}
 
 
-__all__ = ["gc_uploads", "queued_upload_paths"]
+def gc_tool_outputs(store: Any, settings: Any) -> dict[str, int]:
+    """回收 `<data_dir>/tool-outputs` 里的外置工具输出。
+
+    审计（2026-12-14）：外置文件只写不删（uploads 有保留期，这里没有），长期使用
+    磁盘只增不减。这些文件是「完整输出」的副本；事件本身（头+回执+尾）仍在库里，
+    `read_history` 读的是事件，所以过了保留期删掉文件不影响可回读性。
+    默认 30 天，<=0 表示不清理。
+    """
+
+    days = float(getattr(settings, "tool_output_retention_days", 30) or 0)
+    if days <= 0:
+        return {"deleted": 0, "freed_bytes": 0}
+    directory = (Path(settings.data_dir) / "tool-outputs").resolve()
+    if not directory.is_dir():
+        return {"deleted": 0, "freed_bytes": 0}
+    cutoff = time.time() - days * 86400
+    deleted = 0
+    freed = 0
+    for entry in directory.iterdir():
+        try:
+            if not entry.is_file():
+                continue
+            stat = entry.stat()
+        except OSError:
+            continue
+        if stat.st_mtime > cutoff:
+            continue
+        try:
+            entry.unlink()
+        except OSError:
+            continue
+        deleted += 1
+        freed += int(stat.st_size)
+    return {"deleted": deleted, "freed_bytes": freed}
+
+
+__all__ = ["gc_uploads", "gc_tool_outputs", "queued_upload_paths"]

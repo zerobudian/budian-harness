@@ -22,6 +22,7 @@ from datetime import datetime
 from typing import Any, Iterable
 
 __all__ = [
+    "StatsAccumulator",
     "collect_session_stats",
     "format_duration",
     "format_tokens",
@@ -128,6 +129,209 @@ def _merge_counts(target: dict[str, Any], numbers: dict[str, Any]) -> None:
         target[key] = target.get(key, 0) + int(value)
 
 
+class StatsAccumulator:
+    """Incrementally fold appended events into the stats contract.
+
+    The event log is append-only, so the panel can keep one accumulator per
+    session and only feed the new tail.  A full scan of 20k events costs
+    ~150 ms; the UI polls this endpoint every 3 s while the panel is open, so
+    the tail-only path matters for long sessions.
+
+    ``last_seq`` is the highest event seq seen.  Callers must rebuild from
+    scratch when the store no longer lines up with it (log truncated/replaced).
+    """
+
+    def __init__(self) -> None:
+        self.runs: dict[str, dict[str, Any]] = {}
+        self.orphan_counts: dict[str, Any] = {
+            "input_tokens": 0,
+            "output_tokens": 0,
+            "cached_tokens": 0,
+            "reasoning_tokens": 0,
+        }
+        self.tool_calls = 0
+        self.compactions = 0
+        self.files: set[str] = set()
+        self.first_time: datetime | None = None
+        self.last_time: datetime | None = None
+        self.latest_context: tuple[datetime | None, dict[str, Any]] | None = None
+        self.last_seq = 0
+        self._seen = 0
+
+    def feed(self, events: Iterable[dict[str, Any]]) -> None:
+        for event in events:
+            if not isinstance(event, dict):
+                continue
+            index = self._seen
+            self._seen += 1
+            seq = event.get("seq")
+            if isinstance(seq, int) and not isinstance(seq, bool) and seq > self.last_seq:
+                self.last_seq = seq
+            event_type = event.get("type")
+            data = _as_dict(event.get("data"))
+            created = _parse_time(event.get("created_at"))
+            if created is not None:
+                self.first_time = created if self.first_time is None or created < self.first_time else self.first_time
+                self.last_time = created if self.last_time is None or created > self.last_time else self.last_time
+
+            run_id = data.get("run_id")
+            run = None
+            if isinstance(run_id, str) and run_id:
+                run = self.runs.setdefault(run_id, {
+                    "started_at": None,
+                    "completed_at": None,
+                    "duration_ms": None,
+                    "usage": {},
+                    "has_run_usage": False,
+                    "step_usage": {},
+                    "step_counts": {
+                        "input_tokens": 0,
+                        "output_tokens": 0,
+                        "cached_tokens": 0,
+                        "reasoning_tokens": 0,
+                    },
+                })
+
+            if event_type == "run.started" and run is not None:
+                if created is not None and run["started_at"] is None:
+                    run["started_at"] = created
+            elif event_type == "run.completed" and run is not None:
+                if created is not None:
+                    run["completed_at"] = created
+                duration = data.get("duration_ms")
+                if isinstance(duration, (int, float)) and not isinstance(duration, bool):
+                    run["duration_ms"] = max(0, int(duration))
+                usage = data.get("usage")
+                if isinstance(usage, dict) and _has_usage(usage):
+                    run["usage"] = usage
+                    run["has_run_usage"] = True
+            elif event_type == "assistant.message":
+                usage = data.get("usage")
+                if isinstance(usage, dict) and _has_usage(usage):
+                    if run is not None:
+                        step = data.get("step")
+                        key = ("step", step) if isinstance(step, int) and step >= 1 \
+                            else ("event", event.get("id") or index)
+                        # A retried step overwrites the same step's usage instead
+                        # of double counting it: subtract what it contributed
+                        # before, then add the new numbers.
+                        previous = run["step_usage"].get(key)
+                        if previous is not None:
+                            _sub_counts(run["step_counts"], _usage_numbers(previous))
+                        run["step_usage"][key] = usage
+                        _merge_counts(run["step_counts"], _usage_numbers(usage))
+                    else:
+                        # No run id (legacy/partial log): every distinct event is
+                        # one contribution.  Position keeps duplicate placeholder
+                        # ids from collapsing real usage.
+                        _merge_counts(self.orphan_counts, _usage_numbers(usage))
+            elif event_type == "tool.call":
+                self.tool_calls += 1
+            elif event_type == "context.compacted":
+                self.compactions += 1
+            elif event_type == "file.changed":
+                path = data.get("path") or data.get("file")
+                if isinstance(path, str) and path.strip():
+                    self.files.add(path.strip())
+            elif event_type == "context.updated":
+                self.latest_context = (created, data)
+
+    def result(
+        self,
+        *,
+        model_contexts: dict[str, int] | None = None,
+        compact_threshold: float = 0.85,
+        session_model: str | None = None,
+        default_model: str | None = None,
+    ) -> dict[str, Any]:
+        model_contexts = model_contexts or {}
+        total_counts: dict[str, Any] = {
+            "input_tokens": 0,
+            "output_tokens": 0,
+            "cached_tokens": 0,
+            "reasoning_tokens": 0,
+        }
+        measured_duration = 0
+        measured_any = False
+        for run in self.runs.values():
+            if run["has_run_usage"]:
+                _merge_counts(total_counts, _usage_numbers(run["usage"]))
+            else:
+                _merge_counts(total_counts, run["step_counts"])
+            if run["duration_ms"] is not None:
+                measured_duration += run["duration_ms"]
+                measured_any = True
+            elif run["started_at"] is not None and run["completed_at"] is not None:
+                measured_duration += _diff_ms(run["started_at"], run["completed_at"])
+                measured_any = True
+        _merge_counts(total_counts, self.orphan_counts)
+
+        # Fallback for legacy/partial logs with no completed run duration: the
+        # span between the first and last event is the best evidence available.
+        if not measured_any:
+            duration_ms = _diff_ms(self.first_time, self.last_time)
+        else:
+            duration_ms = measured_duration
+
+        input_tokens = int(total_counts["input_tokens"])
+        output_tokens = int(total_counts["output_tokens"])
+        total_tokens = input_tokens + output_tokens
+        cached_tokens = int(total_counts["cached_tokens"])
+        reasoning_tokens = int(total_counts["reasoning_tokens"])
+        cache_hit_rate = round(cached_tokens / input_tokens, 4) if input_tokens else 0.0
+        tokens_per_second = (
+            round(output_tokens / (duration_ms / 1000), 2) if duration_ms > 0 else 0.0
+        )
+
+        model = session_model or default_model
+        context: dict[str, Any] = {
+            "used_tokens": 0,
+            "limit": 0,
+            "percent": 0.0,
+        }
+        if self.latest_context is not None:
+            context_data = self.latest_context[1]
+            context_model = context_data.get("model")
+            if isinstance(context_model, str) and context_model:
+                model = context_model
+            used = _as_int(context_data.get("used_tokens"))
+            limit = _as_int(context_data.get("context_limit") or context_data.get("limit"))
+            if not limit and model:
+                limit = _as_int(model_contexts.get(model))
+            percent = context_data.get("percent")
+            if not isinstance(percent, (int, float)) or isinstance(percent, bool):
+                percent = (used / limit) if limit else 0.0
+            context = {
+                "used_tokens": int(used),
+                "limit": int(limit),
+                "percent": round(float(percent), 4),
+            }
+
+        return {
+            "model": model or None,
+            "input_tokens": input_tokens,
+            "output_tokens": output_tokens,
+            "total_tokens": total_tokens,
+            "cached_tokens": cached_tokens,
+            "cache_hit_rate": cache_hit_rate,
+            "reasoning_tokens": reasoning_tokens,
+            "duration_ms": int(duration_ms),
+            "steps": int(self.tool_calls),
+            "files_changed": len(self.files),
+            "files": sorted(self.files),
+            "tokens_per_second": tokens_per_second,
+            "runs": len(self.runs),
+            "compactions": self.compactions,
+            "compact_threshold": float(compact_threshold),
+            "context": context,
+        }
+
+
+def _sub_counts(target: dict[str, Any], numbers: dict[str, Any]) -> None:
+    for key, value in numbers.items():
+        target[key] = target.get(key, 0) - int(value)
+
+
 def collect_session_stats(
     events: Iterable[dict[str, Any]],
     *,
@@ -138,163 +342,14 @@ def collect_session_stats(
 ) -> dict[str, Any]:
     """Aggregate one session's events into the stats-panel contract."""
 
-    model_contexts = model_contexts or {}
-    runs: dict[str, dict[str, Any]] = {}
-    orphan_counts: dict[str, Any] = {
-        "input_tokens": 0,
-        "output_tokens": 0,
-        "cached_tokens": 0,
-        "reasoning_tokens": 0,
-    }
-    tool_calls = 0
-    compactions = 0
-    files: set[str] = set()
-    first_time: datetime | None = None
-    last_time: datetime | None = None
-    latest_context: tuple[datetime | None, dict[str, Any]] | None = None
-
-    for index, event in enumerate(events):
-        if not isinstance(event, dict):
-            continue
-        event_type = event.get("type")
-        data = _as_dict(event.get("data"))
-        created = _parse_time(event.get("created_at"))
-        if created is not None:
-            first_time = created if first_time is None or created < first_time else first_time
-            last_time = created if last_time is None or created > last_time else last_time
-
-        run_id = data.get("run_id")
-        run = None
-        if isinstance(run_id, str) and run_id:
-            run = runs.setdefault(run_id, {
-                "started_at": None,
-                "completed_at": None,
-                "duration_ms": None,
-                "usage": {},
-                "has_run_usage": False,
-                "step_usage": {},
-            })
-
-        if event_type == "run.started" and run is not None:
-            if created is not None and run["started_at"] is None:
-                run["started_at"] = created
-        elif event_type == "run.completed" and run is not None:
-            if created is not None:
-                run["completed_at"] = created
-            duration = data.get("duration_ms")
-            if isinstance(duration, (int, float)) and not isinstance(duration, bool):
-                run["duration_ms"] = max(0, int(duration))
-            usage = data.get("usage")
-            if isinstance(usage, dict) and _has_usage(usage):
-                run["usage"] = usage
-                run["has_run_usage"] = True
-        elif event_type == "assistant.message":
-            usage = data.get("usage")
-            if isinstance(usage, dict) and _has_usage(usage):
-                if run is not None:
-                    step = data.get("step")
-                    key = ("step", step) if isinstance(step, int) and step >= 1 \
-                        else ("event", event.get("id") or index)
-                    # A retried step overwrites the same step's usage instead of
-                    # double counting it.
-                    run["step_usage"][key] = usage
-                else:
-                    # No run id (legacy/partial log): every distinct event is one
-                    # contribution.  Position keeps duplicate placeholder ids
-                    # from collapsing real usage.
-                    _merge_counts(orphan_counts, _usage_numbers(usage))
-        elif event_type == "tool.call":
-            tool_calls += 1
-        elif event_type == "context.compacted":
-            compactions += 1
-        elif event_type == "file.changed":
-            path = data.get("path") or data.get("file")
-            if isinstance(path, str) and path.strip():
-                files.add(path.strip())
-        elif event_type == "context.updated":
-            latest_context = (created, data)
-
-    total_counts: dict[str, Any] = {
-        "input_tokens": 0,
-        "output_tokens": 0,
-        "cached_tokens": 0,
-        "reasoning_tokens": 0,
-    }
-    measured_duration = 0
-    measured_any = False
-    for run in runs.values():
-        if run["has_run_usage"]:
-            _merge_counts(total_counts, _usage_numbers(run["usage"]))
-        else:
-            for usage in run["step_usage"].values():
-                _merge_counts(total_counts, _usage_numbers(usage))
-        if run["duration_ms"] is not None:
-            measured_duration += run["duration_ms"]
-            measured_any = True
-        elif run["started_at"] is not None and run["completed_at"] is not None:
-            measured_duration += _diff_ms(run["started_at"], run["completed_at"])
-            measured_any = True
-    _merge_counts(total_counts, orphan_counts)
-
-    # Fallback for legacy/partial logs with no completed run duration: the span
-    # between the first and last event is the best evidence available.
-    if not measured_any:
-        duration_ms = _diff_ms(first_time, last_time)
-    else:
-        duration_ms = measured_duration
-
-    input_tokens = int(total_counts["input_tokens"])
-    output_tokens = int(total_counts["output_tokens"])
-    total_tokens = input_tokens + output_tokens
-    cached_tokens = int(total_counts["cached_tokens"])
-    reasoning_tokens = int(total_counts["reasoning_tokens"])
-    cache_hit_rate = round(cached_tokens / input_tokens, 4) if input_tokens else 0.0
-    tokens_per_second = (
-        round(output_tokens / (duration_ms / 1000), 2) if duration_ms > 0 else 0.0
+    accumulator = StatsAccumulator()
+    accumulator.feed(events)
+    return accumulator.result(
+        model_contexts=model_contexts,
+        compact_threshold=compact_threshold,
+        session_model=session_model,
+        default_model=default_model,
     )
-
-    model = session_model or default_model
-    context: dict[str, Any] = {
-        "used_tokens": 0,
-        "limit": 0,
-        "percent": 0.0,
-    }
-    if latest_context is not None:
-        context_data = latest_context[1]
-        context_model = context_data.get("model")
-        if isinstance(context_model, str) and context_model:
-            model = context_model
-        used = _as_int(context_data.get("used_tokens"))
-        limit = _as_int(context_data.get("context_limit") or context_data.get("limit"))
-        if not limit and model:
-            limit = _as_int(model_contexts.get(model))
-        percent = context_data.get("percent")
-        if not isinstance(percent, (int, float)) or isinstance(percent, bool):
-            percent = (used / limit) if limit else 0.0
-        context = {
-            "used_tokens": int(used),
-            "limit": int(limit),
-            "percent": round(float(percent), 4),
-        }
-
-    return {
-        "model": model or None,
-        "input_tokens": input_tokens,
-        "output_tokens": output_tokens,
-        "total_tokens": total_tokens,
-        "cached_tokens": cached_tokens,
-        "cache_hit_rate": cache_hit_rate,
-        "reasoning_tokens": reasoning_tokens,
-        "duration_ms": int(duration_ms),
-        "steps": int(tool_calls),
-        "files_changed": len(files),
-        "files": sorted(files),
-        "tokens_per_second": tokens_per_second,
-        "runs": len(runs),
-        "compactions": compactions,
-        "compact_threshold": float(compact_threshold),
-        "context": context,
-    }
 
 
 def format_tokens(value: Any) -> str:

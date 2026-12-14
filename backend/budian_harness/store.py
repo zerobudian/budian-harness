@@ -583,6 +583,7 @@ class EventStore:
                 "SELECT id, session_id, text, created_at FROM queue_messages WHERE status='sent'"
             ).fetchall()
             payload_cache: dict[str, list[dict[str, Any]]] = {}
+            claimed: dict[str, set[int]] = {}
             lost: list[dict[str, Any]] = []
             for row in rows:
                 session_id = row["session_id"]
@@ -603,9 +604,21 @@ class EventStore:
                     payload_cache[session_id] = payloads
                 delivered = any(
                     payload.get("queue_id") == row["id"] for payload in payloads
-                ) or any(
-                    payload.get("text") == text for payload in payloads
                 )
+                if not delivered and text:
+                    # 老数据没有 queue_id 时才允许「文本精确相等」回退；并且一条历史
+                    # 消息最多认领一条队列行。否则用户先后两次发送相同文本时，第一条
+                    # 会让第二条被误判为已投递，那一行永远停在 sent（静默丢失）。
+                    has_queue_ids = any(payload.get("queue_id") for payload in payloads)
+                    if not has_queue_ids:
+                        taken = claimed.setdefault(session_id, set())
+                        for index, payload in enumerate(payloads):
+                            if index in taken:
+                                continue
+                            if payload.get("text") == text:
+                                taken.add(index)
+                                delivered = True
+                                break
                 if delivered:
                     continue
                 with conn:

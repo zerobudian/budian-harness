@@ -69,6 +69,9 @@ class Settings:
     # 上传附件回收：data_dir/uploads 里的文件以前永不删除，反复上传会占满磁盘。
     # 启动时清理超过保留期且未被排队消息引用的上传；默认 7 天，<=0 表示不清理。
     upload_retention_days: float = field(default_factory=lambda: float(os.getenv("BUDIAN_UPLOAD_RETENTION_DAYS", "7")))
+    # 外置工具输出（<data_dir>/tool-outputs）的保留期：只写不删会把磁盘吃满。
+    # 事件本身仍可 read_history 回读，文件只是完整副本；<=0 表示不清理。
+    tool_output_retention_days: float = field(default_factory=lambda: float(os.getenv("BUDIAN_TOOL_OUTPUT_RETENTION_DAYS", "30")))
     # 全局缓存预热（prewarm.py）：部分供应商数分钟内就会丢弃前缀缓存。
     # 开启后，后台按 interval 秒对「本进程最近请求过的会话」重放相同前缀 +
     # 一个极小 "OK"，刷新供应商侧缓存 TTL。会消耗少量 token，可用环境变量关闭。

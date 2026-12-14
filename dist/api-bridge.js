@@ -1585,6 +1585,8 @@
           if (Number.isFinite(Number(data.reasoning_tokens))) {
             message.reasoning_tokens = Number(data.reasoning_tokens);
           }
+          // finish_reason：length/内容过滤时前端要明确告诉用户被截断，而不是当作正常完成。
+          if (data.finish_reason) message.finishReason = String(data.finish_reason);
           if (!Array.isArray(message.tools)) message.tools = [];
           meta.stream.delete(messageId);
           if (Array.isArray(data.tool_calls)) {
