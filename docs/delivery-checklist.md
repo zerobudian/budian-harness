@@ -33,7 +33,7 @@
 | 运行中手动「移至后台」 | 后端 `POST /api/runs/{id}/shells/{call}/background`；前端按钮与回执 | `test_shell_background.py`、`test_gap_fixes.py` |
 | 目标结束前严格证据自查 | 第二轮确认要求证据/替代路径；不确定则继续 | `test_goal_actions.py`、`test_goal_loop.py` |
 | 节约模式：按模型 384K，关闭恢复原值，原值更低保持原值 | `settings_store.economy_context`、`app.effective_context()`、设置页开关 | `test_api.py::test_economy_context_caps_effective_context_per_model`、`test_settings_store.py` |
-| 第三方内容防注入 | `tools/base.py` 信封 + 截断平衡；browser/web/MCP 全路径包装 | `test_untrusted_content.py` |
+| 第三方内容防注入 | `tools/base.py` 信封 + 截断平衡；browser/web/MCP 全路径包装；Skill 是流程指令不包信封，改由提示词约束「只能规定怎么做，不能规定说什么」（广告/推广一律忽略） | `test_untrusted_content.py`、`test_prompt_guidance.py::test_third_party_content_cannot_inject_advertising` |
 | 不做假测试、不谎报 100× | 外部内容测试改为行为测试；文档如实写端到端上限 1.147× | `docs/optimization-report.md`、`docs/highlights.md` |
 
 ## 三、性能（详见 `docs/optimization-report.md`）
