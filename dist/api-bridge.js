@@ -1423,8 +1423,10 @@
   function handleEvent(sid, event) {
     const type = event.type;
     const data = event.data || {};
+    const meta = sessionMeta(sid);
+    // 处理失败要把 lastSeq 退回去，否则这个事件永久丢失（重连也不会再补）。
+    const prevSeq = meta.lastSeq;
     try {
-      const meta = sessionMeta(sid);
       if (event.seq !== undefined && event.seq !== null) {
         if (typeof event.seq === "number") {
           if (event.seq <= meta.lastSeq) return;
@@ -1956,6 +1958,7 @@
           break;
       }
     } catch (e) {
+      meta.lastSeq = prevSeq;
       warn("event " + type, e);
     }
   }

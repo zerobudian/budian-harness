@@ -56,3 +56,12 @@ def test_read_screen_announcement_skips_replayed_history():
     # 只有「刚刚发生」的事件才播报：靠 created_at 判断，而不是建连时长
     assert "function isFreshEvent(event)" in bridge
     assert 'else if (isFreshEvent(event)) announce(t("回复已完成"));' in bridge
+
+
+def test_failed_event_rolls_back_last_seq():
+    bridge = _read("api-bridge.js")
+    assert "const prevSeq = meta.lastSeq;" in bridge
+    assert "meta.lastSeq = prevSeq;" in bridge
+    # 回滚必须发生在 catch 里，而不是正常路径
+    tail = bridge[bridge.index('warn("event " + type, e);') - 200 :]
+    assert "meta.lastSeq = prevSeq;" in tail
