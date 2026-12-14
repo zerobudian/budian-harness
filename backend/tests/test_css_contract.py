@@ -238,3 +238,44 @@ def test_truncated_answer_note_contract():
     assert "message.finishReason" in bridge
     assert "finishReasonNote" in app and "answer-note" in app
     assert ".answer-note" in _css("ui.css")
+
+
+
+def test_touch_targets_are_44_and_do_not_depend_on_width():
+    """HIG（iOS/iPadOS）：控件 44×44 pt，与屏幕方向无关。
+
+    实测过的两个真实缺陷：
+    * `ui.css` 的 `.composer-toolbar .tools > .icon-btn`（0,3,0）压过了
+      model-picker.css 里 `.composer-toolbar .icon-btn`（0,2,0）的 44px，
+      附件键实际停在 36×36；
+    * iPhone 横屏 CSS 宽度 844 > 650，宽度断点把触屏当桌面，控件退回 26×32。
+    所以触屏下限必须按 `(hover: none) and (pointer: coarse)` 判定。
+    """
+    css = _css("model-picker.css")
+    marker = "@media (hover: none) and (pointer: coarse)"
+    assert marker in css
+    # 同一判定可能有多段（输入框上方的工作区按钮、工具栏），取含 #prompt 的那段。
+    blocks = []
+    for chunk in css.split(marker)[1:]:
+        end = chunk.find("\n}\n")
+        blocks.append(chunk if end < 0 else chunk[: end + 3])
+    assert any("#prompt" in b for b in blocks), "缺少输入框触控高度的触屏样式块"
+    touch_block = next(b for b in blocks if "#prompt" in b)
+    for selector in (".composer-toolbar", ".session > .icon-btn", "#prompt", ".top-stats"):
+        assert selector in touch_block, selector
+    # 必须 !important：`#permission`、`.top-stats` 带 id 选择器的规则会压过类选择器
+    assert "min-height: 44px !important" in touch_block
+
+
+def test_toolbar_survives_200_percent_text_zoom():
+    """放大到 200% 后有效宽度约 195px，模型控件曾被挤成 2px（实测）。"""
+    css = _css("model-picker.css")
+    assert "@media (max-width: 340px)" in css
+    narrow = css.split("@media (max-width: 340px)", 1)[1][:400]
+    assert "flex-wrap: wrap" in narrow
+    assert "min-width: 92px" in narrow
+
+
+def test_mobile_composer_input_meets_touch_height():
+    css = _css("model-picker.css")
+    assert "height:44px;min-height:44px" in css.replace(" ", "")

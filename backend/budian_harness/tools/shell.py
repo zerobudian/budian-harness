@@ -116,6 +116,9 @@ class ShellManager:
         self._foreground_calls: dict[str, ForegroundCall] = {}
         self._detach_requests: set[str] = set()
         self._detached_shells: dict[str, str] = {}
+        # 会话归属解析：Runtime 会注入「同一代理树」的会话集合（自己 + 祖先 +
+        # 后代）。默认只认调用者自己，避免空集合时把隔离关掉。
+        self.session_family: Callable[[str], set[str]] | None = None
         self._counter = 0
 
     def _new_id(self) -> str:
@@ -628,6 +631,33 @@ class ShellManager:
                 "ended_at": job.ended_at,
             })
 
+    def _allowed_sessions(self, session_id: str) -> set[str] | None:
+        """Return the set of sessions allowed to touch jobs for ``session_id``.
+
+        ``None`` means "no caller identity given" (internal callers such as the
+        event pipeline). An empty caller id must NOT mean unrestricted access——
+        审计（2026-12-14）实测 `read(shell_id, session_id="")` 能读到任意任务。
+        """
+
+        if session_id is None:
+            return None
+        if not session_id:
+            return set()
+        allowed = {session_id}
+        if self.session_family is not None:
+            try:
+                allowed.update(self.session_family(session_id))
+            except Exception:
+                pass
+        return allowed
+
+    def _owns(self, job: "BackgroundJob", session_id: str | None) -> bool:
+        allowed = self._allowed_sessions(session_id)
+        if allowed is None:
+            return True
+        # 任务没有归属（历史数据 / 未传 session 创建）视为不可读，防止空值即全通。
+        return bool(job.session_id) and job.session_id in allowed
+
     def read(
         self, shell_id: str, *, offset: int = 0, limit: int = 20_000,
         session_id: str | None = None,
@@ -635,7 +665,7 @@ class ShellManager:
         job = self.jobs.get(shell_id)
         # 审计（2026-12-14）：read/stop 只按 shell_id 查表，任何会话都能读别人的命令
         # 输出或杀进程（shell_read/shell_stop 不是敏感工具，连审批都不走）。
-        if job is None or (session_id and job.session_id and job.session_id != session_id):
+        if job is None or not self._owns(job, session_id):
             return None
         text = job.output.decode("utf-8", errors="replace")
         offset = max(0, offset)
@@ -658,7 +688,7 @@ class ShellManager:
 
     async def stop(self, shell_id: str, *, session_id: str | None = None) -> dict[str, Any] | None:
         job = self.jobs.get(shell_id)
-        if job is None or (session_id and job.session_id and job.session_id != session_id):
+        if job is None or not self._owns(job, session_id):
             return None
         if job.status == "running":
             job.status = "stopped"

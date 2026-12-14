@@ -110,7 +110,8 @@ const paths = {
 };
 function icon(name) { return '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="'+(paths[name] || paths.file)+'"/></svg>'; }
 function icons() { document.querySelectorAll('[data-icon]').forEach(el => { el.innerHTML=icon(el.dataset.icon); }); }
-const button = (action, text, value, cls) => '<button type="button" class="'+(cls || 'menu-row')+'" data-do="'+action+'"'+(value === undefined ? '' : ' data-value="'+escapeHTML(value)+'"')+'>'+text+'</button>';
+// label 只用于图标按钮：没有它读屏软件只会念「按钮」（会话行「⋯」曾实测无名称）。
+const button = (action, text, value, cls, label) => '<button type="button" class="'+(cls || 'menu-row')+'" data-do="'+action+'"'+(value === undefined ? '' : ' data-value="'+escapeHTML(value)+'"')+(label ? ' aria-label="'+escapeHTML(label)+'" title="'+escapeHTML(label)+'"' : '')+'>'+text+'</button>';
 const files = {
   'App.py': { path:'src/App.py', plus:29, minus:3, lines:['from harness import Workspace','', 'workspace = Workspace("harness-web")', '-workspace.layout = "single"', '+workspace.layout = "three-column"', '+workspace.sidebar.collapsible = True', '+workspace.inspector.tabs = ["task", "files", "agents"]', '', '+workspace.composer.permissions = "full"', '+workspace.composer.slash_commands = True', '+workspace.render()'] },
   'ui.css': {path:'web/ui.css',plus:18,minus:2,lines:[':root {','  --background: #ffffff;','+  --foreground: #202020;','+  --sidebar-width: 216px;','}', '.workspace {','-  display: block;','+  display: grid;','+  grid-template-columns: 216px 1fr 310px;','}']},
@@ -391,6 +392,8 @@ let providerIndex=0, settingsTab='基础', efforts=['low','high','max'];
 const current=()=>sessions.find(s=>s.id===active);
 function toast(text) { $('toast').textContent=text; $('toast').hidden=false; clearTimeout(toast.timer); toast.timer=setTimeout(()=>$('toast').hidden=true,2600); }
 function closeMenu() {
+  // 复位所有带 aria-expanded 的触发器（工作区三角靠它翻回朝上）。
+  document.querySelectorAll('[aria-expanded="true"][data-do="workspace"]').forEach(node=>node.setAttribute('aria-expanded','false'));
   const pop=$('popover');
   if(!pop.hidden&&(pop.classList.contains('model-popover')||pop.classList.contains('permission-popover'))&&!matchMedia('(prefers-reduced-motion: reduce)').matches){
     const ghost=pop.cloneNode(true);ghost.removeAttribute('id');ghost.querySelectorAll('[id]').forEach(el=>el.removeAttribute('id'));ghost.setAttribute('aria-hidden','true');ghost.inert=true;ghost.classList.add('popover-exit');pop.parentElement.append(ghost);setTimeout(()=>ghost.remove(),160);
@@ -402,7 +405,7 @@ function closeMenu() {
 }
 function dialog(title, content, wide=false) {
   closeMenu(); $('dialog').classList.toggle('wide',wide);
-  $('dialogBody').innerHTML='<div class="dialog-head"><h2>'+title+'</h2>'+button('close-dialog',icon('x'),undefined,'icon-btn')+'</div>'+content;
+  $('dialogBody').innerHTML='<div class="dialog-head"><h2>'+title+'</h2>'+button('close-dialog',icon('x'),undefined,'icon-btn',t('关闭'))+'</div>'+content;
   if(!$('dialog').open) $('dialog').showModal();
 }
 function closeDialog() { $('dialog').close(); }
@@ -420,7 +423,7 @@ function updateDrawers() {
   }
 }
 function renderSessions() {
-  const row=session=>'<div class="session '+(session.id===active&&!isHome?'active':'')+'">'+button('session','<span title="'+escapeHTML(session.name)+'">'+escapeHTML(session.name)+'</span>',session.id,'')+button('session-menu',icon('more'),session.id,'icon-btn')+'</div>';
+  const row=session=>'<div class="session '+(session.id===active&&!isHome?'active':'')+'">'+button('session','<span title="'+escapeHTML(session.name)+'">'+escapeHTML(session.name)+'</span>',session.id,'')+button('session-menu',icon('more'),session.id,'icon-btn',t('会话操作'))+'</div>';
   const workspaces=[...new Set([...workspaceNames,...sessions.map(session=>session.workspace)])];
   $('sessions').innerHTML='<div class="nav-group"><div class="nav-label">'+t('置顶')+'</div>'+sessions.filter(session=>session.pin&&!session.archived).map(row).join('')+'</div>'+
     workspaces.map(workspace=>'<details class="nav-group workspace-group" open><summary class="nav-label" title="'+escapeHTML(workspace)+'">'+icon('folder')+'<span class="workspace-name">'+escapeHTML(workspaceLabel(workspace))+'</span>'+icon('down')+'</summary>'+sessions.filter(session=>!session.pin&&!session.archived&&session.workspace===workspace).map(row).join('')+'</details>').join('');
@@ -1337,11 +1340,14 @@ function renderStrip() {
 
 // 首页工作区选择：放在输入框底部工具行最左侧（左对齐），不占用上下文条。
 function renderHomeWorkspaceControl(){
-  const host=$('toolbarLeft');
+  // 工作区选择器从工具栏挪到输入框上方的一行（用户 2026-12-14：挤在一起太窄）。
+  // 只挪位置，id/class/data-do 都不变，菜单与快捷键照旧。
+  const host=$('composerMeta');
   if(!host)return;
   let node=$('homeWorkspaceBtn');
   if(!isHome){
     if(node)node.remove();
+    host.hidden=true;
     return;
   }
   if(!node){
@@ -1351,9 +1357,16 @@ function renderHomeWorkspaceControl(){
     node.className='text-btn home-workspace';
     node.setAttribute('data-do','workspace');
     node.setAttribute('aria-label',t('选择工作区'));
-    host.insertBefore(node,host.firstChild);
+    // 菜单开关状态：三角靠它翻转，读屏也会播报「已展开/已收起」。
+    node.setAttribute('aria-expanded','false');
+    node.setAttribute('aria-haspopup','menu');
+    host.appendChild(node);
   }
-  node.innerHTML=icon('folder')+'<span>'+escapeHTML(workspaceLabel(homeWorkspace))+'</span>'+icon('down');
+  host.hidden=false;
+  // 用户要的是「一个可点击展开的三角按钮」，不是气泡：三角由 CSS 画，
+  // 展开时（aria-expanded=true）翻转朝下。
+  node.innerHTML='<span class="ws-caret" aria-hidden="true"></span>'+
+    '<span class="ws-name">'+escapeHTML(workspaceLabel(homeWorkspace))+'</span>';
   node.setAttribute('aria-label',t('选择工作区')+'：'+workspaceLabel(homeWorkspace));
 }
 
@@ -1923,6 +1936,9 @@ function menu(anchor, html) {
   $('popover').classList.toggle('language-popover',anchor.dataset.do==='language-menu');
   $('popover').classList.toggle('session-popover',anchor.dataset.do==='session-menu');
   $('popover').style.maxHeight='';
+  // 三角朝向：任何触发器打开菜单时置 aria-expanded，收起时由 closeMenu 复位。
+  // 工作区按钮的三角靠这个属性翻转。
+  if(anchor.hasAttribute('aria-expanded'))anchor.setAttribute('aria-expanded','true');
   $('popover').innerHTML=html; $('popover').hidden=false;
   const rect=anchor.getBoundingClientRect(), pop=$('popover');
   if(composerHost){

@@ -199,6 +199,16 @@ def _iso_datetime(value: Any) -> datetime | None:
     return parsed if parsed.tzinfo is not None else parsed.replace(tzinfo=timezone.utc)
 
 
+def _as_number(value: Any) -> int | float:
+    """usage 字段可能缺失或不是数字（供应商会发 null/字符串），统一当 0。"""
+
+    if isinstance(value, bool):
+        return 0
+    if isinstance(value, (int, float)):
+        return value
+    return 0
+
+
 def _elapsed_ms(started_at: Any, ended_at: Any = None) -> int:
     started = _iso_datetime(started_at)
     if started is None:
@@ -449,6 +459,9 @@ class Runtime:
         self.model_contexts = dict(model_contexts or {})
         self.bus = EventBus()
         self.shells = ShellManager(emit=self._shell_event)
+        # 后台任务的访问权按「同一代理树」判定：父代理能看/停自己子代理起的任务
+        # （右栏面板本来就列出来），其它会话一律拒绝。
+        self.shells.session_family = self._session_family
         from .mcp import MCPManager
         self.mcp = MCPManager(settings.data_dir)
         self.tools: ToolRegistry = default_registry(self.shells, self.mcp)
@@ -782,10 +795,13 @@ class Runtime:
             # 重复带上（≈250k tokens），直接把上下文顶爆；这里按 tool_output_limit
             # 截断并保留可回读事件的提示（用户消息原文不动，符合 PRD 永久保留要求）。
             if item.get("role") == "tool" and isinstance(content, str):
-                limit = int(self.settings.tool_output_limit)
-                if limit > 0 and len(content) > limit:
+                # 注意：这里不能再叫 limit —— 上面那个 limit 是模型上下文窗口，
+                # 会被写进缓存键。早期写成了同名变量，导致缓存键恒等于
+                # tool_output_limit（默认 50000），上下文窗口改动根本进不了键。
+                clip_limit = int(self.settings.tool_output_limit)
+                if clip_limit > 0 and len(content) > clip_limit:
                     content = clip_preserving_envelope(
-                        content, limit,
+                        content, clip_limit,
                         "[truncated in history; the full record is in the event log]",
                     )
             message = _message_from_history({**item, "content": content})
@@ -1419,6 +1435,7 @@ class Runtime:
                 reasoning_parts: list[str] = []
                 tool_states: dict[int, dict[str, Any]] = {}
                 step_usage: dict[str, Any] = {}
+                applied_step_usage: dict[str, Any] = {}
                 self.bus.publish(session_id, {
                     "type": "run.status",
                     "session_id": session_id,
@@ -1595,7 +1612,10 @@ class Runtime:
                         )
                         # 到账即并入：流中途抛错时已上报的 usage 不再丢失
                         # （旧实现只在循环后合并，失败 run 的 usage 恒为空 → 统计漏计）。
-                        self._merge_usage(usage_total, step_usage)
+                        # 但必须按「快照差值」并入：Anthropic 的 message_start 与
+                        # message_delta 各发一次**累计** usage，直接相加会让
+                        # prompt_tokens 翻倍（实测 4500 → 9000）。
+                        self._merge_usage(usage_total, step_usage, applied_step_usage)
                 # 国模（DeepSeek/GLM/Kimi/MiniMax 等）常返回 CoT 却不上报
                 # completion_tokens_details.reasoning_tokens。流结束后用同一套
                 # CJK 加权估算补进 step_usage，再并进总用量，保证统计/日志不为 0。
@@ -1624,6 +1644,12 @@ class Runtime:
                                 "reasoning_tokens": estimated_reasoning_tokens,
                             },
                         })
+                        applied_step_usage = {
+                            **applied_step_usage,
+                            "completion_tokens_details": {
+                                "reasoning_tokens": estimated_reasoning_tokens,
+                            },
+                        }
                 step_reasoning_tokens = int(
                     (step_usage.get("completion_tokens_details") or {}).get(
                         "reasoning_tokens"
@@ -2350,48 +2376,78 @@ class Runtime:
         return estimated
 
     @staticmethod
-    def _merge_usage(total: dict[str, Any], step: dict[str, Any]) -> None:
+    def _merge_usage(
+        total: dict[str, Any],
+        step: dict[str, Any],
+        applied: dict[str, Any] | None = None,
+    ) -> None:
+        """Merge a usage report into ``total``.
+
+        ``step`` 是「本步到目前为止的累计快照」，不是增量：Anthropic 的
+        message_start 与 message_delta 各发一次**累计** usage，直接相加会把
+        prompt_tokens 翻倍（实测 4500 → 9000）。传入 ``applied``（本步已并入
+        total 的那份快照）时只并入差值，并就地更新快照。
+
+        所有标量子字段和嵌套明细都走同一套差值逻辑，避免 cached_tokens /
+        reasoning_tokens / server_tool_use 重复计数。
+        """
+
         if not step:
             return
+        if applied is None:
+            applied = {}
+
+        def bump(key: str, value: Any) -> None:
+            if isinstance(value, bool) or not isinstance(value, (int, float)):
+                return
+            delta = value - _as_number(applied.get(key))
+            if delta:
+                total[key] = _as_number(total.get(key)) + delta
+            if value > _as_number(applied.get(key)):
+                applied[key] = value
+
+        def bump_nested(key: str, payload: Any) -> None:
+            if not isinstance(payload, dict):
+                return
+            applied_group = applied.get(key) if isinstance(applied.get(key), dict) else {}
+            group = total.get(key) if isinstance(total.get(key), dict) else {}
+            merged = dict(group)
+            for sub, value in payload.items():
+                if isinstance(value, bool) or not isinstance(value, (int, float)):
+                    continue
+                delta = value - _as_number(applied_group.get(sub))
+                if delta:
+                    merged[sub] = _as_number(merged.get(sub)) + delta
+                if value > _as_number(applied_group.get(sub)):
+                    applied_group[sub] = value
+            applied[key] = applied_group
+            total[key] = merged
+
         for key in ("prompt_tokens", "completion_tokens", "total_tokens", "cost"):
-            value = step.get(key)
-            if isinstance(value, (int, float)):
-                total[key] = total.get(key, 0) + value
-        completion_details = step.get("completion_tokens_details")
-        if isinstance(completion_details, dict):
-            reasoning = completion_details.get("reasoning_tokens")
-            if isinstance(reasoning, (int, float)):
-                current = total.get("completion_tokens_details") or {}
-                current["reasoning_tokens"] = current.get("reasoning_tokens", 0) + reasoning
-                total["completion_tokens_details"] = current
-        prompt_details = step.get("prompt_tokens_details")
-        if isinstance(prompt_details, dict):
-            cached = prompt_details.get("cached_tokens")
-            if isinstance(cached, (int, float)):
-                current = total.get("prompt_tokens_details") or {}
-                current["cached_tokens"] = current.get("cached_tokens", 0) + cached
-                total["prompt_tokens_details"] = current
+            bump(key, step.get(key))
+        bump_nested("completion_tokens_details", step.get("completion_tokens_details"))
+        bump_nested("prompt_tokens_details", step.get("prompt_tokens_details"))
         for key in ("prompt_cache_hit_tokens", "prompt_cache_miss_tokens"):
-            value = step.get(key)
-            if isinstance(value, (int, float)):
-                total[key] = total.get(key, 0) + value
+            bump(key, step.get(key))
         # OpenCode Go 流：缓存命中记录在 usage.opencode.tokens（官方 inference 文档 #cost）。
         opencode = step.get("opencode")
         if isinstance(opencode, dict):
             tokens = opencode.get("tokens")
-            if isinstance(tokens, dict):
-                cache_read = tokens.get("cache_read")
-                if isinstance(cache_read, (int, float)):
-                    details = total.get("prompt_tokens_details") or {}
-                    details["cached_tokens"] = details.get("cached_tokens", 0) + cache_read
+            if isinstance(tokens, dict) and "cache_read" in tokens:
+                before = _as_number(
+                    ((applied.get("prompt_tokens_details") or {}).get("cached_tokens"))
+                )
+                after = _as_number(tokens.get("cache_read"))
+                delta = after - before
+                if delta:
+                    details = dict(total.get("prompt_tokens_details") or {})
+                    details["cached_tokens"] = _as_number(details.get("cached_tokens")) + delta
                     total["prompt_tokens_details"] = details
-        server_tools = step.get("server_tool_use")
-        if isinstance(server_tools, dict):
-            current = total.get("server_tool_use") or {}
-            for key, value in server_tools.items():
-                if isinstance(value, (int, float)):
-                    current[key] = current.get(key, 0) + value
-            total["server_tool_use"] = current
+                if after > before:
+                    applied_details = dict(applied.get("prompt_tokens_details") or {})
+                    applied_details["cached_tokens"] = after
+                    applied["prompt_tokens_details"] = applied_details
+        bump_nested("server_tool_use", step.get("server_tool_use"))
 
     def _publish_context(
         self,
@@ -2883,6 +2939,46 @@ class Runtime:
             "permission": permission,
             "status": "running",
         }
+
+    def _session_family(self, session_id: str) -> set[str]:
+        """Sessions in the same agent tree: the session, its ancestors, its descendants."""
+
+        family: set[str] = {session_id}
+        current = session_id
+        for _ in range(8):  # 深度上限，防数据损坏时成环
+            parent = None
+            try:
+                session = self.store.get_session(current)
+            except Exception:
+                break
+            if not session:
+                break
+            parent = session.get("parent_session_id")
+            if not parent or parent in family:
+                break
+            family.add(parent)
+            current = parent
+        root = None
+        try:
+            root, _ = self._agents_root(session_id)
+        except Exception:
+            root = None
+        base = root or session_id
+        try:
+            for child in self.store.list_children(base):
+                if child.get("id"):
+                    family.add(child["id"])
+        except Exception:
+            pass
+        try:
+            for member in family:
+                for child in self.store.list_children(member):
+                    if child.get("id"):
+                        family.add(child["id"])
+        except Exception:
+            pass
+        family.discard("")
+        return family
 
     def _agents_root(self, session_id: str) -> tuple[str, dict[str, Any] | None]:
         session = self.store.get_session(session_id)

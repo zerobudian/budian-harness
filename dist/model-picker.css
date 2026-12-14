@@ -539,7 +539,8 @@ body:has(.app.chat-mode) {
 .model-control .mono,.model-control svg,.composer-toolbar .send,.composer-toolbar .context-gauge { flex:none; }
 @media(max-width:650px) {
  .home-mode .composer,.chat-mode .composer { padding:11px 10px 9px; }
- .home-mode #prompt,.chat-mode #prompt { height:38px;min-height:38px;font-size:14px; }
+ /* 38px 低于 HIG 的 44pt 触控高度；发送键本来就是 44，这里对齐不会把输入行撑高。 */
+ .home-mode #prompt,.chat-mode #prompt { height:44px;min-height:44px;font-size:14px;padding-top:6px; }
  .composer-toolbar { gap:4px; }
  .composer-toolbar .tools { gap:2px; }
  .composer-toolbar .model-control { max-width:min(150px,39vw); }
@@ -2799,20 +2800,28 @@ button.agent-runtime-row:hover { background:var(--hover); }
    `.top-stats{min-height:28px}` 把更早的 44px 可及性规则压掉了，这里在最后加载的
    样式表里重新断言。输入行本来就由 44px 发送键撑高，加高不改变布局。 */
 @media (max-width: 650px) {
+  /* 必须写到 `.tools >` 这一级：ui.css 里 `.composer-toolbar .tools > .icon-btn`
+     是 (0,3,0)，会压过这里的 (0,2,0)，实测附件键仍停在 36×36。
+     HIG：iOS/iPadOS 控件 44×44 pt，最小 28×28。 */
+  .composer-toolbar .tools > .model-control,
+  .composer-toolbar .tools > .text-btn,
+  .composer-toolbar .tools > .icon-btn,
   .composer-toolbar .model-control,
   .composer-toolbar .text-btn,
   .composer-toolbar .icon-btn { min-height: 44px; }
+  .composer-toolbar .tools > .icon-btn,
+  .composer-toolbar .icon-btn { min-width: 44px; }
   .reveal-left { min-width: 44px; min-height: 44px; }
   .top-stats { min-height: 44px; }
 }
 
-/* 首页：标题 + 输入框作为一个整体靠近底部（留 14vh / 手机 8vh），
-   不再垂直居中把输入框悬在屏幕中部、下方空出一大片。 */
-.home-mode .stage { justify-content: flex-end; padding-top: 0; }
-.home-mode .composer-area { margin-bottom: 14vh; }
-@media (max-width: 650px) {
-  .home-mode .composer-area { margin-bottom: 8vh; }
-}
+/* 首页：欢迎语 + 输入框作为一个整体按高度垂直居中（用户 2026-12-14 指定）。
+   之前为了消掉下方空白改成底部对齐，现在回到居中：上下留白相等，
+   不再额外加 margin-bottom，否则居中会被推偏。 */
+.home-mode .stage { justify-content: center; padding-top: 0; }
+/* 居中布局下，底部外边距会把整组往上推 M/2：输入框因此更靠近视觉中心
+   （用户要求「输入框也稍微居中一点」）。用 clamp 保证小屏不会被推到顶部。 */
+.home-mode .composer-area { margin-bottom: clamp(0px, 18vh, 180px); }
 
 /* 右栏只有 336px：5 个 tab 各 63px，徽标会把「子代理」挤成「子…」，
    数量改由顶栏胶囊与右栏内容承担。 */
@@ -2848,6 +2857,44 @@ button.agent-runtime-row:hover { background:var(--hover); }
 /* 空输入时的发送键：保留样式只降透明度，明确“暂不可用”。 */
 .composer .send:disabled, .home-mode .send:disabled { opacity: .45; cursor: default; box-shadow: none; }
 
+/* 输入框上方的一行元信息（目前只有工作区选择器）：做成小胶囊，
+   不再和附件/权限挤在同一行工具栏里。只在有内容时占高度。 */
+.composer-meta {
+  display: flex; align-items: center; gap: 6px;
+  padding: 0 2px 6px; min-height: 0;
+}
+.composer-meta[hidden] { display: none; }
+/* 三角按钮：无边框、无底色，只有一个三角 + 工作区名，点开是原有菜单。 */
+.composer-meta .home-workspace {
+  display: inline-flex; align-items: center; gap: 5px;
+  max-width: min(62vw, 260px); min-height: 26px;
+  padding: 2px 6px 2px 3px;
+  border: 0; border-radius: 6px; background: transparent;
+  color: var(--muted); font-size: 12px; line-height: 1.4;
+}
+.composer-meta .home-workspace:hover { background: var(--hover); color: var(--ink); }
+.composer-meta .home-workspace:focus-visible { outline: 2px solid var(--accent); outline-offset: -1px; }
+.composer-meta .home-workspace .ws-name {
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+/* 三角：默认朝上（△），展开后朝下（▽）。用 border 画，避免引入新图标。 */
+.composer-meta .home-workspace .ws-caret {
+  flex: none; width: 0; height: 0;
+  border-left: 4.5px solid transparent;
+  border-right: 4.5px solid transparent;
+  border-bottom: 5.5px solid currentColor;
+  transition: transform .16s ease;
+}
+.composer-meta .home-workspace[aria-expanded="true"] .ws-caret { transform: rotate(180deg); }
+@media (prefers-reduced-motion: reduce) {
+  .composer-meta .home-workspace .ws-caret { transition: none; }
+}
+@media (hover: none) and (pointer: coarse) {
+  /* 触屏仍要有 44 的命中区，视觉高度保持小胶囊：用内边距撑开，不改外观层级。 */
+  .composer-meta .home-workspace { min-height: 28px; position: relative; }
+  .composer-meta .home-workspace::after { content: ""; position: absolute; inset: -8px 0; }
+}
+
 /* ==========================================================================
    对比度收口（UI 审查 P1-5/P1-6）
    --------------------------------------------------------------------------
@@ -2870,6 +2917,36 @@ button.agent-runtime-row:hover { background:var(--hover); }
 .permission { color: var(--danger-text); }
 .home-mode .reveal-left,
 .hide-left .reveal-left { color: var(--muted-strong); }
+
+/* 文字放大：浏览器放大到 200% 后有效宽度只剩约 195 CSS px（iPhone 上就是
+   「设置 → 辅助功能 → 更大字体」的等效场景）。此时工具栏一行放不下，模型控件
+   被挤成 2px（实测 195/250 宽都是 2px），既读不到也点不到。允许换行并给下限。 */
+@media (max-width: 340px) {
+  .composer-toolbar { flex-wrap: wrap; row-gap: 2px; }
+  .composer-toolbar .tools { flex-wrap: wrap; row-gap: 2px; }
+  .composer-toolbar .model-control { min-width: 92px; }
+}
+
+/* iPhone 横屏 CSS 宽度 844 > 650，宽度断点会把触屏当成桌面，控件退回 26×32
+   （实测横屏时会话「⋯」26×32、附件键 36×36）。触控和方向无关，按指针能力判定：
+   HIG 的 iOS/iPadOS 44×44 适用于所有方向。 */
+@media (hover: none) and (pointer: coarse) {
+  /* 用 !important 是必要的：#permission / .top-stats 等有 id 选择器（1,0,0），
+     类选择器压不过；这里钉的是「触屏最小命中区」，不改颜色与版式。 */
+  .composer-toolbar .tools > button,
+  .composer-toolbar button { min-height: 44px !important; }
+  .composer-toolbar .tools > .icon-btn { min-width: 44px !important; }
+  .session > .icon-btn { min-width: 44px !important; min-height: 44px !important; }
+  #prompt, .home-mode #prompt, .chat-mode #prompt { min-height: 44px !important; }
+  .top-stats { min-height: 44px !important; }
+  .reveal-left { min-width: 44px !important; min-height: 44px !important; }
+}
+
+/* macOS 建议控件 28×28：会话行「⋯」实测 26×32，宽度差 2px；只在指针设备上补，
+   触屏仍走上方的 44×44。 */
+@media (hover: hover) and (pointer: fine) {
+  .session > .icon-btn { min-width: 28px; min-height: 28px; }
+}
 
 /* 输入框边界：浅色 1.28:1 / 深色 1.39:1 与底色几乎分不开，提一档但保持克制。 */
 .chat-mode .composer,
