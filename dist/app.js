@@ -1089,57 +1089,158 @@ function deliverableCards(items,sessionId){
   }).join('');
   return rows?'<div class="deliverable-cards" role="group" aria-label="'+escapeHTML(t('交付文件'))+'">'+rows+'</div>':'';
 }
-function renderMessageTurns(){
+function turnList(){
   const messages=current().messages||[];
   const turns=[];
   messages.forEach((message,index)=>{
     if(message.role==='user'||!turns.length)turns.push({user:message.role==='user'?message:null,userIndex:index,assistants:[]});
     if(message.role!=='user')turns.at(-1).assistants.push({message,index});
   });
-  return turns.map(turn=>{
-    let html='';
-    if(turn.user){
-      if(turn.user.commandResult){
-        const commandIcon=turn.user.commandResult==='model'?'spark':turn.user.commandResult==='context'?'clock':'terminal';
-        // 命令回显（/model、/context 这类只有命令本身的）收成胶囊，回执正文才用系统行卡片。
-        const echo=/^\s*\/[a-z][\w-]*\s*$/i.test(String(turn.user.text||''));
-        html+='<div class="turn command-note-turn'+(echo?' command-note-echo':'')+'" id="msg'+turn.userIndex+'"><div class="command-note'+(echo?' command-note-label':'')+'" role="status" data-command-result="'+escapeHTML(turn.user.commandResult)+'">'+icon(commandIcon)+'<span>'+escapeHTML(turn.user.text)+'</span></div></div>';
-      }else if(turn.user.synthetic||turn.user.injection){
-        html+='<div class="turn note-turn" id="msg'+turn.userIndex+'"><div class="system-note">'+escapeHTML(turn.user.text)+'</div></div>';
-      }else{
-        html+='<div class="turn user-turn" id="msg'+turn.userIndex+'"><div class="turn-meta">'+t('你')+(formatTurnTime(turn.user.ts)?' <span>'+escapeHTML(formatTurnTime(turn.user.ts))+'</span>':'')+'</div><div class="user-message">'+escapeHTML(turn.user.text)+'</div></div>';
-      }
-    }
-    if(!turn.assistants.length)return html;
-    const tools=turn.assistants.flatMap(entry=>Array.isArray(entry.message.tools)?entry.message.tools:[]);
-    const anyLive=turn.assistants.some(entry=>isLiveTrace(entry.message));
-    const first=turn.assistants[0],last=turn.assistants.at(-1);
-    const traceKey=first.message.id||('msg'+first.index);
-    const trace=tools.length?renderRunTrace({tools,demo:false,runId:last.message.runId,runStatus:anyLive?'running':last.message.runStatus,runDurationMs:last.message.runDurationMs,reasoningTokens:turn.assistants.reduce((sum,entry)=>sum+messageReasoningTokens(entry.message),0)},traceKey,anyLive):'';
-    const answers=turn.assistants.map(entry=>{
-      const text=String(entry.message.text??'');
-      if(!text&&!entry.message.streaming)return '';
-      return answerMarkup(text,entry.message.streaming,entry.message.id||('msg'+entry.index))+finishReasonNote(entry.message.finishReason);
-    }).join('');
-    // P16-1 父回合子代理卡片：合并本回合各消息 msg.agents；无真实 agents 不渲染空块。
-    const turnAgents=mergeTurnAgents(turn.assistants);
-    const agentCards=turnAgents.length?turnAgentCards(turnAgents):'';
-    // 交付文件：本回合任一步骤登记过 deliverables 就渲染下载卡片。
-    const turnDeliverables=turn.assistants.flatMap(entry=>(Array.isArray(entry.message.tools)?entry.message.tools:[])
-      .flatMap(step=>Array.isArray(step.deliverables)?step.deliverables:[]));
-    const deliverableBlock=turnDeliverables.length?deliverableCards(turnDeliverables,current().id):'';
-    // 有轨迹时状态已并入轨迹头，不再额外渲染一条 active-line（视觉重复）。
-    return html+'<div class="turn" id="msg'+first.index+'">'+trace+answers+deliverableBlock+(trace?'':renderRunStatus(last.message))+agentCards+'</div>';
+  return turns;
+}
+// 一个 turn 拆成「用户段 / 助手段」两个顶层节点。增量渲染按段缓存签名：
+// 重放时前面所有段都没变，只 append 新段、只替换正在流式的最后一段。
+function turnUserMarkup(turn){
+  if(!turn.user)return '';
+  if(turn.user.commandResult){
+    const commandIcon=turn.user.commandResult==='model'?'spark':turn.user.commandResult==='context'?'clock':'terminal';
+    // 命令回显（/model、/context 这类只有命令本身的）收成胶囊，回执正文才用系统行卡片。
+    const echo=/^\s*\/[a-z][\w-]*\s*$/i.test(String(turn.user.text||''));
+    return '<div class="turn command-note-turn'+(echo?' command-note-echo':'')+'" id="msg'+turn.userIndex+'"><div class="command-note'+(echo?' command-note-label':'')+'" role="status" data-command-result="'+escapeHTML(turn.user.commandResult)+'">'+icon(commandIcon)+'<span>'+escapeHTML(turn.user.text)+'</span></div></div>';
+  }
+  if(turn.user.synthetic||turn.user.injection){
+    return '<div class="turn note-turn" id="msg'+turn.userIndex+'"><div class="system-note">'+escapeHTML(turn.user.text)+'</div></div>';
+  }
+  return '<div class="turn user-turn" id="msg'+turn.userIndex+'"><div class="turn-meta">'+t('你')+(formatTurnTime(turn.user.ts)?' <span>'+escapeHTML(formatTurnTime(turn.user.ts))+'</span>':'')+'</div><div class="user-message">'+escapeHTML(turn.user.text)+'</div></div>';
+}
+function turnAssistantMarkup(turn){
+  if(!turn.assistants.length)return '';
+  const tools=turn.assistants.flatMap(entry=>Array.isArray(entry.message.tools)?entry.message.tools:[]);
+  const anyLive=turn.assistants.some(entry=>isLiveTrace(entry.message));
+  const first=turn.assistants[0],last=turn.assistants.at(-1);
+  const traceKey=first.message.id||('msg'+first.index);
+  const trace=tools.length?renderRunTrace({tools,demo:false,runId:last.message.runId,runStatus:anyLive?'running':last.message.runStatus,runDurationMs:last.message.runDurationMs,reasoningTokens:turn.assistants.reduce((sum,entry)=>sum+messageReasoningTokens(entry.message),0)},traceKey,anyLive):'';
+  const answers=turn.assistants.map(entry=>{
+    const text=String(entry.message.text??'');
+    if(!text&&!entry.message.streaming)return '';
+    return answerMarkup(text,entry.message.streaming,entry.message.id||('msg'+entry.index))+finishReasonNote(entry.message.finishReason);
   }).join('');
+  // P16-1 父回合子代理卡片：合并本回合各消息 msg.agents；无真实 agents 不渲染空块。
+  const turnAgents=mergeTurnAgents(turn.assistants);
+  const agentCards=turnAgents.length?turnAgentCards(turnAgents):'';
+  // 交付文件：本回合任一步骤登记过 deliverables 就渲染下载卡片。
+  const turnDeliverables=turn.assistants.flatMap(entry=>(Array.isArray(entry.message.tools)?entry.message.tools:[])
+    .flatMap(step=>Array.isArray(step.deliverables)?step.deliverables:[]));
+  const deliverableBlock=turnDeliverables.length?deliverableCards(turnDeliverables,current().id):'';
+  // 有轨迹时状态已并入轨迹头，不再额外渲染一条 active-line（视觉重复）。
+  return '<div class="turn" id="msg'+first.index+'">'+trace+answers+deliverableBlock+(trace?'':renderRunStatus(last.message))+agentCards+'</div>';
+}
+// 签名只覆盖会影响这段 HTML 的字段：文本长度、流式状态、工具状态与输出长度、
+// 交付物数量、运行状态。任何一项变了才重建该段，重放时命中率接近 100%。
+function userSignature(turn){
+  return turn.user?[String(turn.user.text||'').length,turn.user.commandResult||'',turn.user.synthetic?1:0,turn.user.injection?1:0,turn.user.ts||''].join(':'):'-';
+}
+function assistantSignature(turn){
+  return turn.assistants.map(entry=>{
+    const message=entry.message,tools=Array.isArray(message.tools)?message.tools:[];
+    const stepSig=tools.map(step=>[step.id||'',step.status||'',step.shellStatus||'',step.exitCode??'',String(step.output||'').length,String(step.shellOutput||'').length,Array.isArray(step.deliverables)?step.deliverables.length:0].join('.')).join(',');
+    return [message.id||'',String(message.text??'').length,message.streaming?1:0,message.runStatus||'',message.finishReason||'',message.runDurationMs??'',stepSig].join('|');
+  }).join('~');
+}
+function renderMessageTurns(){return turnList().map(turn=>turnUserMarkup(turn)+turnAssistantMarkup(turn)).join('');}
+// 窗口化：DOM 只挂最近 FEED_WINDOW_SEGMENTS 段，更早的 HTML 留在缓存里，
+// 滚到顶部再补载。3,000 轮会话的布局开销因此与轮数无关。
+const FEED_WINDOW_SEGMENTS=120;
+function feedSegments(){
+  const previous=feedCache&&feedCache.view===renderedConversation&&Array.isArray(feedCache.segments)?feedCache.segments:null;
+  const byKey=previous?new Map(previous.map(segment=>[segment.key,segment])):null;
+  const segments=[];
+  const reuse=(key,sig,build)=>{
+    const hit=byKey&&byKey.get(key);
+    return hit&&hit.sig===sig?hit.html:build();
+  };
+  for(const turn of turnList()){
+    const userSig=userSignature(turn);
+    const userHtml=reuse('u'+turn.userIndex,userSig,()=>turnUserMarkup(turn));
+    if(userHtml)segments.push({key:'u'+turn.userIndex,sig:userSig,html:userHtml});
+    if(turn.assistants.length){
+      const assistantSig=assistantSignature(turn);
+      const assistantHtml=reuse('a'+turn.assistants[0].index,assistantSig,()=>turnAssistantMarkup(turn));
+      if(assistantHtml)segments.push({key:'a'+turn.assistants[0].index,sig:assistantSig,html:assistantHtml});
+    }
+  }
+  return segments;
+}
+function loadEarlierFeed(){
+  const cache=feedCache;
+  if(!cache||cache.view!==renderedConversation||!Array.isArray(cache.segments)||cache.start<=0)return;
+  const conversation=$('conversation'),feed=$('feed');
+  const from=Math.max(0,cache.start-FEED_WINDOW_SEGMENTS);
+  const fragment=document.createDocumentFragment();
+  for(let i=from;i<cache.start;i++){
+    const el=nodeFromHtml(cache.segments[i].html);
+    if(!el)return;
+    fragment.appendChild(el);
+  }
+  const beforeHeight=feed.scrollHeight,beforeTop=feed.scrollTop;
+  conversation.insertBefore(fragment,conversation.firstChild);
+  cache.start=from;cache.expanded=true;cache.nodes=[...conversation.children];
+  feed.scrollTop=beforeTop+(feed.scrollHeight-beforeHeight);
+}
+// 增量补丁：前缀段完全一致时，从第一个变化处替换，其余新段 append。
+// 中间段变化（历史事件改写）直接返回 false，交给全量重建保证正确性。
+let feedCache=null;
+function nodeFromHtml(html){
+  const template=document.createElement('template');
+  template.innerHTML=html;
+  return template.content.firstElementChild;
+}
+function patchConversation(conversation,segments){
+  const cache=feedCache;
+  if(!cache||cache.view!==renderedConversation)return false;
+  const cached=cache.entries;
+  let change=0;
+  while(change<cached.length&&change<segments.length&&cached[change].key===segments[change].key&&cached[change].sig===segments[change].sig)change++;
+  if(change===cached.length&&cached.length===segments.length)return true;
+  // 只替换「窗口内从第一个变化处到末尾」的节点；流式时通常只有最后 1–2 段，
+  // 因此每批的 DOM/样式计算量与窗口大小无关。
+  const nodeStart=cache.start,nodeEnd=nodeStart+cache.nodes.length;
+  const from=Math.min(Math.max(change,nodeStart),nodeEnd);
+  const removeFrom=from-nodeStart;
+  for(let i=cache.nodes.length-1;i>=removeFrom;i--)cache.nodes[i].remove();
+  cache.nodes.length=removeFrom;
+  if(from<segments.length){
+    const fragment=document.createDocumentFragment();
+    for(let i=from;i<segments.length;i++){
+      const el=nodeFromHtml(segments[i].html);
+      if(!el)return false;
+      fragment.appendChild(el);
+    }
+    conversation.appendChild(fragment);
+    for(let i=from;i<segments.length;i++)cache.nodes.push(conversation.children[i-nodeStart]);
+  }
+  // 窗口上限：只挂最近 W 段；用户已经上滚补载过则保留更早的部分。
+  if(cache.expanded!==true&&cache.nodes.length>FEED_WINDOW_SEGMENTS){
+    const drop=cache.nodes.length-FEED_WINDOW_SEGMENTS;
+    for(let i=0;i<drop;i++)cache.nodes[i].remove();
+    cache.nodes.splice(0,drop);
+    cache.start+=drop;
+  }
+  cache.entries=segments.map(segment=>({key:segment.key,sig:segment.sig}));
+  cache.segments=segments;
+  return true;
 }
 function renderFeed() {
   const conversation=$('conversation'),feed=$('feed');
   const viewId=isHome?null:active;
   const sameView=viewId===renderedConversation;
-  const follow=!sameView||isNearScrollEnd(feed,48);
+  // 回填期间不做整表重建、不读 scrollHeight：这两件事在 3,000 轮会话上是
+  // O(节点数) 的布局开销，正是 900ms+ 长任务的主要来源。
+  const replaying=!!(window.__budianApiBridgeDebug?.state?.replaying);
+  const follow=!sameView||(!replaying&&isNearScrollEnd(feed,48));
   const scrollTop=feed.scrollTop;
   if(!sameView){cotExpandedStep=null;cotCollapsedSteps.clear();selectedTraceDiff=null;agentOverview={agents:[],background:[],at:0};}
-  renderedTraceState=sameView?readTraceView(conversation):new Map();
+  renderedTraceState=sameView&&!replaying?readTraceView(conversation):new Map();
   const focusKey=sameView?traceFocusKey(document.activeElement):'';
   renderedConversation=viewId;
   $('app').classList.toggle('home-mode',isHome); $('app').classList.toggle('chat-mode',!isHome); $('home').hidden=!isHome; $('feed').hidden=isHome;
@@ -1149,21 +1250,35 @@ function renderFeed() {
   $('prompt').placeholder=t('输入提示… / 命令 · @ 引用');
   document.querySelector('.reveal-left').innerHTML=icon(isHome?'menu':'panel');
 
-  let html='';
-  if(current().demo) html=
-    '<div class="turn user-turn" id="turn0"><div class="turn-meta">'+t('你')+' <span>'+t('今天')+' 09:41</span></div><div class="user-message">按手写 PRD 整理工作区首页。保持界面简洁，任务、文件和子代理都可以随时查看。</div></div>'+
-    '<div class="turn" id="turn1">'+toolTrace('demo')+'<p class="answer">好的。我先读取工作区约定，再整理三栏布局和输入框交互。</p>'+
-    '<p class="answer">首页结构已搭好，当前的改动在 <button class="inline-file" data-do="file" data-value="App.py">App.py</button> 和 <span class="file-reference"><button class="inline-file" data-do="file" data-value="ui.css">ui.css</button>。</span>\n我会按任务需要安排子代理，接着完成任务面板和文件差异预览。</p>'+
-    '<div class="agent-links">'+agentLaunches(current().agents||[])+'</div></div>';
-  html+=renderMessageTurns();
-  // 空会话（例如刚建立、还没有任何消息的会话）给一个安静的起点，而不是纯空白。
-  if(!html.trim())html='<div class="conversation-empty"><span class="budian" aria-hidden="true"></span><p>'+t('还没有消息')+'</p><small>'+t('从下方输入提示，开始这段对话。')+'</small></div>';
-  conversation.innerHTML=html;
-  restoreTraceView(conversation);
+  // 只按「演示会话」区分；首页/自动恢复时 isHome 可能仍为 true，但会话消息已经在 current() 里。
+  const segments=current().demo?null:feedSegments();
+  let patched=false;
+  if(segments){
+    if(sameView&&patchConversation(conversation,segments)){patched=true;if(!replaying)restoreTraceView(conversation);}
+    else{
+      const windowStart=Math.max(0,segments.length-FEED_WINDOW_SEGMENTS);
+      const html=segments.slice(windowStart).map(segment=>segment.html).join('');
+      if(!html.trim())conversation.innerHTML='<div class="conversation-empty"><span class="budian" aria-hidden="true"></span><p>'+t('还没有消息')+'</p><small>'+t('从下方输入提示，开始这段对话。')+'</small></div>';
+      else conversation.innerHTML=html;
+      feedCache={view:viewId,entries:segments.map(segment=>({key:segment.key,sig:segment.sig})),segments,start:windowStart,nodes:[...conversation.children]};
+      restoreTraceView(conversation);
+    }
+  }else{
+    let html='';
+    if(current().demo) html=
+      '<div class="turn user-turn" id="turn0"><div class="turn-meta">'+t('你')+' <span>'+t('今天')+' 09:41</span></div><div class="user-message">按手写 PRD 整理工作区首页。保持界面简洁，任务、文件和子代理都可以随时查看。</div></div>'+
+      '<div class="turn" id="turn1">'+toolTrace('demo')+'<p class="answer">好的。我先读取工作区约定，再整理三栏布局和输入框交互。</p>'+
+      '<p class="answer">首页结构已搭好，当前的改动在 <button class="inline-file" data-do="file" data-value="App.py">App.py</button> 和 <span class="file-reference"><button class="inline-file" data-do="file" data-value="ui.css">ui.css</button>。</span>\n我会按任务需要安排子代理，接着完成任务面板和文件差异预览。</p>'+
+      '<div class="agent-links">'+agentLaunches(current().agents||[])+'</div></div>';
+    html+=renderMessageTurns();
+    if(!html.trim())html='<div class="conversation-empty"><span class="budian" aria-hidden="true"></span><p>'+t('还没有消息')+'</p><small>'+t('从下方输入提示，开始这段对话。')+'</small></div>';
+    conversation.innerHTML=html;
+    feedCache=null;
+    restoreTraceView(conversation);
+  }
   syncAgentClock();
   if(focusKey)[...conversation.querySelectorAll('.run-trace summary,.run-trace button,[data-trace-scroll]')].find(node=>traceFocusKey(node)===focusKey)?.focus({preventScroll:true});
-  $('timeline').hidden=isHome;
-  renderTimeline();
+  if(!replaying){$('timeline').hidden=isHome;renderTimeline();}
   $('feed').onmouseup=()=>{
     const selection=window.getSelection();
     const answer=selection?.anchorNode?.parentElement?.closest('.answer');
@@ -1172,9 +1287,12 @@ function renderFeed() {
       $('references').innerHTML=button('quote',icon('copy')+t('引用'),selection.toString(),'chip');
     }
   };
-  updateSendControl();
-  renderSessions(); renderStrip(); renderInspector();
-  if(!isHome)feed.scrollTop=follow?feed.scrollHeight:scrollTop;
+  $('feed').onscroll=()=>{
+    if($('feed').scrollTop<=80&&!window.__budianApiBridgeDebug?.state?.replaying)loadEarlierFeed();
+  };
+  if(!replaying)updateSendControl();
+  if(!replaying){renderSessions();renderStrip();renderInspector();}
+  if(!isHome&&!replaying)feed.scrollTop=follow?feed.scrollHeight:scrollTop;
 }
 // 快速索引预览取第一句：按句末标点截断，无标点时取整段（换行折叠为空格）。
 function firstSentence(text){

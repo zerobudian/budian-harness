@@ -25,6 +25,9 @@
 ## 逐条出处
 
 - **DeepSeek V4.1 Flash**：1M 上下文、384K 最大输出、128K 思考预算，输入文本/图片/视频。
+  2026-12-14 官方发布 **V4.1-Flash-1214**（与 V4.1-Flash-1017 同接口同价格，`deepseek-flash`
+  这个模型名继续指向最新版，接入参数不用改）：官方公告 <https://mp.weixin.qq.com/s/> 摘要与
+  模型页 <https://api-docs.deepseek.com/zh-cn/updates/>；权重 <https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash-1214>。
   阿里云 Model Studio 页面（交叉验证）：<https://www.alibabacloud.com/help/en/model-studio/deepseek-v4-1-flash>
 - **Kimi K3.1 Pro**：100 万上下文、支持文本/图片/视频输入（视频用 `ms://` 文件 ID），官方视觉文档明确
   `kimi-k3.1-pro` 与 `kimi-k3` 支持视频：<https://platform.kimi.com/docs/guide/use-kimi-vision-model>

@@ -2985,7 +2985,8 @@
         get model() { return A.model; },
         get effort() { return A.effort; },
         get efforts() { return A.efforts; },
-        get modelConfigs() { return modelConfigsRef(); }
+        get modelConfigs() { return modelConfigsRef(); },
+        get replaying() { return bridge.replaying === true; }
       }
     };
   } catch (e) {

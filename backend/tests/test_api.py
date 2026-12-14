@@ -1,12 +1,14 @@
 from __future__ import annotations
 
+import asyncio
+import threading
 import time
 
 from fastapi.testclient import TestClient
 
 from budian_harness.app import create_app
 from budian_harness.config import Settings
-from budian_harness.providers import MockProvider
+from budian_harness.providers import Chunk, MockProvider
 
 
 def _events(client: TestClient, session_id: str) -> list[dict]:
@@ -92,22 +94,41 @@ def test_message_sent_while_running_is_queued_and_then_sent(tmp_path):
 
 
 def test_cancel_keeps_partial_history(tmp_path):
+    # 固定 sleep 在高负载机器上会输掉竞态（回复先跑完，取消变成 200 但状态 completed）。
+    # 用一个卡在首段之后的 provider：先确认首段已落库，再取消，最后放行。
+    started = threading.Event()
+    released = threading.Event()
+
+    class BlockingProvider(MockProvider):
+        async def stream(self, request):
+            yield Chunk(type="text", text="部分响应")
+            # 流式 delta 是瞬态事件、assistant.message 要等 run 结束才落库，
+            # 所以用 provider 自己发信号：runtime 已消费首段后测试才去取消。
+            started.set()
+            while not released.is_set():
+                await asyncio.sleep(0.01)
+            yield Chunk(type="done")
+
     settings = Settings(data_dir=tmp_path, provider="mock", serve_ui=False)
-    app = create_app(settings, provider=MockProvider(delay=0.03))
-    with TestClient(app) as client:
-        session = client.post("/api/sessions", json={"title": "cancel"}).json()
-        response = client.post(f"/api/sessions/{session['id']}/messages", json={"text": "取消测试"})
-        run_id = response.json()["run"]["id"]
+    app = create_app(settings, provider=BlockingProvider())
+    try:
+        with TestClient(app) as client:
+            session = client.post("/api/sessions", json={"title": "cancel"}).json()
+            response = client.post(f"/api/sessions/{session['id']}/messages", json={"text": "取消测试"})
+            run_id = response.json()["run"]["id"]
 
-        time.sleep(0.06)  # let at least one text delta arrive
-        cancelled = client.post(f"/api/runs/{run_id}/cancel")
-        assert cancelled.status_code == 200
-        assert cancelled.json()["run"]["status"] == "cancelled"
+            assert started.wait(3.0), "provider 没有开始输出"
+            cancelled = client.post(f"/api/runs/{run_id}/cancel")
+            released.set()
+            assert cancelled.status_code == 200
+            assert cancelled.json()["run"]["status"] == "cancelled"
 
-        events = _events(client, session["id"])
-        assert any(event["type"] == "run.cancelled" for event in events)
-        interrupted = [event for event in events if event["type"] == "assistant.message"]
-        assert interrupted and interrupted[0]["data"].get("interrupted") is True
+            events = _events(client, session["id"])
+            assert any(event["type"] == "run.cancelled" for event in events)
+            interrupted = [event for event in events if event["type"] == "assistant.message"]
+            assert interrupted and interrupted[0]["data"].get("interrupted") is True
+    finally:
+        released.set()
 
 
 def test_models_and_health_are_available(client):

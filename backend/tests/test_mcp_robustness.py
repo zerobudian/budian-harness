@@ -159,10 +159,12 @@ async def test_initialize_timeout_reaps_child_and_reports_stderr(tmp_path):
     pid_file = tmp_path / "silent.pid"
     server = _script(tmp_path, "silent_server.py", SILENT_SERVER)
     config = MCPServerConfig(name="silent", command="python3", args=[str(server), str(pid_file)])
-    client = MCPClient(config, timeout=0.5)
+    # 0.5s 在高负载机器上连子进程解释器都来不及启动，stderr 断言会先输掉；
+    # 这里测的是「超时后杀子进程并带出 stderr」，不是启动速度，余量放宽到 5s。
+    client = MCPClient(config, timeout=5.0)
     try:
         with pytest.raises(MCPError) as excinfo:
-            await asyncio.wait_for(client.start(), timeout=10)
+            await asyncio.wait_for(client.start(), timeout=20)
         message = str(excinfo.value)
         assert "没有响应 initialize" in message
         # stderr is drained incrementally, so it is available while the child

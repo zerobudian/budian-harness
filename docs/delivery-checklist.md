@@ -65,7 +65,7 @@
 
 ```sh
 cd backend
-python3 -m pytest -q                       # 901 passed（2026-12-14 晚）
+python3 -m pytest -q                       # 903 passed（2026-12-15 凌晨）
 python3 scripts/bench.py --runs 3
 python3 scripts/tool_bench.py --runs 15
 python3 scripts/e2e_bench.py --runs 10
