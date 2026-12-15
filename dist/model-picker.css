@@ -242,7 +242,8 @@
   flex:none;
   max-height:none;
   overflow:visible;
-  margin:0 auto;
+  /* 与欢迎页共用同一个视觉中心；内容高于视口时 auto 退化为 0，仍可顶部滚动。 */
+  margin:auto;
   padding:max(48px, env(safe-area-inset-top)) 0 max(48px, env(safe-area-inset-bottom));
 }
 .home-mode .home-intro { display:flex;align-items:center;justify-content:center;gap:15px;max-width:100%; }
@@ -642,6 +643,7 @@ body:has(.app.chat-mode) {
 .theme-choice.selected .theme-choice-label { color:var(--ink);font-weight:600; }
 .theme-choice-label svg { width:14px;height:14px;color:#3479e3; }
 @media(max-width:650px) { .theme-choices { gap:7px; }.theme-choice-label { font-size:12px; }.theme-thumbnail { border-radius:8px; } }
+@media(max-width:360px) { .theme-choices { grid-template-columns:repeat(2,minmax(0,1fr)); } }
 /* Agent preferences and about information. */
 .agent-setting-group { border-top:1px solid var(--line); }
 .agent-setting-row { display:flex;align-items:center;justify-content:space-between;gap:18px;min-height:74px;padding:15px 0;border-bottom:1px solid var(--line); }
@@ -3193,4 +3195,21 @@ button.agent-runtime-row:hover { background:var(--hover); }
   border-radius: inherit;
   background: linear-gradient(180deg, rgba(255, 255, 255, .26), rgba(255, 255, 255, 0) 48%, rgba(20, 30, 60, .06));
   pointer-events: none;
+}
+
+/* 发送键：28px 正圆 + 主题强调色；44px 触控由 .send::before 隐形命中区承担。
+   触屏通用按钮的 min-height:44px 不能把视觉盒拉成 28×44 椭圆，也不能再用 var(--ink) 吃掉强调色。 */
+@media (hover: none) and (pointer: coarse) {
+  #send { min-height:28px !important; height:28px !important; }
+}
+:root .composer #send,
+:root[data-theme="dark"] .composer #send {
+  background:var(--accent) !important;
+  color:var(--bg) !important;
+}
+:root .composer #send:hover,
+:root[data-theme="dark"] .composer #send:hover {
+  background:var(--accent) !important;
+  color:var(--bg) !important;
+  opacity:.86;
 }

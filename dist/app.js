@@ -2115,21 +2115,30 @@ function menu(anchor, html) {
     pop.style.left=Math.max(4,Math.min(desired,container.width-pop.offsetWidth-4))+'px';
     if(pop.classList.contains('model-popover')){
       const viewportHeight=window.visualViewport?.height||innerHeight;
-      const above=rect.top-16,below=viewportHeight-rect.bottom-16;
       const naturalHeight=Math.max(pop.scrollHeight,pop.offsetHeight);
-      const fittingHeight=Math.min(viewportHeight-16,naturalHeight);
-      if(above>=fittingHeight){
+      if(matchMedia('(hover: none) and (pointer: coarse)').matches){
+        // 触屏：锚在输入框上方，别让模型弹层盖住正在编辑的输入区；高度不够时内部滚动。
+        const fittingHeight=Math.min(naturalHeight,Math.max(80,container.top-16));
         pop.style.maxHeight=fittingHeight+'px';
+        pop.style.overflowY='auto';
         pop.style.top='auto';
-        pop.style.bottom=Math.max(4,container.bottom-rect.top+6)+'px';
-      }else if(below>=fittingHeight){
-        pop.style.maxHeight=fittingHeight+'px';
-        pop.style.bottom='auto';
-        pop.style.top=Math.max(4,rect.bottom-container.top+6)+'px';
+        pop.style.bottom=(container.height+6)+'px';
       }else{
-        pop.style.maxHeight=fittingHeight+'px';
-        pop.style.bottom='auto';
-        pop.style.top=(8-container.top)+'px';
+        const above=rect.top-16,below=viewportHeight-rect.bottom-16;
+        const fittingHeight=Math.min(viewportHeight-16,naturalHeight);
+        if(above>=fittingHeight){
+          pop.style.maxHeight=fittingHeight+'px';
+          pop.style.top='auto';
+          pop.style.bottom=Math.max(4,container.bottom-rect.top+6)+'px';
+        }else if(below>=fittingHeight){
+          pop.style.maxHeight=fittingHeight+'px';
+          pop.style.bottom='auto';
+          pop.style.top=Math.max(4,rect.bottom-container.top+6)+'px';
+        }else{
+          pop.style.maxHeight=fittingHeight+'px';
+          pop.style.bottom='auto';
+          pop.style.top=(8-container.top)+'px';
+        }
       }
     }else{
       pop.style.top='auto';

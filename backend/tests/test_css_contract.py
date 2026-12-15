@@ -466,3 +466,34 @@ def test_system_theme_preview_split_aligns_with_main_pane():
     picker = _css("model-picker.css")
     assert ".theme-system { background:linear-gradient(90deg,#edf2fb calc(61.5% + 0.85px),#1a2130 calc(61.5% + 0.85px)); }" in picker
     assert "background:linear-gradient(90deg,#edf2fb 50%,#1a2130 50%);" not in picker
+
+
+def test_send_button_is_accent_circle_with_hidden_touch_target():
+    """发送键视觉必须 28px 正圆并用主题强调色；触屏 44px 命中区由 ::before 提供。"""
+    picker = _css("model-picker.css")
+    ui = _css("ui.css")
+    assert "  #send { min-height:28px !important; height:28px !important; }" in picker
+    assert ":root .composer #send," in picker
+    assert "background:var(--accent) !important;" in picker
+    assert "color:var(--bg) !important;" in picker
+    assert ".send::before { content:\"\"; position:absolute; inset:-8px -8px -8px -4px; border-radius:50%; }" in ui
+
+
+def test_touch_model_popover_clears_composer():
+    """触屏模型弹层必须锚到输入框上方，不能继续盖住输入区。"""
+    app = (DIST / "app.js").read_text(encoding="utf-8")
+    assert "matchMedia('(hover: none) and (pointer: coarse)').matches" in app
+    assert "pop.style.bottom=(container.height+6)+'px';" in app
+
+
+def test_narrow_theme_cards_use_two_columns():
+    """≤360px 时三列主题卡过窄，改为两列。"""
+    picker = _css("model-picker.css")
+    assert "@media(max-width:360px) { .theme-choices { grid-template-columns:repeat(2,minmax(0,1fr)); } }" in picker
+
+
+def test_setup_page_centers_like_welcome_page():
+    """首次引导配置页要与欢迎页共用视觉中心；超高时 margin:auto 退化为 0 可滚动。"""
+    picker = _css("model-picker.css")
+    assert "  /* 与欢迎页共用同一个视觉中心；内容高于视口时 auto 退化为 0，仍可顶部滚动。 */\n  margin:auto;" in picker
+    assert "  margin:0 auto;\n  padding:max(48px, env(safe-area-inset-top))" not in picker
