@@ -34,10 +34,11 @@ class RetryingProvider:
                     raise
             except (httpx.TimeoutException, httpx.TransportError) as exc:
                 if emitted or attempt >= self.attempts:
-                    raise ProviderError(
-                        f"network error after {attempt} attempt(s): {exc}",
-                        retryable=True,
-                    ) from exc
+                    detail = str(exc).strip()
+                    message = f"network error after {attempt} attempt(s)"
+                    if detail:
+                        message = f"{message}: {detail}"
+                    raise ProviderError(message, retryable=True) from exc
             # PRD P12 规定「最多 5 次、每次间隔 5 秒」，所以不做指数退避（会把等待
             # 从 20s 抬到 65s）；但加上 ±20% 抖动，避免大量客户端在过载时同步重试。
             if self.delay and attempt < self.attempts:

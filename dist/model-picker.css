@@ -2746,9 +2746,11 @@ button.agent-runtime-row:hover { background:var(--hover); }
 
 /* 输入框：统一 16px 圆角与更轻的阴影，聚焦有明确反馈。 */
 .chat-mode .composer { border-radius: 16px; box-shadow: 0 2px 8px #14213d0f; }
-.chat-mode .composer:focus-within {
-  border-color: var(--accent);
-  box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 12%, transparent);
+/* ZCode：输入聚焦用中性边界，不做高饱和蓝与发光；浅色/深色保持一致。 */
+.chat-mode .composer:focus-within,
+.home-mode .composer:focus-within {
+  border-color: rgba(13,13,13,.18);
+  box-shadow: 0 0 0 3px rgba(13,13,13,.05);
 }
 /* 暗色下 ui.css 用 !important 把边框压回 --line，这里以更高特异性还原聚焦色。 */
 :root[data-theme="dark"] .chat-mode .composer:focus-within,
@@ -2935,6 +2937,8 @@ button.agent-runtime-row:hover { background:var(--hover); }
 .inspector .inspector-tab { color: var(--muted-strong); }
 .session > .icon-btn { color: var(--muted-strong); }
 .session > .icon-btn:hover { color: var(--ink); }
+/* 暗色不能沿用上方浅色会话操作的浅蓝 hover 底，否则“…”会变成一整块白。 */
+:root[data-theme="dark"] .session > .icon-btn:hover { background: var(--hover); }
 .goal-panel-meta,
 .goal-panel-state strong { color: var(--muted-strong); }
 .goal-panel-actions button { color: var(--muted-strong); }

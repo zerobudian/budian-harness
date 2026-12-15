@@ -379,3 +379,42 @@ def test_scroll_containers_use_thin_scrollbars():
         start = css.index(rule)
         end = css.index("}", start)
         assert "scrollbar-width:thin" in css[start:end], rule
+
+
+def test_light_composer_focus_is_neutral_like_zcode():
+    """浅色输入聚焦也只用中性边界，不能退回高饱和蓝框和蓝色发光。"""
+    picker = _css("model-picker.css")
+    rule = ".chat-mode .composer:focus-within,\n.home-mode .composer:focus-within {"
+    assert rule in picker
+    block = picker.split(rule, 1)[1].split("}", 1)[0]
+    assert "border-color: rgba(13,13,13,.18)" in block
+    assert "box-shadow: 0 0 0 3px rgba(13,13,13,.05)" in block
+    assert "var(--accent)" not in block
+
+
+def test_dark_session_action_hover_uses_theme_surface():
+    """暗色会话“…”不能沿用浅色主题的浅蓝 hover 底，否则会变成一块白。"""
+    picker = _css("model-picker.css")
+    selector = ':root[data-theme="dark"] .session > .icon-btn:hover'
+    assert selector in picker
+    block = picker.split(selector, 1)[1].split("}", 1)[0]
+    assert "background: var(--hover)" in block
+    assert "#e4ebf7" not in block
+
+
+def test_session_menu_prefers_below_trigger_with_above_fallback():
+    """会话菜单优先贴在触发按钮下方，空间不足才向上；不再总是盖住顶部操作。"""
+    app = (DIST / "app.js").read_text(encoding="utf-8")
+    marker = "const above=Math.max(8,Math.min(rect.top-pop.offsetHeight-8,innerHeight-pop.offsetHeight-8));"
+    assert marker in app
+    block = app.split(marker, 1)[1].split("}else{", 1)[0]
+    assert "anchor.dataset.do==='session-menu'" in block
+    assert "const below=rect.bottom+6;" in block
+    assert "below+pop.offsetHeight<=innerHeight-8?below:above" in block
+
+
+def test_sidebar_omits_empty_pinned_group():
+    """没有置顶会话时不渲染空的“置顶”标题，避免与工作区分组混淆。"""
+    app = (DIST / "app.js").read_text(encoding="utf-8")
+    assert "const pinned=sessions.filter(session=>session.pin&&!session.archived).map(row).join('');" in app
+    assert "(pinned?'<div class=\"nav-group\"><div class=\"nav-label\">'+t('置顶')+'</div>'+pinned+'</div>':'')" in app

@@ -431,7 +431,8 @@ function updateDrawers() {
 function renderSessions() {
   const row=session=>'<div class="session '+(session.id===active&&!isHome?'active':'')+'">'+button('session','<span title="'+escapeHTML(session.name)+'">'+escapeHTML(session.name)+'</span>',session.id,'')+button('session-menu',icon('more'),session.id,'icon-btn',t('会话操作'))+'</div>';
   const workspaces=[...new Set([...workspaceNames,...sessions.map(session=>session.workspace)])];
-  $('sessions').innerHTML='<div class="nav-group"><div class="nav-label">'+t('置顶')+'</div>'+sessions.filter(session=>session.pin&&!session.archived).map(row).join('')+'</div>'+
+  const pinned=sessions.filter(session=>session.pin&&!session.archived).map(row).join('');
+  $('sessions').innerHTML=(pinned?'<div class="nav-group"><div class="nav-label">'+t('置顶')+'</div>'+pinned+'</div>':'')+
     workspaces.map(workspace=>'<details class="nav-group workspace-group" open><summary class="nav-label" title="'+escapeHTML(workspace)+'">'+icon('folder')+'<span class="workspace-name">'+escapeHTML(workspaceLabel(workspace))+'</span>'+icon('down')+'</summary>'+sessions.filter(session=>!session.pin&&!session.archived&&session.workspace===workspace).map(row).join('')+'</details>').join('');
 }
 
@@ -2137,7 +2138,13 @@ function menu(anchor, html) {
   }else{
     pop.style.bottom='auto';
     pop.style.left=Math.max(8,Math.min(anchor.dataset.do==='workspace'?rect.left:rect.right-pop.offsetWidth,innerWidth-pop.offsetWidth-8))+'px';
-    pop.style.top=Math.max(8,Math.min(rect.top-pop.offsetHeight-8,innerHeight-pop.offsetHeight-8))+'px';
+    const above=Math.max(8,Math.min(rect.top-pop.offsetHeight-8,innerHeight-pop.offsetHeight-8));
+    if(anchor.dataset.do==='session-menu'){
+      const below=rect.bottom+6;
+      pop.style.top=(below+pop.offsetHeight<=innerHeight-8?below:above)+'px';
+    }else{
+      pop.style.top=above+'px';
+    }
   }
 }
 function formatTokenCount(value){

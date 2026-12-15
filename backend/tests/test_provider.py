@@ -271,3 +271,23 @@ def test_opencode_go_provider_forwards_reasoning_effort():
 
     provider = make_provider(Settings(provider="opencode-go", opencode_api_key="test-key"))
     assert provider.inner.effort_field == "reasoning_effort"
+
+
+@pytest.mark.asyncio
+async def test_retry_error_without_detail_has_no_trailing_colon():
+    """传输异常自身没有消息时，运行失败文案不应以空冒号结尾。"""
+    import httpx
+
+    class Offline:
+        name = "offline"
+
+        async def stream(self, request):
+            raise httpx.ConnectError("")
+            yield  # pragma: no cover
+
+    provider = RetryingProvider(Offline(), attempts=1, delay=0)
+    with pytest.raises(ProviderError) as caught:
+        _ = [chunk async for chunk in provider.stream(
+            ChatRequest(model="m", messages=[], session_id="ses_1")
+        )]
+    assert str(caught.value) == "network error after 1 attempt(s)"
