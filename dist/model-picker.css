@@ -2288,6 +2288,13 @@ body { font:14px/1.6 var(--font); letter-spacing:normal; }
 .run-trace-chevron { color:var(--hint); }
 .run-trace-heading:hover .run-trace-chevron,
 .run-trace[open] > .run-trace-heading .run-trace-chevron { color:var(--ink); }
+@media (hover: hover) and (pointer: fine) {
+  /* ZCode 对齐：折叠箭头默认收起，悬停/键盘聚焦/打开时出现；触屏仍常显。 */
+  .run-trace-chevron { opacity:0; transition:opacity .12s; }
+  .run-trace-heading:hover .run-trace-chevron,
+  .run-trace-heading:focus-visible .run-trace-chevron,
+  .run-trace[open] > .run-trace-heading .run-trace-chevron { opacity:1; }
+}
 .run-trace-heading:active { background:var(--soft); }
 .run-trace-dot { background:var(--hint); }
 .run-trace[data-status="completed"] .run-trace-dot { background:var(--green); }

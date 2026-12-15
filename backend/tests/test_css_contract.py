@@ -433,3 +433,13 @@ def test_custom_instruction_copy_is_accurate_and_localized():
     assert "'自定义指令已保存':'Custom instructions saved'" in settings
     assert "'自定义指令保存失败':'Failed to save custom instructions'" in settings
     assert "t('离开输入框后自动保存到本机，并注入系统提示。')" in settings
+
+
+def test_trace_chevron_uses_hover_reveal_on_fine_pointers():
+    """ZCode 对齐：桌面默认隐藏折叠箭头，hover/聚焦/打开时显示；触屏常显。"""
+    picker = _css("model-picker.css")
+    assert "@media (hover: hover) and (pointer: fine) {" in picker
+    assert ".run-trace-chevron { opacity:0; transition:opacity .12s; }" in picker
+    assert ".run-trace-heading:hover .run-trace-chevron," in picker
+    assert ".run-trace-heading:focus-visible .run-trace-chevron," in picker
+    assert ".run-trace[open] > .run-trace-heading .run-trace-chevron { opacity:1; }" in picker
