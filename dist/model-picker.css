@@ -761,7 +761,7 @@ a.about-row:hover strong { color:#3479e3; }
 .run-trace-stats+.run-trace-chevron { margin-left:0; }
 /* 展开的公开思考过程（PRD P9-2）：灰色小字、约 5 行、可滚动；沿用 .cot-placeholder 的字号/配色体系。 */
 .public-reasoning { display:block;max-width:min(100%,620px);max-height:8em;margin:2px 8px 7px 29px;padding:2px 0;color:var(--muted);font:12px/1.6 var(--font);white-space:pre-wrap;overflow:auto;overflow-wrap:anywhere;background:transparent;border:0; }
-.trace-scroll { overflow:auto; }
+.trace-scroll { overflow:auto; scrollbar-width:thin; }
 .run-tool { border:0;margin:1px 0 1px 5px;padding-left:10px;border-left:1px solid #e2e8f1; }
 .run-tool summary { min-height:32px;padding:4px 6px;border-radius:7px;color:#6d7d92; }
 .run-tool summary:hover { background:#f5f7fb; }

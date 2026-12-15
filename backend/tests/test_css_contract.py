@@ -379,6 +379,10 @@ def test_scroll_containers_use_thin_scrollbars():
         start = css.index(rule)
         end = css.index("}", start)
         assert "scrollbar-width:thin" in css[start:end], rule
+    picker = _css("model-picker.css").replace(" ", "")
+    start = picker.index(".trace-scroll{")
+    end = picker.index("}", start)
+    assert "scrollbar-width:thin" in picker[start:end], ".trace-scroll"
 
 
 def test_light_composer_focus_is_neutral_like_zcode():
