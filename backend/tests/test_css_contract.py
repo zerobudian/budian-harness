@@ -276,6 +276,12 @@ def test_toolbar_survives_200_percent_text_zoom():
     assert "min-width: 92px" in narrow
 
 
+def test_mobile_provider_workspace_fits_full_provider_names():
+    """供应商列 152px + 列间距 6px；总宽不变，390/320 下 OpenCode Go 不再截断。"""
+    css = _css("model-picker.css")
+    assert "grid-template-columns:152px minmax(0,1fr);gap:6px;" in css
+
+
 def test_mobile_model_control_meets_touch_width():
     """模型短名只有 Flash 时只有 34px；触控宽度也要达到 44px，320 放大场景仍为 92px。"""
     css = _css("model-picker.css")

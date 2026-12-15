@@ -31,6 +31,12 @@ def test_minimax_preset_has_two_sites_and_deepseek_flash():
     assert "models:['MiniMax-M4','DeepSeek-Flash']" in page
 
 
+def test_preset_site_menu_anchors_to_stable_add_provider_trigger():
+    """GLM/MiniMax 的二级站点菜单要贴着“添加供应商”，不能用已被替换的选项元素做锚点。"""
+    page = _read("settings-page.js")
+    assert "beginProviderPreset(value,document.querySelector('[data-do=\"add-provider\"]'))" in page
+
+
 def test_preset_site_selection_resolves_base_url():
     page = _read("settings-page.js")
     assert "function startProviderPresetDraft(kind,siteId)" in page

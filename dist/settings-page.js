@@ -538,7 +538,7 @@ function handleSettingsPageAction(action,value,element) {
   if(action==='toggle-cache-prewarm'){toggleCachePrewarm();return true;}
   if(action==='about-website'){openAboutWebsite();return true;}
   if(action==='install-skill'){const input=$('skillFile');if(input)input.click();return true;}
-  if(action==='choose-preset'){beginProviderPreset(value,element);return true;}
+  if(action==='choose-preset'){beginProviderPreset(value,document.querySelector('[data-do="add-provider"]'));return true;}
   if(action==='choose-preset-site'){const [kind,site]=String(value||'').split(':');startProviderPresetDraft(kind,site);return true;}
   if(action==='settings-provider'){if(!settingsBusy&&settingsSelectedProviderId!==value){selectSettingsProvider(value);renderSettings();}return true;}
   if(action==='provider-row-menu'){
