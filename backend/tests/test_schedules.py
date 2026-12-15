@@ -8,7 +8,7 @@ from fastapi.testclient import TestClient
 from budian_harness.app import create_app
 from budian_harness.config import Settings
 from budian_harness.providers.mock import MockProvider
-from budian_harness.runtime import ActiveRunError
+from budian_harness.runtime import ActiveRunError, EventBus
 from budian_harness.schedules import (
     ScheduleError,
     ScheduleRunner,
@@ -129,6 +129,36 @@ async def test_runner_fires_once_and_advances(store):
     assert await runner.tick(dt.datetime(2026, 12, 15, 12, 0, tzinfo=dt.timezone.utc)) == []
 
 
+async def test_runner_updates_bus_watermark_after_direct_fire_event(store):
+    """schedule.fired 直接落库也要通过 store 监听推进 transient 水位。"""
+    session = store.create_session(title="调度水位")
+    runtime = FakeRuntime()
+    runtime.bus = EventBus(seq_provider=store.last_seq)
+    # 模拟 Runtime 的接线：任何 append_event 都通知 EventBus。
+    store.add_event_listener(runtime.bus.observe_persisted)
+    queue = runtime.bus.subscribe(session["id"])
+    store.create_schedule(
+        title="提醒",
+        prompt="ping",
+        kind="interval",
+        interval_seconds=600,
+        next_run_at="2026-12-14T00:00:00+00:00",
+        session_id=session["id"],
+    )
+    runner = ScheduleRunner(store, runtime)
+
+    await runner.tick(dt.datetime(2026, 12, 15, 12, 0, tzinfo=dt.timezone.utc))
+    expected = store.last_seq(session["id"])
+    runtime.bus.publish(session["id"], {
+        "type": "assistant.delta",
+        "session_id": session["id"],
+        "transient": True,
+        "data": {"text": "fresh"},
+    })
+
+    assert queue.get_nowait()["anchor_seq"] == expected
+
+
 async def test_runner_collapses_missed_runs(store):
     runtime = FakeRuntime()
     runner = ScheduleRunner(store, runtime)
@@ -242,6 +272,38 @@ def test_schedule_rest_validation(schedule_client):
         "title": "x", "prompt": "y", "every": "2h", "session_id": "ses_missing",
     })
     assert missing_session.status_code == 404
+    blank_title = schedule_client.post("/api/schedules", json={
+        "title": " ", "prompt": "y", "every": "2h",
+    })
+    assert blank_title.status_code == 400
+    blank_prompt = schedule_client.post("/api/schedules", json={
+        "title": "x", "prompt": "   ", "every": "2h",
+    })
+    assert blank_prompt.status_code == 400
+
+
+def test_schedule_rest_create_list_persists_across_restart(tmp_path):
+    settings = Settings(data_dir=tmp_path / "data", provider="mock", serve_ui=False)
+
+    def make_client() -> TestClient:
+        app = create_app(settings, provider=MockProvider(), secrets=MemorySecretStore())
+        return TestClient(app)
+
+    with make_client() as client:
+        created = client.post("/api/schedules", json={
+            "title": "午间巡检", "prompt": "检查服务是否在线", "at": "12:30", "days": [1, 3, 5],
+        })
+        assert created.status_code == 200, created.text
+        schedule_id = created.json()["id"]
+        listed = client.get("/api/schedules").json()["schedules"]
+        assert [(row["id"], row["title"]) for row in listed] == [(schedule_id, "午间巡检")]
+
+    with make_client() as client:
+        listed = client.get("/api/schedules").json()["schedules"]
+        assert [(row["id"], row["title"]) for row in listed] == [(schedule_id, "午间巡检")]
+        row = listed[0]
+        assert row["prompt"] == "检查服务是否在线"
+        assert row["kind"] == "daily" and row["at_time"] == "12:30" and row["days"] == "1,3,5"
 
 
 async def test_schedule_tool_updates_conditions(store, tmp_path):
@@ -385,3 +447,129 @@ def test_schedule_rest_hourly(schedule_client):
     assert schedule_client.post("/api/schedules", json={
         "title": "x", "prompt": "y", "every": "2h", "every_hours": 2,
     }).status_code == 400
+
+
+def test_schedule_rest_blank_title_and_prompt_rejected(schedule_client):
+    for payload in (
+        {"title": "   ", "prompt": "有效内容", "every": "30m"},
+        {"title": "有效标题", "prompt": " \t\n", "every": "30m"},
+    ):
+        response = schedule_client.post("/api/schedules", json=payload)
+        assert response.status_code == 400, response.text
+    created = schedule_client.post("/api/schedules", json={
+        "title": "  带空格的标题  ", "prompt": "内容", "every": "30m",
+    })
+    assert created.status_code == 200, created.text
+    assert created.json()["title"] == "带空格的标题"
+    schedule_id = created.json()["id"]
+    patched = schedule_client.patch(f"/api/schedules/{schedule_id}", json={"prompt": "   "})
+    assert patched.status_code == 400
+    patched_title = schedule_client.patch(f"/api/schedules/{schedule_id}", json={"title": "  "})
+    assert patched_title.status_code == 400
+
+
+def test_schedule_survives_app_restart(tmp_path):
+    settings = Settings(data_dir=tmp_path / "data", provider="mock", serve_ui=False)
+
+    def make_client():
+        return TestClient(create_app(settings, provider=MockProvider(), secrets=MemorySecretStore()))
+
+    with make_client() as client:
+        sid = client.post("/api/sessions", json={"title": "sched-session"}).json()["id"]
+        created = client.post("/api/schedules", json={
+            "title": "重启后还在", "prompt": "写日报", "every": "1d", "session_id": sid,
+        })
+        assert created.status_code == 200, created.text
+        schedule_id = created.json()["id"]
+        next_run_at = created.json()["next_run_at"]
+
+    with make_client() as client:
+        rows = client.get("/api/schedules").json()["schedules"]
+        row = next(item for item in rows if item["id"] == schedule_id)
+        assert row["title"] == "重启后还在"
+        assert row["prompt"] == "写日报"
+        assert row["kind"] == "interval"
+        assert row["interval_seconds"] == 86400
+        assert row["session_id"] == sid
+        assert row["next_run_at"] == next_run_at, "重启读取不应改写已持久化的触发时间"
+        # 未来才到期的任务不应在启动时被补触发。
+        events = client.get(f"/api/sessions/{sid}/events").json()["events"]
+        assert not any(event["type"] == "schedule.fired" for event in events)
+
+
+def test_patch_enabled_true_keeps_next_run_at_for_enabled_schedule(schedule_client):
+    """已启用任务显式 enabled:true 不得重排 next_run_at（停机欠账/即将触发）。"""
+    created = schedule_client.post("/api/schedules", json={
+        "title": "保持排期", "prompt": "ping", "every": "30m",
+    })
+    assert created.status_code == 200, created.text
+    schedule_id = created.json()["id"]
+    store = schedule_client.app.state.store
+    past_due = "2026-01-01T00:00:00+00:00"
+    imminent = (
+        dt.datetime.now(dt.timezone.utc) + dt.timedelta(seconds=15)
+    ).isoformat(timespec="seconds")
+
+    for due in (past_due, imminent):
+        store.update_schedule(schedule_id, next_run_at=due)
+        response = schedule_client.patch(
+            f"/api/schedules/{schedule_id}", json={"enabled": True}
+        )
+        assert response.status_code == 200, response.text
+        assert response.json()["next_run_at"] == due
+        assert store.get_schedule(schedule_id)["next_run_at"] == due
+
+    # 同时改标题但回传 enabled:true 也不能重排。
+    store.update_schedule(schedule_id, next_run_at=past_due)
+    renamed = schedule_client.patch(
+        f"/api/schedules/{schedule_id}",
+        json={"enabled": True, "title": "改名但保持排期"},
+    )
+    assert renamed.status_code == 200, renamed.text
+    assert renamed.json()["title"] == "改名但保持排期"
+    assert renamed.json()["next_run_at"] == past_due
+    # 仍留在到期队列，供 tick 补触发一次。
+    assert any(
+        row["id"] == schedule_id
+        for row in store.due_schedules("2026-01-02T00:00:00+00:00")
+    )
+
+
+def test_patch_enabled_true_rearms_only_when_reenabling(schedule_client):
+    created = schedule_client.post("/api/schedules", json={
+        "title": "重排", "prompt": "ping", "every": "30m",
+    })
+    assert created.status_code == 200, created.text
+    schedule_id = created.json()["id"]
+    store = schedule_client.app.state.store
+    due = "2026-01-01T00:00:00+00:00"
+    store.update_schedule(schedule_id, enabled=0, next_run_at=due)
+
+    response = schedule_client.patch(
+        f"/api/schedules/{schedule_id}", json={"enabled": True}
+    )
+    assert response.status_code == 200, response.text
+    assert response.json()["enabled"] == 1
+    assert response.json()["next_run_at"] != due, "disabled→enabled 应按现在重排"
+    assert dt.datetime.fromisoformat(response.json()["next_run_at"]) > dt.datetime.now(dt.timezone.utc)
+
+
+async def test_preserved_due_schedule_fires_once_across_restart(store):
+    """存储层：改标题/保持启用不移动 due；换新 runner（模拟重启）仍补触发一次。"""
+    runtime = FakeRuntime()
+    created = store.create_schedule(
+        title="停机欠账", prompt="补一次", kind="interval", interval_seconds=600,
+        next_run_at="2026-12-01T00:00:00+00:00",
+    )
+    kept = store.update_schedule(created["id"], enabled=1, title="重命名")
+    assert kept["next_run_at"] == "2026-12-01T00:00:00+00:00"
+
+    # 模拟进程重启：同一 SQLite 上的全新 runner。
+    runner = ScheduleRunner(store, runtime)
+    now = dt.datetime(2026, 12, 15, 12, 0, tzinfo=dt.timezone.utc)
+    fired = await runner.tick(now)
+    assert [item["schedule_id"] for item in fired] == [created["id"]]
+    assert runtime.started and runtime.started[0][1] == "补一次"
+    assert await runner.tick(now) == []
+    row = store.get_schedule(created["id"])
+    assert row["next_run_at"] > "2026-12-15T12:00:00+00:00"

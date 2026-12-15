@@ -88,7 +88,8 @@ async def test_web_search_tool_formats_results(monkeypatch):
     assert "Example result" in result.content
     assert "https://example.com/a" in result.content
 
-    # Remote fallback cannot enforce the direct fetch SSRF policy.
+    # Ordinary direct failures fall back to the DeepSeek Fetch API when a key
+    # is configured; unsafe local rejections are covered separately.
     from budian_harness.tools import web as web_mod
 
     async def _failing_direct(url, *, transport=None):
@@ -96,8 +97,9 @@ async def test_web_search_tool_formats_results(monkeypatch):
 
     monkeypatch.setattr(web_mod, "_direct_fetch", _failing_direct)
     fetch = await WebFetchTool().run({"url": "https://example.com/a"}, ctx)
-    assert fetch.is_error is True
-    assert "已禁用远端回退" in fetch.content
+    assert fetch.is_error is False
+    assert "已回退 DeepSeek Fetch API" in fetch.content
+    assert "full page content" in fetch.content
 
 
 class ScriptedProvider:

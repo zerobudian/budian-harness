@@ -505,17 +505,113 @@ class ShellManager:
         except (ProcessLookupError, OSError):
             pass
 
-    def _kill_group_id(self, pgid: int, process: asyncio.subprocess.Process) -> None:
-        """按保存的进程组 ID 杀（leader 可能已被 reap，os.getpgid 会失败）。"""
+    @staticmethod
+    def _group_alive(pgid: int) -> bool:
+        """Whether any process (including an unreaped zombie) is in ``pgid``."""
+        if pgid <= 1:
+            return False
+        try:
+            os.killpg(pgid, 0)
+        except ProcessLookupError:
+            return False
+        except (PermissionError, OSError):
+            return True
+        return True
 
+    @staticmethod
+    def _signal_group_id(
+        pgid: int, process: asyncio.subprocess.Process, sig: int,
+    ) -> bool:
+        """Signal a shell's own process group; never signal our own group.
+
+        Returns ``True`` when a signal was delivered. Background and foreground
+        shells are started with ``start_new_session=True``, so their saved pgid
+        must differ from the backend's own process group. If it does not (for
+        example a corrupt/legacy job record), fall back to the direct child
+        instead of killing the server or other shells.
+        """
+        if pgid > 1 and pgid != os.getpgrp():
+            try:
+                os.killpg(pgid, sig)
+                return True
+            except ProcessLookupError:
+                return False
+            except (PermissionError, OSError):
+                pass
         try:
-            os.killpg(pgid, signal.SIGKILL)
-            return
-        except (ProcessLookupError, PermissionError, OSError):
-            pass
-        try:
-            process.kill()
+            if process.returncode is None:
+                process.send_signal(sig)
+                return True
         except (ProcessLookupError, OSError):
+            pass
+        return False
+
+    async def _terminate_group_id(
+        self,
+        pgid: int,
+        process: asyncio.subprocess.Process,
+        *,
+        grace: float = 1.0,
+    ) -> bool:
+        """SIGTERM the shell's process group, escalate to SIGKILL, await the reap.
+
+        ``pgid`` is the group captured when the shell started: the leader may
+        already have been reaped (``os.getpgid`` would then fail) while
+        descendants keep running. Returns ``True`` only when the leader has
+        exited *and* the group no longer contains a live process.
+        """
+        if pgid <= 1 or pgid == os.getpgrp():
+            # Never signal the backend's own group; target only the direct child.
+            pgid = 0
+
+        if (pgid and self._group_alive(pgid)) or (
+            not pgid and process.returncode is None
+        ):
+            self._signal_group_id(pgid, process, signal.SIGTERM)
+
+        deadline = time.monotonic() + max(0.0, grace)
+        while time.monotonic() < deadline:
+            if process.returncode is not None and (
+                not pgid or not self._group_alive(pgid)
+            ):
+                return True
+            await asyncio.sleep(0.02)
+
+        if process.returncode is None or (
+            pgid and self._group_alive(pgid)
+        ):
+            self._signal_group_id(pgid, process, signal.SIGKILL)
+
+        # SIGKILL cannot be trapped; give the OS a bounded window to release
+        # the group and for the asyncio transport to report the return code.
+        deadline = time.monotonic() + 1.0
+        while time.monotonic() < deadline:
+            if process.returncode is not None and (
+                not pgid or not self._group_alive(pgid)
+            ):
+                return True
+            await asyncio.sleep(0.02)
+        if process.returncode is None:
+            try:
+                await asyncio.wait_for(
+                    asyncio.shield(_wait_process_exit(process)), timeout=1.0,
+                )
+            except asyncio.TimeoutError:
+                pass
+        return process.returncode is not None and (
+            not pgid or not self._group_alive(pgid)
+        )
+
+    async def _wait_job_task(self, job: BackgroundJob, timeout: float = 2.0) -> None:
+        """Give the drain task a bounded chance to publish its final state."""
+        task = job.task
+        if task is None or task.done():
+            return
+        try:
+            await asyncio.wait_for(asyncio.shield(task), timeout=timeout)
+        except asyncio.TimeoutError:
+            pass
+        except Exception:
             pass
 
     async def _terminate_foreground(self, process: asyncio.subprocess.Process) -> None:
@@ -530,19 +626,7 @@ class ShellManager:
     async def _kill(self, process: asyncio.subprocess.Process) -> None:
         if process.returncode is not None:
             return
-        try:
-            os.killpg(process.pid, signal.SIGTERM)
-        except (ProcessLookupError, PermissionError):
-            return
-        try:
-            await asyncio.wait_for(process.wait(), timeout=2)
-            return
-        except asyncio.TimeoutError:
-            pass
-        try:
-            os.killpg(process.pid, signal.SIGKILL)
-        except (ProcessLookupError, PermissionError):
-            pass
+        await self._terminate_group_id(process.pid, process, grace=2.0)
 
     async def start_background(
         self,
@@ -690,20 +774,64 @@ class ShellManager:
         job = self.jobs.get(shell_id)
         if job is None or not self._owns(job, session_id):
             return None
-        if job.status == "running":
-            job.status = "stopped"
-            self._kill_group_id(job.pgid or job.process.pid, job.process)
-            try:
-                await asyncio.wait_for(job.process.wait(), timeout=3)
-            except asyncio.TimeoutError:
-                pass
-            job.exit_code = job.process.returncode
-            job.ended_at = _now()
-        elif job.pgid:
-            # leader 已退出（例如 `npm run dev &`）但后代可能还占着进程组：
-            # 此时 stop 必须能兜底清掉它们，而不是因为状态不是 running 就空转。
-            self._kill_group_id(job.pgid, job.process)
-        return self.read(shell_id, limit=0, session_id=session_id)
+        pgid = int(job.pgid or job.process.pid or 0)
+        was_running = job.status == "running"
+        leader_already_exited = job.process.returncode is not None
+        group_was_alive = self._group_alive(pgid) if pgid != os.getpgrp() else False
+        group_cleaned = False
+        group_gone = True
+        outcome = ""
+
+        if not was_running:
+            # 任务此前已完成（或被停过）：不能把它改写成 stopped 并谎称刚停的。
+            # 但 leader 退出后同进程组的后代（例如 `npm run dev &`）可能仍在跑，
+            # 仍需按保存的 pgid 兜底清理。
+            if group_was_alive or job.process.returncode is None:
+                group_cleaned = group_was_alive
+                group_gone = await self._terminate_group_id(
+                    pgid, job.process, grace=1.0,
+                )
+            await self._wait_job_task(job)
+            outcome = "already_stopped" if job.status == "stopped" else "already_finished"
+        elif leader_already_exited:
+            # 竞态：stop 到达时 leader 恰好已自然退出，drain 还没来得及改状态。
+            exit_code = job.process.returncode
+            job.exit_code = exit_code
+            job.status = "completed" if exit_code == 0 else "failed"
+            if job.ended_at is None:
+                job.ended_at = _now()
+            if group_was_alive:
+                group_cleaned = True
+                group_gone = await self._terminate_group_id(
+                    pgid, job.process, grace=1.0,
+                )
+            await self._wait_job_task(job)
+            outcome = "already_finished"
+        else:
+            group_gone = await self._terminate_group_id(pgid, job.process, grace=1.0)
+            group_cleaned = group_was_alive
+            if job.process.returncode is not None:
+                job.exit_code = job.process.returncode
+                job.status = "stopped"
+                job.ended_at = _now()
+                await self._wait_job_task(job)
+                if group_gone:
+                    outcome = "stopped"
+                else:
+                    # leader 收掉了，但进程组里还有杀不掉的残留：不能只说成功。
+                    outcome = "stop_failed"
+            else:
+                # SIGTERM/SIGKILL 都没能确认退出：保持 running，绝不虚报 stopped。
+                outcome = "stop_failed"
+
+        info = self.read(shell_id, limit=0, session_id=session_id)
+        if info is not None:
+            info.update({
+                "stop_outcome": outcome,
+                "group_cleaned": group_cleaned,
+                "group_gone": group_gone,
+            })
+        return info
 
     async def shutdown(self) -> None:
         # Foreground runs are owned by run tasks the caller is cancelling; kill
@@ -923,8 +1051,35 @@ class ShellStopTool:
         info = await self.manager.stop(str(args["shell_id"]), session_id=ctx.session_id)
         if info is None:
             return ToolResult(f"后台任务不存在：{args['shell_id']}", is_error=True)
+        outcome = str(info.get("stop_outcome") or "")
+        base = (
+            f"{info['shell_id']}（status: {info['status']} · "
+            f"exit {info.get('exit_code')}）"
+        )
+        if outcome == "stopped":
+            content = f"已停止 {base}"
+        elif outcome == "already_stopped":
+            content = f"后台任务此前已停止：{base}，无需再次停止。"
+        elif outcome == "already_finished":
+            detail = "；已清理残留子进程" if info.get("group_cleaned") else ""
+            content = f"后台任务已结束：{base}，无需停止{detail}。"
+        elif outcome == "stop_failed":
+            content = f"停止未成功：{base}"
+            if info.get("status") == "running":
+                content += "，任务仍在运行"
+            if info.get("group_gone") is False:
+                content += "，进程组仍有残留"
+            content += "。"
+        else:
+            # Defensive fallback for callers/tests that construct info directly.
+            content = (
+                f"已停止 {info['shell_id']}（status: {info['status']}）"
+                if info.get("status") == "stopped"
+                else f"后台任务已结束：{base}，无需停止。"
+            )
         return ToolResult(
-            f"已停止 {info['shell_id']}（status: {info['status']}）",
+            content,
+            is_error=outcome == "stop_failed",
             data={"shell": info},
         )
 

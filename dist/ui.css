@@ -380,7 +380,7 @@ body { font-size:var(--fs-14); }
 .tool-detail { border:0;padding-left:10px; }
 .tool-detail summary { padding:4px 0;min-height:27px; }
 .trace svg { width:13px;height:13px; }
-.tool-info { padding-left:18px!important; }
+.tool-info { padding-left:18px; }
 .code { border:0;background:var(--soft);border-radius:2px;font-size:var(--fs-12); }
 .agent-links { margin:9px 0; }
 .agent-links .panel-row { border:0;padding:3px 0;justify-content:flex-start;gap:9px; }
@@ -624,7 +624,7 @@ button,input,textarea,select { font-family:inherit; }
 .tool-detail summary { min-height:31px;color:var(--muted); }
 .tool-detail summary:hover { background:transparent;color:var(--ink); }
 .tool-detail .code { border:1px solid var(--line);border-radius:8px;background:var(--soft);padding:10px 12px;font-size:var(--fs-12); }
-.tool-detail .tool-info { padding-left:19px!important; }
+.tool-detail .tool-info { padding-left:19px; }
 .agent-links { display:flex;gap:20px;flex-wrap:wrap;margin:15px 0 18px; }
 .agent-links .panel-row { width:auto;min-height:26px;font-size:var(--fs-13);gap:7px; }
 .agent-links .budian { width:17px;height:17px; }
@@ -1164,6 +1164,8 @@ body:has(.app.home-mode) {
 /* 首次引导：品牌/协议/主按钮的排版收敛（PRD P15） */
 #onboardingContent .agreement { display:flex;align-items:center;justify-content:center;gap:8px;color:var(--muted);font-size:12.5px;line-height:1.5; }
 #onboardingContent .agreement input { width:15px;height:15px;accent-color:var(--accent);margin:0; }
+#onboardingContent .agreement-link { padding:0;color:var(--accent);text-decoration:underline;font:inherit;line-height:inherit; }
+#onboardingContent .agreement-link:hover { color:var(--ink); }
 #onboardingContent button[data-do="start"] { min-width:132px;min-height:38px;padding:8px 20px;font-size:13.5px;font-weight:600;border-radius:10px;background:var(--accent);color:#fff;box-shadow:0 4px 12px rgba(52,121,227,.22); }
 #onboardingContent button[data-do="start"]:disabled { opacity:.45;box-shadow:none; }
 #onboardingContent button[data-do="start"]:hover:not(:disabled) { filter:brightness(1.04); }
@@ -1306,17 +1308,17 @@ body:has(.app.home-mode) {
 .jump-mark::after { content:""; position:absolute; inset:-12px; }
 
 /* --- 输入框 16px：iOS 聚焦不再整页放大，占位与正文层级分明 --- */
-#prompt, .home-mode #prompt { font-size:16px !important; }
+#prompt, .home-mode #prompt { font-size:16px; }
 #prompt { caret-color:var(--accent); }
 
 /* --- 发送键：ZCode `icon-sm` 尺寸（28px 视觉 / 16px 图标）；用户 2026-12-15 裁定 44px 太大、不要蓝色。
        墨色反转盘：浅色 = 墨盘白箭头；深色 = 近白盘墨箭头。强调色只留给选择态。
        ::before 提供约 40×44 的隐形命中区（左侧只扩 4px，不压到 model-control）。 --- */
-.send, .home-mode .send { width:28px !important; height:28px !important; border-radius:50% !important; flex:none !important; }
+.send, .home-mode .send { width:28px; height:28px; border-radius:50%; flex:none; }
 .send { position:relative; }
 .send::before { content:""; position:absolute; inset:-8px -8px -8px -4px; border-radius:50%; }
-.send { background:var(--ink) !important; color:var(--bg) !important; box-shadow:0 2px 8px rgba(16,16,36,.18) !important; border:0 !important; }
-:root[data-theme="dark"] .send { background:#e6e6ef !important; color:#1b1c29 !important; }
+.send { background:var(--ink); color:var(--bg); box-shadow:0 2px 8px rgba(16,16,36,.18); border:0; }
+:root[data-theme="dark"] .send { background:#e6e6ef; color:#1b1c29; }
 .send:hover { opacity:.85; background:var(--ink); transform:none; }
 :root[data-theme="dark"] .send:hover { background:#e6e6ef; }
 .send svg { width:18px; height:18px; }
@@ -1483,7 +1485,7 @@ body { font-size:var(--fs-14); line-height:1.6; }
   box-shadow:var(--focus-ring);
 }
 #prompt, .home-mode #prompt, .chat-mode #prompt {
-  font-size:var(--fs-16) !important; line-height:1.55; color:var(--ink); padding:2px 4px 8px;
+  font-size:var(--fs-16); line-height:1.55; color:var(--ink); padding:2px 4px 8px;
 }
 #prompt::placeholder, .home-mode #prompt::placeholder, .chat-mode #prompt::placeholder {
   color:#5f6b7b; opacity:1; font-weight:400;
@@ -1520,7 +1522,7 @@ body { font-size:var(--fs-14); line-height:1.6; }
 #permission.danger:hover { color:color-mix(in srgb, var(--danger-text) 85%, var(--ink)); }
 
 :root .composer-toolbar .model-control {
-  max-width:none !important; overflow:visible !important;
+  max-width:none; overflow:visible;
   padding:0 4px 0 10px; gap:5px; border-left:1px solid var(--line); border-radius:var(--radius-sm);
   font-size:12.5px; font-weight:550; color:var(--ink);
 }
@@ -1540,18 +1542,18 @@ body { font-size:var(--fs-14); line-height:1.6; }
 
 /* 发送键：ZCode `icon-sm` 28px 视觉圆 + 16px 图标；隐形命中区由上方 ::before 提供（约 40×44）。 */
 .send, .home-mode .send, .chat-mode .send {
-  width:28px !important; height:28px !important; min-width:28px !important; min-height:28px !important;
-  border-radius:50% !important; flex:none !important; display:grid; place-items:center;
+  width:28px; height:28px; min-width:28px; min-height:28px;
+  border-radius:50%; flex:none; display:grid; place-items:center;
 }
 .send {
-  background:var(--ink) !important; color:var(--bg) !important; border:0 !important;
-  box-shadow:0 2px 8px rgba(16,16,36,.14) !important;
+  background:var(--ink); color:var(--bg); border:0;
+  box-shadow:0 2px 8px rgba(16,16,36,.14);
   transition:opacity var(--dur-fast) ease, transform var(--dur-fast) ease;
 }
-.send:hover { background:var(--ink) !important; opacity:.86; transform:none; }
-:root[data-theme="dark"] .send, :root[data-theme="dark"] .send:hover { background:#e9e9f1 !important; color:#121318 !important; }
+.send:hover { background:var(--ink); opacity:.86; transform:none; }
+:root[data-theme="dark"] .send, :root[data-theme="dark"] .send:hover { background:#e9e9f1; color:#121318; }
 .send svg { width:16px; height:16px; stroke-width:2; }
-.send.is-stop { border-radius:50% !important; }
+.send.is-stop { border-radius:50%; }
 .send.is-stop svg { width:15px; height:15px; stroke-width:2.4; stroke-linejoin:round; }
 .composer-foot { margin:8px 4px 0; font-size:var(--fs-11); color:var(--muted); }
 .composer-foot kbd { font-size:10px; }
@@ -1609,33 +1611,28 @@ body { font-size:var(--fs-14); line-height:1.6; }
 
 /* ---------- 7. 深色主题：去掉蓝灰混色，回到中性近黑 + 单一强调色 ---------- */
 :root[data-theme="dark"] .chat-mode .main,
-:root[data-theme="dark"] .home-mode .main { background:var(--panel) !important; }
+:root[data-theme="dark"] .home-mode .main { background:var(--panel); }
 :root[data-theme="dark"] .chat-mode .sidebar,
-:root[data-theme="dark"] .home-mode .sidebar { background:var(--nav) !important; }
+:root[data-theme="dark"] .home-mode .sidebar { background:var(--nav); }
 :root[data-theme="dark"] .chat-mode .composer,
-:root[data-theme="dark"] .home-mode .composer { background:var(--panel) !important; border-color:var(--line) !important; }
+:root[data-theme="dark"] .home-mode .composer { background:var(--panel); border-color:var(--line); }
 :root[data-theme="dark"] .chat-mode .new-chat,
-:root[data-theme="dark"] .home-mode .new-chat { background:var(--soft) !important; border-color:var(--line) !important; color:var(--ink) !important; }
+:root[data-theme="dark"] .home-mode .new-chat { background:var(--soft); border-color:var(--line); color:var(--ink); }
 :root[data-theme="dark"] .chat-mode .workspace-group > summary,
-:root[data-theme="dark"] .home-mode .workspace-group > summary { background:var(--soft) !important; border-color:var(--line) !important; color:var(--ink) !important; }
+:root[data-theme="dark"] .home-mode .workspace-group > summary { background:var(--soft); border-color:var(--line); color:var(--ink); }
 :root[data-theme="dark"] .home-mode .session > button:first-child,
-:root[data-theme="dark"] .chat-mode .session > button:first-child { color:var(--muted) !important; }
-:root[data-theme="dark"] .home-mode #contextStrip .chip { background:var(--soft) !important; border-color:var(--line) !important; color:var(--muted) !important; }
-:root[data-theme="dark"] .top-task { background:var(--soft) !important; border-color:var(--line) !important; color:var(--muted) !important; }
-:root[data-theme="dark"] .inspector-body { background:var(--panel) !important; }
-:root[data-theme="dark"] .queue-item { background:var(--soft) !important; border-color:var(--line) !important; }
+:root[data-theme="dark"] .chat-mode .session > button:first-child { color:var(--muted); }
+:root[data-theme="dark"] .home-mode #contextStrip .chip { background:var(--soft); border-color:var(--line); color:var(--muted); }
+:root[data-theme="dark"] .top-task { background:var(--soft); border-color:var(--line); color:var(--muted); }
+:root[data-theme="dark"] .inspector-body { background:var(--panel); }
+:root[data-theme="dark"] .queue-item { background:var(--soft); border-color:var(--line); }
 :root[data-theme="dark"] ::selection { background:color-mix(in srgb, var(--accent) 30%, transparent); }
 
 /* ---------- 8. 手机端（390×844）：单行工具行不溢出、触达 ≥44 ---------- */
 @media(max-width:650px) {
   .topbar { min-height:48px; padding:0 12px; }
-  .home-mode .topbar .crumb::after {
-    content:"budian harness"; font-size:var(--fs-12); font-weight:600;
-    letter-spacing:-.01em; color:var(--muted); margin-left:2px;
-  }
   .brand-row { top:9px; right:11px; }
-  .brand-row .icon-btn { width:40px !important; height:40px !important; min-width:40px; min-height:40px; }
-  .sidebar, .home-mode .sidebar, .chat-mode .sidebar { width:min(252px,82vw) !important; }
+  .sidebar, .home-mode .sidebar, .chat-mode .sidebar { width:min(252px,82vw); }
   .home-brand, .chat-mode .home-brand { min-height:52px; padding:0 14px; }
   .side-main, .home-mode .side-main, .chat-mode .side-main { padding:2px 12px 12px; }
   .new-chat { min-height:44px; }
@@ -1660,9 +1657,7 @@ body { font-size:var(--fs-14); line-height:1.6; }
   .home-workspace { max-width:104px; padding:6px 6px; }
   .home-workspace svg:last-child { display:none; }
   #permission { padding:4px 4px; gap:3px; }
-  #permission > svg { display:none !important; }
   :root .composer-toolbar .model-control { border-left:0; padding:0 2px 0 0; gap:4px; }
-  :root .composer-toolbar .model-control > svg { display:none; }
   .context-gauge { width:28px; min-width:28px; }
   .context-gauge::after { inset:-6px -8px; }
 
@@ -1713,12 +1708,6 @@ a:focus-visible { outline:2px solid color-mix(in srgb, var(--accent) 70%, var(--
 .file-open-chip .chip-close:hover { background:var(--hover); color:var(--ink); }
 :root[data-theme="dark"] .file-open-chip { background:var(--soft); border-color:var(--line); }
 
-/* 2026-12-06 C14：协议正文两点前置、六节草案收进折叠（.agreement-full） */
-.agreement-full { margin-top:10px; border-top:1px solid var(--line); padding-top:8px; }
-.agreement-full summary { cursor:pointer; color:var(--muted); font-size:12.5px; min-height:44px; display:flex; align-items:center; }
-.agreement-full summary:hover { color:var(--ink); }
-.agreement-full[open] summary { margin-bottom:6px; }
-
 /* ==========================================================================
    2026-12-12 密度与字阶收敛（任务 A）
    用户反馈：字号太大、太丑、间距太宽。
@@ -1744,7 +1733,7 @@ body { font-size:13px; line-height:1.55; }
 .answer, .conversation .answer, .agent-thread .answer { font-size:14px; line-height:1.6; }
 @media(min-width:911px) { .conversation .answer { font-size:14px; line-height:1.6; } }
 .user-message, .conversation .user-message { font-size:14px; line-height:1.55; }
-#prompt, .home-mode #prompt, .chat-mode #prompt, .composer textarea { font-size:14px !important; line-height:1.55; }
+#prompt, .home-mode #prompt, .chat-mode #prompt, .composer textarea { font-size:14px; line-height:1.55; }
 h1 { font-size:clamp(19px,1.8vw,22px); line-height:1.3; }
 .home-intro h1, .home-mode .home-intro h1 { font-size:clamp(21px,2.1vw,25px); line-height:1.25; letter-spacing:-.025em; font-weight:600; }
 .welcome h2, #onboardingContent h2 { font-size:21px; line-height:1.3; }
@@ -1767,7 +1756,7 @@ h1 { font-size:clamp(19px,1.8vw,22px); line-height:1.3; }
 .conversation .trace > summary, .trace > summary, .conversation .run-trace-heading { min-height:30px; padding:4px 2px; font-size:12px; }
 .conversation .run-tool summary, .tool-detail summary { min-height:30px; padding:4px 4px; font-size:12px; }
 .conversation .thinking-toggle { min-height:26px; font-size:12px; }
-.tool-detail .tool-info { padding:0 8px 8px 20px !important; }
+.tool-detail .tool-info { padding:0 8px 8px 20px; }
 .tool-detail .code, .code { padding:8px 10px; font-size:11.5px; line-height:1.55; }
 .conversation .run-trace-steps { gap:0; }
 .agent-links, .conversation .agent-links { margin:10px 0 13px; }
@@ -1826,7 +1815,7 @@ body:has(.app.home-mode) { background:var(--bg); }
 .home-mode .composer { background:var(--panel); box-shadow:var(--shadow-hair); }
 
 /* 7. 发送键保持 38px 圆形契约；这里只收掉外发光 */
-.send { border-radius:50%; box-shadow:none !important; }
+.send { border-radius:50%; box-shadow:none; }
 .home-mode .send { background:var(--ink); }
 
 /* 8. 运行中 Shell 工具卡：命令下方的「移至后台」小字按钮（任务 B） */
@@ -1944,7 +1933,7 @@ body:has(.app.home-mode), body:has(.app.chat-mode) { background: var(--bg); }
    375px 及以下空间不足，继续隐藏档位，优先保证模型名可读。 */
 @media (min-width:390px) and (max-width:640px) {
   :root .composer-toolbar .model-control {
-    max-width: calc(100vw - 260px) !important;
+    max-width: calc(100vw - 260px);
     gap: 3px;
   }
   :root .composer-toolbar .model-control .mono {

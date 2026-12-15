@@ -191,6 +191,8 @@ def test_catalog_presets_match_the_handoff():
         "deepseek-v4.1-flash",
         "glm-5.3",
         "kimi-k3.1-pro",
+        "minimax-m4",
+        "glm-5.4",
         "claude-haiku-5-5",
         "gpt-6-luna",
     }

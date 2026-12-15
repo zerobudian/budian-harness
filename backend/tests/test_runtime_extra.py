@@ -204,6 +204,18 @@ def _run_reasoning_provider(tmp_path, provider: ReasoningProvider):
     return events
 
 
+class TextThenReasoningProvider:
+    """先吐正文再吐 CoT，验证历史回放能保留这个顺序。"""
+
+    name = "text-then-reasoning"
+
+    async def stream(self, request: ChatRequest):
+        yield Chunk(type="text", text="先说话。")
+        yield Chunk(type="reasoning", text="再思考。")
+        yield Chunk(type="usage", usage={"prompt_tokens": 10, "completion_tokens": 5})
+        yield Chunk(type="done")
+
+
 def test_reasoning_without_provider_reported_tokens_is_estimated(tmp_path):
     reasoning = "我要先认真想一下这个问题，再给出答案。"
     events = _run_reasoning_provider(
@@ -214,6 +226,7 @@ def test_reasoning_without_provider_reported_tokens_is_estimated(tmp_path):
     data = assistant["data"]
     assert data["reasoning"] == reasoning
     assert data["text"] == "答案。"
+    assert data["reasoning_after_text"] is False
     expected = max(1, estimate_tokens(reasoning))
     assert data["reasoning_tokens"] == expected
     assert data["usage"]["completion_tokens_details"]["reasoning_tokens"] == expected
@@ -249,6 +262,43 @@ def test_reasoning_is_kept_when_assistant_text_is_empty(tmp_path):
     assert assistant["data"]["reasoning"] == reasoning
     assert assistant["data"]["reasoning_tokens"] == max(1, estimate_tokens(reasoning))
     assert any(event["type"] == "run.completed" for event in events)
+
+
+def test_text_before_reasoning_order_is_persisted_for_replay(tmp_path):
+    events = _run_reasoning_provider(tmp_path, TextThenReasoningProvider())
+    assistant = next(event for event in events if event["type"] == "assistant.message")
+    data = assistant["data"]
+    assert data["text"] == "先说话。"
+    assert data["reasoning"] == "再思考。"
+    assert data["reasoning_after_text"] is True
+
+
+def test_tool_positions_around_text_are_persisted_for_replay(tmp_path):
+    def call(call_id: str, index: int) -> dict:
+        return {
+            "index": index, "id": call_id, "type": "function",
+            "function": {
+                "name": "list_dir",
+                "arguments": json.dumps({"path": "."}),
+            },
+        }
+
+    provider = ScriptedProvider([
+        [("tool", call("call_before", 0)), ("text", "先调用工具。"), ("tool", call("call_after", 1))],
+        [("text", "工具已返回。")],
+    ])
+    settings = Settings(data_dir=tmp_path / "data", provider="mock", serve_ui=False)
+    with TestClient(create_app(settings, provider=provider, secrets=MemorySecretStore())) as client:
+        session = client.post("/api/sessions", json={
+            "title": "tool-order", "workspace": str(tmp_path), "mode": "full",
+        }).json()
+        client.post(f"/api/sessions/{session['id']}/messages", json={"text": "按顺序检查"})
+        events = _wait(client, session["id"], "run.completed")
+    assistant = next(event for event in events if event["type"] == "assistant.message")
+    data = assistant["data"]
+    assert data["text"] == "先调用工具。"
+    assert [item["id"] for item in data["tool_calls"]] == ["call_before", "call_after"]
+    assert data["tool_calls_after_text"] == [False, True]
 
 
 TERMINAL_EVENTS = {"run.completed", "run.failed", "run.cancelled", "run.interrupted"}

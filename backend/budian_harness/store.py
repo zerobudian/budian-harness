@@ -1,10 +1,12 @@
 from __future__ import annotations
 
+import inspect
 import json
 import threading
-from datetime import datetime, timezone
+import weakref
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 from .db import connect, init_db
 from .ids import new_id
@@ -33,6 +35,22 @@ def _loads(value: str | bytes | None) -> dict[str, Any]:
     except json.JSONDecodeError:
         return {}
     return parsed if isinstance(parsed, dict) else {}
+
+
+def _local_date(value: Any, offset_minutes: int) -> str | None:
+    """UTC event timestamp → local calendar date for the requested UTC offset."""
+    if not isinstance(value, str) or not value.strip():
+        return None
+    text = value.strip()
+    if text.endswith("Z"):
+        text = text[:-1] + "+00:00"
+    try:
+        parsed = datetime.fromisoformat(text)
+    except ValueError:
+        return None
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=timezone.utc)
+    return (parsed.astimezone(timezone.utc) + timedelta(minutes=offset_minutes)).date().isoformat()
 
 
 def repair_tool_call_pairs(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -160,6 +178,37 @@ class EventStore:
         self.db_path = db_path
         init_db(db_path)
         self._write_lock = threading.Lock()
+        # 追加事件时同步通知（Runtime 用它给 EventBus 更新持久化水位）。直接写
+        # store 的路径（指令、定时触发、会话创建）不经过 bus.publish，若不在
+        # 这里广播，transient 的 anchor_seq 会滞后，重连回放后误丢新事件。
+        # 存弱引用：共享 store 的旧 Runtime 被丢弃后，其 EventBus 不应被 store 钉住。
+        self._event_listeners: list[weakref.ReferenceType[Any]] = []
+
+    def add_event_listener(self, listener: Callable[[str, int], None]) -> None:
+        """注册落库监听。用弱引用保存，调用方必须持有 listener 的强引用。"""
+        try:
+            ref: weakref.ReferenceType[Any]
+            ref = weakref.WeakMethod(listener) if inspect.ismethod(listener) else weakref.ref(listener)
+        except TypeError:
+            return
+        self._event_listeners.append(ref)
+
+    def _notify_event_listeners(self, session_id: str, seq: int) -> None:
+        stale: list[weakref.ReferenceType[Any]] = []
+        for ref in list(self._event_listeners):
+            listener = ref()
+            if listener is None:
+                stale.append(ref)
+                continue
+            try:
+                listener(session_id, seq)
+            except Exception:  # noqa: BLE001 - 监听器失败不能影响事件落库
+                pass
+        for ref in stale:
+            try:
+                self._event_listeners.remove(ref)
+            except ValueError:
+                pass
 
     # -- sessions ---------------------------------------------------------
     def create_session(
@@ -310,6 +359,7 @@ class EventStore:
                 raise
             finally:
                 conn.close()
+        self._notify_event_listeners(session_id, seq)
         return {
             "id": event_id,
             "session_id": session_id,
@@ -372,6 +422,31 @@ class EventStore:
         finally:
             conn.close()
         return int(row["seq"])
+
+    def terminal_run_event(self, session_id: str, run_id: str) -> dict[str, Any] | None:
+        """Already-persisted terminal event for a run (crash reconciliation helper)."""
+        conn = connect(self.db_path)
+        try:
+            rows = conn.execute(
+                "SELECT * FROM events WHERE session_id=? AND type IN "
+                "('run.completed','run.failed','run.cancelled','run.interrupted') "
+                "ORDER BY seq DESC",
+                (session_id,),
+            ).fetchall()
+        finally:
+            conn.close()
+        for row in rows:
+            data = _loads(row["data"])
+            if data.get("run_id") == run_id:
+                return {
+                    "id": row["id"],
+                    "session_id": row["session_id"],
+                    "seq": row["seq"],
+                    "type": row["type"],
+                    "data": data,
+                    "created_at": row["created_at"],
+                }
+        return None
 
     # -- schedules --------------------------------------------------------
     _SCHEDULE_FIELDS = {
@@ -567,13 +642,17 @@ class EventStore:
         return self.get_run(run_id)
 
     # -- projections ------------------------------------------------------
-    def local_token_usage(self) -> dict[str, int]:
-        """Count recorded provider usage once per model step across all sessions."""
-        counts: dict[tuple[str, int], tuple[int, bool]] = {}
+    def _local_token_usage_records(self) -> list[dict[str, Any]]:
+        """One record per model step, matching ``local_token_usage``'s counting rule."""
+        records: dict[tuple[str, int], dict[str, Any]] = {}
         conn = connect(self.db_path)
         try:
+            run_models = {
+                row["id"]: row["model"]
+                for row in conn.execute("SELECT id, model FROM runs")
+            }
             rows = conn.execute(
-                "SELECT CAST(data AS BLOB) AS data FROM events "
+                "SELECT CAST(data AS BLOB) AS data, created_at FROM events "
                 "WHERE type='assistant.message' ORDER BY rowid"
             )
             for row in rows:
@@ -600,14 +679,118 @@ class EventStore:
                         continue
                     tokens = prompt + completion
 
+                model = data.get("model")
+                if not isinstance(model, str) or not model.strip():
+                    model = run_models.get(run_id)
                 key = (run_id, step)
-                previous = counts.get(key)
+                previous = records.get(key)
                 # Prefer an explicit total even if a fallback was recorded earlier.
-                if previous is None or (has_total and not previous[1]):
-                    counts[key] = (tokens, has_total)
+                if previous is None or (has_total and not previous["has_total"]):
+                    records[key] = {
+                        "run_id": run_id,
+                        "step": step,
+                        "usage": usage,
+                        "total_tokens": tokens,
+                        "has_total": has_total,
+                        "model": model.strip() if isinstance(model, str) and model.strip() else None,
+                        "created_at": row["created_at"],
+                    }
         finally:
             conn.close()
-        return {"total_tokens": sum(tokens for tokens, _ in counts.values()), "counted_steps": len(counts)}
+        return list(records.values())
+
+    def local_token_usage(self) -> dict[str, int]:
+        """Count recorded provider usage once per model step across all sessions."""
+        records = self._local_token_usage_records()
+        return {
+            "total_tokens": sum(record["total_tokens"] for record in records),
+            "counted_steps": len(records),
+        }
+
+    def local_token_usage_details(self, tz_offset_minutes: int = 0) -> dict[str, Any]:
+        """Global local usage summary plus local-day and per-model breakdowns."""
+        from .session_stats import _usage_numbers
+
+        offset = max(-840, min(840, int(tz_offset_minutes)))
+        records = self._local_token_usage_records()
+        summary: dict[str, Any] = {
+            "total_tokens": 0,
+            "input_tokens": 0,
+            "output_tokens": 0,
+            "cached_tokens": 0,
+            "counted_steps": 0,
+        }
+        daily: dict[str, dict[str, Any]] = {}
+        models: dict[str, dict[str, Any]] = {}
+
+        for record in records:
+            numbers = _usage_numbers(record["usage"])
+            total_tokens = int(record["total_tokens"])
+            input_tokens = max(0, int(numbers["input_tokens"]))
+            output_tokens = max(0, int(numbers["output_tokens"]))
+            cached_tokens = max(0, int(numbers["cached_tokens"]))
+            model = record["model"] or ""
+            day = _local_date(record["created_at"], offset)
+
+            summary["total_tokens"] += total_tokens
+            summary["input_tokens"] += input_tokens
+            summary["output_tokens"] += output_tokens
+            summary["cached_tokens"] += cached_tokens
+            summary["counted_steps"] += 1
+
+            if day is not None:
+                bucket = daily.setdefault(day, {
+                    "date": day,
+                    "total_tokens": 0,
+                    "input_tokens": 0,
+                    "output_tokens": 0,
+                    "cached_tokens": 0,
+                    "counted_steps": 0,
+                })
+                bucket["total_tokens"] += total_tokens
+                bucket["input_tokens"] += input_tokens
+                bucket["output_tokens"] += output_tokens
+                bucket["cached_tokens"] += cached_tokens
+                bucket["counted_steps"] += 1
+
+            bucket = models.setdefault(model, {
+                "model": model,
+                "total_tokens": 0,
+                "input_tokens": 0,
+                "output_tokens": 0,
+                "cached_tokens": 0,
+                "counted_steps": 0,
+            })
+            bucket["total_tokens"] += total_tokens
+            bucket["input_tokens"] += input_tokens
+            bucket["output_tokens"] += output_tokens
+            bucket["cached_tokens"] += cached_tokens
+            bucket["counted_steps"] += 1
+
+        def finish(bucket: dict[str, Any]) -> dict[str, Any]:
+            cached = bucket["cached_tokens"]
+            entered = bucket["input_tokens"]
+            bucket["cache_hit_rate"] = round(cached / entered, 4) if entered else 0.0
+            return bucket
+
+        finish(summary)
+        for bucket in daily.values():
+            finish(bucket)
+        for bucket in models.values():
+            finish(bucket)
+
+        day_rows = [daily[day] for day in sorted(daily)]
+        model_rows = sorted(
+            models.values(),
+            key=lambda item: (-item["total_tokens"], item["model"]),
+        )
+        return {
+            **summary,
+            "first_date": day_rows[0]["date"] if day_rows else None,
+            "last_date": day_rows[-1]["date"] if day_rows else None,
+            "daily": day_rows,
+            "models": model_rows,
+        }
 
     def list_children(self, parent_session_id: str) -> list[dict[str, Any]]:
         conn = connect(self.db_path)

@@ -74,6 +74,25 @@ if TYPE_CHECKING:  # pragma: no cover - typing only
 
 VERSION = "0.1.0"
 
+
+def should_forward_live_event(event: dict[str, Any], cursor: int) -> bool:
+    """回放结束后的实时事件是否还应该发给客户端。
+
+    persisted 事件按 ``seq`` 去重；transient 事件没有 seq，靠 EventBus 打上的
+    ``anchor_seq``（发布时已落库的最大序号）判断。回放期间排队的旧 transient
+    可能早于回放里已经送达的终态事件，不能再补发——否则前端的
+    ``assistant.delta`` / ``run.status`` 会在 ``run.completed`` 之后重新点亮
+    busy/streaming。缺少锚点的旧格式事件保持原样转发。
+    """
+    seq = event.get("seq")
+    if isinstance(seq, int):
+        return seq > cursor
+    anchor = event.get("anchor_seq")
+    if isinstance(anchor, int) and anchor < cursor:
+        return False
+    return True
+
+
 # 「节约模式」的上下文上限。只压低、不抬高：原上限低于 384K 的模型保持原值。
 ECONOMY_CONTEXT_LIMIT = 384_000
 
@@ -196,6 +215,7 @@ class ModelConfigBody(BaseModel):
     default_effort: str = "high"
     protocol: Literal["openai-chat", "openai-responses", "anthropic-messages"] | None = None
     economy_context: bool = False
+    enabled: bool = True
 
 
 class BasicSettingsBody(BaseModel):
@@ -263,6 +283,7 @@ def _provider_payload(
                 "efforts": model.efforts,
                 "default_effort": model.default_effort,
                 "protocol": model.protocol,
+                "enabled": model.enabled,
             }
             for model in provider.models
         ],
@@ -391,6 +412,8 @@ def create_app(
         try:
             if not settings_store.load():
                 settings_store.save(default_settings())
+            else:
+                settings_store.migrate_presets()
         except SettingsError:
             pass
         router = ProviderRouter(
@@ -422,7 +445,7 @@ def create_app(
                 if not configured_provider.enabled:
                     continue
                 for model in configured_provider.models:
-                    if model.id in seen_model_ids:
+                    if not model.enabled or model.id in seen_model_ids:
                         continue
                     seen_model_ids.add(model.id)
                     configured.append(model)
@@ -480,7 +503,7 @@ def create_app(
                 if configured_provider.enabled
                 and urlsplit(configured_provider.base_url).hostname == "api.deepseek.com"
                 for model in configured_provider.models
-                if model.native_search
+                if model.native_search and model.enabled
             }
         else:
             server_tool_models = set()
@@ -554,6 +577,27 @@ def create_app(
         for stale in store.list_runs("running"):
             session_id = stale["session_id"]
             if store.get_session(session_id) is None:
+                continue
+            # 崩溃也可能发生在「终态事件已落库、finish_run 还没执行」之间。
+            # 事件日志里已有该 run 的终态时，必须以它为准并只收尾 DB 行，
+            # 绝不能再补一条 run.interrupted（同一 run 出现两个终态事件）。
+            terminal = store.terminal_run_event(session_id, stale["id"])
+            if terminal is not None:
+                data = terminal.get("data") or {}
+                status = str(terminal.get("type") or "").split(".", 1)[-1]
+                if status not in {"completed", "failed", "cancelled", "interrupted"}:
+                    status = "interrupted"
+                usage = data.get("usage") if isinstance(data.get("usage"), dict) else None
+                error = data.get("error") if isinstance(data.get("error"), str) else None
+                store.finish_run(
+                    stale["id"], status=status, usage=usage, error=error,
+                )
+                if store.get_session(session_id).get("parent_session_id"):
+                    store.update_session(
+                        session_id,
+                        agent_status="completed" if status == "completed" else "failed",
+                    )
+                reconciled += 1
                 continue
             runtime._append(session_id, "run.interrupted", {
                 "run_id": stale["id"],
@@ -931,6 +975,7 @@ def create_app(
                 for provider in app.state.settings_store.list_providers()
                 if provider.enabled
                 for model in provider.models
+                if model.enabled
             ]
             return {"models": items, "source": "settings"}
         catalog = app.state.deepseek_catalog if settings.provider == "deepseek" else app.state.catalog
@@ -1411,6 +1456,10 @@ def create_app(
         modes = [bool(body.every), bool(body.at), body.every_hours is not None]
         if sum(modes) != 1:
             raise HTTPException(status_code=400, detail="every、every_hours、at 三选一")
+        if not body.title.strip():
+            raise HTTPException(status_code=400, detail="title 不能为空")
+        if not body.prompt.strip():
+            raise HTTPException(status_code=400, detail="prompt 不能为空")
         if body.session_id and store.get_session(body.session_id) is None:
             raise HTTPException(status_code=404, detail="session not found")
         interval_hours = None
@@ -1525,7 +1574,10 @@ def create_app(
         if not fields:
             return row
         updated = store.update_schedule(schedule_id, **fields) or row
-        if body.enabled:
+        # 只有真正的 disabled→enabled 切换才从当前时间重新排期。已启用任务显式
+        # 带 enabled:true（或只改标题/内容时客户端回传 enabled）必须保留原
+        # next_run_at，否则会跳过即将触发的一次或停机期间累积的欠账。
+        if body.enabled and not row.get("enabled"):
             upcoming = next_occurrence(updated, dt.datetime.now(dt.timezone.utc))
             updated = store.update_schedule(
                 schedule_id, next_run_at=upcoming.isoformat(timespec="seconds")
@@ -1642,6 +1694,7 @@ def create_app(
                     default_effort=existing.default_effort if existing.default_effort in efforts else efforts[0],
                     protocol=protocol_map.get(live.get("protocol"), existing.protocol),
                     economy_context=existing.economy_context,
+                    enabled=existing.enabled,
                 )
             )
             updated_ids.append(existing.id)
@@ -1720,6 +1773,11 @@ def create_app(
     def local_token_usage() -> dict[str, int]:
         store: EventStore = app.state.store
         return store.local_token_usage()
+
+    @app.get("/api/settings/token-usage-details", dependencies=[Depends(auth)])
+    def local_token_usage_details(tz_offset: int = Query(0, ge=-840, le=840)) -> dict[str, Any]:
+        store: EventStore = app.state.store
+        return store.local_token_usage_details(tz_offset)
 
     @app.get("/api/usage", dependencies=[Depends(auth)])
     async def go_usage() -> dict[str, Any]:
@@ -1834,17 +1892,23 @@ def create_app(
                 })
             while True:
                 event = await queue.get()
-                if getattr(queue, "dropped_events", 0) > 0:
+                if (
+                    event is getattr(queue, "OVERFLOW_WAKEUP", None)
+                    or getattr(queue, "dropped_events", 0) > 0
+                ):
                     # 预算队列丢弃过事件（停滞读者）：流已不完整，以 1013 关闭，
                     # 客户端重连后从 seq 回放补齐，不做有缺口的静默推送。
+                    # OVERFLOW_WAKEUP 只是超预算单事件丢弃后唤醒 sender 的哨兵。
                     await websocket.close(code=1013, reason="slow consumer")
                     break
                 # 订阅发生在回放之前：回放期间写入的事件会同时进 live 队列，
-                # 按其 seq 去重（transient 事件没有 seq，必须照常转发）。
+                # 按 seq / anchor_seq 判断是否已被回放覆盖（旧 transient 不能补发）。
                 seq = event.get("seq")
-                if isinstance(seq, int) and seq <= cursor:
+                if not should_forward_live_event(event, cursor):
                     continue
                 await websocket.send_json(event)
+                if isinstance(seq, int):
+                    cursor = max(cursor, seq)
 
         async def receiver() -> None:
             while True:

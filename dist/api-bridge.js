@@ -269,7 +269,10 @@
         msgIds: new Map(),
         stepIndex: new Map(),
         stream: new Map(),
+        reasoningPrompted: new Set(),
         activeRunId: null,
+        // 每处理一个 run 终态自增；发送请求等异步回执用它判断期间是否已有更新的终态。
+        terminalEpoch: 0,
         lastAssistant: null,
         interactions: new Map(),
         interactionLoads: {}
@@ -964,7 +967,10 @@
       }
     }
 
-    const msg = { role: "user", text: bodyText, local: true, ts: Date.now() };
+    const pendingImages = selected
+      .filter(item => item && item.attachment && item.image && item.path)
+      .map(item => item.path);
+    const msg = { role: "user", text: bodyText, local: true, ts: Date.now(), images: pendingImages };
     session.messages.push(msg);
     bridge.pendingUsers.push({ sid, text: bodyText, msg: msg });
     if (!backgroundCreation && isVisibleSession(sid)) {
@@ -977,6 +983,9 @@
     renderNow();
     maybeScroll();
 
+    const meta = sessionMeta(sid);
+    // 发送请求在途期间若已有终态事件到达，迟到的 202/409 回执不能把 busy 重新点亮。
+    const requestTerminalEpoch = meta.terminalEpoch;
     let result;
     try {
       result = await api("/api/sessions/" + encodeURIComponent(sid) + "/messages", { method: "POST", body: messageBody(bodyText, selected) });
@@ -1003,7 +1012,7 @@
       removePendingByMsg(msg);
       clearSelected();
       refreshQueue(sid);
-      if (isVisibleSession(sid)) setBusy(true);
+      if (isVisibleSession(sid) && meta.terminalEpoch === requestTerminalEpoch) setBusy(true);
       say(t("运行中，已加入队列"));
       renderNow();
       return;
@@ -1016,7 +1025,7 @@
       if (result.status === 409) {
         // 服务端已有运行：保持忙碌态，只提示队列已满
         say(t("队列已满，请等待当前任务完成"));
-        if (isVisibleSession(sid)) setBusy(true);
+        if (isVisibleSession(sid) && meta.terminalEpoch === requestTerminalEpoch) setBusy(true);
       } else {
         if (result.status === 404) say(t("会话不存在，请新建对话"));
         else say(t("发送失败：{detail}", { detail: errText(result) }));
@@ -1026,7 +1035,6 @@
       return;
     }
 
-    const meta = sessionMeta(sid);
     const messageId = result.data && result.data.message_id;
     if (messageId) {
       const existing = session.messages.find(item => item !== msg && item.id === messageId);
@@ -1115,9 +1123,36 @@
       say(t("停止失败：网络错误"));
       return;
     }
-    if (result.ok) say(t("已请求停止运行"));
-    else if (result.status === 404) say(t("运行已结束"));
-    else say(t("停止失败：{detail}", { detail: errText(result) }));
+    const finishEnded = () => {
+      // 取消回执确认 run 已终态（或已不存在）时，终态事件可能丢失/迟到；
+      // 以接口回执收尾，避免页面永久停在停止键。若期间已有新 run 开始则不能清。
+      if (meta.activeRunId !== runId) return;
+      meta.activeRunId = null;
+      meta.terminalEpoch += 1;
+      finishAllThinking();
+      finalizeStreams(sid);
+      if (isVisibleSession(sid)) {
+        setBusy(false);
+        stopClock();
+        A.activeRunMessage = null;
+        renderNow();
+        refreshQueue(sid);
+      }
+    };
+    if (result.ok) {
+      const payload = result.data || {};
+      const run = payload.run && typeof payload.run === "object" ? payload.run : null;
+      const status = String((run && run.status) || "");
+      if (payload.cancelled === false && ["completed", "failed", "cancelled", "interrupted"].includes(status)) {
+        finishEnded();
+        say(t("运行已结束"));
+      } else {
+        say(t("已请求停止运行"));
+      }
+    } else if (result.status === 404) {
+      say(t("运行已结束"));
+      finishEnded();
+    } else say(t("停止失败：{detail}", { detail: errText(result) }));
   }
 
   function removePendingByMsg(msg) {
@@ -1188,7 +1223,7 @@
     }
   }
 
-  function upsertCallStep(meta, message, call, seq) {
+  function upsertCallStep(meta, message, call, seq, afterText) {
     if (!call) return null;
     const callId = call.id || call.tool_call_id || ("call-" + Math.random().toString(36).slice(2, 9));
     const fn = call.function || {};
@@ -1204,7 +1239,10 @@
         callId: callId,
         kind: toolKind(name),
         label: toolLabel(name, args),
-        status: "running"
+        status: "running",
+        // 该工具调用出现在本消息正文之前(false)还是之后(true)。过程分段以此为准：
+        // 模型一开始说话，之前的思考/工具过程即结束，之后的新步骤另起过程段。
+        afterText: typeof afterText === "boolean" ? afterText : Boolean(message && message.text)
       };
       const file = fileFromArgs(args);
       if (file) step.file = file;
@@ -1227,6 +1265,7 @@
       const data = argsObject(args);
       if (typeof data.command === "string" && data.command) step.command = data.command;
       if (typeof call.run_id === "string" && call.run_id) step.runId = call.run_id;
+      if (typeof afterText === "boolean") step.afterText = afterText;
       if (typeof seq === "number") step.eventSeq = seq;
       step.status = "running";
     }
@@ -1277,22 +1316,25 @@
     if (!Array.isArray(message.tools)) message.tools = [];
     const id = "think-" + messageId + "-" + (step == null ? 0 : step);
     if (message.tools.some(item => item && item.id === id)) return;
-    const thought = { type: "thinking", id: id, seconds: 1, active: true, startedAt: Date.now() };
+    const thought = { type: "thinking", id: id, seconds: 1, active: true, startedAt: Date.now(), afterText: Boolean(message && message.text) };
     message.tools.push(thought);
     bridge.thinkingSteps.add(thought);
     startThinkingTicker();
   }
 
   function finishThinking(message) {
-    if (!message || !Array.isArray(message.tools)) return;
+    if (!message || !Array.isArray(message.tools)) return false;
+    let changed = false;
     const now = Date.now();
     message.tools.forEach(item => {
       if (item && item.type === "thinking" && item.active) {
         item.active = false;
         item.seconds = Math.max(1, Math.round((now - (item.startedAt || now)) / 1000));
         bridge.thinkingSteps.delete(item);
+        changed = true;
       }
     });
+    return changed;
   }
 
   function finishAllThinking() {
@@ -1382,10 +1424,12 @@
         answer = turn && turn.querySelector(".answer");
       }
       if (answer) {
-        if (typeof window.answerInnerHTML === "function") answer.innerHTML = window.answerInnerHTML(message.text);
+        if (typeof window.zdUpdateAnswerElement === "function") window.zdUpdateAnswerElement(answer, message.text);
+        else if (typeof window.answerInnerHTML === "function") answer.innerHTML = window.answerInnerHTML(message.text);
         else answer.textContent = message.text;
-        answer.classList.add("streaming-answer");
-        answer.setAttribute("data-stream-answer", "true");
+        // 光标动画已移除，答案只按块增量更新。
+        if (message.streaming) answer.setAttribute("data-stream-answer", "true");
+        else answer.removeAttribute("data-stream-answer");
       } else {
         scheduleRender(60);
       }
@@ -1456,6 +1500,10 @@
           meta.lastSeq = event.seq;
         }
       }
+      // transient 不带 seq（如 assistant.delta / run.status）。服务端用 anchor_seq
+      // 标出发布时已落库的最大序号；重连回放时，回放期间排队的旧 transient 可能
+      // 在 run.completed 之后才补发，若落后于已处理序号就丢弃，避免重新点亮 busy/streaming。
+      if (event.transient && typeof event.anchor_seq === "number" && event.anchor_seq < meta.lastSeq) return;
       const isCurrent = sid === bridge.sessionId;
 
       switch (type) {
@@ -1481,6 +1529,7 @@
             pending.messageId = messageId;
             pending.msg.id = messageId;
             pending.msg.seq = event.seq;
+            if (Array.isArray(data.images) && data.images.length) pending.msg.images = data.images.slice();
             meta.msgIds.set(messageId, pending.msg);
             removePendingByMsg(pending.msg);
             scheduleQueueRefresh(sid);
@@ -1491,6 +1540,7 @@
           const message = {
             role: "user",
             text: text,
+            images: Array.isArray(data.images) ? data.images.slice() : [],
             id: messageId || undefined,
             seq: event.seq,
             // 事件信封带 created_at；本地刚发出时已有 ts，回放时用它显示同一套时间戳。
@@ -1526,6 +1576,7 @@
           // /model 切换在 run.started 里回传实际采用的模型；普通运行同步一次也无副作用。
           if (isCurrent && data.model) applyRunModel(data.model, data.effort);
           if (isCurrent) {
+            if (typeof window.zdConversationRunStarted === "function") window.zdConversationRunStarted(data.run_id || "");
             setBusy(true);
             startClock();
             scheduleRender(20);
@@ -1571,21 +1622,29 @@
           startThinking(message, messageId, data.step);
           const stepId = "think-" + messageId + "-" + (data.step == null ? 0 : data.step);
           const step = message.tools.find(item => item && item.id === stepId);
-          if (step) step.reasoning = (step.reasoning || "") + String(data.text == null ? "" : data.text);
+          if (step) {
+            // run.status 会先建一个空思考步骤；若正文先到、推理内容后到，需要把
+            // 这个思考步骤移到正文之后，才能和刷新后按 assistant.message 回放一致。
+            if (!step.reasoning && message.text) step.afterText = true;
+            step.reasoning = (step.reasoning || "") + String(data.text == null ? "" : data.text);
+          }
           meta.lastAssistant = message;
           meta.lastThinkingMessage = message;
           if (isCurrent) {
             A.activeRunMessage = message;
-            // 运行中思考块可能由 app.js 自动展开（不一定写进 cotExpandedStep），
-            // 因此按实际 DOM 节点判断：已展开就原地追加并滚到底，避免每个 delta
-            // 都整段重渲染；用户手动收起后节点不存在，走 scheduleRender 且
-            // app.js 不会再自动展开。
+            // 已展开：原位追加；用户/自动收起：只更新内存，不做渲染。
+            // 首次展开但节点还没建立时只请求一次渲染，避免每个 delta 都排一次。
+            const expanded = typeof window.zdReasoningExpanded === "function"
+              ? window.zdReasoningExpanded(stepId)
+              : true;
             const node = [...document.querySelectorAll("[data-reasoning-step]")]
               .find(el => el.dataset.reasoningStep === stepId);
-            if (node && step) {
+            if (node && step && expanded) {
               node.textContent = step.reasoning;
               node.scrollTop = node.scrollHeight;
-            } else {
+              node.scrollLeft = 0;
+            } else if (step && expanded && !meta.reasoningPrompted.has(stepId)) {
+              meta.reasoningPrompted.add(stepId);
               scheduleRender(60);
             }
           }
@@ -1610,7 +1669,7 @@
           }
           if (!Array.isArray(message.tools)) message.tools = [];
           message.streaming = true;
-          finishThinking(meta.lastThinkingMessage || message);
+          const thinkingEnded = finishThinking(meta.lastThinkingMessage || message);
           message.text = (message.text || "") + String(data.text == null ? "" : data.text);
           if (data.model) message.model = data.model;
           meta.lastAssistant = message;
@@ -1619,6 +1678,9 @@
             if (!A.runStartedAt) startClock();
             setBusy(true);
             paintStream(message);
+            // 文本开始输出时思考块应收起；只在这一个状态切换时重绘，
+            // 后续每个 delta 仍走 paintStream 原地更新，不闪。
+            if (thinkingEnded) scheduleRender(60);
           }
           break;
         }
@@ -1647,7 +1709,12 @@
             let thought = message.tools.find(item => item && item.id === stepId);
             if (!thought) {
               thought = { type: "thinking", id: stepId, seconds: null, active: false };
+              // 历史回放时思考只存在于 assistant.message；顺序以运行时记录的
+              // 「推理是否晚于正文」为准，旧数据缺少该字段时保持思考在前。
+              thought.afterText = Boolean(data.reasoning_after_text);
               message.tools.push(thought);
+            } else if (typeof data.reasoning_after_text === "boolean") {
+              thought.afterText = data.reasoning_after_text;
             }
             thought.reasoning = thought.reasoning || data.reasoning;
             if (data.thinking_ms != null && Number.isFinite(Number(data.thinking_ms)) && Number(data.thinking_ms) > 0) {
@@ -1663,12 +1730,19 @@
           if (!Array.isArray(message.tools)) message.tools = [];
           meta.stream.delete(messageId);
           if (Array.isArray(data.tool_calls)) {
-            data.tool_calls.forEach(call => upsertCallStep(meta, message, call));
+            data.tool_calls.forEach((call, index) => {
+              const afterText = Array.isArray(data.tool_calls_after_text) &&
+                typeof data.tool_calls_after_text[index] === "boolean"
+                ? data.tool_calls_after_text[index]
+                : undefined;
+              upsertCallStep(meta, message, call, undefined, afterText);
+            });
           }
           meta.msgIds.set(messageId, message);
           meta.lastAssistant = message;
           if (isCurrent) {
             A.activeRunMessage = message;
+            if (typeof window.zdUpdateAnswerContent === "function") window.zdUpdateAnswerContent(message);
             scheduleRender(20);
           }
           break;
@@ -1758,6 +1832,7 @@
                   label: t("修改 {path}", { path: path }),
                   file: path,
                   status: "done",
+                  afterText: Boolean(message.text),
                   diff: {
                     path: data.absolute_path || path,
                     plus: Number(data.plus) || 0,
@@ -1953,6 +2028,7 @@
           // 必须走同一套收尾（否则页面停在 busy=true，新输入被吞、会话切不走）。
           const interrupted = type === "run.interrupted";
           meta.activeRunId = null;
+          meta.terminalEpoch += 1;
           finishAllThinking();
           markLastTurnFinished(sid, interrupted ? "interrupted" : "completed", data);
           finalizeStreams(sid);
@@ -1970,6 +2046,7 @@
 
         case "run.failed": {
           meta.activeRunId = null;
+          meta.terminalEpoch += 1;
           finishAllThinking();
           finalizeStreams(sid);
           if (isCurrent) {
@@ -1985,6 +2062,7 @@
 
         case "run.cancelled": {
           meta.activeRunId = null;
+          meta.terminalEpoch += 1;
           finishAllThinking();
           finalizeStreams(sid);
           if (isCurrent) {
@@ -2952,6 +3030,9 @@
     }
   }
 
+  /* 图片灯箱与 user-image 事件由 app.js 的 window.zdOpenImage 共享实现，
+   * 不再受 bridge.ready 门控，也不在这里重复绑定。 */
+
   document.addEventListener("click", event => {
     try {
       if (!bridge.ready) return;
@@ -3030,33 +3111,90 @@
     boot();
   }
 
-  // Each chip owns its upload promise; removing or switching drafts cannot move
-  // an in-flight upload into a different message.
+  // Each chip owns its upload state and promise. Retrying reuses the original
+  // File without moving an in-flight upload into a different message.
+  function beginAttachmentUpload(item, file) {
+    if (!item || !file) return;
+    item.file = file;
+    item.error = null;
+    item.path = "";
+    item.state = "uploading";
+    item.promise = (async () => {
+      if (file.size > 10_000_000) throw new Error("File exceeds 10MB");
+      const form = new FormData();
+      form.append("file", file, file.name || "file");
+      if (!item.image) form.append("kind", "attachment");
+      const response = await fetch("/api/uploads", { method: "POST", body: form });
+      const payload = await response.json().catch(() => ({}));
+      if (!response.ok || !payload.path) throw new Error(payload.detail || response.statusText);
+      item.path = String(payload.path);
+      item.state = "ready";
+      if (item.objectUrl) {
+        try { URL.revokeObjectURL(item.objectUrl); } catch (_) { /* ignore */ }
+        item.objectUrl = null;
+      }
+    })().catch(error => {
+      item.error = error;
+      item.state = "error";
+      warn("upload", error);
+      say(t(item.image ? "图片上传失败" : "附件上传失败"));
+    }).finally(() => {
+      if (typeof window.renderReferences === "function") window.renderReferences();
+    });
+    item.retry = () => {
+      if (!item.file) return;
+      if (item.objectUrl == null) {
+        try { item.objectUrl = URL.createObjectURL(item.file); } catch (_) { /* ignore */ }
+      }
+      beginAttachmentUpload(item, item.file);
+      if (typeof window.renderReferences === "function") window.renderReferences();
+    };
+  }
+
   document.addEventListener("budian-files", (event) => {
     const refs = A.refs;
     if (!Array.isArray(refs)) return;
     for (const file of event.detail || []) {
-      const item = { name: file.name, image: /\.(png|jpe?g|gif|webp)$/i.test(file.name) && (/^image\/(png|jpeg|gif|webp)$/i.test(file.type || "") || !file.type), attachment: true };
+      const item = { name: file.name, image: /\.(png|jpe?g|gif|webp)$/i.test(file.name) && (/^image\/(png|jpeg|gif|webp)$/i.test(file.type || "") || !file.type), attachment: true, state: "uploading", file, path: "", error: null, objectUrl: null };
+      if (item.image) {
+        try { item.objectUrl = URL.createObjectURL(file); } catch (_) { /* ignore */ }
+      }
       refs.push(item);
-      item.promise = (async () => {
-        if (file.size > 10_000_000) throw new Error("File exceeds 10MB");
-        const form = new FormData();
-        form.append("file", file, file.name || "file");
-        if (!item.image) form.append("kind", "attachment");
-        const response = await fetch("/api/uploads", { method: "POST", body: form });
-        const payload = await response.json().catch(() => ({}));
-        if (!response.ok || !payload.path) throw new Error(payload.detail || response.statusText);
-        item.path = String(payload.path);
-      })().catch(error => { item.error = error; warn("upload", error); say(t("图片上传失败")); });
+      beginAttachmentUpload(item, file);
     }
     if (typeof window.renderReferences === "function") window.renderReferences();
   });
 
   /* ---------------- 定时任务面板 ---------------- */
   let schedulePanel = null;
+  let schedulePanelAnchor = null;
 
-  function closeSchedulePanel() {
+  function closeSchedulePanel(restoreFocus) {
+    const anchor = schedulePanelAnchor;
     if (schedulePanel) { schedulePanel.remove(); schedulePanel = null; }
+    schedulePanelAnchor = null;
+    if (restoreFocus && anchor && typeof anchor.focus === "function") {
+      anchor.focus({ preventScroll: true });
+    }
+  }
+
+  function positionSchedulePanel() {
+    if (!schedulePanel) return;
+    const margin = 8;
+    const anchor = schedulePanelAnchor;
+    const rect = anchor && anchor.getBoundingClientRect
+      ? anchor.getBoundingClientRect()
+      : { left: margin, top: window.innerHeight - 48, bottom: window.innerHeight - 28 };
+    const width = schedulePanel.offsetWidth || 260;
+    const height = schedulePanel.offsetHeight || 180;
+    const left = Math.max(margin, Math.min(rect.left, window.innerWidth - width - margin));
+    let top = rect.bottom + 6;
+    if (top + height > window.innerHeight - margin) {
+      const above = rect.top - height - 6;
+      top = above >= margin ? above : Math.max(margin, window.innerHeight - height - margin);
+    }
+    schedulePanel.style.left = Math.round(left) + "px";
+    schedulePanel.style.top = Math.round(top) + "px";
   }
 
   function scheduleCadence(row) {
@@ -3118,6 +3256,247 @@
     return item;
   }
 
+  function scheduleFormField(labelText, control) {
+    const field = document.createElement("label");
+    field.className = "schedule-field";
+    const label = document.createElement("span");
+    label.textContent = labelText;
+    field.append(label, control);
+    return field;
+  }
+
+  function scheduleInput(name, type, placeholder) {
+    const input = document.createElement("input");
+    input.name = name;
+    input.type = type;
+    input.autocomplete = "off";
+    if (placeholder) input.placeholder = placeholder;
+    return input;
+  }
+
+  function showScheduleFormError(form, text) {
+    const error = form.querySelector(".schedule-form-error");
+    if (!error) return;
+    error.textContent = text || "";
+    error.hidden = !text;
+  }
+
+  function syncScheduleForm(form) {
+    const mode = form.elements.frequency.value;
+    form.querySelectorAll("[data-schedule-mode]").forEach((node) => {
+      const modes = String(node.dataset.scheduleMode || "").split(/\s+/);
+      node.hidden = !modes.includes(mode);
+    });
+  }
+
+  function readScheduleForm(form) {
+    const values = new FormData(form);
+    const title = String(values.get("title") || "").trim();
+    const prompt = String(values.get("prompt") || "").trim();
+    const mode = String(values.get("frequency") || "daily");
+    if (!title) return { error: t("请填写名称") };
+    if (!prompt) return { error: t("请填写内容") };
+    const payload = { title, prompt };
+    if (mode === "interval") {
+      const every = String(values.get("every") || "").trim().toLowerCase();
+      const match = /^(\d+)\s*([smhd])$/.exec(every);
+      if (!match) return { error: t("间隔要写成 30m / 2h / 1d") };
+      const seconds = Number(match[1]) * { s: 1, m: 60, h: 3600, d: 86400 }[match[2]];
+      if (seconds < 60) return { error: t("间隔不能小于 1 分钟") };
+      if (seconds > 366 * 86400) return { error: t("间隔不能超过一年") };
+      payload.every = match[1] + match[2];
+    } else if (mode === "hourly") {
+      const hours = Number(values.get("every_hours"));
+      const minute = Number(values.get("minute"));
+      if (!Number.isInteger(hours) || hours < 1 || hours > 24) {
+        return { error: t("每几小时要写成 1–24 的整数") };
+      }
+      if (!Number.isInteger(minute) || minute < 0 || minute > 59) {
+        return { error: t("分钟要写成 0–59") };
+      }
+      payload.every_hours = hours;
+      payload.minute = minute;
+    } else {
+      const at = String(values.get("at") || "").trim();
+      if (!/^([01]\d|2[0-3]):[0-5]\d$/.test(at)) return { error: t("时间要写成 HH:MM") };
+      payload.at = at;
+      if (mode === "weekly") {
+        const days = values.getAll("days")
+          .map((day) => Number(day))
+          .filter((day) => Number.isInteger(day) && day >= 1 && day <= 7);
+        if (!days.length) return { error: t("至少选一个星期") };
+        payload.days = days;
+      }
+    }
+    return { payload };
+  }
+
+  async function submitScheduleForm(form) {
+    const parsed = readScheduleForm(form);
+    if (parsed.error) { showScheduleFormError(form, parsed.error); return; }
+    const submit = form.querySelector('button[type="submit"]');
+    if (submit) { submit.disabled = true; submit.textContent = t("创建中…"); }
+    showScheduleFormError(form, "");
+    try {
+      const result = await api("/api/schedules", { method: "POST", body: parsed.payload });
+      if (!result.ok) {
+        showScheduleFormError(form, t("创建失败：{detail}", { detail: errText(result) }));
+        return;
+      }
+      say(t("定时任务已创建"));
+      showScheduleList();
+    } catch (error) {
+      showScheduleFormError(
+        form,
+        t("创建失败：{detail}", {
+          detail: error && error.message ? error.message : t("网络错误"),
+        }),
+      );
+    } finally {
+      if (submit && submit.isConnected) {
+        submit.disabled = false;
+        submit.textContent = t("创建");
+      }
+    }
+  }
+
+  function renderScheduleForm() {
+    if (!schedulePanel) return;
+    const body = schedulePanel.querySelector(".schedule-body");
+    const add = schedulePanel.querySelector('[data-schedule="new"]');
+    if (add) add.hidden = true;
+    body.textContent = "";
+    body.scrollTop = 0;
+
+    const form = document.createElement("form");
+    form.className = "schedule-form";
+    form.noValidate = true;
+    form.tabIndex = -1;
+
+    const title = scheduleInput("title", "text", t("例如：每日晨报"));
+    title.maxLength = 200;
+    title.required = true;
+    form.appendChild(scheduleFormField(t("名称"), title));
+
+    const prompt = document.createElement("textarea");
+    prompt.name = "prompt";
+    prompt.rows = 2;
+    prompt.maxLength = 20000;
+    prompt.required = true;
+    prompt.placeholder = t("到点后发给代理的内容");
+    form.appendChild(scheduleFormField(t("内容"), prompt));
+
+    const frequency = document.createElement("select");
+    frequency.name = "frequency";
+    [
+      ["daily", t("每天")],
+      ["weekly", t("每周")],
+      ["interval", t("按间隔")],
+      ["hourly", t("每几小时")],
+    ].forEach(([value, label]) => {
+      const option = document.createElement("option");
+      option.value = value;
+      option.textContent = label;
+      frequency.appendChild(option);
+    });
+    form.appendChild(scheduleFormField(t("频率"), frequency));
+
+    const at = scheduleInput("at", "time", "");
+    at.value = "09:00";
+    at.step = "60";
+    const atField = scheduleFormField(t("时间"), at);
+    atField.dataset.scheduleMode = "daily weekly";
+    form.appendChild(atField);
+
+    const weekdays = document.createElement("div");
+    weekdays.className = "schedule-field schedule-weekdays";
+    weekdays.dataset.scheduleMode = "weekly";
+    const weekdayLabel = document.createElement("span");
+    weekdayLabel.textContent = t("星期");
+    const weekdayList = document.createElement("div");
+    weekdayList.className = "schedule-weekday-list";
+    ["一", "二", "三", "四", "五", "六", "日"].forEach((name, index) => {
+      const item = document.createElement("label");
+      const box = document.createElement("input");
+      box.type = "checkbox";
+      box.name = "days";
+      box.value = String(index + 1);
+      const text = document.createElement("span");
+      text.textContent = t(name);
+      item.append(box, text);
+      weekdayList.appendChild(item);
+    });
+    weekdays.append(weekdayLabel, weekdayList);
+    form.appendChild(weekdays);
+
+    const every = scheduleInput("every", "text", t("30m / 2h / 1d"));
+    every.value = "1h";
+    const everyField = scheduleFormField(t("间隔"), every);
+    everyField.dataset.scheduleMode = "interval";
+    form.appendChild(everyField);
+
+    const hourly = document.createElement("div");
+    hourly.className = "schedule-pair";
+    hourly.dataset.scheduleMode = "hourly";
+    const hours = scheduleInput("every_hours", "number", "");
+    hours.min = "1";
+    hours.max = "24";
+    hours.value = "1";
+    hours.inputMode = "numeric";
+    const minutes = scheduleInput("minute", "number", "");
+    minutes.min = "0";
+    minutes.max = "59";
+    minutes.value = "0";
+    minutes.inputMode = "numeric";
+    hourly.append(scheduleFormField(t("每几小时"), hours), scheduleFormField(t("分钟"), minutes));
+    form.appendChild(hourly);
+
+    const error = document.createElement("p");
+    error.className = "schedule-form-error";
+    error.setAttribute("role", "alert");
+    error.hidden = true;
+    form.appendChild(error);
+
+    const actions = document.createElement("div");
+    actions.className = "schedule-form-actions";
+    const cancel = document.createElement("button");
+    cancel.type = "button";
+    cancel.className = "schedule-cancel";
+    cancel.dataset.schedule = "cancel";
+    cancel.textContent = t("取消");
+    const create = document.createElement("button");
+    create.type = "submit";
+    create.className = "schedule-submit";
+    create.textContent = t("创建");
+    actions.append(cancel, create);
+    form.appendChild(actions);
+
+    body.appendChild(form);
+    syncScheduleForm(form);
+    form.focus({ preventScroll: true });
+    form.addEventListener("change", (event) => {
+      if (event.target !== frequency) return;
+      syncScheduleForm(form);
+      positionSchedulePanel();
+    });
+    positionSchedulePanel();
+  }
+
+  function showScheduleList() {
+    if (!schedulePanel) return;
+    const body = schedulePanel.querySelector(".schedule-body");
+    const add = schedulePanel.querySelector('[data-schedule="new"]');
+    if (add) add.hidden = false;
+    body.textContent = "";
+    const loading = document.createElement("p");
+    loading.className = "schedule-empty";
+    loading.textContent = t("正在读取…");
+    body.appendChild(loading);
+    if (add && !add.hidden) add.focus({ preventScroll: true });
+    positionSchedulePanel();
+    loadSchedules();
+  }
+
   async function loadSchedules() {
     if (!schedulePanel) return;
     const body = schedulePanel.querySelector(".schedule-body");
@@ -3129,6 +3508,7 @@
       failed.className = "schedule-empty";
       failed.textContent = t("读取失败，请稍后重试");
       body.appendChild(failed);
+      positionSchedulePanel();
       return;
     }
     const rows = Array.isArray(result.data.schedules) ? result.data.schedules : [];
@@ -3137,44 +3517,55 @@
       empty.className = "schedule-empty";
       empty.textContent = t("还没有定时任务");
       body.appendChild(empty);
+      positionSchedulePanel();
       return;
     }
     rows.forEach((row) => body.appendChild(scheduleRowNode(row)));
+    positionSchedulePanel();
   }
 
   async function openSchedulePanel(anchor) {
-    if (schedulePanel) { closeSchedulePanel(); return; }
+    if (schedulePanel) { closeSchedulePanel(false); return; }
+    schedulePanelAnchor = anchor || null;
     const panel = document.createElement("div");
     panel.className = "popover schedule-popover";
     panel.setAttribute("role", "dialog");
+    panel.setAttribute("aria-label", t("定时任务"));
+    panel.tabIndex = -1;
     const head = document.createElement("div");
     head.className = "schedule-head";
     const label = document.createElement("strong");
     label.textContent = t("定时任务");
+    const tools = document.createElement("div");
+    tools.className = "schedule-head-actions";
+    const add = document.createElement("button");
+    add.type = "button";
+    add.className = "icon-btn schedule-add";
+    add.dataset.schedule = "new";
+    add.setAttribute("aria-label", t("新建定时任务"));
+    add.title = t("新建定时任务");
+    add.innerHTML = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>';
     const close = document.createElement("button");
     close.type = "button";
     close.className = "icon-btn";
     close.dataset.schedule = "close";
     close.setAttribute("aria-label", t("关闭"));
     close.innerHTML = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg>';
-    head.append(label, close);
+    tools.append(add, close);
+    head.append(label, tools);
     const body = document.createElement("div");
     body.className = "schedule-body";
-    const loading = document.createElement("p");
-    loading.className = "schedule-empty";
-    loading.textContent = t("正在读取…");
-    body.appendChild(loading);
     panel.append(head, body);
     document.body.appendChild(panel);
     schedulePanel = panel;
-    const rect = anchor && anchor.getBoundingClientRect ? anchor.getBoundingClientRect() : { left: 16, bottom: 60 };
-    panel.style.left = Math.round(Math.max(8, Math.min(rect.left, window.innerWidth - 340))) + "px";
-    panel.style.top = Math.round(Math.min(window.innerHeight - 120, rect.bottom + 6)) + "px";
+    positionSchedulePanel();
     panel.addEventListener("click", async (event) => {
       const button = event.target.closest("[data-schedule]");
       if (!button) return;
       const action = button.dataset.schedule;
-      if (action === "close") { closeSchedulePanel(); return; }
+      if (action === "close") { closeSchedulePanel(true); return; }
+      if (action === "new") { renderScheduleForm(); return; }
+      if (action === "cancel") { showScheduleList(); return; }
       const id = button.dataset.id;
       if (!id) return;
       if (action === "toggle") {
@@ -3187,7 +3578,14 @@
       }
       loadSchedules();
     });
-    loadSchedules();
+    panel.addEventListener("submit", (event) => {
+      const form = event.target.closest(".schedule-form");
+      if (!form) return;
+      event.preventDefault();
+      submitScheduleForm(form);
+    });
+    showScheduleList();
+    panel.focus({ preventScroll: true });
   }
 
   window.openSchedulePanel = openSchedulePanel;
@@ -3196,6 +3594,12 @@
       closeSchedulePanel();
     }
   });
+  document.addEventListener("keydown", (event) => {
+    if (!schedulePanel || event.key !== "Escape" || event.isComposing) return;
+    event.preventDefault();
+    event.stopPropagation();
+    closeSchedulePanel(true);
+  }, true);
 
   if (document.readyState === "loading") {
     document.addEventListener("DOMContentLoaded", () => { startBridge(); }, { once: true });
@@ -3203,12 +3607,3 @@
     startBridge();
   }
 })();
-
-/* PRD P16: remote control is experimental; show a clear placeholder instead of a dead control. */
-document.addEventListener('click', (event) => {
-  const trigger = event.target?.closest?.('[data-do="remote"]');
-  if (!trigger) return;
-  event.preventDefault();
-  event.stopImmediatePropagation();
-  if (typeof toast === 'function') toast(t('此功能开发中'));
-}, true);

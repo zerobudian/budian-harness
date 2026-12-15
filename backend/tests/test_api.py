@@ -138,7 +138,7 @@ def test_models_and_health_are_available(client):
 
     models = client.get("/api/models").json()
     assert models["source"] == "preset"
-    assert len(models["models"]) == 5
+    assert len(models["models"]) == 7
 
 
 def test_deepseek_provider_uses_its_own_catalog(tmp_path):

@@ -194,7 +194,7 @@ async def test_web_fetch_rejects_reserved_dns_answer(monkeypatch):
     assert result.is_error
     payload = _assert_wrapped(result.content)
     assert "拒绝访问非公网地址" in payload
-    assert "已禁用远端回退" in payload
+    assert "安全原因，未发送到远端 Fetch API" in payload
 
 
 async def test_web_fetch_failure_is_wrapped(monkeypatch):
@@ -206,7 +206,27 @@ async def test_web_fetch_failure_is_wrapped(monkeypatch):
     assert result.is_error
     payload = _assert_wrapped(result.content)
     assert "直连抓取失败" in payload and INJECTION in payload
-    assert "已禁用远端回退" in payload
+    assert "未配置 DeepSeek Search API Key，无回退路径" in payload
+
+
+async def test_web_fetch_fallback_output_is_wrapped(monkeypatch):
+    async def failing(url, *, transport=None):
+        raise ValueError("HTTP 403")
+
+    class FakeFetchClient:
+        async def fetch(self, url):
+            return {"title": "Rendered", "content": INJECTION}
+
+    monkeypatch.setattr(web_mod, "_direct_fetch", failing)
+    result = await WebFetchTool().run(
+        {"url": "https://example.com/x"},
+        _ctx(SimpleNamespace(search_client=FakeFetchClient())),
+    )
+    assert result.is_error is False
+    assert result.data["via"] == "deepseek-fetch"
+    payload = _assert_wrapped(result.content)
+    assert "已回退 DeepSeek Fetch API" in payload
+    assert INJECTION in payload
 
 
 # ---------- browser ----------

@@ -24,7 +24,7 @@ PROTOCOLS: frozenset[str] = frozenset(
     {"openai-chat", "openai-responses", "anthropic-messages"}
 )
 KEYCHAIN_SERVICE = "budian-harness"
-SETTINGS_VERSION = 1
+SETTINGS_VERSION = 2
 
 
 class SettingsError(Exception):
@@ -44,6 +44,8 @@ class ModelConfig:
     protocol: str | None = None
     # 节约模式：仅在模型原本 context > 384K 时把上下文上限压到 384K。
     economy_context: bool = False
+    # 模型级开关：预设可以保留全部模型，但只让用户选择的模型出现在模型选择器。
+    enabled: bool = True
 
 
 @dataclass
@@ -309,6 +311,7 @@ def _validate_model(model: ModelConfig, index: int) -> ModelConfig:
     economy_context = _require_bool(
         model.economy_context, f"models[{index}].economy_context"
     )
+    enabled = _require_bool(model.enabled, f"models[{index}].enabled")
 
     if isinstance(model.efforts, (str, bytes)) or not isinstance(
         model.efforts, Sequence
@@ -348,6 +351,7 @@ def _validate_model(model: ModelConfig, index: int) -> ModelConfig:
         default_effort=default_effort,
         protocol=protocol,
         economy_context=economy_context,
+        enabled=enabled,
     )
 
 
@@ -412,6 +416,7 @@ def _model_to_dict(model: ModelConfig) -> dict[str, Any]:
         "default_effort": model.default_effort,
         "protocol": model.protocol,
         "economy_context": model.economy_context,
+        "enabled": model.enabled,
     }
 
 
@@ -430,6 +435,7 @@ def _model_from_dict(data: Mapping[str, Any]) -> ModelConfig:
         default_effort=data.get("default_effort", ""),
         protocol=data.get("protocol"),
         economy_context=data.get("economy_context", False),
+        enabled=data.get("enabled", True),
     )
 
 
@@ -469,6 +475,101 @@ def _provider_from_dict(data: Mapping[str, Any]) -> ProviderConfig:
     )
 
 
+def _opencode_go_default_models() -> list[ModelConfig]:
+    """OpenCode Go 预设：全部模型都进配置，默认只启用额度最充足的四个。
+
+    Claude / GPT / GLM 5.4 仍在供应商详情页里，可以按需打开；模型级开关
+    避免把它们挤进模型选择器。
+    """
+
+    return [
+        ModelConfig(
+            id="deepseek-v4.1-flash",
+            name="DeepSeek V4.1 Flash",
+            context=1_000_000,
+            output=384_000,
+            image=True,
+            native_search=False,
+            efforts=["low", "high", "max"],
+            default_effort="high",
+            protocol="openai-chat",
+            enabled=True,
+        ),
+        ModelConfig(
+            id="glm-5.3",
+            name="GLM 5.3",
+            context=1_000_000,
+            output=131_072,
+            image=False,
+            native_search=False,
+            efforts=["low", "high", "max"],
+            default_effort="high",
+            protocol="openai-chat",
+            enabled=True,
+        ),
+        ModelConfig(
+            id="kimi-k3.1-pro",
+            name="Kimi K3.1 Pro",
+            context=1_048_576,
+            output=1_048_576,
+            image=True,
+            native_search=False,
+            efforts=["low", "high", "max"],
+            default_effort="high",
+            protocol="openai-chat",
+            enabled=True,
+        ),
+        ModelConfig(
+            id="minimax-m4",
+            name="MiniMax M4",
+            context=1_000_000,
+            output=524_288,
+            image=True,
+            native_search=False,
+            efforts=["low", "medium", "high", "xhigh", "max"],
+            default_effort="high",
+            protocol="openai-chat",
+            enabled=True,
+        ),
+        ModelConfig(
+            id="glm-5.4",
+            name="GLM 5.4",
+            context=1_048_576,
+            output=131_072,
+            image=True,
+            native_search=False,
+            efforts=["low", "high", "max"],
+            default_effort="high",
+            protocol="openai-chat",
+            enabled=False,
+        ),
+        ModelConfig(
+            id="claude-haiku-5-5",
+            name="Claude Haiku 5.5",
+            context=1_048_576,
+            output=128_000,
+            image=True,
+            native_search=False,
+            efforts=["low", "medium", "high", "xhigh", "max"],
+            default_effort="high",
+            protocol="anthropic-messages",
+            enabled=False,
+        ),
+        ModelConfig(
+            id="gpt-6-luna",
+            name="GPT-6 Luna",
+            context=1_050_000,
+            output=128_000,
+            image=True,
+            native_search=False,
+            efforts=["none", "low", "medium", "high", "xhigh", "max"],
+            default_effort="high",
+            protocol="openai-responses",
+            enabled=False,
+        ),
+    ]
+
+
 def default_settings() -> list[ProviderConfig]:
     """Return the two PRD presets without writing anything to disk."""
 
@@ -499,63 +600,7 @@ def default_settings() -> list[ProviderConfig]:
         protocol="openai-chat",
         base_url="https://opencode.ai/inference/go",
         enabled=True,
-        models=[
-            ModelConfig(
-                id="deepseek-v4.1-flash",
-                name="DeepSeek V4.1 Flash",
-                context=1_000_000,
-                output=384_000,
-                image=True,
-                native_search=False,
-                efforts=["low", "high", "max"],
-                default_effort="high",
-                protocol="openai-chat",
-            ),
-            ModelConfig(
-                id="glm-5.3",
-                name="GLM 5.3",
-                context=1_000_000,
-                output=131_072,
-                image=False,
-                native_search=False,
-                efforts=["low", "high", "max"],
-                default_effort="high",
-                protocol="openai-chat",
-            ),
-            ModelConfig(
-                id="kimi-k3.1-pro",
-                name="Kimi K3.1 Pro",
-                context=1_048_576,
-                output=1_048_576,
-                image=True,
-                native_search=False,
-                efforts=["low", "high", "max"],
-                default_effort="high",
-                protocol="openai-chat",
-            ),
-            ModelConfig(
-                id="claude-haiku-5-5",
-                name="Claude Haiku 5.5",
-                context=1_000_000,
-                output=128_000,
-                image=True,
-                native_search=False,
-                efforts=["low", "medium", "high", "xhigh", "max"],
-                default_effort="high",
-                protocol="anthropic-messages",
-            ),
-            ModelConfig(
-                id="gpt-6-luna",
-                name="GPT-6 Luna",
-                context=1_050_000,
-                output=128_000,
-                image=True,
-                native_search=False,
-                efforts=["none", "low", "medium", "high", "xhigh", "max"],
-                default_effort="high",
-                protocol="openai-responses",
-            ),
-        ],
+        models=_opencode_go_default_models(),
     )
 
     return [deepseek, opencode_go]
@@ -568,7 +613,7 @@ class SettingsStore:
         self,
         path: Path,
         secrets: SecretStore,
-        max_models: int = 5,
+        max_models: int = 20,
     ) -> None:
         if (
             isinstance(max_models, bool)
@@ -633,6 +678,52 @@ class SettingsStore:
         self._providers = providers
         self._restrict_permissions(self.path)
         return [copy.deepcopy(provider) for provider in providers.values()]
+
+    def migrate_presets(self) -> bool:
+        """Upgrade pre-v2 settings to the expanded OpenCode Go preset.
+
+        Version 1 had no model-level switch, so every saved model was implicitly
+        enabled.  Apply the new default enable set once, append missing preset
+        models, and persist version 2; later user choices are left untouched.
+        """
+
+        if not self.path.exists():
+            return False
+        try:
+            raw = self.path.read_text(encoding="utf-8")
+            data = json.loads(raw)
+        except (OSError, json.JSONDecodeError):
+            return False
+        if not isinstance(data, Mapping):
+            return False
+        if data.get("version", 1) >= SETTINGS_VERSION:
+            return False
+        try:
+            providers = self.load()
+        except SettingsError:
+            return False
+
+        defaults = {model.id: model for model in _opencode_go_default_models()}
+        for provider in providers:
+            if provider.id != "opencode-go":
+                continue
+            existing = {model.id: model for model in provider.models}
+            ordered: list[ModelConfig] = []
+            for preset in defaults.values():
+                existing_model = existing.pop(preset.id, None)
+                if existing_model is not None:
+                    existing_model.enabled = preset.enabled
+                    ordered.append(existing_model)
+                else:
+                    ordered.append(copy.deepcopy(preset))
+            # Preserve user-added custom models after the known preset entries.
+            ordered.extend(existing.values())
+            provider.models = ordered
+        try:
+            self.save(providers)
+        except SettingsError:
+            return False
+        return True
 
     def save(
         self, providers: Sequence[ProviderConfig] | None = None

@@ -88,13 +88,81 @@ def test_reasoning_replay_rebuilds_thinking_step():
     assert "thought.reasoning = thought.reasoning || data.reasoning;" in bridge
 
 
-def test_completed_trace_is_open_and_thinking_state_is_in_render_signature():
-    """ZCode 式分段：已完成过程默认展开，每步成行。
+def test_completed_trace_defaults_closed_and_choices_survive_slot_signatures():
+    """ZCode 式分段：已完成过程默认收起；用户选择按 trace/思考步保存，且进入槽位签名。
 
-    点击思考按钮会改 cotExpandedStep/cotCollapsedSteps 后 renderFeed()；
-    若这两个状态不进 assistantSignature，分段缓存会复用旧 HTML，表现成点了没反应。
+    旧实现用全局 cotExpandedStep/cotCollapsedSteps 驱动整段 renderFeed()；
+    现在选择存入 traceOpenChoice/cotOpenChoice，traceSlotSignature 与
+    traceStepFingerprint 必须感知它们，否则局部补丁会复用旧节点，表现为点了没反应。
     """
     app = _read("app.js")
-    assert "const traceOpen=Boolean(live?(previous?previous.open:true):(view?view.open:true));" in app
-    assert "step.type==='thinking'?(cotExpandedStep===step.id?'e':cotCollapsedSteps.has(step.id)?'c':'a'):''" in app
-    assert "if(!sameView){cotExpandedStep=null;cotCollapsedSteps.clear();" in app
+    assert "cotExpandedStep" not in app
+    assert "cotCollapsedSteps" not in app
+    for marker in (
+        "const traceOpenChoice=new Map();",
+        "const cotOpenChoice=new Map();",
+        "function resolveTraceOpen",
+        "function resolveCotOpen",
+        "function traceSlotSignature",
+    ):
+        assert marker in app, marker
+
+    trace = app.split("function resolveTraceOpen", 1)[1].split("\n}", 1)[0]
+    assert "if(chosen)" in trace
+    assert "return Boolean(chosen.open)" in trace
+    assert "return Boolean(live)" in trace
+    cot = app.split("function resolveCotOpen", 1)[1].split("\n}", 1)[0]
+    assert "cotOpenChoice.get(step.id)" in cot
+    assert "typeof chosen==='boolean'" in cot
+    assert "return Boolean(live&&step.active&&hasPublicReasoning(step))" in cot
+
+    fingerprint = app.split("function traceStepFingerprint", 1)[1].split("\n}", 1)[0]
+    assert "resolveCotOpen(step,live)" in fingerprint
+    signature = app.split("function traceSlotSignature", 1)[1].split("\n}", 1)[0]
+    assert "resolveTraceOpen(payload.key" in signature
+
+    # 仅消息身份进 assistantSignature；工具/思考过程变化由各槽位签名处理。
+    answers = app.split("function assistantSignature", 1)[1].split("\n}", 1)[0]
+    for forbidden in ("tools", "open", "cot", "streaming"):
+        assert forbidden not in answers
+
+    assert "traceOpenChoice.set(trace.dataset.traceKey,{open:!trace.open,runId:trace.dataset.runId||''});" in app
+    assert "cotOpenChoice.set(value,!open);" in app
+
+
+def test_stale_transient_after_replayed_terminal_cannot_resurrect_busy():
+    """P0：终端事件之后补发的旧 transient（assistant.delta / run.status）不能把 busy 点亮。
+
+    WS 重连回放时，回放期间排队的 transient 没有 seq，旧实现会在已回放的
+    run.completed 之后把它转发给前端；前端 assistant.delta 又 setBusy(true)，
+    而不会再有第二个终态事件，页面就永久卡在“运行中”。
+    """
+    bridge = _read("api-bridge.js")
+    assert (
+        'if (event.transient && typeof event.anchor_seq === "number" && event.anchor_seq < meta.lastSeq) return;'
+        in bridge
+    ), "前端必须丢弃落后于已处理序号（anchor_seq）的旧 transient"
+    assert "terminalEpoch: 0," in bridge
+    assert bridge.count("meta.terminalEpoch += 1;") >= 3, "四个终态路径都应推进终态代次"
+
+
+def test_late_202_409_receipts_cannot_rearm_busy_after_terminal():
+    """发送请求在途期间 run 已终态时，迟到的 202/409 不能再次 setBusy(true)。"""
+    bridge = _read("api-bridge.js")
+    assert "const requestTerminalEpoch = meta.terminalEpoch;" in bridge
+    guard = "if (isVisibleSession(sid) && meta.terminalEpoch === requestTerminalEpoch) setBusy(true);"
+    assert bridge.count(guard) == 2, "202 与 409 两个分支都必须比对终态代次"
+
+
+def test_cancel_ack_for_terminal_run_clears_stuck_busy():
+    """取消请求返回“run 已终态”时，若终态事件丢失，必须按回执清 busy。
+
+    反馈 P0 里用户正是按停止键也无法退出运行中（旧实现只提示“已请求停止运行”）。
+    """
+    bridge = _read("api-bridge.js")
+    assert "const finishEnded = () => {" in bridge
+    assert "if (meta.activeRunId !== runId) return;" in bridge, "期间已有新 run 时不能误清"
+    assert (
+        'payload.cancelled === false && ["completed", "failed", "cancelled", "interrupted"].includes(status)'
+        in bridge
+    )

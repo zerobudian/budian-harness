@@ -93,10 +93,20 @@ def test_default_settings_match_prd_presets():
         "deepseek-v4.1-flash",
         "glm-5.3",
         "kimi-k3.1-pro",
+        "minimax-m4",
+        "glm-5.4",
         "claude-haiku-5-5",
         "gpt-6-luna",
     ]
     by_id = {model.id: model for model in opencode_go.models}
+    assert {model.id for model in opencode_go.models if model.enabled} == {
+        "deepseek-v4.1-flash",
+        "glm-5.3",
+        "kimi-k3.1-pro",
+        "minimax-m4",
+    }
+    assert by_id["glm-5.4"].context == 1_048_576
+    assert by_id["minimax-m4"].output == 524_288
     assert by_id["deepseek-v4.1-flash"].context == 1_000_000
     assert by_id["deepseek-v4.1-flash"].output == 384_000
     assert by_id["glm-5.3"].output == 131_072
@@ -179,16 +189,87 @@ def test_model_economy_context_roundtrip(store, settings_path, secrets):
     assert legacy.load()[-1].models[0].economy_context is False
 
 
-def test_rejects_more_than_five_models(store):
-    five = [make_model(f"model-{index}") for index in range(5)]
-    store.upsert_provider(make_provider("five", models=five))
-    assert len(store.get_provider("five").models) == 5
+def test_model_enabled_defaults_and_roundtrip(store, settings_path, secrets):
+    store.upsert_provider(
+        make_provider("rules", models=[make_model("off", enabled=False), make_model("on")])
+    )
+    assert [model.enabled for model in store.get_provider("rules").models] == [False, True]
 
-    six = [make_model(f"model-{index}") for index in range(6)]
-    with pytest.raises(SettingsError, match="at most 5 models"):
-        store.upsert_provider(make_provider("six", models=six))
-    assert store.get_provider("six") is None
-    assert len(store.get_provider("five").models) == 5
+    reloaded = SettingsStore(settings_path, secrets)
+    assert [model.enabled for model in reloaded.load()[0].models] == [False, True]
+
+    data = json.loads(settings_path.read_text(encoding="utf-8"))
+    del data["providers"][0]["models"][1]["enabled"]
+    settings_path.write_text(json.dumps(data), encoding="utf-8")
+    legacy = SettingsStore(settings_path, secrets)
+    assert [model.enabled for model in legacy.load()[0].models] == [False, True]
+
+
+def test_migrates_v1_opencode_preset_to_all_models(tmp_path, settings_path, secrets):
+    store = SettingsStore(settings_path, secrets)
+    deepseek, opencode = default_settings()
+    store.upsert_provider(deepseek)
+    store.upsert_provider(opencode)
+
+    # Simulate a version-1 file: only the old five models, no per-model switch.
+    data = json.loads(settings_path.read_text(encoding="utf-8"))
+    data["version"] = 1
+    for provider in data["providers"]:
+        provider["models"] = [
+            model
+            for model in provider["models"]
+            if model["id"] not in {"glm-5.4", "minimax-m4"}
+        ]
+        for model in provider["models"]:
+            model.pop("enabled", None)
+    settings_path.write_text(json.dumps(data), encoding="utf-8")
+
+    migrated = SettingsStore(settings_path, secrets)
+    assert migrated.load()[1].models[0].enabled is True
+    assert migrated.migrate_presets() is True
+
+    saved = json.loads(settings_path.read_text(encoding="utf-8"))
+    assert saved["version"] == 2
+    by_id = {
+        model["id"]: model
+        for provider in saved["providers"]
+        if provider["id"] == "opencode-go"
+        for model in provider["models"]
+    }
+    assert set(by_id) == {
+        "deepseek-v4.1-flash",
+        "glm-5.3",
+        "kimi-k3.1-pro",
+        "minimax-m4",
+        "glm-5.4",
+        "claude-haiku-5-5",
+        "gpt-6-luna",
+    }
+    assert {model_id for model_id, model in by_id.items() if model["enabled"]} == {
+        "deepseek-v4.1-flash",
+        "glm-5.3",
+        "kimi-k3.1-pro",
+        "minimax-m4",
+    }
+    # Already migrated: a user's later enable/disable choices must survive restart.
+    by_id["glm-5.4"]["enabled"] = True
+    settings_path.write_text(json.dumps(saved), encoding="utf-8")
+    kept = SettingsStore(settings_path, secrets)
+    assert kept.migrate_presets() is False
+    kept_models = {model.id: model for model in kept.load()[1].models}
+    assert kept_models["glm-5.4"].enabled is True
+
+
+def test_rejects_more_than_twenty_models(store):
+    twenty = [make_model(f"model-{index}") for index in range(20)]
+    store.upsert_provider(make_provider("twenty", models=twenty))
+    assert len(store.get_provider("twenty").models) == 20
+
+    twenty_one = [make_model(f"model-{index}") for index in range(21)]
+    with pytest.raises(SettingsError, match="at most 20 models"):
+        store.upsert_provider(make_provider("twenty-one", models=twenty_one))
+    assert store.get_provider("twenty-one") is None
+    assert len(store.get_provider("twenty").models) == 20
 
 
 def test_custom_max_models_is_enforced(settings_path, secrets):

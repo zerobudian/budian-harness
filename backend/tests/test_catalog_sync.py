@@ -22,12 +22,16 @@ def _app(tmp_path):
                       provider=MockProvider())
 
 
-def test_default_presets_keep_the_five_prd_models():
-    """预设不是"过期"，而是某些模型被工作区禁用；目录接口看不到它们。"""
+def test_default_presets_keep_all_opencode_models():
+    """预设保留全部模型；默认启用规则交给模型级开关。"""
     opencode = next(p for p in default_settings() if p.id == "opencode-go")
     assert [m.id for m in opencode.models] == [
-        "deepseek-v4.1-flash", "glm-5.3", "kimi-k3.1-pro", "claude-haiku-5-5", "gpt-6-luna",
+        "deepseek-v4.1-flash", "glm-5.3", "kimi-k3.1-pro", "minimax-m4",
+        "glm-5.4", "claude-haiku-5-5", "gpt-6-luna",
     ]
+    assert {m.id for m in opencode.models if m.enabled} == {
+        "deepseek-v4.1-flash", "glm-5.3", "kimi-k3.1-pro", "minimax-m4",
+    }
 
 
 def test_sync_merges_and_never_drops_entitled_models(tmp_path, monkeypatch):

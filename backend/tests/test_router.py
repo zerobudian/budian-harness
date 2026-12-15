@@ -161,12 +161,12 @@ def test_anthropic_and_responses_routes_use_their_adapters(tmp_path):
     assert anthropic.protocol == "anthropic-messages"
     assert isinstance(anthropic.adapter, AnthropicMessagesProvider)
     assert anthropic.adapter.api_key == "key-anthropic-direct"
-    assert anthropic.adapter.messages_path == "/anthropic/v1/messages"
+    assert anthropic.adapter.messages_path == "/v1/messages"
     assert anthropic.adapter.user_agent == "router-test-agent"
     assert anthropic.adapter.timeout == 42
     assert (
         anthropic.adapter.endpoint
-        == "https://anthropic.example.com/anthropic/v1/messages"
+        == "https://anthropic.example.com/v1/messages"
     )
 
     responses = router.resolve("gpt-model")
@@ -174,13 +174,58 @@ def test_anthropic_and_responses_routes_use_their_adapters(tmp_path):
     assert responses.protocol == "openai-responses"
     assert isinstance(responses.adapter, OpenAIResponsesProvider)
     assert responses.adapter.api_key == "key-responses-direct"
-    assert responses.adapter.responses_path == "/openai/v1/responses"
+    assert responses.adapter.responses_path == "/v1/responses"
     assert responses.adapter.user_agent == "router-test-agent"
     assert responses.adapter.timeout == 42
     assert (
         responses.adapter.endpoint
-        == "https://responses.example.com/openai/v1/responses"
+        == "https://responses.example.com/v1/responses"
     )
+
+
+def test_minimax_mplan_anthropic_endpoint(tmp_path):
+    """MiniMax M Plan 用 Anthropic 兼容端点：Base URL 是 /anthropic，补 /v1/messages。"""
+    for base_url in (
+        "https://api.minimax.cn/anthropic",
+        "https://api.minimax.io/anthropic",
+    ):
+        provider = make_provider(
+            "minimax-mplan",
+            protocol="anthropic-messages",
+            base_url=base_url,
+            models=[make_model("MiniMax-M4", protocol="anthropic-messages")],
+        )
+        router, _ = make_router(tmp_path, [provider])
+        route = router.resolve("MiniMax-M4")
+
+        assert isinstance(route.adapter, AnthropicMessagesProvider)
+        assert route.adapter.messages_path == "/v1/messages"
+        assert route.adapter.endpoint == f"{base_url}/v1/messages"
+
+
+def test_generic_openai_chat_presets_keep_base_url_version(tmp_path):
+    """GLM / MiniMax 按量预设的 Base URL 已带版本段，只追加 /chat/completions。"""
+    cases = [
+        ("glm", "https://open.bigmodel.cn/api/paas/v4", "glm-cn-model", "https://open.bigmodel.cn/api/paas/v4/chat/completions"),
+        ("glm-global", "https://api.z.ai/api/paas/v4", "glm-global-model", "https://api.z.ai/api/paas/v4/chat/completions"),
+        ("minimax", "https://api.minimax.cn/v1", "minimax-cn-model", "https://api.minimax.cn/v1/chat/completions"),
+        ("minimax-global", "https://api.minimax.io/v1", "minimax-global-model", "https://api.minimax.io/v1/chat/completions"),
+    ]
+    providers = [
+        make_provider(
+            provider_id,
+            protocol="openai-chat",
+            base_url=base_url,
+            models=[make_model(model_id, protocol="openai-chat")],
+        )
+        for provider_id, base_url, model_id, _ in cases
+    ]
+    router, _ = make_router(tmp_path, providers)
+    for provider_id, _base_url, model_id, expected in cases:
+        route = router.resolve(model_id)
+        assert isinstance(route.adapter, OpenAIChatProvider)
+        assert route.adapter.chat_path == "/chat/completions"
+        assert route.adapter.endpoint == expected
 
 
 def test_disabled_provider_is_skipped_or_rejected(tmp_path):
@@ -317,11 +362,19 @@ def test_default_opencode_models_use_per_model_protocols(tmp_path):
     opencode = next(
         provider for provider in default_settings() if provider.id == "opencode-go"
     )
+    # Claude / GPT are kept in the preset but off by default; explicitly enable
+    # them here so this test still covers their per-model protocols.
+    for model in opencode.models:
+        if model.id in {"claude-haiku-5-5", "gpt-6-luna"}:
+            model.enabled = True
     store.upsert_provider(opencode, api_key="test-key")
     router = ProviderRouter(store, secrets)
 
     for model_id in ("deepseek-v4.1-flash", "claude-haiku-5-5", "gpt-6-luna"):
         assert isinstance(router.resolve(model_id).adapter, OpenCodeGoProvider)
+    # Models kept but disabled in the preset must not be routable until enabled.
+    with pytest.raises(RouterError):
+        router.resolve("glm-5.4")
 
 
 @pytest.mark.asyncio

@@ -62,7 +62,7 @@ function effortParticleMarkup(visibleSparks) {
 }
 
 // 档位刻度与文字标签：两端各留半个拇指半径，保证圆点/文字与滑块中心对齐。
-const EFFORT_THUMB = 32;
+const EFFORT_THUMB = 28;
 function effortStopOffset(index, count) {
   return count < 2 ? 0 : EFFORT_THUMB / 2 - EFFORT_THUMB * index / (count - 1);
 }
@@ -72,13 +72,10 @@ function effortPosition(percent, offset) {
 function effortStopsMarkup(levels, activeIndex) {
   if (!Array.isArray(levels) || levels.length < 2) return '';
   const pos = (index) => effortPosition(index / (levels.length - 1) * 100, effortStopOffset(index, levels.length));
-  const dots = levels.map((level, index) =>
-    '<i class="' + (index === activeIndex ? 'is-active' : '') + '" data-index="' + index + '" style="left:' + pos(index) + '"></i>'
+  // ZCode shows only dot stops, no text labels under the track.
+  return levels.map((level, index) =>
+    '<i class="' + (index === activeIndex ? 'is-active ' : '') + (index <= activeIndex ? 'is-filled' : '') + '" data-index="' + index + '" style="left:' + pos(index) + '"></i>'
   ).join('');
-  const labels = levels.map((level, index) =>
-    '<em class="' + (index === activeIndex ? 'is-active' : '') + '" data-index="' + index + '" style="left:' + pos(index) + '">' + escapeHTML(effortLabels[level] || level) + '</em>'
-  ).join('');
-  return dots + labels;
 }
 
 async function providerApi(path,options={}) {
@@ -131,6 +128,12 @@ function isMiniMaxProvider(provider) {
   return provider.id==='minimax'||provider.preset==='minimax'||host==='api.minimax.cn'||host==='api.minimax.io';
 }
 
+function isGlmProvider(provider) {
+  if(!provider)return false;
+  const host=providerHostname(provider.url||provider.base_url);
+  return provider.id==='glm'||provider.preset==='glm'||host==='open.bigmodel.cn'||host==='api.z.ai'||host==='bigmodel.cn'||host==='z.ai';
+}
+
 function isDeepSeek1214Model(provider,id) {
   if(!provider||!id)return false;
   if(isMiniMaxProvider(provider))return id==='DeepSeek-Flash';
@@ -160,7 +163,7 @@ function pickerProviders() {
     const claimed=new Set();
     return (providerData.configured||[]).filter(p=>p.enabled!==false).map(p=>({
       id:p.id,name:p.name,url:p.base_url,models:(p.models||[]).filter(m=>{
-        if(!m.id||claimed.has(m.id))return false;
+        if(m.enabled===false||!m.id||claimed.has(m.id))return false;
         claimed.add(m.id);return true;
       })
     })).filter(p=>p.models.length);
@@ -169,7 +172,7 @@ function pickerProviders() {
     return providers.filter(p=>!p.disabled).map(p=>({...p,models:p.models.map(id=>{
       const config=presetModelCapability(p.id==='deepseek'?'deepseek':p.preset,id);
       return {id,...(config||{}),efforts:config?.efforts||[]};
-    })}));
+    }).filter(m=>m.enabled!==false)}));
   }
   const mode=providerData.mode;
   if(!providerData.catalog||!Object.hasOwn(providerModes,mode))return [];
@@ -195,13 +198,15 @@ function presetModelCapability(preset,id) {
   if(preset==='deepseek'&&id==='deepseek-flash'){
     return {context:1048576,output:null,image:true,native_search:true,efforts:['low','high','max'],default_effort:'high',protocol:'openai-chat'};
   }
-  const presetTable=preset==='glm'?glmPresetMetadata:preset==='minimax'?minimaxPresetMetadata:
+  const presetTable=preset==='glm'?glmPresetMetadata:(preset==='minimax'||preset==='minimax-mplan')?minimaxPresetMetadata:
     preset==='opencode-go'?opencodeGoModelMetadata:null;
   const config=presetTable&&Object.hasOwn(presetTable,id)?presetTable[id]:null;
   if(!config)return null;
+  const protocol=preset==='minimax-mplan'?'Anthropic Messages':config.protocol;
   return {
-    context:config.context,output:null,image:config.image,native_search:false,efforts:[...config.efforts],default_effort:'high',
-    protocol:{'OpenAI Chat':'openai-chat','OpenAI Responses':'openai-responses','Anthropic Messages':'anthropic-messages'}[config.protocol]
+    context:config.context,output:config.output??null,image:config.image,native_search:false,efforts:[...config.efforts],default_effort:'high',
+    protocol:{'OpenAI Chat':'openai-chat','OpenAI Responses':'openai-responses','Anthropic Messages':'anthropic-messages'}[protocol],
+    enabled:config.enabled!==false
   };
 }
 
@@ -232,15 +237,7 @@ renderStrip=function(){
   // 用短显示名，避免完整 id 在窄工具行被 CSS 截断成 "deepse…"（用户看不到当前模型）；
   // 完整 id 保留在 title 上供悬停查看。shortModelName 由 app.js 提供。
   const shortName=(typeof shortModelName==='function')?shortModelName(model):model;
-  // ≤430px：去掉供应商前缀，只留「V4.1 Flash」这种短名，否则 390 宽会把 Flash 截掉。
-  const fitName=(name)=>{
-    const text=String(name||'');
-    if(window.innerWidth>430)return text;
-    const parts=text.split(' ');
-    if(parts.length>1){const rest=parts.slice(1).join(' ');if(rest.length>=4)return rest;}
-    return text;
-  };
-  if(label){label.textContent=providerData.request||providerData.mode==='loading'?t('正在读取模型…'):providerData.mode==='unavailable'?t('模型目录不可用'):(shortName?fitName(shortName):t('选择模型'));label.title=model||'';}
+  if(label){label.textContent=providerData.request||providerData.mode==='loading'?t('正在读取模型…'):providerData.mode==='unavailable'?t('模型目录不可用'):(shortName||t('选择模型'));label.title=model||'';}
 
   if(level)level.textContent=providerData.request||['loading','unavailable'].includes(providerData.mode)?'':(effortLabels[effort]||(effort?effort.charAt(0).toUpperCase()+effort.slice(1):''));
 };
@@ -248,6 +245,8 @@ renderStrip=function(){
 function providerMark(provider,hideInitial) {
   if(provider.id==='deepseek'||provider.preset==='deepseek')return '<img class="provider-mark official-dsh" src="assets/dsh.svg" alt="">';
   if(isGoProvider(provider))return '<img class="provider-mark official-opencode" src="assets/opencode.svg" alt="">';
+  if(provider.preset==='glm'||isGlmProvider(provider))return '<img class="provider-mark official-glm" src="assets/glm.svg" alt="">';
+  if(provider.preset==='minimax'||provider.preset==='minimax-mplan'||isMiniMaxProvider(provider))return '<img class="provider-mark official-minimax" src="assets/minimax.svg" alt="">';
   // F-P2-7：列表行已显示完整名称，首字母徽标只在名称缺省/弹层单行时使用。
   if(hideInitial)return '';
   return '<span class="provider-initial" aria-hidden="true">'+escapeHTML(provider.name.slice(0,1).toUpperCase())+'</span>';
@@ -339,8 +338,9 @@ function meteorVars(progress, effortName) {
 function pickerContents(provider) {
   const notice=pickerNotice();
   const note=notice?'<p class="picker-status" role="status">'+escapeHTML(notice)+'</p>':'';
-  if(!provider)return '<section class="model-picker" role="dialog" aria-label="'+t('模型选择器')+'">'+(note||'<p class="picker-status">'+t('没有可选模型')+'</p>')+
-    (providerData.request?'':button('picker-settings',t('管理供应商'),undefined,'picker-manage')+button('picker-models-retry',t('重新读取'),undefined,'picker-manage'))+'</section>';
+  const grip='<div class="picker-grip" aria-hidden="true"></div>';
+  if(!provider)return '<section class="model-picker" role="dialog" aria-label="'+t('模型选择器')+'">'+grip+'<div class="picker-body">'+(note||'<p class="picker-status">'+t('没有可选模型')+'</p>')+
+    (providerData.request?'':button('picker-settings',t('管理供应商'),undefined,'picker-manage')+button('picker-models-retry',t('重新读取'),undefined,'picker-manage'))+'</div></section>';
   const rangeIndex = Math.max(0,efforts.indexOf(effort));
   const percent = efforts.length < 2 ? 100 : rangeIndex/(efforts.length-1)*100;
   const sparkCount = meteorSparkCount(effort, percent/100);
@@ -348,13 +348,13 @@ function pickerContents(provider) {
   const progress=effortPosition(percent,effortStopOffset(rangeIndex,efforts.length));
   const speed=(6-4*percent/100).toFixed(2)+'s';
   const hue=(165+110*percent/100).toFixed(1);
-  return '<section class="model-picker" role="dialog" aria-label="'+t('模型选择器')+'">'+
-    '<button type="button" class="picker-provider" data-do="picker-providers" aria-label="'+t('切换供应商')+'">'+providerMark(provider)+'<span>'+escapeHTML(provider.name)+'</span>'+icon('chevron')+'</button>'+note+
-    '<div class="picker-models"><div class="picker-section-head"><div class="picker-section-label">'+t('模型')+'</div>'+button('picker-settings',t('前往设置'),undefined,'picker-settings-link')+'</div><div role="group" aria-label="'+t('可用模型')+'">'+
+  return '<section class="model-picker" role="dialog" aria-label="'+t('模型选择器')+'">'+grip+
+    '<div class="picker-head"><button type="button" class="picker-provider" data-do="picker-providers" aria-label="'+t('切换供应商')+'">'+providerMark(provider)+'<span class="picker-provider-name">'+escapeHTML(provider.name)+'</span>'+icon('chevron')+'</button>'+note+'</div>'+
+    '<div class="picker-body"><div class="picker-models"><div class="picker-section-head"><div class="picker-section-label">'+t('模型')+'</div>'+button('picker-settings',t('前往设置'),undefined,'picker-settings-link')+'</div><div class="picker-model-list" role="group" aria-label="'+t('可用模型')+'">'+
       (provider.models.length ? provider.models.map(({id,image})=>'<button type="button" class="picker-model" data-do="picker-model" data-value="'+escapeHTML(id)+'" title="'+escapeHTML(id)+'" aria-pressed="'+(model===id)+'"><span>'+escapeHTML(typeof shortModelName==='function'?shortModelName(id):id)+'</span>'+(isDeepSeek1214Model(provider,id)?'<span class="release-tail" title="DeepSeek-v4.1-1214">1214</span>':'')+(image?'<span class="vision-badge">'+t('视觉')+'</span>':'')+(model===id?icon('check'):'')+'</button>').join('') : '<p class="picker-empty">'+t('还没有模型')+'</p>')+
     '</div></div>'+
-    (efforts.length?'<div class="picker-thinking'+(effort==='ultra'?' is-ultra':'')+'"><div class="thinking-heading"><label for="effortRange">'+t('思考强度')+'</label><output id="effortLabel" for="effortRange">'+escapeHTML(effortLabels[effort]||effort)+'</output></div><div class="thinking-slider '+sliderClass+'" style="--progress:'+progress+';--particle-duration:'+speed+';--nebula-hue:'+hue+';'+meteorVars(percent/100, effort)+'"><div class="thinking-track"><div class="thinking-fill"></div><div class="thinking-particles" aria-hidden="true">'+effortParticleMarkup()+'</div></div><div class="thinking-stops" data-tiers="'+efforts.length+'" aria-hidden="true">'+effortStopsMarkup(efforts,rangeIndex)+'</div><span class="thinking-thumb" aria-hidden="true"></span><input id="effortRange" type="range" min="0" max="'+(efforts.length-1)+'" step="any" value="'+rangeIndex+'" aria-label="'+t('思考强度')+'" aria-valuetext="'+escapeHTML(effortLabels[effort]||effort)+'" '+(efforts.length===1?'disabled':'')+'></div></div>':'<p class="picker-no-thinking">'+t('此模型未配置思考强度')+'</p>')+
-    (isGoProvider(provider)&&providerData.mode!=='preview'?'<section class="picker-quota" id="pickerQuota" aria-label="'+t('OpenCode Go 额度')+'" aria-live="polite">'+quotaMarkup()+'</section>':'')+'</section>';
+    (efforts.length?'<div class="picker-thinking'+(effort==='ultra'?' is-ultra':'')+'"><div class="thinking-heading"><label for="effortRange">'+t('思考强度')+'</label><output id="effortLabel" for="effortRange">'+escapeHTML(effortLabels[effort]||effort)+'</output></div><div class="thinking-slider '+sliderClass+'" style="--progress:'+progress+';--particle-duration:'+speed+';--nebula-hue:'+hue+';'+meteorVars(percent/100, effort)+'"><div class="thinking-track"><div class="thinking-fill"></div><div class="thinking-particles" aria-hidden="true">'+effortParticleMarkup(sparkCount)+'</div></div><div class="thinking-stops" data-tiers="'+efforts.length+'" aria-hidden="true">'+effortStopsMarkup(efforts,rangeIndex)+'</div><span class="thinking-thumb" aria-hidden="true"></span><input id="effortRange" type="range" min="0" max="'+(efforts.length-1)+'" step="any" value="'+rangeIndex+'" aria-label="'+t('思考强度')+'" aria-valuetext="'+escapeHTML(effortLabels[effort]||effort)+'" '+(efforts.length===1?'disabled':'')+'></div></div>':'<p class="picker-no-thinking">'+t('此模型未配置思考强度')+'</p>')+
+    (isGoProvider(provider)&&providerData.mode!=='preview'?'<section class="picker-quota" id="pickerQuota" aria-label="'+t('OpenCode Go 额度')+'" aria-live="polite">'+quotaMarkup()+'</section>':'')+'</div></section>';
 }
 
 function openModelPicker(anchor=$('modelControl')) {
@@ -369,12 +369,12 @@ function openModelPicker(anchor=$('modelControl')) {
   $('modelControl').setAttribute('aria-expanded','true');
   $('modelControl').setAttribute('aria-haspopup','dialog');
   document.querySelector('.picker-model[aria-pressed="true"]')?.focus({preventScroll:true});
-  if(providerData.mode==='opencode-go'&&providerData.hasKey) requestGoUsage();
+  if((providerData.mode==='opencode-go'&&providerData.hasKey)||(providerData.mode==='router'&&isGoProvider(provider)))requestGoUsage();
 }
 
 function openPickerProviders() {
-  const content = '<section class="model-picker provider-picker" aria-label="'+t('选择供应商')+'"><button type="button" class="picker-back" data-do="picker-back">'+icon('chevron')+'<span>'+t('供应商')+'</span></button><div class="provider-list">'+
-    pickerProviders().map(provider=>'<button type="button" class="picker-provider-option" data-do="picker-provider" data-value="'+escapeHTML(provider.id)+'" '+(provider.id===pickerProviderId?'aria-current="true"':'')+'>'+providerMark(provider)+'<span>'+escapeHTML(provider.name)+'</span>'+(provider.id===pickerProviderId?icon('check'):'')+'</button>').join('')+'</div>'+button('picker-settings',icon('plus')+t('管理供应商'),undefined,'picker-manage')+'</section>';
+  const content = '<section class="model-picker provider-picker" aria-label="'+t('选择供应商')+'"><div class="picker-grip" aria-hidden="true"></div><button type="button" class="picker-back" data-do="picker-back">'+icon('chevron')+'<span>'+t('供应商')+'</span></button><div class="picker-body"><div class="provider-list">'+
+    pickerProviders().map(provider=>'<button type="button" class="picker-provider-option" data-do="picker-provider" data-value="'+escapeHTML(provider.id)+'" '+(provider.id===pickerProviderId?'aria-current="true"':'')+'>'+providerMark(provider)+'<span>'+escapeHTML(provider.name)+'</span>'+(provider.id===pickerProviderId?icon('check'):'')+'</button>').join('')+'</div>'+button('picker-settings',icon('plus')+t('管理供应商'),undefined,'picker-manage')+'</div></section>';
   menu(pickerAnchor||$('modelControl'),content);
   document.querySelector('.picker-provider-option[aria-current]')?.focus({preventScroll:true});
 }
@@ -398,8 +398,10 @@ function updatePickerEffort(value,live=false) {
     slider.setAttribute('data-effort',effort);
     const thinking=document.querySelector('.picker-thinking');
     if(thinking)thinking.classList.toggle('is-ultra',isUltra);
-    slider.querySelectorAll('.thinking-stops i, .thinking-stops em').forEach(node=>{
-      node.classList.toggle('is-active',Number(node.getAttribute('data-index'))===index);
+    slider.querySelectorAll('.thinking-stops i').forEach(node=>{
+      const tier=Number(node.getAttribute('data-index'));
+      node.classList.toggle('is-active',tier===index);
+      node.classList.toggle('is-filled',tier<=index);
     });
     $('effortLabel').textContent=effortLabels[effort]||effort;
     if(!live)$('effortRange').value=String(index);
@@ -438,19 +440,19 @@ function goQuotaRecord(){
   return undefined;
 }
 function quotaMarkup() {
-  if(providerData.mode!=='opencode-go')return '<div class="quota-footer">'+t('此运行模式不提供 Go 额度')+'</div>';
-  if(!providerData.hasKey)return '<div class="quota-footer">'+t('后端未配置 OpenCode Go API Key')+'</div>';
+  if(providerData.mode!=='opencode-go'&&providerData.mode!=='router')return '<div class="quota-footer">'+t('此运行模式不提供 Go 额度')+'</div>';
   const record=goQuotaRecord();
+  const noKey=providerData.mode==='opencode-go'&&!providerData.hasKey;
   const windows=[['rolling',t('5h 窗口')],['weekly',t('周额度')],['monthly',t('月额度')]];
   const hasUsage=windows.some(([id])=>quotaPercent(record?.usage?.[id]?.percent)!==null);
-  const rows=hasUsage?windows.map(([id,label])=>{
-    const meter=record.usage[id],percent=quotaPercent(meter?.percent);
+  const rows=windows.map(([id,label])=>{
+    const meter=record?.usage?.[id],percent=quotaPercent(meter?.percent);
     const tone=percent===null?'':percent>=95?'limited':percent>=75?'warning':'';
-    const bar=percent===null?'<span class="quota-bar" aria-hidden="true"></span>':'<span class="quota-bar" role="progressbar" aria-label="'+escapeHTML(t('{name}已用额度',{name:label}))+'" aria-valuenow="'+percent+'" aria-valuemin="0" aria-valuemax="100"><span style="width:'+percent+'%"></span></span>';
-    return '<div class="quota-row '+tone+'"><span class="quota-name">'+label+'</span><span class="quota-percent">'+(percent===null?'—':percent+'%')+'</span>'+bar+'<span class="quota-reset">'+(meter?.resetsAt?formatQuotaReset(meter.resetsAt):'—')+'</span></div>';
-  }).join(''):'';
-  const status=record?.status==='error'?record.message:record?.status==='ready'?(hasUsage?t('已用额度'):t('后端未返回用量数据')):t('正在读取 Go 额度…');
-  return rows+'<div class="quota-footer"><span>'+escapeHTML(status)+'</span>'+(record?.status&&record.status!=='loading'?button('picker-quota-refresh',t('刷新'),undefined,'quota-refresh'):'')+'</div>';
+    const bar='<span class="quota-bar" '+(percent===null?'aria-hidden="true"':'role="progressbar" aria-label="'+escapeHTML(t('{name}已用额度',{name:label}))+'" aria-valuenow="'+percent+'" aria-valuemin="0" aria-valuemax="100"')+'><span'+(percent===null?'':' style="width:'+percent+'%"')+'></span></span>';
+    return '<div class="quota-row '+tone+'"><span class="quota-head"><span class="quota-name">'+label+'</span><span class="quota-reset">'+(meter?.resetsAt?formatQuotaReset(meter.resetsAt):'—')+'</span><span class="quota-percent">'+(percent===null?'—':percent+'%')+'</span></span>'+bar+'</div>';
+  }).join('');
+  const status=noKey?t('后端未配置 OpenCode Go API Key'):record?.status==='error'?record.message:record?.status==='ready'?(hasUsage?t('已用额度'):t('后端未返回用量数据')):t('正在读取 Go 额度…');
+  return rows+'<div class="quota-footer"><span>'+escapeHTML(status)+'</span>'+(record?.status&&record.status!=='loading'&&!noKey?button('picker-quota-refresh',t('刷新'),undefined,'quota-refresh'):'')+'</div>';
 }
 
 function renderQuota() {
@@ -459,7 +461,8 @@ function renderQuota() {
 }
 
 async function requestGoUsage(force=false) {
-  if(providerData.mode!=='opencode-go'||!providerData.hasKey)return;
+  if(providerData.mode!=='opencode-go'&&providerData.mode!=='router')return;
+  if(providerData.mode==='opencode-go'&&!providerData.hasKey)return;
   const id=goQuotaKey(),cached=quotaCache.get(id);
   if(cached?.status==='loading'||(!force&&Date.now()-cached?.updatedAt<60000))return;
   quotaCache.set(id,{status:'loading'});renderQuota();

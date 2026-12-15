@@ -198,7 +198,7 @@ def test_tool_direct_path_success(monkeypatch):
     assert result.data["via"] == "direct"
 
 
-def test_tool_disables_unsafe_remote_fallback(monkeypatch):
+def test_tool_falls_back_to_deepseek_fetch(monkeypatch):
     async def failing(url, *, transport=None):
         raise ValueError("HTTP 403")
 
@@ -211,8 +211,10 @@ def test_tool_disables_unsafe_remote_fallback(monkeypatch):
     client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
     runtime = SimpleNamespace(search_client=SearchClient(api_key="k", client=client))
     result = asyncio.run(WebFetchTool().run({"url": "https://example.com/js-page"}, _ctx(runtime)))
-    assert result.is_error is True
-    assert "已禁用远端回退" in result.content
+    assert result.is_error is False
+    assert "已回退 DeepSeek Fetch API" in result.content
+    assert "JS-rendered content" in result.content
+    assert result.data["via"] == "deepseek-fetch"
 
 
 def test_tool_error_without_fallback(monkeypatch):
@@ -223,7 +225,7 @@ def test_tool_error_without_fallback(monkeypatch):
     result = asyncio.run(WebFetchTool().run({"url": "https://example.com/x"}, _ctx()))
     assert result.is_error is True
     assert "直连抓取失败：HTTP 500" in result.content
-    assert "已禁用远端回退" in result.content
+    assert "未配置 DeepSeek Search API Key，无回退路径" in result.content
 
 
 def test_tool_requires_url():
@@ -491,6 +493,92 @@ def test_system_fallback_only_on_transport_unavailability(monkeypatch, answer, a
     else:
         with pytest.raises(web_mod.FetchPolicyError):
             _guard_url("https://example.com/")
+
+
+def test_fake_ip_system_dns_is_rechecked_by_hostname_doh(monkeypatch):
+    # Android fake-IP: local DNS returns a reserved address; re-resolve through
+    # controlled DoH and connect only to the validated public answer.
+    monkeypatch.setattr(web_mod, "_cloudflare_resolve", lambda host: (_ for _ in ()).throw(web_mod.ResolverUnavailable()))
+    monkeypatch.setattr(web_mod.socket, "getaddrinfo", lambda *a, **k: _addr_info("198.18.0.40"))
+    seen = []
+
+    def host_query(client, endpoint, name, qtype, content_types):
+        seen.append((endpoint, name, qtype))
+        answers = [{"name": "example.com.", "type": 1, "data": "93.184.216.34"}] if qtype == 1 else []
+        return _doh_response("example.com", qtype, answers)
+
+    monkeypatch.setattr(web_mod, "_host_doh_query", host_query)
+    assert web_mod._resolve_target("https://example.com/") == ("https://example.com/", "93.184.216.34")
+    assert seen == [
+        ("https://cloudflare-dns.com/dns-query", "example.com", 1),
+        ("https://cloudflare-dns.com/dns-query", "example.com", 28),
+    ]
+
+
+@pytest.mark.parametrize("answers", [
+    ("10.0.0.1",),
+    ("127.0.0.1",),
+    ("93.184.216.34", "10.0.0.1"),
+])
+def test_fake_ip_hostname_doh_rejects_non_public_answers(monkeypatch, answers):
+    monkeypatch.setattr(web_mod, "_cloudflare_resolve", lambda host: (_ for _ in ()).throw(web_mod.ResolverUnavailable()))
+    monkeypatch.setattr(web_mod.socket, "getaddrinfo", lambda *a, **k: _addr_info("198.18.0.40"))
+
+    def host_query(client, endpoint, name, qtype, content_types):
+        records = [{"name": "example.com.", "type": 1, "data": ip} for ip in answers] if qtype == 1 else []
+        return _doh_response("example.com", qtype, records)
+
+    monkeypatch.setattr(web_mod, "_host_doh_query", host_query)
+    with pytest.raises(web_mod.FetchPolicyError) as excinfo:
+        _guard_url("https://example.com/")
+    assert "本机 DNS 返回 fake-IP 保留段，DoH 复核失败" in str(excinfo.value)
+    assert "非公网" in str(excinfo.value)
+
+
+def test_fake_ip_doh_failure_is_clear_and_never_requests_target(monkeypatch):
+    monkeypatch.setattr(web_mod, "_cloudflare_resolve", lambda host: (_ for _ in ()).throw(web_mod.ResolverUnavailable()))
+    monkeypatch.setattr(web_mod.socket, "getaddrinfo", lambda *a, **k: _addr_info("198.18.0.40"))
+    monkeypatch.setattr(
+        web_mod, "_host_doh_query",
+        lambda *args, **kwargs: (_ for _ in ()).throw(httpx.ConnectError("blocked")),
+    )
+    calls = []
+
+    def handler(request):
+        calls.append(str(request.url))
+        return httpx.Response(200, text="unexpected")
+
+    with pytest.raises(web_mod.FetchPolicyError) as excinfo:
+        asyncio.run(_direct_fetch("https://example.com/", transport=httpx.MockTransport(handler)))
+    assert "本机 DNS 返回 fake-IP 保留段，DoH 复核失败" in str(excinfo.value)
+    assert calls == []
+
+
+def test_tool_fake_ip_doh_failure_is_safety_error_without_remote_fallback(monkeypatch):
+    monkeypatch.setattr(web_mod, "_cloudflare_resolve", lambda host: (_ for _ in ()).throw(web_mod.ResolverUnavailable()))
+    monkeypatch.setattr(web_mod.socket, "getaddrinfo", lambda *a, **k: _addr_info("198.18.0.40"))
+    monkeypatch.setattr(
+        web_mod, "_host_doh_query",
+        lambda *args, **kwargs: (_ for _ in ()).throw(httpx.ConnectError("blocked")),
+    )
+
+    class Remote:
+        async def fetch(self, url):
+            pytest.fail("fake-IP DoH failure must not be sent to remote fallback")
+
+    result = asyncio.run(WebFetchTool().run(
+        {"url": "https://example.com/"}, _ctx(SimpleNamespace(search_client=Remote()))
+    ))
+    assert result.is_error
+    assert "本机 DNS 返回 fake-IP 保留段，DoH 复核失败" in result.content
+    assert "安全原因，未发送到远端 Fetch API" in result.content
+
+
+def test_non_fake_system_fallback_skips_doh_recheck(monkeypatch):
+    monkeypatch.setattr(web_mod, "_cloudflare_resolve", lambda host: (_ for _ in ()).throw(web_mod.ResolverUnavailable()))
+    monkeypatch.setattr(web_mod.socket, "getaddrinfo", lambda *a, **k: _addr_info("93.184.216.34"))
+    monkeypatch.setattr(web_mod, "_hostname_doh_resolve", lambda host: pytest.fail("non-fake path must be unchanged"))
+    assert web_mod._resolve_target("https://example.com/")[1] == "93.184.216.34"
 
 
 @pytest.mark.parametrize("change", [{"Status": 2}, {"Answer": [{"name": "example.com", "type": 1, "data": "127.0.0.1"}]}, {"Question": []}])

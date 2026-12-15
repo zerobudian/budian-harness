@@ -124,7 +124,7 @@ class ProviderRouter:
             if not provider.enabled:
                 continue
             for model in provider.models:
-                if model.id == model_id:
+                if model.id == model_id and model.enabled:
                     return model.output
         return None
 
@@ -133,7 +133,7 @@ class ProviderRouter:
             if not provider.enabled:
                 continue
             for model in provider.models:
-                if model.id == model_id:
+                if model.id == model_id and model.enabled:
                     return provider, model
         raise RouterError(f"No enabled provider serves model: {model_id}")
 
@@ -154,29 +154,37 @@ class ProviderRouter:
         self, provider: ProviderConfig, protocol: str, api_key: str
     ) -> Provider:
         parsed = urlsplit(provider.base_url)
+        base_path = parsed.path.rstrip("/")
         client = self._shared_client()
         # 没有事件循环时（同步调用/测试）不注入 client，保持适配器自建。
         extra = {"client": client} if client is not None else {}
         if parsed.hostname == "opencode.ai" and parsed.path.rstrip("/") == "/inference/go":
             return OpenCodeGoProvider(api_key=api_key, base_url=provider.base_url, user_agent=self.user_agent, timeout=self.timeout, **extra)
         if protocol == "openai-chat":
-            return self._build_openai_chat(provider, api_key, client)
+            return self._build_openai_chat(provider, api_key, client, base_path)
 
         if protocol == "anthropic-messages":
+            # 通用 Anthropic 兼容端点（如 MiniMax M Plan 的 /anthropic）按官方 Base URL
+            # 语义追加 /v1/messages；Base URL 已含 /v1 时只追加 /messages。
+            # OpenCode Go 网关在上面的分支已单独处理，不走这里。
+            messages_path = "/messages" if base_path.endswith("/v1") else "/v1/messages"
             return AnthropicMessagesProvider(
                 api_key=api_key,
                 base_url=provider.base_url,
                 user_agent=self.user_agent,
                 timeout=self.timeout,
+                messages_path=messages_path,
                 **extra,
             )
 
         if protocol == "openai-responses":
+            responses_path = "/responses" if base_path.endswith("/v1") else "/v1/responses"
             return OpenAIResponsesProvider(
                 api_key=api_key,
                 base_url=provider.base_url,
                 user_agent=self.user_agent,
                 timeout=self.timeout,
+                responses_path=responses_path,
                 **extra,
             )
 
@@ -186,7 +194,11 @@ class ProviderRouter:
         )
 
     def _build_openai_chat(
-        self, provider: ProviderConfig, api_key: str, client: Any = None
+        self,
+        provider: ProviderConfig,
+        api_key: str,
+        client: Any = None,
+        base_path: str = "",
     ) -> OpenAIChatProvider:
         extra = {"client": client} if client is not None else {}
         if _is_deepseek(provider):
@@ -202,10 +214,14 @@ class ProviderRouter:
                 **extra,
             )
 
+        # 通用 OpenAI 兼容端点：预设里的 Base URL 已带版本段（/v1、/api/paas/v4），
+        # 只需追加 /chat/completions；只有裸主机名才补 /v1。
+        chat_path = "/chat/completions" if base_path else "/v1/chat/completions"
         return OpenAIChatProvider(
             api_key=api_key,
             base_url=provider.base_url,
             user_agent=self.user_agent,
             timeout=self.timeout,
+            chat_path=chat_path,
             **extra,
         )

@@ -26,7 +26,13 @@ from budian_harness.app import create_app
 from budian_harness.config import Settings
 from budian_harness.providers import MockProvider
 from budian_harness.tools.base import ToolContext
-from budian_harness.tools.shell import ShellManager, ShellReadTool, ShellTool
+from budian_harness.tools.shell import (
+    ShellManager,
+    ShellReadTool,
+    ShellStartTool,
+    ShellStopTool,
+    ShellTool,
+)
 
 
 def _ctx(tmp_path: Path, *, session_id: str = "ses_bg", run_id: str = "run_bg",
@@ -54,6 +60,16 @@ async def _wait_foreground(
 def _pid_alive(pid: int) -> bool:
     try:
         os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    return True
+
+
+def _group_alive(pgid: int) -> bool:
+    try:
+        os.killpg(pgid, 0)
     except ProcessLookupError:
         return False
     except PermissionError:
@@ -400,3 +416,152 @@ async def test_background_jobs_are_session_scoped(tmp_path):
     stopped = await manager.stop(job.id, session_id="ses_owner")
     assert stopped is not None and stopped["status"] == "stopped"
     await manager.shutdown()
+
+
+async def _wait_until(predicate, *, timeout: float = 5.0) -> bool:
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if predicate():
+            return True
+        await asyncio.sleep(0.02)
+    return False
+
+
+@pytest.mark.asyncio
+async def test_shell_stop_terminates_running_process_group(tmp_path):
+    """shell_stop 必须真正杀掉运行中的进程组，而不是只标记状态。
+
+    回归自 35 工具自测：停止带间隔输出的后台循环后，命令仍继续输出并
+    exit 0。这里断言 leader 与进程组消失、不再收到输出、回执 status 为
+    stopped 且 exit_code 是信号退出码。
+    """
+    events: list[tuple[str, dict]] = []
+    manager = ShellManager(emit=lambda kind, data: events.append((kind, data)))
+    ctx = _ctx(tmp_path, session_id="ses_stop", run_id="run_stop", tool_call_id="call_stop")
+    pid_file = tmp_path / "stop.pid"
+    job = await manager.start_background(
+        f"echo $$ > {pid_file}; while true; do echo tick; sleep 0.05; done",
+        cwd=tmp_path,
+        session_id="ses_stop",
+    )
+    try:
+        assert await _wait_until(lambda: pid_file.exists())
+        pid = int(pid_file.read_text().strip())
+        assert _pid_alive(pid)
+        assert await _wait_until(lambda: "tick" in manager.read(job.id, session_id="ses_stop")["output"])
+        assert job.pgid and job.pgid != os.getpgrp()
+
+        result = await ShellStopTool(manager).run({"shell_id": job.id}, ctx)
+
+        assert result.is_error is False
+        info = result.data["shell"]
+        assert info["status"] == "stopped"
+        assert info["stop_outcome"] == "stopped"
+        assert info["exit_code"] is not None and info["exit_code"] < 0
+        assert info["group_gone"] is True
+        assert "已停止" in result.content
+        assert not _pid_alive(pid)
+        assert await _wait_until(lambda: not _group_alive(job.pgid))
+        assert job.process.returncode is not None
+        assert job.task is not None and job.task.done()
+
+        output_after_stop = manager.read(job.id, session_id="ses_stop")["output"]
+        await asyncio.sleep(0.3)
+        assert manager.read(job.id, session_id="ses_stop")["output"] == output_after_stop
+
+        completed = [
+            data for kind, data in events
+            if kind == "shell.background.completed" and data.get("shell_id") == job.id
+        ]
+        assert completed and completed[-1]["status"] == "stopped"
+    finally:
+        await manager.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_shell_stop_after_natural_completion_is_reported_honestly(tmp_path):
+    """任务已自然完成时 stop 不能谎称\"已停止\"。
+
+    自测报告里的 12:46:43.332 完成事件早于 12:46:44.061 的 shell_stop，
+    status: completed 是真实状态；回执必须说明任务已结束、无需停止。
+    """
+    manager = ShellManager()
+    ctx = _ctx(tmp_path, session_id="ses_done", run_id="run_done", tool_call_id="call_done")
+    job = await manager.start_background("printf done", cwd=tmp_path, session_id="ses_done")
+    try:
+        assert await _wait_until(lambda: job.status != "running")
+        assert job.status == "completed" and job.exit_code == 0
+
+        result = await ShellStopTool(manager).run({"shell_id": job.id}, ctx)
+
+        assert result.is_error is False
+        info = result.data["shell"]
+        assert info["status"] == "completed"
+        assert info["exit_code"] == 0
+        assert info["stop_outcome"] == "already_finished"
+        assert info["group_cleaned"] is False
+        assert "已停止" not in result.content
+        assert "已结束" in result.content
+        assert "无需停止" in result.content
+    finally:
+        await manager.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_shell_stop_cleans_orphan_group_after_leader_exit(tmp_path):
+    """leader 先退出但后代仍占着进程组时，stop 要如实报 completed 并清理残组。"""
+    manager = ShellManager()
+    ctx = _ctx(tmp_path, session_id="ses_orphan", run_id="run_orphan", tool_call_id="call_orphan")
+    job = await manager.start_background(
+        "sleep 30 & echo started", cwd=tmp_path, session_id="ses_orphan",
+    )
+    try:
+        assert await _wait_until(lambda: job.status != "running")
+        assert job.status == "completed" and job.exit_code == 0
+        assert job.pgid and _group_alive(job.pgid)
+
+        result = await ShellStopTool(manager).run({"shell_id": job.id}, ctx)
+
+        assert result.is_error is False
+        info = result.data["shell"]
+        assert info["status"] == "completed"
+        assert info["stop_outcome"] == "already_finished"
+        assert info["group_cleaned"] is True
+        assert info["group_gone"] is True
+        assert "已停止" not in result.content
+        assert "已结束" in result.content
+        assert "已清理残留子进程" in result.content
+        assert await _wait_until(lambda: not _group_alive(job.pgid))
+    finally:
+        await manager.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_shell_stop_escalates_to_sigkill_when_sigterm_is_ignored(tmp_path):
+    """进程忽略 SIGTERM 时，stop 必须在 grace 后升级 SIGKILL 并确认组已消失。"""
+    manager = ShellManager()
+    ctx = _ctx(tmp_path, session_id="ses_kill", run_id="run_kill", tool_call_id="call_kill")
+    pid_file = tmp_path / "sigkill.pid"
+    job = await manager.start_background(
+        f"trap '' TERM; echo $$ > {pid_file}; while true; do echo tick; sleep 0.05; done",
+        cwd=tmp_path,
+        session_id="ses_kill",
+    )
+    try:
+        assert await _wait_until(lambda: pid_file.exists())
+        pid = int(pid_file.read_text().strip())
+        assert _pid_alive(pid)
+        assert await _wait_until(lambda: "tick" in manager.read(job.id, session_id="ses_kill")["output"])
+
+        result = await ShellStopTool(manager).run({"shell_id": job.id}, ctx)
+
+        assert result.is_error is False
+        info = result.data["shell"]
+        assert info["status"] == "stopped"
+        assert info["stop_outcome"] == "stopped"
+        assert info["group_gone"] is True
+        assert "已停止" in result.content
+        assert not _pid_alive(pid)
+        assert await _wait_until(lambda: not _group_alive(job.pgid))
+    finally:
+        await manager.shutdown()

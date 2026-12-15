@@ -1,7 +1,210 @@
-# 长期待办（更新：2026-12-15 上午 · 供应商预设菜单锚点与窄屏名称）
+# 长期待办（更新：2026-12-15 晚间 · 最终收口 177d826）
 
 上一轮暂停点（2026-12-13 16:47）的视觉审计项已清掉一批，本文件按「已完成 / 待确认 / 未动」重排。
 每条都带证据位置或复验方式；恢复时先读本文件，再决定先做哪一批。
+
+## 最终交付（2026-12-15 晚间 · 代码候选 177d826）
+
+> 代码候选：`177d826`（集成 HEAD；已包含 `2d3ca60` 及本轮三项修复/审计测试）；最终交付树还包含
+> 最终文档刷新，以及 `docs/ui-qa/final-qa-report.md` 与 `final-verify/` 的 52 张 QA 截图。最终 main
+> 提交为父 `9a6d799` 的单提交（无 merge 历史，不 push）；本文件是该提交的一部分，故不自引用提交 hash。
+> 已验证：`177d826` 全量 **1022 passed / 531.86s**（墙钟 558s；0 failed / 0 error / 0 skipped；
+> 仅 1 条 pytest-asyncio 配置弃用 warning）；最终 QA 390/1440 × light/dark 四组 **23/23**；
+> 自定义 390/1280 视觉与交互全部通过；trace 语义/回放 135+21 passed。
+> 用户已授权最终提交后安全重启 8787；重启由根代理在最终提交后执行并校验，结果见交付说明。
+
+### 1. 已合入本轮的关闭项
+
+- `d48d2ca`（合并 `873a38b`）：QA harness 的 `composer border` 改读 CSSOM 中匹配
+  `#app .composer` 的声明（含 `@media` 规则与长属性优先级），computed 只保留作对照；
+  补正反例与 evaluate 测试，并记录 `docs/ui-qa/border-check-report.md`（报告基于 `27f86a8`）。
+  **关闭 QA harness 0.5 误报。**
+- `ad009e3`（合并 `177d826`）：`#modelControl` 圆角由 8px 改为 `--zd-radius-xs`（6px），
+  补 `test_ui_composer_picker_zcode.py` 断言；`test_css_contract.py` 的发送键断言收紧到 28px。
+  **关闭 zcomp 圆角。**
+- `f7fd58c`（合并 `00fc2d2`）：补 3 条审计回归——Runtime 存活时弱事件监听不被回收、共享
+  store 丢弃已失效 runtime 监听但保留活跃实例、最后一个订阅者断开后重连由 store 重新预热
+  水位；其中 2 条在 `test_backend_audit_regressions.py`，1 条在 `test_ws_multi_subscriber.py`。
+  **关闭审计测试待补。**
+- 以上基于 `2d3ca60`；该候选已含 zchrome `538b443`、trace `0a989c2`、backend queue `32566bb`、
+  QA 报告 `d65d0bb`、水位复审 `a6c4c4a` 与 docs `9da3fd8`，详细记录见下一节。
+
+### 2. 收尾状态
+
+1. **头部标题栏（P1）**：最终树未合入，仍保留 48px 可见 `.topbar` 与标题；相关改动保留在
+   `ui-fix-header-zcode` 分支/工作树，作为后续 P1 余项。为保留最终复跑与返工缓冲，本次交付采用
+   已通过全量与四组 QA 的 `177d826` 代码树；该 P1 不影响已验收的对话/状态/输入区。
+2. **最终全量 / 最终视觉 / 部署 / 重启**：全量 1022 passed、QA 四组 23/23 已完成（见上方）。
+   最终 main 单提交（父 `9a6d799`）与 8787 安全重启由根代理在交付时执行并校验，结果见交付说明。
+
+## 上一阶段（2026-12-15 深夜二轮 · 2d3ca60）
+
+> 历史快照：zcomp 圆角与 QA harness 0.5 误报已由 177d826 合入关闭；头部 P1 与最终收尾
+> 见顶部“最终候选”。
+
+> 当时候选：`2d3ca60`（含本轮 `538b443`、`0a989c2`、`32566bb`、`d65d0bb`、
+> `0c00e15`、上一版 docs `9da3fd8`；更早的 `f4207cb` 记录见下一节）。
+> 阶段性独立验证：sub-review 在 `0c00e15` 跑出全量 **1007 passed**，干净基线部署预演通过。
+> `0c00e15` 早于 2d3ca60 后续合入的 docs / QA 报告 / trace / queue / zchrome，不能当作
+> 当前候选的最终全量/部署结果。**最终全量、部署与重启决策由根代理收尾**；本文不写未复核的最终数字。
+
+### 1. 本轮合并清单（f4207cb → 2d3ca60）
+
+- `9da3fd8`（合并 `27f86a8`）：刷新本文件与 `docs/delivery-checklist.md` 到 f4207cb 合并状态
+  （即下一节保存的历史版本）。
+- `a6c4c4a`（合并 `0c00e15`）：水位复审补两条直写路径回归——`PUT /api/sessions/{id}/directives`
+  与 `ScheduleRunner` 直接落库 `schedule.fired` 后，transient 水位都能推进。sub-review 以
+  `0c00e15` 做了 1007 passed 与干净基线部署预演。
+- `d65d0bb`（合并 `1d5a549`）：独立 QA 复核输入区/菜单合并，新增
+  `docs/ui-qa/visual-verify-report.md`、`visual_verify.py`、metrics 与截图；被测版本是
+  `6b4ba94`（59e9c9d + 64b49a2），不是当前 2d3ca60。
+- `0a989c2`（合并 `36a47a2`）：修复历史回放里 reasoning / tool 与 assistant 正文的先后顺序：
+  在 assistant 消息中持久化 `reasoning_after_text` / `tool_calls_after_text`，前端按记录重放；
+  `test_runtime_extra.py` 新增 2 条，`test_ui_conversation_zcode.py` 同步顺序契约。关闭上一阶段
+  “分段语义”的顺序缺口。
+- `32566bb`（合并 `5fcf8c9`）：修复超预算单事件丢弃后 WS sender 永久阻塞——队列为空时压入
+  `OVERFLOW_WAKEUP` 哨兵，sender 见到 `dropped_events > 0` 以 1013 结束且不外发哨兵；
+  `test_ws_budget.py` 新增 2 条（含 WS 端到端 1013），更新原断言。关闭上一阶段“后端队列修复”。
+- `538b443`（合并 `2d3ca60`）：zchrome 状态层——状态胶囊/状态面板从 48px 顶栏移到 composer
+  上方，顶栏不再放 `top-task` / `statusPreview`，完成后仍可打开状态面板；状态行合并 reasoning
+  token 并保留 elapsed。新增 `test_ui_composer_status_zcode.py` 5 条，更新 CSS / home /
+  composer / parity 契约。关闭上一阶段“zchrome 状态”部分；标题栏本身仍是 P1 决策。
+
+### 2. 上一阶段待补的闭合情况
+
+- zchrome 头部/状态：状态层已合入；**头部 / 48px 可见标题栏仍未处理**，见下节。
+- 后端队列修复：`32566bb` 已合入。
+- 水位复审：`a6c4c4a` 已合入；sub-review 在 `0c00e15` 有 1007 passed / 干净基线部署预演记录。
+- 分段语义：`0a989c2` 已关闭历史回放顺序缺口，本候选不再单列。
+- 最终全量/部署：历史上尚未收尾；最终结果见顶部“最终交付”。
+
+### 3. 当时未关闭项
+
+- **zchrome P1 标题栏**：ZCode 无 48px 可见会话标题栏；当时 Harness 仍保留 48px `.topbar`
+  与标题，属宿主壳层差异。**最终未合入**（见顶部“收尾状态”）。
+- **最终全量/部署/重启决策**：最终结果见顶部“最终交付”。
+
+## 更早阶段（2026-12-15 晚间至深夜 · f4207cb 合并收口）
+
+> 历史快照：保留 f4207cb 阶段的合并清单与原待补；其中状态层、后端队列、水位复审与
+> 分段语义已由后续候选关闭，当前状态见顶部“最终候选”。
+
+> 集成基线：`f4207cb`（含 `7ca9ed4`、`b36be56`、`64b49a2`、`fe270df`、`60ccd11` 等）。
+> 视觉线主要改动已合入；剩余待补收敛到本节第 8 条。
+> 测试：上一阶段 `59e9c9d` 曾实测 **993 passed / 7:00**（审计 5 条前 988），仅作历史快照，
+> 不代表当前合并结果。**最终全量与部署数字由根代理收尾**；本轮不写未复核的最终数字。
+
+### 1. ZCode 对话页源码级复刻（首页 / 对话 / 输入区）
+
+- **范围**：按 ZCode 源码（截图只作证据）复刻首页、对话页、输入区和模型选择器；用户气泡、
+  过程/正文槽位、动作行、composer 外壳、工具栏、模型菜单等按源码规格重做。
+- **已合入 f4207cb**：
+  - 首页：`6ca854f`（合并 `d74c831`）落地 ZCode home shell；欢迎语测量/拟合有界，
+    无活动时隐藏 `top-task`，保留定时任务与检查器统计入口；守卫
+    `test_ui_home_shell_zcode.py`（6 条）。
+  - 对话页：`49bbf8a`（合并 `4aa94d9`）落地 user / trace / answers / actions / deliverables / agents
+    槽位，增量 patch 保持 answer 根节点与 trace 开合状态；当前 `test_ui_conversation_zcode.py`
+    共 14 条（含下节过程分段的 3 条和 `fe270df` 新增 1 条）。
+  - 输入区/模型选择器：`e24aa0b`（合并 `c5abc84`）落地 ZCode composer 与模型菜单，
+    含 1152/672 内容列、独立模型列表滚动区、额度/档位与触控路径；当前
+    `test_ui_composer_picker_zcode.py` 共 15 条。
+  - `622c17d` 汇总首页/对话/输入区重做并同步更新上述契约。
+  - 对话内容：`fe270df`（合并 `aa6fdfc`）按 ZCode 历史与行样式细化 user bubble
+    （去边框、12px 圆角、改用 `--zd-user-bubble`）、answer 字体/Markdown/代码/表格/
+    推理与工具行、过程间距、hover 才显示的折叠箭头、24px 动作行 + 40px 命中区；
+    streaming 期间隐藏动作行（含分段 active-line）。守卫
+    `test_ui_conversation_zcode.py`（新增 `test_conversation_visuals_follow_zcode_source`）。
+  - 输入区/模型菜单：`64b49a2`（合并 `ce7f118`）继续对齐 ZCode：padding 12 / gap 12、
+    28px 控件与发送键、输入框最大高度 160px、模型/权限/上下文/附件菜单紧凑化，移除触屏
+    模型底部抽屉，composer 弹层锚定输入壳上方，移除流星/粒子/刻度标签；同步更新
+    `test_css_contract.py`、输入区与用量预设契约。
+
+### 2. P0 运行状态修复（WS 重放、202/409、取消）
+
+- `7c7f853`（合并 `d62382f`）修复“run 已结束但页面永久停在运行中/停止键”：
+  - WS 重放：transient 发布时记录已落库最大序号 `anchor_seq`；服务端按回放游标丢弃
+    已被终态覆盖的旧 transient，并在 live 持久化事件送达后推进游标；前端再按
+    `anchor_seq < meta.lastSeq` 丢弃旧事件。
+  - 发送回执：`terminalEpoch` 在终态时推进；迟到的 202 / 409 在点亮 busy 前比较
+    请求开始时记录的代次，不能把已终态会话重新点亮。
+  - 取消：取消接口返回 `cancelled: false` 且 run 已终态，或返回 404 时，按回执清 busy；
+    若期间已换新 run 则不清，避免误伤。
+- 守卫：`test_ws_replay_ordering.py`（4 条，含真实 WS 竞态复现）、
+  `test_frontend_race_contracts.py` 新增 3 条（旧 transient、202/409、取消回执）。
+
+### 3. 过程按模型说话分段（已实现；语义待收口）
+
+- `3a59c80`（合并 `fdafd31`）在 assistant 正文开始时切分过程段：每个 assistant 回合
+  变成“过程段 → 正文段 → 后续过程段”的流程；跨消息合并、流式追加与历史回放用
+  `afterText` 保持同一分段，过程段 key 由首步骤 id 决定，节点和开合选择保持稳定。
+- **按用户明确要求，保留每段模型正文可见，不采用 ZCode 隐藏中间正文的做法**；
+  只对过程做分段和折叠，正文仍完整展示。
+- 守卫：`test_ui_conversation_zcode.py` 新增 3 条（分段、bridge 的 `afterText`、
+  answer 身份与 trace 覆盖保持）。
+- `c86a2e4`（合并 `5a125c6`）补确定性多轮 fixture
+  `backend/tests/fixtures/run_ui_mock_multi_turn.py`：以固定触发词生成
+  thinking/speech/tool 三段过程，供浏览器复现；pytest 不收集该文件。
+- **剩余**：最终分段语义/验收口径待收口，见第 8 条。
+
+### 4. 定时任务面板缩小、键盘焦点与恢复
+
+- `7cf2f2f`（合并 `c4b0417`）：`.schedule-popover` 收到 `min(260px, 100vw - 20px)`，
+  头部增加“+”，内联创建表单（标题/内容/频率/时间/星期/间隔）在提交前校验并调用
+  `POST /api/schedules`，创建后刷新列表；空白 title/prompt 由后端返回 400。
+- `295c4d7`（合并 `082d884`）：面板/表单 `tabIndex=-1` 并接收焦点；Esc 关闭前
+  `stopPropagation()`，不让移动端抽屉抢先处理；关闭（含 Esc）后焦点返回侧栏入口。
+- 守卫：`test_ui_schedule_panel.py`（4 条）、`test_schedules.py` 新增空白校验与
+  重启后任务仍在的 2 条。
+- `60ccd11`（合并 `f4207cb`）收紧定时任务恢复：`PATCH` 只在 disabled→enabled 时重算
+  `next_run_at`；已启用任务显式 `enabled:true` 保留原排期，避免跳过即将触发或停机欠账；
+  跨重启的到期任务只触发一次。守卫：`test_schedules.py` 新增 3 条。
+
+### 5. 协议一次展开与内部版 1.0.1-1215
+
+- `70bad94`（合并 `33691b5`）：用户协议改为正式版八章全文，去掉“草案”；关于页入口
+  与首次引导协议链接都一次打开完整全文，不再用 `details` 折叠；设置页与关于页共用
+  `INTERNAL_VERSION='1.0.1-1215'`，显示“内部版 · 内部版本号 1.0.1-1215”。
+- 守卫：`test_ui_content_contract.py`（4 条）。
+
+### 6. 后端独立审计与 WS 水位硬化
+
+- `7ca9ed4`（合并 `59e9c9d`）：
+  - transient 锚点水位：`EventStore` 在直接写库后通知监听器，`Runtime` 把
+    `EventBus.observe_persisted` 接上，指令、定时触发、建会话等所有落库事件都推进
+    `anchor_seq`，不再滞后到重连后误丢 transient。
+  - 重启重复终态：启动对账若事件日志里已有该 run 的终态，就以该终态收尾 DB 行，
+    不再补发 `run.interrupted`，避免同一 run 出现两个终态事件。
+- 守卫：`test_backend_audit_regressions.py`（3 条）+ `test_schedules.py` 新增 2 条
+  （空白 title/prompt、重启后任务仍在），共 5 条。
+- `60ccd11`（合并 `f4207cb`）收紧 WS 水位生命周期：`EventStore` 监听器改为弱引用，
+  避免共享 store 钉住旧 Runtime/EventBus；`EventBus` 只为活跃订阅者维护水位，最后一个
+  订阅者断开即释放，重新订阅由 store 预热；补双订阅者重放/live/独立断开集成测试。
+  守卫：`test_backend_audit_regressions.py` 2 条 + `test_ws_multi_subscriber.py` 1 条
+  （定时任务 3 条见第 4 节；该提交共新增 6 条）。
+
+### 7. QA parity harness（已合并）
+
+- `b36be56`（合并 `d3b7120`）新增
+  `docs/zcode-parity.md`、`docs/ui-qa/README.md`、`docs/ui-qa/baseline-report.md`、
+  `docs/ui-qa/zcode_parity_capture.py`、`docs/ui-qa/slow_turn_mock.py`、基线截图与
+  `metrics.json`，以及 `test_ui_zcode_parity_contract.py`（4 条）；其中
+  `docs/zcode-parity.md` 明确“源码优先、截图只作证据”和 P0/P1/P2 规则。
+- 自动检查共 23 项，基线（基于 `622c17d`）移动端 **8/23**、桌面 **11/23** 通过；
+  失败表示与 ZCode 目标不一致，不是脚本异常。该基线早于本轮 `fe270df` / `64b49a2`，
+  不能当作当前验收结果；合并后的最终采集与部署信息由根代理收尾。
+
+### 8. 上一阶段剩余待补（历史快照）
+
+1. **zchrome 头部/状态**：顶栏/头部是否移除 48px 可见标题栏仍属产品决策
+   （见 `docs/zcode-parity.md` P1）；composer 状态层/状态胶囊已有未合入的 `ui-fix-zqa`
+   分支，待合并并完成头部/状态整体验收。
+2. **后端队列修复**：尚未完成/合入；需按队列审计问题修复并补回归，不能写成已解决。
+3. **水位复审**：`60ccd11` 已收紧生命周期（弱引用、活跃订阅者水位、最后断开释放、
+   重订阅预热）；未合入的 `ui-review-watermark`（`a6c4c4a`）补了 directives/schedule
+   直写路径测试；仍待复审收口。
+4. **分段语义**：按正文切段和保留中间正文已实现并有 fixture，但最终分段语义/验收口径
+   仍待收口。
+5. **最终全量/部署**：由根代理收尾；本文件不写未复核的最终全量、部署数字。
 
 ## 已完成（2026-12-15 上午 · 供应商预设菜单锚点与窄屏名称）
 

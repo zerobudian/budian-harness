@@ -1,0 +1,723 @@
+/*
+ * ZCode v4 home shell: application frame, sidebar, top bar, empty state,
+ * inspector chrome and the timeline rail. Loaded after the legacy sheets.
+ *
+ * Every rule is scoped to #app or #inspector so the frozen settings, usage and
+ * onboarding surfaces keep their existing appearance. The layout/visual
+ * overrides that still live in the legacy sheets are removed during
+ * integration; this file intentionally avoids any important declaration.
+ */
+
+/* ---------- Application frame ---------- */
+#app {
+  width: 100%;
+  height: 100dvh;
+  margin: 0;
+  border-radius: 0;
+  grid-template-columns:
+    clamp(var(--zd-sidebar-width, 264px), var(--left, 264px), 50%)
+    minmax(0, 1fr)
+    var(--right);
+}
+#app.hide-right {
+  grid-template-columns:
+    clamp(var(--zd-sidebar-width, 264px), var(--left, 264px), 50%)
+    minmax(0, 1fr)
+    0;
+}
+#app.hide-left {
+  grid-template-columns: 0 minmax(0, 1fr) var(--right);
+}
+#app.hide-left.hide-right {
+  grid-template-columns: 0 minmax(0, 1fr) 0;
+}
+
+#app > .main {
+  grid-column: 2;
+  grid-row: 1;
+  margin: 0;
+  border: 0;
+  border-radius: 0;
+  background: var(--zd-bg);
+  box-shadow: none;
+}
+
+@media (max-width: 910px) {
+  #app,
+  #app.hide-right {
+    grid-template-columns:
+      clamp(var(--zd-sidebar-width, 264px), var(--left, 264px), 50%)
+      minmax(0, 1fr);
+  }
+  #app.hide-left,
+  #app.hide-left.hide-right {
+    grid-template-columns: 0 minmax(0, 1fr);
+  }
+}
+
+@media (max-width: 650px) {
+  #app,
+  #app.hide-right,
+  #app.hide-left,
+  #app.hide-left.hide-right {
+    grid-template-columns: 0 minmax(0, 1fr);
+  }
+}
+
+/* ---------- Sidebar ---------- */
+#app > .sidebar {
+  margin: 0;
+  border: 0;
+  border-right: 1px solid var(--zd-border);
+  border-radius: 0;
+  background: var(--zd-sidebar);
+}
+
+#app > .sidebar .home-brand {
+  display: flex;
+  align-items: center;
+  min-height: 48px;
+  padding: 0 12px;
+}
+#app > .sidebar .home-brand .brand {
+  gap: 8px;
+  min-width: 0;
+  color: var(--zd-fg);
+  font-size: var(--zd-text-base, 14px);
+  font-weight: 600;
+  letter-spacing: -0.01em;
+}
+#app > .sidebar .home-brand .budian {
+  width: 24px;
+  height: 24px;
+  filter: none;
+}
+
+#app > .sidebar .side-main {
+  padding: 8px 8px 12px;
+}
+
+#app > .sidebar .new-chat,
+#app > .sidebar .side-entry {
+  display: flex;
+  align-items: center;
+  width: 100%;
+  height: 32px;
+  min-height: 32px;
+  gap: 8px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: var(--zd-radius-sm, 8px);
+  background: transparent;
+  color: var(--zd-fg);
+  font-size: var(--zd-text-base, 14px);
+  font-weight: 400;
+  line-height: 1.2;
+  box-shadow: none;
+}
+#app > .sidebar .new-chat {
+  margin: 0 0 2px;
+}
+#app > .sidebar .side-entry {
+  margin: 0 0 4px;
+}
+#app > .sidebar .new-chat:hover,
+#app > .sidebar .side-entry:hover {
+  border-color: transparent;
+  background: var(--zd-hover);
+  color: var(--zd-fg);
+  box-shadow: none;
+}
+#app > .sidebar .new-chat svg,
+#app > .sidebar .side-entry svg {
+  width: 16px;
+  height: 16px;
+}
+#app > .sidebar .new-chat kbd {
+  margin-left: auto;
+  color: var(--zd-fg-subtlest);
+  font-size: var(--zd-text-xs, 10px);
+  font-weight: 400;
+  white-space: nowrap;
+}
+
+#app > .sidebar .nav-group {
+  margin-top: 12px;
+}
+#app > .sidebar .nav-label {
+  display: flex;
+  align-items: center;
+  width: 100%;
+  height: 28px;
+  min-height: 28px;
+  gap: 6px;
+  margin: 0 0 2px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: var(--zd-radius-sm, 8px);
+  background: transparent;
+  color: var(--zd-fg-subtlest);
+  font-size: var(--zd-text-base, 14px);
+  font-weight: 500;
+  line-height: 1.2;
+  letter-spacing: normal;
+  list-style: none;
+}
+#app > .sidebar .nav-label:hover {
+  background: var(--zd-hover);
+  color: var(--zd-fg);
+}
+#app > .sidebar summary.nav-label::-webkit-details-marker {
+  display: none;
+}
+#app > .sidebar .nav-label > span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+#app > .sidebar .nav-label svg {
+  width: 16px;
+  height: 16px;
+}
+#app > .sidebar .workspace-group > summary > svg:last-child {
+  margin-left: auto;
+  opacity: 1;
+}
+
+#app #sessions .session {
+  position: relative;
+  min-height: var(--zd-list-row, 28px);
+  gap: 0;
+  margin: 0 0 1px;
+  border: 0;
+  border-radius: var(--zd-radius-sm, 8px);
+  background: transparent;
+  box-shadow: none;
+  color: var(--zd-fg);
+}
+#app #sessions .session > button:first-child {
+  min-height: var(--zd-list-row, 28px);
+  gap: 8px;
+  padding: 0 34px 0 10px;
+  color: var(--zd-fg);
+  font-size: var(--zd-text-base, 14px);
+  font-weight: 400;
+  line-height: 1.4;
+}
+#app #sessions .session > button:first-child > span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+#app #sessions .session:hover {
+  background: var(--zd-hover);
+}
+#app #sessions .session.active {
+  border: 0;
+  background: var(--zd-selected);
+  box-shadow: none;
+}
+#app #sessions .session.active::before {
+  display: none;
+  content: none;
+}
+#app #sessions .session.active > button:first-child {
+  font-weight: 500;
+  color: var(--zd-fg);
+}
+
+#app #sessions .session > .icon-btn {
+  position: absolute;
+  top: 50%;
+  right: 2px;
+  width: 24px;
+  height: var(--zd-list-row, 28px);
+  min-width: 0;
+  min-height: 0;
+  margin: 0;
+  padding: 0;
+  border-radius: var(--zd-radius-xs, 6px);
+  opacity: 0;
+  color: var(--zd-fg-subtlest);
+  transform: translateY(-50%);
+}
+#app #sessions .session:hover > .icon-btn,
+#app #sessions .session.active > .icon-btn,
+#app #sessions .session > .icon-btn:focus-visible {
+  opacity: 1;
+}
+#app #sessions .session > .icon-btn:hover {
+  background: var(--zd-hover);
+  color: var(--zd-fg);
+}
+#app #sessions .session > .icon-btn svg {
+  width: 14px;
+  height: 14px;
+}
+
+#app > .sidebar .side-footer {
+  gap: 8px;
+  padding: 8px;
+  border-top: 1px solid var(--zd-border);
+}
+#app > .sidebar .side-footer > button:first-child {
+  min-height: var(--zd-list-row, 28px);
+  gap: 8px;
+  padding: 0 10px;
+  background: transparent;
+  color: var(--zd-fg-subtle);
+  font-size: var(--zd-text-base, 14px);
+  font-weight: 400;
+  border-radius: var(--zd-radius-sm, 8px);
+}
+#app > .sidebar .side-footer > button:first-child:hover {
+  background: var(--zd-hover);
+  color: var(--zd-fg);
+}
+#app > .sidebar .side-footer > button:first-child svg {
+  width: 16px;
+  height: 16px;
+}
+
+@media (hover: none) {
+  #app #sessions .session > .icon-btn {
+    opacity: 1;
+  }
+}
+
+/* ---------- Top bar ---------- */
+#app > .main > .topbar {
+  box-sizing: border-box;
+  height: 48px;
+  min-height: 48px;
+  padding: 0 8px;
+  border-bottom: 1px solid transparent;
+  background: transparent;
+}
+#app.chat-mode > .main > .topbar {
+  border-bottom-color: var(--zd-border);
+}
+#app > .main > .topbar .crumb {
+  min-width: 0;
+  gap: 8px;
+}
+#app > .main > .topbar .crumb strong {
+  color: var(--zd-fg);
+  font-size: var(--zd-text-base, 14px);
+  font-weight: 600;
+  letter-spacing: -0.005em;
+}
+#app > .main > .topbar .reveal-left,
+#app > .main > .topbar .icon-btn {
+  width: 28px;
+  height: 28px;
+  flex: none;
+  border-radius: var(--zd-radius-sm, 8px);
+}
+#app > .main > .topbar .top-actions {
+  gap: 2px;
+}
+
+#app > .main > .topbar .top-task {
+  position: relative;
+  box-sizing: border-box;
+  display: inline-flex;
+  align-items: center;
+  height: 28px;
+  min-height: 28px;
+  min-width: 0;
+  max-width: 100%;
+  gap: 6px;
+  padding: 0 9px 0 6px;
+  border: 1px solid var(--zd-border);
+  border-radius: 999px;
+  background: var(--zd-input);
+  color: var(--zd-fg-subtle);
+  font-size: var(--zd-text-sm, 12px);
+  font-weight: 500;
+  line-height: 1;
+  box-shadow: var(--zd-shadow-composer);
+}
+#app > .main > .topbar .top-task:hover,
+#app > .main > .topbar .top-task[aria-expanded="true"] {
+  border-color: var(--zd-border-hover);
+  background: var(--zd-input);
+  color: var(--zd-fg);
+  box-shadow: var(--zd-shadow-composer);
+}
+#app > .main > .topbar .top-task-brand {
+  width: 16px;
+  height: 16px;
+  border-radius: 5px;
+  background: transparent;
+  box-shadow: none;
+}
+#app > .main > .topbar .top-task-label {
+  max-width: min(160px, 34vw);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+#app > .main > .topbar .top-task.is-running .top-task-label::after {
+  display: inline-block;
+  width: 5px;
+  height: 5px;
+  margin: 0 0 1px 6px;
+  border-radius: 50%;
+  background: var(--zd-success);
+  box-shadow: 0 0 0 3px var(--zd-success-surface);
+  content: "";
+}
+#app > .main > .topbar .top-task[hidden] {
+  display: none;
+}
+
+/* ---------- Right inspector chrome ---------- */
+#app #inspector {
+  border-left: 1px solid var(--zd-border);
+  background: var(--zd-panel);
+  color: var(--zd-fg);
+}
+#app #inspector .inspector-header {
+  box-sizing: border-box;
+  height: 48px;
+  min-height: 48px;
+  padding: 0 8px 0 16px;
+  justify-content: space-between;
+}
+#app #inspector .inspector-header strong {
+  color: var(--zd-fg-subtle);
+  font-size: var(--zd-text-caption, 13px);
+  font-weight: 600;
+  letter-spacing: -0.01em;
+}
+#app #inspector .inspector-header .icon-btn {
+  width: 28px;
+  height: 28px;
+  border-radius: var(--zd-radius-sm, 8px);
+}
+#app #inspector .inspector-tabs {
+  box-sizing: border-box;
+  display: flex;
+  align-items: center;
+  height: 40px;
+  min-height: 40px;
+  gap: 2px;
+  padding: 0 8px;
+  overflow: hidden;
+  border-bottom: 1px solid var(--zd-border);
+  background: var(--zd-panel);
+}
+#app #inspector .inspector-tablist {
+  display: flex;
+  flex: 1 1 auto;
+  align-items: center;
+  min-width: 0;
+  gap: 2px;
+  overflow: hidden;
+}
+#app #inspector .inspector-tab {
+  box-sizing: border-box;
+  display: inline-flex;
+  flex: 0 1 auto;
+  align-items: center;
+  justify-content: flex-start;
+  min-width: 0;
+  max-width: 100%;
+  height: 28px;
+  min-height: 28px;
+  gap: 4px;
+  padding: 0 6px;
+  overflow: hidden;
+  border: 0;
+  border-radius: var(--zd-radius-sm, 8px);
+  background: transparent;
+  color: var(--zd-fg-subtle);
+  font-size: var(--zd-text-sm, 12px);
+  font-weight: 500;
+  line-height: 1.2;
+  white-space: nowrap;
+}
+#app #inspector .inspector-tab:hover {
+  background: var(--zd-hover);
+  color: var(--zd-fg);
+}
+#app #inspector .inspector-tab[aria-selected="true"],
+#app #inspector .inspector-tab-action:hover {
+  background: var(--zd-selected);
+  color: var(--zd-fg);
+}
+#app #inspector .inspector-tab:hover[aria-selected="true"] {
+  background: var(--zd-selected);
+}
+#app #inspector .inspector-tab svg {
+  width: 14px;
+  height: 14px;
+  flex: none;
+}
+#app #inspector .inspector-tab > span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+#app #inspector .inspector-tab > small {
+  flex: none;
+  color: var(--zd-fg-subtlest);
+  font-size: var(--zd-text-xs, 10px);
+  font-weight: 500;
+}
+#app #inspector .inspector-tab-action {
+  flex: 0 0 auto;
+}
+#app #inspector .inspector-body {
+  padding: 12px 12px 16px;
+  background: var(--zd-panel);
+}
+#app #inspector .inspector-body .panel-row {
+  min-height: 32px;
+  padding: 6px 8px;
+  border-radius: var(--zd-radius-sm, 8px);
+  font-size: var(--zd-text-caption, 13px);
+}
+
+@media (hover: none) and (pointer: coarse) {
+  #app #inspector .inspector-header .icon-btn {
+    width: 36px;
+    height: 36px;
+  }
+  #app #inspector .inspector-tab {
+    min-height: 36px;
+  }
+  #app #inspector .inspector-body .panel-row {
+    min-height: 40px;
+  }
+}
+
+/* ---------- Empty home state ---------- */
+#app .stage {
+  container-name: conversation;
+  container-type: inline-size;
+}
+#app.home-mode > .main > .stage {
+  align-items: stretch;
+  justify-content: center;
+  padding-top: 0;
+  padding-bottom: 0;
+}
+#app.home-mode #home {
+  width: 100%;
+  min-width: 0;
+}
+#app.home-mode #home .home-intro {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 0;
+  width: 100%;
+  max-width: var(--zd-draft-max, 672px);
+  margin: 0 auto 24px;
+  padding: 0;
+  text-align: center;
+}
+#app.home-mode #home .greeting-mascot {
+  position: absolute;
+  z-index: 0;
+  top: calc(50% - 2.5rem);
+  left: 50%;
+  display: block;
+  width: min(72vw, 25rem);
+  height: min(72vw, 25rem);
+  margin: 0;
+  border: 0;
+  opacity: 0.11;
+  filter: none;
+  pointer-events: none;
+  user-select: none;
+  transform: translate(-50%, -50%);
+  -webkit-mask-image: linear-gradient(
+    to bottom,
+    #000 0%,
+    rgba(0, 0, 0, 0.82) 48%,
+    transparent 100%
+  );
+  mask-image: linear-gradient(
+    to bottom,
+    #000 0%,
+    rgba(0, 0, 0, 0.82) 48%,
+    transparent 100%
+  );
+}
+#app.home-mode #home .home-intro #greeting {
+  position: relative;
+  z-index: 1;
+  box-sizing: border-box;
+  width: 100%;
+  max-width: 100%;
+  margin: 0;
+  padding: 0 16px;
+  color: var(--zd-fg);
+  font-size: var(--zd-greeting-font-size, 30px);
+  font-weight: 500;
+  line-height: 1.2;
+  letter-spacing: -0.02em;
+  text-align: center;
+}
+#app.home-mode #home .home-intro #greeting .greeting-measure {
+  position: absolute;
+  top: 0;
+  left: 0;
+  display: inline-block;
+  visibility: hidden;
+  color: transparent;
+  font-size: 30px;
+  font-weight: 500;
+  line-height: 1.2;
+  letter-spacing: -0.02em;
+  white-space: nowrap;
+  pointer-events: none;
+}
+#app.home-mode #home .home-intro #greeting .greeting-visible {
+  display: inline-block;
+  white-space: nowrap;
+}
+
+/* ---------- Timeline rail ---------- */
+#app.chat-mode > .main > .stage .timeline {
+  position: absolute;
+  top: 50%;
+  left: 12px;
+  z-index: 2;
+  display: none;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  gap: 2px;
+  padding: 0;
+  transform: translateY(-50%);
+}
+#app.chat-mode > .main > .stage .timeline .jump-mark {
+  display: grid;
+  place-items: center;
+  width: 24px;
+  height: 10px;
+  padding: 0;
+}
+#app.chat-mode > .main > .stage .timeline .jump-mark::before {
+  width: 8px;
+  height: 2px;
+  border-radius: 999px;
+  background: var(--zd-fg-subtlest);
+  opacity: 1;
+  box-shadow: none;
+}
+#app.chat-mode > .main > .stage .timeline .jump-mark:hover::before,
+#app.chat-mode > .main > .stage .timeline .jump-mark:focus-visible::before,
+#app.chat-mode > .main > .stage .timeline .jump-mark.preview-open::before,
+#app.chat-mode > .main > .stage .timeline .jump-mark[aria-expanded="true"]::before {
+  width: 8px;
+  height: 2px;
+  background: var(--zd-fg);
+  opacity: 1;
+  box-shadow: none;
+}
+#app.chat-mode > .main > .stage .timeline .jump-preview {
+  position: absolute;
+  top: 50%;
+  left: calc(100% + 8px);
+  z-index: 4;
+  display: none;
+  width: 320px;
+  max-width: calc(100vw - 32px);
+  padding: 12px;
+  border: 1px solid var(--zd-border);
+  border-radius: var(--zd-radius-lg, 12px);
+  background: var(--zd-popover);
+  color: var(--zd-fg);
+  font-size: var(--zd-text-base, 14px);
+  line-height: 20px;
+  text-align: left;
+  box-shadow: var(--zd-shadow-menu);
+  pointer-events: none;
+  transform: translateY(-50%);
+}
+#app.chat-mode > .main > .stage .timeline .jump-preview > span {
+  display: -webkit-box;
+  overflow: hidden;
+  white-space: normal;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+}
+#app.chat-mode > .main > .stage .timeline .jump-preview b {
+  display: inline-block;
+  width: 34px;
+  color: var(--zd-fg-subtlest);
+  font-size: var(--zd-text-sm, 12px);
+  font-weight: 500;
+}
+#app.chat-mode > .main > .stage .timeline .jump-mark:hover .jump-preview,
+#app.chat-mode > .main > .stage .timeline .jump-mark:focus-visible .jump-preview,
+#app.chat-mode > .main > .stage .timeline .jump-mark.preview-open .jump-preview {
+  display: block;
+}
+
+@container conversation (min-width: 800px) {
+  #app.chat-mode > .main > .stage .timeline:not([hidden]) {
+    display: flex;
+  }
+}
+
+@media (max-width: 650px), (hover: none) and (pointer: coarse) and (max-width: 950px) {
+  #app.chat-mode > .main > .stage .timeline:not([hidden]) {
+    display: none;
+  }
+}
+
+/* ---------- Touch sizing ---------- */
+@media (hover: none) and (pointer: coarse) {
+  #app #sessions .session,
+  #app #sessions .session > button:first-child {
+    min-height: var(--zd-list-row-touch, 36px);
+  }
+  #app #sessions .session > button:first-child {
+    padding-right: 46px;
+  }
+  #app #sessions .session > .icon-btn {
+    width: 36px;
+    height: var(--zd-list-row-touch, 36px);
+    min-width: 36px;
+    min-height: 36px;
+  }
+  #app > .sidebar .new-chat,
+  #app > .sidebar .side-entry,
+  #app > .sidebar .nav-label {
+    height: 36px;
+    min-height: 36px;
+  }
+  #app > .sidebar .side-footer > button:first-child {
+    min-height: 36px;
+  }
+}
+
+@media (max-width: 650px) {
+  #app > .sidebar {
+    width: min(264px, 84vw);
+  }
+  #app > .sidebar .brand-row {
+    display: flex;
+    position: absolute;
+    top: 8px;
+    right: 8px;
+    z-index: 3;
+    min-height: 0;
+    padding: 0;
+  }
+  #app > .sidebar .brand-row .icon-btn {
+    width: 28px;
+    height: 28px;
+  }
+}

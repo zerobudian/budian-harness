@@ -4,6 +4,9 @@
 // Local-hour boundaries and rare-egg frequency remain adjustable defaults.
 // 2026-12-05 final copy (zh) + English edition driven by <html lang>="en".
 const greetingConfig = {tokenThreshold:1000000};
+const GREETING_MIN_FONT_SIZE_PX = 20;
+const GREETING_MAX_FONT_SIZE_PX = 30;
+let greetingFitObserver = null;
 let greetingTokens = 0;
 
 // 英文版彩蛋（2026-12-05 用户授权英文版；结构/时段与中文定稿一一对应，
@@ -51,11 +54,41 @@ function refreshGreeting() {
   const heading=document.getElementById('greeting');
   if(!heading)return;
   const text=greetingForTime();
-  heading.textContent=text;
+  const measure=heading.querySelector('.greeting-measure');
+  const visible=heading.querySelector('.greeting-visible');
+  if(measure&&visible){
+    measure.textContent=text;
+    visible.textContent=text;
+  }else{
+    heading.textContent=text;
+  }
   const slogan=greetingLanguage()==='en'?GREETING_EN.slogan:'今天要构建些什么呢？';
   heading.classList.toggle('greeting-egg',text!==slogan);
   heading.classList.toggle('greeting-long',text.length>18);
+  fitHomeGreeting();
 }
+// 首页问候在 20–30px 之间自适应：用隐藏的 30px 单行量测 span 取自然宽度，
+// 再按可用宽度换算。文案与时段逻辑仍完全由 greetingForTime/refreshGreeting 决定。
+function fitHomeGreeting(){
+  const heading=document.getElementById('greeting');
+  const app=document.getElementById('app');
+  const home=document.getElementById('home');
+  if(!heading||!app||!home||home.hidden||!app.classList.contains('home-mode'))return;
+  const measure=heading.querySelector('.greeting-measure');
+  if(!measure)return;
+  const style=getComputedStyle(heading);
+  const horizontalPadding=(parseFloat(style.paddingLeft)||0)+(parseFloat(style.paddingRight)||0);
+  const available=heading.clientWidth-horizontalPadding;
+  const natural=measure.getBoundingClientRect().width;
+  if(!(available>0)||!(natural>0))return;
+  const fitted=Math.floor(GREETING_MAX_FONT_SIZE_PX*available/natural);
+  const size=Math.max(
+    GREETING_MIN_FONT_SIZE_PX,
+    Math.min(GREETING_MAX_FONT_SIZE_PX, fitted)
+  );
+  heading.style.setProperty('--zd-greeting-font-size',size+'px');
+}
+window.fitHomeGreeting=fitHomeGreeting;
 // The current UI has no inference backend. Consume only reported token usage,
 // not context-window occupancy or a guessed token count from message length.
 document.addEventListener('budian:usage',event=>{
@@ -72,6 +105,25 @@ document.addEventListener('click',event=>{
 // 语言切换后立即刷新彩蛋（settings-page 的 choose-language 只改 <html lang>）。
 let greetingLang=greetingLanguage();
 document.addEventListener('budian:language',()=>{greetingLang=greetingLanguage();refreshGreeting();});
+// 字体加载、容器宽度变化（侧栏/检查器开合、窗口缩放）都重新拟合。
+function initializeGreetingFit(){
+  const home=document.getElementById('home');
+  if(home&&typeof ResizeObserver==='function'){
+    let lastWidth=-1;
+    greetingFitObserver=new ResizeObserver(()=>{
+      const width=home.clientWidth;
+      if(width===lastWidth)return;
+      lastWidth=width;
+      fitHomeGreeting();
+    });
+    greetingFitObserver.observe(home);
+  }
+  window.addEventListener('resize',fitHomeGreeting);
+  if(document.fonts&&document.fonts.ready){
+    document.fonts.ready.then(fitHomeGreeting).catch(()=>{});
+  }
+}
+initializeGreetingFit();
 refreshGreeting();
 let greetingHour=new Date().getHours();
 setInterval(()=>{

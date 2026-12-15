@@ -17,14 +17,17 @@ Quick start · Capabilities · Performance · Docs · Known limits · [简体中
 ```sh
 git clone https://github.com/zerobudian/budian-harness.git
 cd budian-harness
-./start.sh
+./start.sh          # offline mock (default); first run creates the venv and installs
+# or for real models:
+./start.sh real     # router mode; configure providers and keys in the web onboarding
 ```
 
-One script installs on first run, starts the backend and opens the browser (default `http://127.0.0.1:8787`); connecting a model is handled by the in-page onboarding.
+One script installs on first run, starts the backend and opens the browser (default `http://127.0.0.1:8787`). `mock` passes `--mock` and stays offline even when keys exist; `real` uses router and the providers configured in the page. Override the data directory and listener with `BUDIAN_DATA_DIR` (default `backend/.runtime`) and `BUDIAN_HOST` / `BUDIAN_PORT` (default `127.0.0.1:8787`).
 
 ## Capabilities
 
-- **Tools** — file edits with diffs, shell (foreground/background/interruptible), image understanding, web search/fetch, a vendored browser (`agent-browser`, Apache-2.0), an MCP client.
+- **Interface** — a ZCode v4 conversation experience: segmented trace/reasoning, composer status capsule, model/effort picker and usage details page; responsive at 390/1280/1440 in light and dark themes.
+- **Tools** — file edits with diffs, shell (foreground/background/interruptible), image understanding, web search/fetch, a vendored browser (`agent-browser`, Apache-2.0), an MCP client. Web fetch falls back to the DeepSeek Fetch API on ordinary failure when a key is configured (the URL is sent to that service; policy failures never fall back).
 - **Control** — three-state approvals, read-only rule short-circuits, an AI auditor, interrupt anytime, move a running command to the background; every event is persisted and replayable.
 - **Context** — automatic 85% compaction with handoff, the old trajectory is never replayed; large outputs externalized; untrusted-content envelope.
 - **Models** — DeepSeek, OpenCode Go, GLM (bigmodel.cn domestic / z.ai international) and MiniMax (minimax.cn domestic / minimax.io international) presets, plus any OpenAI / Anthropic-compatible endpoint; preset models include GLM-5.4, GLM-5.3-Flash and MiniMax-M4; keys stay local; a mid-run model switch rebuilds the context and says so.
@@ -49,6 +52,8 @@ One script installs on first run, starts the backend and opens the browser (defa
 
 87% of end-to-end time is model generation plus network; zeroing all local work yields only 1.147x, so we do not promise 100x — we promise to push every local layer down to the floor. Details: [`docs/optimization-report.md`](docs/optimization-report.md).
 
+Verification on 2026-12-15: **1022 tests passed**; ZCode v4 parity QA **23/23** in all four groups (390/1440 x light/dark) with 52 screenshots; visual checks ran in headless Chromium, not on real Safari/WKWebView devices. See [`docs/ui-qa/final-qa-report.md`](docs/ui-qa/final-qa-report.md).
+
 ## Documentation
 
 | Doc | Contents |
@@ -58,14 +63,20 @@ One script installs on first run, starts the backend and opens the browser (defa
 | [`docs/optimization-report.md`](docs/optimization-report.md) | Before/after optimization tables and measurement basis |
 | [`docs/repo-audit-100x.md`](docs/repo-audit-100x.md) | Full-repo audit: opportunities, evidence, risk |
 | [`docs/e2e-real.md`](docs/e2e-real.md) | Feature matrix with a real model and a real MCP server |
+| [`docs/ui-qa/final-qa-report.md`](docs/ui-qa/final-qa-report.md) | Final four-group visual/interaction QA, 52 screenshots and metrics |
 
 ## Known limits
 
 - The desktop scaffold is in the repo, but by decision it is not compiled, signed or auto-updated for now; the day-to-day deliverable is the responsive web UI (`./start.sh` + browser).
-- Remote device control is a `501` placeholder and never returns fabricated data.
+- Remote device control remains a `501` API placeholder and never returns fabricated data; the ZCode v4 conversation shell no longer shows the experimental front-end entry.
+- The chat page still keeps a visible 48px title bar; an sr-only header remains a follow-up P1 (not part of this release).
 - Compaction token counts are CJK-weighted estimates, not tokenizer-exact; original events are never deleted.
 - Streaming chain-of-thought is shown and counted as the provider returns it; the runtime never fabricates reasoning the model did not produce.
 
 ## Terms
 
 The project is provided as-is; read the in-app agreement key points (lawful use, at your own risk) before use.
+
+## License
+
+This project is licensed under the [Apache License 2.0](LICENSE). Third-party components (agent-browser and the Inter font) are covered in [NOTICE](NOTICE).

@@ -1,0 +1,140 @@
+/*
+ * Scoped ZCode (Zai Light / Zai Dark) design tokens for the conversation UI.
+ * Source: zcode-ui-extract/ui/src/styles.css (.theme-zai-light / .theme-zai-dark)
+ * and docs/DESIGN.md.  These variables intentionally live only on conversation
+ * surfaces so the frozen settings, usage and onboarding pages keep their look.
+ */
+#app,
+#inspector,
+#popover.composer-popover,
+#popover.model-popover,
+#imageLightbox {
+  --zd-bg: #f8f8f8;
+  --zd-bg-alt: #ececee;
+  --zd-panel: #ffffff;
+  --zd-sidebar: #f0f0f0;
+  --zd-card: #ffffff;
+  --zd-popover: #ffffff;
+  --zd-menu: #ffffff;
+  --zd-menu-hover: #f0f0f0;
+  --zd-input: #ffffff;
+  --zd-surface: rgba(13, 13, 13, 0.03);
+  --zd-surface-hover: rgba(13, 13, 13, 0.05);
+  --zd-hover: rgba(13, 13, 13, 0.05);
+  --zd-selected: rgba(13, 13, 13, 0.05);
+  --zd-user-bubble: rgba(13, 13, 13, 0.05);
+  --zd-border: rgba(13, 13, 13, 0.1);
+  --zd-border-hover: rgba(13, 13, 13, 0.15);
+  --zd-input-border: rgba(13, 13, 13, 0.1);
+  --zd-input-border-focused: rgba(13, 13, 13, 0.15);
+  --zd-input-focused: #ffffff;
+  --zd-code-bg: rgba(13, 13, 13, 0.035);
+  --zd-code-border: rgba(13, 13, 13, 0.08);
+  --zd-tag: #e6e6e6;
+  --zd-icon-blue: #0066dd;
+  --zd-brand: #000000;
+  --zd-brand-foreground: #ffffff;
+  --zd-fg: #171717;
+  --zd-fg-subtle: rgba(23, 23, 23, 0.7);
+  --zd-fg-subtlest: rgba(23, 23, 23, 0.4);
+  --zd-fg-inverse: #ffffff;
+  --zd-focus-ring: rgba(13, 13, 13, 0.18);
+  --zd-success: #1e8a3e;
+  --zd-success-surface: #eaf7ee;
+  --zd-success-surface-fg: #166b32;
+  --zd-destructive: #e03131;
+  --zd-destructive-surface: rgba(224, 49, 49, 0.1);
+  --zd-destructive-surface-fg: #b42020;
+  --zd-warning: #e07b00;
+  --zd-warning-surface: rgba(224, 123, 0, 0.12);
+  --zd-warning-surface-fg: #914e00;
+  --zd-diff-added: #1e8a3e;
+  --zd-diff-added-bg: rgba(30, 138, 62, 0.12);
+  --zd-diff-added-fg: #146c31;
+  --zd-diff-removed: #e03131;
+  --zd-diff-removed-bg: rgba(224, 49, 49, 0.1);
+  --zd-diff-removed-fg: #a31f1f;
+  --zd-shadow-composer: 0 1px 3px rgba(0, 0, 0, 0.04), 0 6px 18px rgba(0, 0, 0, 0.04);
+  --zd-shadow-menu: 0 8px 24px rgba(0, 0, 0, 0.12);
+  --zd-backdrop: rgba(0, 0, 0, 0.62);
+  --zd-radius-xs: 6px;
+  --zd-radius-sm: 8px;
+  --zd-radius-md: 10px;
+  --zd-radius-lg: 12px;
+  --zd-radius-xl: 16px;
+  --zd-radius-2xl: 20px;
+  --zd-text-xl: 18px;
+  --zd-text-lg: 16px;
+  --zd-text-base: 14px;
+  --zd-text-caption: 13px;
+  --zd-text-sm: 12px;
+  --zd-text-xs: 10px;
+  --zd-mono: ui-monospace, "SFMono-Regular", "Cascadia Code", Menlo, Consolas, monospace;
+  --zd-transition: 140ms ease;
+  --zd-sidebar-width: 264px;
+  --zd-topbar-height: 48px;
+  --zd-list-row: 28px;
+  --zd-list-row-touch: 36px;
+  --zd-content-max: 72rem;
+  --zd-draft-max: 42rem;
+  --zd-user-max: 36rem;
+  --zd-user-media: 80px;
+  --zd-conversation-padding: 24px;
+  --zd-conversation-padding-mobile: 16px;
+  --zd-touch-target: 44px;
+}
+
+:root[data-theme="dark"] #app,
+:root[data-theme="dark"] #inspector,
+:root[data-theme="dark"] #popover.composer-popover,
+:root[data-theme="dark"] #popover.model-popover,
+:root[data-theme="dark"] #imageLightbox {
+  --zd-bg: #161616;
+  --zd-bg-alt: #2b2b2b;
+  --zd-panel: #202020;
+  --zd-sidebar: #161616;
+  --zd-card: #2b2b2b;
+  --zd-popover: #2b2b2b;
+  --zd-menu: #2b2b2b;
+  --zd-menu-hover: #363636;
+  --zd-input: #2b2b2b;
+  --zd-surface: rgba(255, 255, 255, 0.05);
+  --zd-surface-hover: rgba(255, 255, 255, 0.1);
+  --zd-hover: rgba(255, 255, 255, 0.05);
+  --zd-selected: rgba(255, 255, 255, 0.1);
+  --zd-user-bubble: rgba(255, 255, 255, 0.08);
+  --zd-border: rgba(255, 255, 255, 0.1);
+  --zd-border-hover: rgba(255, 255, 255, 0.15);
+  --zd-input-border: rgba(255, 255, 255, 0.1);
+  --zd-input-focused: #2b2b2b;
+  --zd-input-border-focused: rgba(255, 255, 255, 0.15);
+  --zd-code-bg: rgba(255, 255, 255, 0.04);
+  --zd-code-border: rgba(255, 255, 255, 0.08);
+  --zd-tag: #363636;
+  --zd-icon-blue: #80beff;
+  --zd-brand: #ffffff;
+  --zd-brand-foreground: #000000;
+  --zd-fg: #f5f5f5;
+  --zd-fg-subtle: rgba(212, 212, 212, 0.6);
+  --zd-fg-subtlest: rgba(212, 212, 212, 0.3);
+  --zd-fg-inverse: #000000;
+  --zd-focus-ring: rgba(255, 255, 255, 0.22);
+  --zd-success: #46bf72;
+  --zd-success-surface: rgba(70, 191, 114, 0.16);
+  --zd-success-surface-fg: #87d9a4;
+  --zd-destructive: #ff5c5c;
+  --zd-destructive-surface: rgba(255, 92, 92, 0.16);
+  --zd-destructive-surface-fg: #ff8585;
+  --zd-warning: #ff8a30;
+  --zd-warning-surface: rgba(255, 138, 48, 0.16);
+  --zd-warning-surface-fg: #ffa159;
+  --zd-diff-added: #46bf72;
+  --zd-diff-added-bg: rgba(70, 191, 114, 0.16);
+  --zd-diff-added-fg: #87d9a4;
+  --zd-diff-removed: #ff5c5c;
+  --zd-diff-removed-bg: rgba(255, 92, 92, 0.16);
+  --zd-diff-removed-fg: #ff8585;
+  --zd-shadow-composer: 0 1px 3px rgba(0, 0, 0, 0.22), 0 8px 24px rgba(0, 0, 0, 0.24);
+  --zd-shadow-menu: 0 10px 28px rgba(0, 0, 0, 0.38);
+  --zd-backdrop: rgba(0, 0, 0, 0.72);
+}

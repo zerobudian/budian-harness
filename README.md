@@ -17,14 +17,17 @@
 ```sh
 git clone https://github.com/zerobudian/budian-harness.git
 cd budian-harness
-./start.sh
+./start.sh          # 默认离线 mock，首次运行会创建 venv 并安装
+# 需要真实模型时：
+./start.sh real     # router 模式，在网页引导里配置供应商和 Key
 ```
 
-一个脚本完成首次环境安装、启动后端并自动打开浏览器（默认 `http://127.0.0.1:8787`）；之后的模型接入由页面引导完成。
+一个脚本完成首次环境安装、启动后端并自动打开浏览器（默认 `http://127.0.0.1:8787`）。`mock` 通过 `--mock` 显式离线，即使本机已存 Key 也不会自动切到真实 API；`real` 才使用 router 与页面里配置的供应商。`BUDIAN_DATA_DIR`（默认 `backend/.runtime`）、`BUDIAN_HOST` / `BUDIAN_PORT`（默认 `127.0.0.1:8787`）可覆盖数据目录和监听地址。
 
 ## 能力
 
-- **工具** — 文件读写与 diff、Shell（前台/后台/中断）、图片理解、网页搜索与抓取、内置浏览器（`agent-browser` 源码入仓，Apache-2.0）、MCP 客户端。
+- **界面** — ZCode v4 对话体验：分段轨迹与思考、输入区状态胶囊、模型/档位选择器、用量详情页；390/1280/1440 宽度与浅/深主题响应式。
+- **工具** — 文件读写与 diff、Shell（前台/后台/中断）、图片理解、网页搜索与抓取、内置浏览器（`agent-browser` 源码入仓，Apache-2.0）、MCP 客户端。网页抓取在普通失败且已配置 Key 时可回退 DeepSeek Fetch API（URL 会发送给该服务；安全策略失败不回退）。
 - **控制** — 三态审批、只读规则短路、自动审批、随时中断、运行中命令一键转后台；所有事件落库可回放。
 - **上下文** — 85% 自动压缩并交接，旧轨迹不再重放；大输出外置；第三方内容统一加不可信信封。
 - **模型** — DeepSeek、OpenCode Go、GLM（国内 bigmodel / 国外 z.ai）、MiniMax（国内 minimax.cn / 国外 minimax.io）预设，以及任意 OpenAI / Anthropic 兼容端点；预设模型 GLM-5.4、GLM-5.3-Flash、MiniMax-M4；Key 只在本机；中途换模型重建上下文并明确标注。
@@ -49,6 +52,8 @@ cd budian-harness
 
 端到端 87% 的时间在模型与网络，本地全部归零也只有 1.147×，所以不承诺 100×——只承诺把本地每一层压到接近地板。明细见 [`docs/optimization-report.md`](docs/optimization-report.md)。
 
+2026-12-15 本轮验收：全量 **1022 passed**；ZCode v4 parity QA 四组（390/1440 × 浅/深）**23/23**、52 张截图；视觉验证在 headless Chromium 完成，不等同真机 Safari/WKWebView。详见 [`docs/ui-qa/final-qa-report.md`](docs/ui-qa/final-qa-report.md)。
+
 ## 文档
 
 | 文档 | 内容 |
@@ -58,14 +63,20 @@ cd budian-harness
 | [`docs/optimization-report.md`](docs/optimization-report.md) | 优化前后对比与口径 |
 | [`docs/repo-audit-100x.md`](docs/repo-audit-100x.md) | 全仓审计：机会、证据与风险 |
 | [`docs/e2e-real.md`](docs/e2e-real.md) | 真实模型 + 真实 MCP 的功能矩阵 |
+| [`docs/ui-qa/final-qa-report.md`](docs/ui-qa/final-qa-report.md) | 最终四组视觉/交互 QA、52 张截图与指标 |
 
 ## 已知边界
 
 - 桌面端脚手架已入库，但按当前决定暂不编译、不签名、不做自动更新；日常交付物是响应式 Web UI（`./start.sh` 起后端 + 浏览器）。
-- 远程设备控制是 `501` 占位，不返回伪造数据。
+- 远程设备控制 API 仍是 `501` 占位，不返回伪造数据；当前 ZCode v4 对话壳层不显示实验性前端入口。
+- 对话页顶部仍保留 48px 可见标题栏；sr-only 标题栏作为后续 P1 待办（本轮未并入）。
 - 压缩 token 数是 CJK 加权估算，不是分词器精确值；原始事件永不删除。
 - 流式思考（CoT）按供应商返回展示并计数，不伪造模型没给的推理。
 
 ## 协议
 
 项目按「现状」提供；使用前请阅读 UI 内置的用户协议要点（合法使用、后果自负）。
+
+## 许可证
+
+本项目采用 [Apache License 2.0](LICENSE)。第三方组件（agent-browser、Inter 字体）的许可见 [NOTICE](NOTICE)。

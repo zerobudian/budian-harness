@@ -8,9 +8,15 @@ from __future__ import annotations
 
 import asyncio
 import json
+import threading
 
 import pytest
+from fastapi.testclient import TestClient
+from starlette.websockets import WebSocketDisconnect
 
+from budian_harness.app import create_app
+from budian_harness.config import Settings
+from budian_harness.providers import MockProvider
 from budian_harness.runtime import BudgetedEventQueue, EventBus
 
 
@@ -40,7 +46,25 @@ def test_oversized_single_event_is_dropped_whole():
     queue = BudgetedEventQueue(max_events=10, max_bytes=5_000)
     huge = _event(6_000)
     queue.put_budgeted(huge, _size(huge))
-    assert queue.empty() and queue.dropped_events == 1
+    assert queue.dropped_events == 1
+    # 单事件超预算后不再空队列（否则 sender 永远阻塞）；哨兵只用于唤醒，
+    # sender 会在发送前看到 dropped_events 并以 1013 关闭，不会转发哨兵。
+    assert queue.qsize() == 1
+    assert queue.get_nowait() is queue.OVERFLOW_WAKEUP
+    assert queue.empty() and queue._bytes == 0
+
+
+@pytest.mark.asyncio
+async def test_oversized_drop_wakes_sender_blocked_on_empty_queue():
+    queue = BudgetedEventQueue(max_events=10, max_bytes=5_000)
+    waiter = asyncio.ensure_future(queue.get())
+    await asyncio.sleep(0)  # sender 已真正阻塞在空队列上
+    huge = _event(6_000)
+    queue.put_budgeted(huge, _size(huge))
+    event = await asyncio.wait_for(waiter, timeout=0.5)
+    assert event is queue.OVERFLOW_WAKEUP
+    assert queue.dropped_events == 1
+    assert queue.empty()
 
 
 def test_consumer_contract_unchanged_and_accounting_survives_drain():
@@ -116,3 +140,36 @@ async def test_budget_actually_engages_after_partial_drain():
     assert queue._bytes <= queue._max_bytes, "预算被绕过"
     assert queue.dropped_events > 0, "超预算未丢最旧"
     assert queue.qsize() == len(queue._sizes)
+
+
+def test_oversized_live_event_closes_websocket_1013(tmp_path):
+    """WS 端到端：单条 >8MB live 事件被丢弃后，sender 必须醒来并 1013 关闭。"""
+    settings = Settings(data_dir=tmp_path / "data", provider="mock", serve_ui=False)
+    with TestClient(create_app(settings, provider=MockProvider())) as client:
+        session_id = client.post("/api/sessions", json={"title": "overflow"}).json()["id"]
+        runtime = client.app.state.runtime
+        with client.websocket_connect(f"/ws/sessions/{session_id}?after=0") as socket:
+            first = socket.receive_json()
+            assert first["type"] == "session.created"
+            runtime.bus.publish(session_id, {
+                "type": "tool.result",
+                "session_id": session_id,
+                "transient": True,
+                "data": {"content": "x" * 8_200_000},
+            })
+            outcome: dict[str, object] = {}
+
+            def drain() -> None:
+                try:
+                    while True:
+                        socket.receive_json()
+                except WebSocketDisconnect as exc:
+                    outcome["code"] = exc.code
+                except BaseException as exc:  # noqa: BLE001 - surfaced by assertion
+                    outcome["error"] = exc
+
+            thread = threading.Thread(target=drain, daemon=True)
+            thread.start()
+            thread.join(5)
+            assert not thread.is_alive(), "超预算事件丢弃后 sender 仍阻塞，连接未关闭"
+            assert outcome.get("code") == 1013, outcome

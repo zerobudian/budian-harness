@@ -31,6 +31,48 @@ def test_minimax_preset_has_two_sites_and_deepseek_flash():
     assert "models:['MiniMax-M4','DeepSeek-Flash']" in page
 
 
+def test_minimax_mplan_preset_uses_anthropic_endpoints():
+    page = _read("settings-page.js")
+    assert "'minimax-mplan':{name:'MiniMax M Plan'" in page
+    assert "https://api.minimax.cn/anthropic" in page
+    assert "https://api.minimax.io/anthropic" in page
+    assert "platform.minimaxi.com/console/plan" in page
+    # M Plan 订阅走 Anthropic 兼容协议，与按量计费预设的 /v1 端点区分。
+    assert "protocol:'anthropic-messages'" in page
+    # 模型能力沿用 MiniMax 预设（上下文、输出、档位与图片理解）。
+    mplan = page.split("'minimax-mplan':{", 1)[1].split("custom:{", 1)[0]
+    assert "models:['MiniMax-M4','DeepSeek-Flash']" in mplan
+    # 添加供应商菜单有独立入口。
+    assert "['minimax-mplan','MiniMax M Plan',t('预设')]" in page
+    # 预设草稿的默认协议可被预设覆盖，而不是写死 openai-chat。
+    assert "protocol:preset.protocol||'openai-chat'" in page
+    # 保存后仅剩 base_url，按 /anthropic 区分 M Plan 与按量计费预设的 Key 链接。
+    assert "includes('/anthropic')?'minimax-mplan':'minimax'" in page
+
+
+def test_preset_provider_marks_include_minimax_svg():
+    picker = _read("model-picker.js")
+    assert "assets/minimax.svg" in picker
+    assert "provider.preset==='minimax-mplan'" in picker
+    assert (DIST / "assets" / "minimax.svg").is_file()
+    assert "official-minimax" in picker
+    # M Plan 的模型元数据映射到 Anthropic Messages 协议。
+    assert "(preset==='minimax'||preset==='minimax-mplan')?minimaxPresetMetadata" in picker
+    assert "preset==='minimax-mplan'?'Anthropic Messages'" in picker
+
+
+def test_preset_provider_marks_include_glm_svg():
+    picker = _read("model-picker.js")
+    page = _read("settings-page.js")
+    assert "assets/glm.svg" in picker
+    assert "official-glm" in picker
+    assert "function isGlmProvider(provider)" in picker
+    assert "isGlmProvider(provider)" in picker
+    assert (DIST / "assets" / "glm.svg").is_file()
+    # 保存后的 GLM 供应商仍能识别回预设，用于模型页 Key 链接等。
+    assert "isGlmProvider(p)?'glm'" in page
+
+
 def test_preset_site_menu_anchors_to_stable_add_provider_trigger():
     """GLM/MiniMax 的二级站点菜单要贴着“添加供应商”，不能用已被替换的选项元素做锚点。"""
     page = _read("settings-page.js")

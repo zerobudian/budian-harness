@@ -123,6 +123,15 @@
     }
   }
 
+  // 对话层新增的共享文案。基础界面词典仍由 app.js 注册；这里只补 ZCode
+  // conversation 自己的复制、预览与思考无障碍标签。
+  window.i18nRegister({
+    "复制回答": "Copy answer",
+    "预览图片 {name}": "Preview image {name}",
+    "关闭图片预览": "Close image preview",
+    "图片加载失败": "Image failed to load"
+  });
+
   // 加载即恢复草稿（defer 脚本在 DOMContentLoaded 前按序执行，#prompt 已存在）。
   function restoreDraft() {
     try {
@@ -137,3 +146,17 @@
 
   document.addEventListener("DOMContentLoaded", applyStaticI18n);
 })();
+
+/* Composer attachment and retry copy. Registered after the runtime helpers so
+ * both classic scripts and deferred app scripts can resolve these keys. */
+if (typeof window.i18nRegister === "function") {
+  window.i18nRegister({
+    "上传中": "Uploading",
+    "上传失败": "Upload failed",
+    "附件上传失败": "Attachment upload failed",
+    "重试": "Retry",
+    "移除 {name}": "Remove {name}",
+    "预览图片 {name}": "Preview image {name}",
+    "图片附件": "Image attachments"
+  });
+}

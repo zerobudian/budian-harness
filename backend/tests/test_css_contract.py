@@ -49,7 +49,7 @@ def test_user_mandated_rules_survive():
     send = re.findall(r"\.send\s*\{[^}]*\}", ui)
     assert send, ".send block missing"
     assert any(re.search(r"border-radius\s*:\s*50%", block) for block in send), "send button must stay a circle"
-    assert any(re.search(r"width\s*:\s*(2[6-9]|3[0-9]|4[0-9])px", block) for block in send), "send button must stay 26-49px (ZCode icon-sm = 28px)"
+    assert any(re.search(r"width\s*:\s*28px", block) for block in send), "send button must stay 28px (ZCode icon-md)"
 
 
 def test_stylesheets_are_not_emptied():
@@ -73,44 +73,53 @@ def test_scripts_referenced_by_index_exist():
 
 
 def test_zcode_conversation_and_composer_contract():
-    """ZCode parity for bubbles, composer chips and the run status line.
-
-    Guards the 2026-12-13 alignment pass: the user bubble uses ZCode's
-    ConversationUserInputBubble geometry, the composer chips use the
-    StatusCapsule material, the purple reasoning chip is gone, and the run
-    status line carries reasoning tokens plus per-type tool counts.
-    """
-    ui = _css("ui.css")
-    picker = _css("model-picker.css")
+    """ZCode 对话/输入契约：气泡、输入胶囊、运行状态和富回答容器。"""
+    conv = _css("zd-conversation.css")
+    comp = _css("zd-composer.css")
+    tokens = _css("zd-tokens.css")
     app = (DIST / "app.js").read_text(encoding="utf-8")
 
-    # User bubble: rounded-xl + rounded-tr-xs, 12/16 padding, 576px desktop cap.
-    assert "border-radius:12px 2px 12px 12px" in ui
-    assert "padding:12px 16px" in ui
-    assert "max-width:min(100%, 576px)" in ui
+    bubble = conv.split("#conversation .turn.user-turn .user-message", 1)[1].split("}", 1)[0]
+    assert "max-width: 100%;" in bubble
+    assert "padding: 12px 16px;" in bubble
+    assert "border: 0;" in bubble
+    assert "border-radius: var(--zd-radius-lg);" in bubble
+    assert "background: var(--zd-user-bubble);" in bubble
+    assert "--zd-user-max: 36rem;" in tokens
+    assert "--zd-radius-lg: 12px;" in tokens
+    assert "--zd-user-bubble: rgba(13, 13, 13, 0.05);" in tokens
+    assert "--zd-user-bubble: rgba(255, 255, 255, 0.08);" in tokens
 
-    # Composer status capsules: h-8 pill, 0.5px input border, text-ui-base.
-    assert "--composer-chip-bg:#ffffff" in picker
-    assert "border:0.5px solid var(--composer-chip-border)" in picker
-    assert "border-radius:999px" in picker
-    assert "min-height:32px" in picker
-    assert ".context-strip .context-chip" in picker
+    chip = comp.split("#app .context-chip {", 1)[1].split("}", 1)[0]
+    assert "height: 32px;" in chip
+    assert "border: 0.5px solid var(--zd-input-border);" in chip
+    assert "border-radius: 999px;" in chip
+    assert "background: color-mix(in srgb, var(--zd-input) 72%, transparent);" in chip
+    assert "font-size: var(--zd-text-base);" in chip
+    assert "justify-content: center;" in comp.split("#app .composer-status {", 1)[1].split("}", 1)[0]
+    assert "color: var(--zd-fg-subtle);" in comp.split("#app .context-chip .status-capsule-secondary {", 1)[1].split("}", 1)[0]
     # The reasoning-token pill was intentionally removed from above the composer.
-    assert ".reasoning-chip" not in picker
+    assert ".reasoning-chip" not in comp
     assert "reasoning-chip" not in app
 
     # Run status line: reasoning tokens + per-type tool counts; no file-count duplicate.
-    joined = app + picker
+    joined = app + conv + comp
     for label in ("思考 {n} tokens", "写入 {n} 次", "读取 {n} 次", "搜索 {n} 次", "Shell {n} 次"):
         assert label in joined, f"run status label missing: {label}"
-    assert "tool-failed" in picker
-    assert ".run-trace-elapsed" in picker
+    # 思考 token 并入运行状态行，不再作为摘要气泡单独 push。
+    assert "summary.push(t('思考 {n} tokens'" not in app
+    assert "run-trace-reasoning" in app and "run-trace-reasoning" in conv
+    assert "tool-failed" in conv
+    assert ".run-trace-elapsed" in conv
 
     # Rich answers (code fences / VisualUI blocks) must not be nested in <p>:
     # the HTML parser would close it and the trailing content would escape .answer.
     assert '<div class="answer ' in app
     assert '<p class="answer ' not in app
-    assert ".answer pre.md-code { max-width:100%; overflow-x:auto;" in ui
+    assert ".answer pre.md-code" in conv
+    code = conv.split(".answer pre.md-code", 1)[1].split("}", 1)[0]
+    assert "overflow-x: auto;" in code
+    assert ".answer-note" in conv
 
 
 def test_agents_runtime_endpoint_contract():
@@ -182,14 +191,11 @@ def test_stats_panel_and_slash_receipt_contract():
 
 
 def test_markdown_table_and_dark_focus_contract():
-    """Markdown 表格渲染与暗色聚焦边框的接线守卫。
-
-    真实回归：模型输出管道表格时前端原样漏出 `| --- |`；暗色下聚焦边框被
-    `ui.css` 的 `border-color: var(--line) !important` 压回灰色，只剩 3px ring。
-    """
+    """Markdown 表格渲染与中性聚焦 token 的守卫（浅/深色共用同一套边界）。"""
     app = (DIST / "app.js").read_text(encoding="utf-8")
-    css = _css("ui.css")
-    picker = _css("model-picker.css")
+    conv = _css("zd-conversation.css")
+    comp = _css("zd-composer.css")
+    tokens = _css("zd-tokens.css")
 
     # 表格：分隔行判定 + 表头/表体拼装 + 块级容器（不放 <br>）。
     for symbol in ("mdTableCells", "mdTableSeparator", "mdTableMarkup", "md-table-wrap"):
@@ -197,17 +203,25 @@ def test_markdown_table_and_dark_focus_contract():
     assert "class=\"md-table-wrap\"" in app
     assert "block:true" in app
 
-    # 样式：折叠边框、表头底色、窄屏可横向滚动。
-    for selector in (".answer .md-table-wrap", ".answer table", ".answer th", ".answer td"):
-        assert selector in css, f"table stylesheet missing {selector}"
-    assert "border-collapse:collapse" in css
-    assert "overflow-x:auto" in css
+    # 样式：ZCode 表格外框圆角 + 行分隔线（无竖向线），窄屏可横向滚动。
+    for selector in (
+        "#conversation .answer .md-table-wrap",
+        "#conversation .answer .md-table-wrap table",
+        "#conversation .answer .md-table-wrap th",
+        "#conversation .answer .md-table-wrap td",
+    ):
+        assert selector in conv, f"table stylesheet missing {selector}"
+    assert "border-collapse: separate;" in conv
+    assert "border-spacing: 0;" in conv
+    assert "overflow-x: auto;" in conv
 
-    # 暗色聚焦：ZCode 式中性亮边（不再是高饱和蓝），仍必须用 !important 且特异性高于 ui.css。
-    assert ':root[data-theme="dark"] .chat-mode .composer:focus-within' in picker
-    assert ':root[data-theme="dark"] .home-mode .composer:focus-within' in picker
-    focus_rule = picker.split(':root[data-theme="dark"] .chat-mode .composer:focus-within', 1)[1]
-    assert "border-color: rgba(255,255,255,.22) !important" in focus_rule.split("}")[0]
+    # 聚焦：浅/深色都走中性亮边 token，不再出现高饱和描边或 3px 光圈。
+    focus = comp.split("#app .composer:focus-within", 1)[1].split("}", 1)[0]
+    assert "border-color: var(--zd-input-border-focused);" in focus
+    assert "background: var(--zd-input-focused);" in focus
+    assert "var(--zd-accent)" not in focus
+    assert "--zd-border-hover: rgba(13, 13, 13, 0.15);" in tokens
+    assert "--zd-border-hover: rgba(255, 255, 255, 0.15);" in tokens
 
 
 def test_code_block_copy_contract():
@@ -242,38 +256,34 @@ def test_truncated_answer_note_contract():
 
 
 def test_touch_targets_are_44_and_do_not_depend_on_width():
-    """HIG（iOS/iPadOS）：控件 44×44 pt，与屏幕方向无关。
-
-    实测过的两个真实缺陷：
-    * `ui.css` 的 `.composer-toolbar .tools > .icon-btn`（0,3,0）压过了
-      model-picker.css 里 `.composer-toolbar .icon-btn`（0,2,0）的 44px，
-      附件键实际停在 36×36；
-    * iPhone 横屏 CSS 宽度 844 > 650，宽度断点把触屏当桌面，控件退回 26×32。
-    所以触屏下限必须按 `(hover: none) and (pointer: coarse)` 判定。
-    """
-    css = _css("model-picker.css")
-    marker = "@media (hover: none) and (pointer: coarse)"
-    assert marker in css
-    # 同一判定可能有多段（输入框上方的工作区按钮、工具栏），取含 #prompt 的那段。
-    blocks = []
-    for chunk in css.split(marker)[1:]:
-        end = chunk.find("\n}\n")
-        blocks.append(chunk if end < 0 else chunk[: end + 3])
-    assert any("#prompt" in b for b in blocks), "缺少输入框触控高度的触屏样式块"
-    touch_block = next(b for b in blocks if "#prompt" in b)
-    for selector in (".composer-toolbar", ".session > .icon-btn", "#prompt", ".top-stats"):
-        assert selector in touch_block, selector
-    # 必须 !important：`#permission`、`.top-stats` 带 id 选择器的规则会压过类选择器
-    assert "min-height: 44px !important" in touch_block
+    """ZCode 紧凑控件：28px 视觉，44px 隐形热区，且热区不依赖屏幕宽度。"""
+    css = _css("zd-composer.css")
+    hit = '#app .composer-toolbar [data-do="attach"]::after,'
+    assert hit in css
+    for marker in (
+        "#app .composer-toolbar #permission::after",
+        "#app .composer-toolbar #context::after",
+        "#app .composer-toolbar #modelControl::after",
+    ):
+        assert marker in css
+    block = css.split(hit, 1)[1].split("}", 1)[0]
+    assert "inset: -8px;" in block
+    assert css.index(hit) < css.index("@media"), "热区不能依赖宽度断点"
+    attach = css.split('#app .composer-toolbar [data-do="attach"] {', 1)[1].split("}", 1)[0]
+    assert "width: 28px;" in attach and "height: 28px;" in attach
+    context = css.split("#app .composer-toolbar #context {", 1)[1].split("}", 1)[0]
+    assert "width: 28px;" in context and "height: 28px;" in context
 
 
 def test_toolbar_survives_200_percent_text_zoom():
-    """放大到 200% 后有效宽度约 195px，模型控件曾被挤成 2px（实测）。"""
-    css = _css("model-picker.css")
-    assert "@media (max-width: 340px)" in css
-    narrow = css.split("@media (max-width: 340px)", 1)[1][:400]
-    assert "flex-wrap: wrap" in narrow
-    assert "min-width: 92px" in narrow
+    """放大到 200% 后有效宽度约 195px：整组换行，不再把模型控件挤成 2px。"""
+    css = _css("zd-composer.css")
+    marker = "@media (max-width: 240px)"
+    assert marker in css
+    narrow = css.split(marker, 1)[1].split("@media (prefers-reduced-motion", 1)[0]
+    assert "flex-wrap: wrap;" in narrow
+    assert "flex-basis: 100%;" in narrow
+    assert "min-width: 92px;" in narrow
 
 
 def test_mobile_provider_workspace_fits_full_provider_names():
@@ -283,11 +293,14 @@ def test_mobile_provider_workspace_fits_full_provider_names():
 
 
 def test_mobile_model_control_meets_touch_width():
-    """模型短名只有 Flash 时只有 34px；触控宽度也要达到 44px，320 放大场景仍为 92px。"""
-    css = _css("model-picker.css")
-    assert ".composer-toolbar .model-control { min-width: 44px; }" in css
-    narrow = css.split("@media (max-width: 340px)", 1)[1][:400]
-    assert "min-width: 92px" in narrow
+    """模型触发器视觉保持 28px；44px 热区由 ::after 提供，极窄时保留 92px 可读宽度。"""
+    css = _css("zd-composer.css")
+    control = css.split("#app .composer-toolbar #modelControl {", 1)[1].split("}", 1)[0]
+    assert "height: 28px;" in control
+    hit = css.split("#app .composer-toolbar #modelControl::after", 1)[1].split("}", 1)[0]
+    assert "inset: -8px;" in hit
+    narrow = css.split("@media (max-width: 240px)", 1)[1]
+    assert "min-width: 92px;" in narrow
 
 
 def test_inspector_empty_panel_flexes_to_fill_available_height():
@@ -297,18 +310,27 @@ def test_inspector_empty_panel_flexes_to_fill_available_height():
     assert "min-height: calc(100dvh - 230px)" not in css
 
 
-def test_mobile_context_gauge_hit_area_does_not_cover_model_control():
-    """上下文环 ::after 外扩热区会覆盖模型控件左缘；341–650px 补 3px，320 保持原布局。"""
-    css = _css("model-picker.css")
-    assert "@media (min-width: 341px) and (max-width: 650px)" in css
-    assert ".composer-toolbar .context-gauge { margin-right: 4px; }" in css
-    narrow = css.split("@media (max-width: 340px)", 1)[1][:400]
-    assert "min-width: 92px" in narrow
+def test_context_and_model_hit_areas_do_not_cover_each_other():
+    """context 与 model 同组相邻（6px 间距），28px 视觉各外扩 8px；模型 DOM 更晚。"""
+    css = _css("zd-composer.css")
+    groups = css.split("#app .composer-toolbar .tools + .tools {", 1)[1].split("}", 1)[0]
+    assert "gap: 6px;" in groups
+    html = (DIST / "index.html").read_text(encoding="utf-8")
+    assert html.index('id="context"') < html.index('id="modelControl"')
+    assert "#app .composer-toolbar #context::after" in css
+    assert "#app .composer-toolbar #modelControl::after" in css
+    hit = css.split("#app .composer-toolbar #context::after", 1)[1].split("}", 1)[0]
+    assert "inset: -8px;" in hit
 
 
-def test_mobile_composer_input_meets_touch_height():
-    css = _css("model-picker.css")
-    assert "height:44px;min-height:44px" in css.replace(" ", "")
+def test_mobile_composer_input_stays_compact_and_uses_16px_text():
+    """手机输入框保持 ZCode 的 40px 最小高度，16px 字号避免 iOS 聚焦整页放大。"""
+    css = _css("zd-composer.css")
+    tokens = _css("zd-tokens.css")
+    mobile = css.split("@media (max-width: 650px)", 1)[1].split("@media (max-width: 359px)", 1)[0]
+    assert "min-height: 40px;" in mobile
+    assert "font-size: var(--zd-text-lg);" in mobile
+    assert "--zd-text-lg: 16px;" in tokens
 
 
 def _luminance(hex_color: str) -> float:
@@ -417,13 +439,13 @@ def test_scroll_containers_use_thin_scrollbars():
 
 def test_light_composer_focus_is_neutral_like_zcode():
     """浅色输入聚焦也只用中性边界，不能退回高饱和蓝框和蓝色发光。"""
-    picker = _css("model-picker.css")
-    rule = ".chat-mode .composer:focus-within,\n.home-mode .composer:focus-within {"
-    assert rule in picker
-    block = picker.split(rule, 1)[1].split("}", 1)[0]
-    assert "border-color: rgba(13,13,13,.18)" in block
-    assert "box-shadow: 0 0 0 3px rgba(13,13,13,.05)" in block
-    assert "var(--accent)" not in block
+    comp = _css("zd-composer.css")
+    focus = comp.split("#app .composer:focus-within", 1)[1].split("}", 1)[0]
+    assert "border-color: var(--zd-input-border-focused);" in focus
+    assert "background: var(--zd-input-focused);" in focus
+    assert "box-shadow: var(--zd-shadow-composer);" in focus
+    assert "var(--zd-accent)" not in focus
+    assert "rgba(13, 13, 13" not in focus
 
 
 def test_dark_session_action_hover_uses_theme_surface():
@@ -498,22 +520,25 @@ def test_system_theme_preview_split_aligns_with_main_pane():
     assert "background:linear-gradient(90deg,#edf2fb 50%,#1a2130 50%);" not in picker
 
 
-def test_send_button_is_accent_circle_with_hidden_touch_target():
-    """发送键视觉必须 28px 正圆并用主题强调色；触屏 44px 命中区由 ::before 提供。"""
-    picker = _css("model-picker.css")
+def test_send_button_is_brand_circle_with_hidden_touch_target():
+    """发送键 28px 品牌色圆；扩大命中区由 ui.css 的 .send::before 提供。"""
+    comp = _css("zd-composer.css")
     ui = _css("ui.css")
-    assert "  #send { min-height:28px !important; height:28px !important; }" in picker
-    assert ":root .composer #send," in picker
-    assert "background:var(--accent) !important;" in picker
-    assert "color:var(--bg) !important;" in picker
+    send = comp.split("#app .composer-toolbar #send {", 1)[1].split("}", 1)[0]
+    assert "flex: 0 0 28px;" in send
+    assert "width: 28px;" in send and "height: 28px;" in send
+    assert "background: var(--zd-brand);" in send
+    assert "color: var(--zd-brand-foreground);" in send
+    assert "border-radius: 50%;" in send
     assert ".send::before { content:\"\"; position:absolute; inset:-8px -8px -8px -4px; border-radius:50%; }" in ui
 
 
 def test_touch_model_popover_clears_composer():
-    """触屏模型弹层必须锚到输入框上方，不能继续盖住输入区。"""
+    """触屏与桌面共用锚定弹层，必须位于整个输入壳上方，不能继续用底部抽屉。"""
     app = (DIST / "app.js").read_text(encoding="utf-8")
-    assert "matchMedia('(hover: none) and (pointer: coarse)').matches" in app
-    assert "pop.style.bottom=(container.height+6)+'px';" in app
+    assert "model-sheet" not in app
+    assert "composerHost.closest('.composer-inner')" in app
+    assert "pop.style.bottom=(container.height+6)+'px';" not in app
 
 
 def test_narrow_theme_cards_use_two_columns():
@@ -534,12 +559,13 @@ def test_deepseek_1214_release_tag_and_model_page_note():
     picker = (DIST / "model-picker.js").read_text(encoding="utf-8")
     settings = (DIST / "settings-page.js").read_text(encoding="utf-8")
     css = _css("model-picker.css")
+    comp = _css("zd-composer.css")
     assert "function isDeepSeek1214Model(provider,id)" in picker
     assert "deepseek-v4.1-flash" in picker and "deepseek-flash" in picker
     assert 'class="release-tail"' in picker
     assert 'model-release-note' in settings
     assert "模型名不变，已静默升级至 DeepSeek-v4.1-1214；1M 上下文、384K 最大输出、128K 思考预算，支持图文输入；并行工具调用大幅降低端到端（e2e）耗时。" in settings
-    assert ".popover.model-popover .picker-model .release-tail" in css
+    assert "#popover.model-popover .release-tail" in comp
     assert ".settings-page .model-release-note" in css
 
 
@@ -552,6 +578,24 @@ def test_minimax_deepseek_flash_1214_integration():
     assert "'DeepSeek-Flash':{context:1000000" in picker
     assert "MiniMax 自部署 DeepSeek V4.1 Flash（1214）已上线，官方 API 全量开放；1M 上下文、图文输入、可开关思考；并行工具调用大幅降低端到端（e2e）耗时。" in picker
     assert "models:['MiniMax-M4','DeepSeek-Flash']" in settings
-    assert "isMiniMaxProvider(p)?'minimax'" in settings
+    assert "isMiniMaxProvider(p)?(String(p.base_url||p.url||'').includes('/anthropic')?'minimax-mplan':'minimax')" in settings
     assert "models:['MiniMax-M4','DeepSeek-Flash']" in app
     assert "'DeepSeek-Flash':'DeepSeek V4.1 Flash'" in app
+
+
+def test_settings_and_about_reserve_bottom_safe_area():
+    """关于页最后一行要能滚出底部手势条：壳层保留底部 padding + safe-area，而不是裁切内容。"""
+    picker = _css("model-picker.css")
+    assert ".settings-page { position:fixed;inset:0;z-index:4;overflow:auto;background:var(--bg);color:var(--ink); }" in picker
+    assert ".settings-page-shell { max-width:1120px;margin:0 auto;padding:28px 24px calc(48px + env(safe-area-inset-bottom, 0px)); }" in picker
+    assert "  .settings-page-shell { padding:20px 16px calc(96px + env(safe-area-inset-bottom, 0px)); }" in picker
+
+    for selector in (
+        ".about-website { margin-top:28px;border-top:1px solid var(--line);padding-top:14px; }",
+        ".about-website-row { align-items:center;border-bottom:0;padding:12px 0; }",
+        ".about-website-row:focus-visible { outline:2px solid var(--accent);outline-offset:2px;border-radius:8px; }",
+    ):
+        assert selector in picker
+
+    # 官网行不再展示长隐私说明。
+    assert ".about-website-privacy" not in picker

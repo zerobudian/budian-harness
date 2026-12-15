@@ -249,3 +249,24 @@ def test_max_tool_steps_is_enforced(tmp_path):
         client.post(f"/api/sessions/{session['id']}/messages", json={"text": "loop"})
         failed = _wait_for(client, session["id"], "run.failed")
         assert "max tool steps" in failed["data"]["error"]
+
+
+def test_unknown_tool_error_is_returned_to_the_model(tmp_path):
+    provider = ScriptedProvider([
+        [_tool_call("does_not_exist", {})],
+        [("text", "收到错误，我换一种做法。")],
+    ])
+    client, session = _run(tmp_path, provider)
+    try:
+        client.post(f"/api/sessions/{session['id']}/messages", json={"text": "调用一个不存在的工具"})
+        _wait_for(client, session["id"], "run.completed")
+        events = _events(client, session["id"])
+        assert not [event for event in events if event["type"] == "run.failed"]
+        result = next(event for event in events if event["type"] == "tool.result")
+        assert result["data"]["is_error"] is True
+        assert "未知工具" in result["data"]["content"]
+        second = provider.requests[1]
+        tool_message = next(message for message in second.messages if message.role == "tool")
+        assert "未知工具" in tool_message.content
+    finally:
+        client.__exit__(None, None, None)

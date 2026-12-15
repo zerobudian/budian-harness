@@ -13,10 +13,10 @@ if (typeof i18nRegister === 'function') i18nRegister({
   '重新查看首次引导':'Replay first-run guide',
   // 全局缓存预热
   '全局缓存预热':'Global cache prewarm',
-  '部分供应商会在数分钟内丢弃 KV 缓存；开启后每 5 分钟为最近使用过的对话发送一个很小的 OK 请求，在不破坏缓存的前提下让它保持活跃。会消耗少量 token。':'Some providers drop the KV cache within minutes. When on, a tiny OK request is sent every 5 minutes for recently used conversations to keep the cache warm without rewriting it. Uses a small amount of tokens.',
+  '部分供应商会很快丢弃 KV 缓存；开启后每 5 分钟发送一个很小的 OK 请求，让最近用过的对话缓存保持活跃；会消耗少量 token。':'Some providers drop the KV cache quickly. When on, a tiny OK request is sent every 5 minutes to keep recently used chats warm; uses a small amount of tokens.',
   '已开启全局缓存预热':'Global cache prewarm enabled','已关闭全局缓存预热':'Global cache prewarm disabled',
   // 供应商与模型
-  '供应商与模型':'Providers & models','共消耗 Tokens':'Total tokens used',
+  '供应商与模型':'Providers & models','共消耗 Tokens':'Total tokens used','查看用量统计':'View usage statistics',
   '仅统计本地保留、具备用量数据的模型步骤；不含模拟运行，也不是供应商额度。':'Counts only locally kept model steps with usage data; excludes mock runs and is not your provider quota.',
   '正在读取…':'Loading…','不可用':'Unavailable','暂无可统计记录':'No counted records yet',
   '正在读取后端配置…':'Loading backend configuration…',
@@ -30,9 +30,10 @@ if (typeof i18nRegister === 'function') i18nRegister({
   '输入 API Key':'Enter API key','留空保留后端现有 Key':'Leave blank to keep the stored key',
   '显示输入的 API Key':'Show entered API key','隐藏输入的 API Key':'Hide entered API key',
   '查看已保存 Key':'View stored key','前往供应商获取 API Key ↗':'Get an API key from the provider ↗',
-  '模型 · {count}/5':'Models · {count}/5','上下文窗口':'Context window','{size} 上下文':'{size} context',
+  '模型 · {count}':'Models · {count}','上下文窗口':'Context window','{size} 上下文':'{size} context',
   '设置':'Settings','添加模型':'Add model','取消':'Cancel','保存':'Save',
-  '每个供应商最多配置 5 个模型':'Each provider supports up to 5 models',
+  '已启用':'On','未启用':'Off','启用此模型':'Enable this model',
+  '关闭后不会出现在模型选择器，但仍保存在供应商配置中。':'When off, it is hidden from the model picker but stays in the provider configuration.',
   'OpenCode Go 不提供原生搜索。网页搜索工具需要后端单独配置 DeepSeek Key。':'OpenCode Go does not offer native search. The web-search tool needs a separately configured DeepSeek key.',
   '仅 DeepSeek 官方 API 主机支持原生搜索。':'Only the official DeepSeek API host supports native search.',
   '原生搜索使用 DeepSeek 官方 API。':'Native search uses the official DeepSeek API.',
@@ -73,27 +74,31 @@ if (typeof i18nRegister === 'function') i18nRegister({
   '系统环境':'System environment','可用命令与既有 CLI 登录态取决于后端运行环境。':'Available commands and existing CLI sessions depend on the backend runtime.',
   '代理通信':'Agent messaging','运行中的代理可向主代理或其他代理发送消息。':'Running agents can message the main agent or other agents.',
   // 关于
-  '让想法，开始构建。':'Let ideas start building.','用户协议':'User Agreement','使用条款与约定 · 草案':'Terms of use · draft',
-  '用户协议 · 草案':'User Agreement · draft','联系我们':'Contact us',
+  '让想法，开始构建。':'Let ideas start building.','用户协议':'User Agreement','使用条款与约定 · 正式版':'Terms of use · official release',
+  '正式版 · 版本 {version}':'Official release · Version {version}',
+  '联系我们':'Contact us',
   '使用体验与建议':'Feedback & suggestions','分享你对产品的想法':'Share your thoughts on the product',
   'Bug 反馈':'Bug report','告诉我们遇到的问题':'Tell us what went wrong',
   'GitHub 仓库':'GitHub repository',
   '项目官网':'Project website','访问 budian harness 官方网站':'Visit the budian harness website',
-  '点击时将连接第三方 ipwho.is 查询出口 IP 地区；该服务可看到你的 IP。失败时打开 YouTube。':'On click, ipwho.is receives your IP to determine its region. On failure, YouTube opens.',
-  // 用户协议正文（法律草案，逐节如实翻译）
-  '本协议为 budian harness 的草案，正式发布前将进一步完善。':'This agreement is a draft for budian harness and will be refined before official release.',
-  '使用与责任':'Use & responsibility',
-  '协议要点':'Key points','合法使用':'Lawful use:','后果自负':'At your own risk:','后果自负：你对授权代理执行的操作与使用生成结果的方式负责；本产品按现状提供，不保证模型输出准确完整。':'You are responsible for the operations you authorize the agent to perform and for how you use generated output; the product is provided as-is with no guarantee that model output is accurate or complete.','完整条款草案':'Full draft terms',
-  '请合法使用本产品，并遵守适用的法律法规及第三方服务条款。你需要确认自己有权访问和处理所选择的文件、工作区与账号。':'Use this product lawfully and comply with applicable laws, regulations, and third-party service terms. You must confirm that you are entitled to access and process the files, workspaces, and accounts you select.',
-  '代理与工具':'Agents & tools',
+  '官方网站':'Official website','budian harness 官网':'budian harness website','将在新标签页打开':'Opens in a new tab',
+  // 用户协议正文（正式版，逐节如实翻译）
+  '正式版 · 更新日期：2026年12月15日 · 版本 {version}':'Official release · Updated December 15, 2026 · version {version}',
+  '一、协议说明':'1. About this agreement',
+  '本协议为 budian harness（以下简称“本产品”）用户协议的正式版。使用本产品前，请阅读并理解本协议全部内容；开始使用本产品，即表示你同意受本协议约束。如不同意，请停止使用。':'This is the official User Agreement for budian harness (the "Product"). Read and understand it in full before using the Product; by starting to use the Product, you agree to be bound by this agreement. If you do not agree, please stop using the Product.',
+  '二、合法使用与用户确认':'2. Lawful use and user confirmation',
+  '请合法使用本产品，并遵守适用的法律法规及第三方服务条款。你需要确认自己有权访问和处理所选择的文件、工作区与账号。':'Use the Product lawfully and comply with applicable laws, regulations, and third-party service terms. You must confirm that you are entitled to access and process the files, workspaces, and accounts you select.',
+  '三、用户责任':'3. User responsibility',
+  '你需要对授权代理执行的操作以及使用生成结果的方式负责。请在执行重要操作前后检查相关文件、命令与生成结果；本产品按现状提供，不保证模型输出准确、完整。':'You are responsible for the operations you authorize the agent to perform and for how you use generated results. Review relevant files, commands, and generated results before and after important operations; the Product is provided as-is and does not guarantee that model output is accurate or complete.',
+  '四、代理与工具':'4. Agents and tools',
   '代理可能读取或修改文件、执行命令和访问网络。请根据任务选择权限，并检查重要操作及生成结果；你应对自己授权的操作负责。':'Agents may read or modify files, run commands, and access the network. Choose permissions per task and review important actions and generated results; you are responsible for the operations you authorize.',
-  '模型与第三方服务':'Models & third-party services',
+  '五、模型与第三方服务':'5. Models and third-party services',
   '你可以连接自己的模型供应商。相关服务、使用额度和数据处理受对应供应商的条款约束；请妥善管理 API Key 与登录凭据。':"You can connect your own model providers. The related services, usage quotas, and data handling are governed by each provider's terms; manage your API keys and credentials with care.",
-  '适用法律与用户权利':'Applicable law & user rights',
-  '本产品的使用应遵守你所在地适用的法律法规。若本协议与适用法律中的强制性规定冲突，以该规定为准；本协议不排除或限制法律赋予你的消费者、隐私及其他不可放弃的权利。':'Use of this product must comply with the laws and regulations applicable in your jurisdiction. If this agreement conflicts with mandatory provisions of applicable law, those provisions prevail; this agreement does not exclude or limit your consumer, privacy, or other inalienable rights granted by law.',
-  '免责声明与责任限制':'Disclaimer & limitation of liability',
-  '在法律允许的最大范围内，本产品按“现状”和“可用状态”提供，不保证模型输出准确完整、工具执行持续可用或适合特定用途。对于模型生成内容、你授权的文件与命令操作、第三方服务、网络或系统故障及不可抗力造成的损失，我们在法律允许免责的范围内概不负责；依法不得免除或限制的责任除外。':'To the fullest extent permitted by law, this product is provided "as is" and "as available", with no warranty that model outputs are accurate or complete, that tool execution stays available, or that it fits any particular purpose. To the extent permitted by law, we accept no liability for losses caused by model-generated content, the file and command operations you authorize, third-party services, network or system failures, or force majeure; liabilities that cannot be excluded or limited by law remain unaffected.',
-  '反馈与联系':'Feedback & contact',
+  '六、适用法律与用户权利':'6. Applicable law and user rights',
+  '本产品的使用应遵守你所在地适用的法律法规。若本协议与适用法律中的强制性规定冲突，以该规定为准；本协议不排除或限制法律赋予你的消费者、隐私及其他不可放弃的权利。':'Use of this Product must comply with the laws and regulations applicable in your jurisdiction. If this agreement conflicts with mandatory provisions of applicable law, those provisions prevail; this agreement does not exclude or limit your consumer, privacy, or other inalienable rights granted by law.',
+  '七、免责声明与责任限制':'7. Disclaimer and limitation of liability',
+  '在法律允许的最大范围内，本产品按“现状”和“可用状态”提供，不保证模型输出准确完整、工具执行持续可用或适合特定用途。对于模型生成内容、你授权的文件与命令操作、第三方服务、网络或系统故障及不可抗力造成的损失，我们在法律允许免责的范围内概不负责；依法不得免除或限制的责任除外。':'To the fullest extent permitted by law, the Product is provided "as is" and "as available", with no warranty that model outputs are accurate or complete, that tool execution stays available, or that it fits any particular purpose. To the extent permitted by law, we accept no liability for losses caused by model-generated content, the file and command operations you authorize, third-party services, network or system failures, or force majeure; liabilities that cannot be excluded or limited by law remain unaffected.',
+  '八、反馈与联系':'8. Feedback and contact',
   '如有使用体验建议、问题或疑问，可通过关于页面提供的邮箱联系我们。':'For feedback, suggestions, or questions, contact us via the email address on the About page.',
   // API 设置引导
   '正在确认后端运行模式…':'Confirming backend mode…',
@@ -108,6 +113,10 @@ if (typeof i18nRegister === 'function') i18nRegister({
   '已配置供应商：{names}。保存配置不代表已验证连接。':'Configured providers: {names}. Configuration does not verify connectivity.',
   '选择供应商':'Choose a provider','返回':'Back','继续使用':'Continue','添加其他供应商':'Add another provider'
 });
+
+// 版本号只从这里读取，设置页与关于页共用同一份展示文案。
+const APP_VERSION='1.0.1';
+function releaseVersionText(){return t('正式版 · 版本 {version}',{version:APP_VERSION});}
 
 // 语言触发器显示当前界面语言（简体中文 / English 是菜单专有名词，不进词典）。
 if (typeof budianLang === 'function' && typeof basicSettings !== 'undefined') basicSettings.language = budianLang()==='en' ? 'English' : '简体中文';
@@ -131,12 +140,17 @@ const providerPresetDefinitions={
   minimax:{name:'MiniMax',models:['MiniMax-M4','DeepSeek-Flash'],keyUrl:'https://platform.minimaxi.com/user-center/basic-information/interface-key',
     sites:[{id:'cn',label:'国内站',base_url:'https://api.minimax.cn/v1'},
            {id:'global',label:'国外站',base_url:'https://api.minimax.io/v1'}]},
+  // M Plan 订阅走 Anthropic 兼容端点（与按量计费的 /v1 端点不同），Key 是订阅 Key（sk-cp-…），
+  // 与按量计费 Key 不通用；模型能力与 MiniMax 预设保持一致。
+  'minimax-mplan':{name:'MiniMax M Plan',models:['MiniMax-M4','DeepSeek-Flash'],keyUrl:'https://platform.minimaxi.com/console/plan',protocol:'anthropic-messages',
+    sites:[{id:'cn',label:'国内站',base_url:'https://api.minimax.cn/anthropic'},
+           {id:'global',label:'国外站',base_url:'https://api.minimax.io/anthropic'}]},
   custom:{name:'',base_url:'',models:[]}
 };
 const settingsProtocols={'openai-chat':'OpenAI Chat','openai-responses':'OpenAI Responses','anthropic-messages':'Anthropic Messages'};
 
 function openProviderPresetMenu(anchor){
-  menu(anchor,'<div class="provider-preset-menu"><div class="preset-caption">'+t('添加供应商')+'</div>'+[['deepseek','DeepSeek',t('预设')],['opencode-go','OpenCode Go',t('预设')],['glm','GLM',t('预设')],['minimax','MiniMax',t('预设')],['custom',t('自定义供应商'),'']].map(([id,name,tag])=>button('choose-preset','<span>'+name+'</span><small>'+tag+'</small>',id,'preset-option')).join('')+'</div>');
+  menu(anchor,'<div class="provider-preset-menu"><div class="preset-caption">'+t('添加供应商')+'</div>'+[['deepseek','DeepSeek',t('预设')],['opencode-go','OpenCode Go',t('预设')],['glm','GLM',t('预设')],['minimax','MiniMax',t('预设')],['minimax-mplan','MiniMax M Plan',t('预设')],['custom',t('自定义供应商'),'']].map(([id,name,tag])=>button('choose-preset','<span>'+name+'</span><small>'+tag+'</small>',id,'preset-option')).join('')+'</div>');
 }
 const ECONOMY_CONTEXT_LIMIT=384_000;
 
@@ -164,7 +178,8 @@ function modelEconomyMarkup(model,index){
 function modelRowMarkup(model,index){
   const below=Number(model.context)>0&&Number(model.context)<ECONOMY_CONTEXT_LIMIT;
   const note=model.economy_context===true&&below?'<small class="model-economy-note">'+t('该模型上限低于 384K，保持原值')+'</small>':'';
-  return '<div class="model-settings-row"><strong>'+escapeHTML(model.id)+'</strong>'+modelContextMarkup(model)+modelEconomyMarkup(model,index)+button('edit-model',t('设置'),index,'secondary')+button('delete-model',icon('x'),index,'icon-btn')+note+'</div>';
+  const off=model.enabled===false;
+  return '<div class="model-settings-row"><strong>'+escapeHTML(model.id)+'</strong><small class="model-enabled-state'+(off?' off':'')+'">'+t(off?'未启用':'已启用')+'</small>'+modelContextMarkup(model)+modelEconomyMarkup(model,index)+button('edit-model',t('设置'),index,'secondary')+button('delete-model',icon('x'),index,'icon-btn')+note+'</div>';
 }
 
 function beginProviderPreset(kind,anchor){
@@ -186,7 +201,7 @@ function startProviderPresetDraft(kind,siteId){
   const site=(preset.sites||[]).find(item=>item.id===siteId)||null;
   const id='provider-'+crypto.randomUUID();
   settingsSelectedProviderId=id;
-  settingsDraft={id,preset:kind,name:preset.name,base_url:site?site.base_url:preset.base_url,protocol:'openai-chat',enabled:true,
+  settingsDraft={id,preset:kind,name:preset.name,base_url:site?site.base_url:preset.base_url,protocol:preset.protocol||'openai-chat',enabled:true,
     models:preset.models.map(model=>({id:model,name:model,economy_context:false,...presetModelCapability(kind,model)}))};
   closeMenu();renderSettings();
   $('providerForm').elements[kind==='custom'?'name':'key'].focus();
@@ -258,10 +273,10 @@ async function toggleCachePrewarm(){
 function cachePrewarmMarkup(){
   if(cachePrewarm.enabled===null)loadCachePrewarm();
   const on=cachePrewarm.enabled===true;
-  return '<section class="cache-prewarm-card" aria-labelledby="cachePrewarmTitle"><div class="cache-prewarm-copy"><strong id="cachePrewarmTitle">'+t('全局缓存预热')+'</strong><small>'+t('部分供应商会在数分钟内丢弃 KV 缓存；开启后每 5 分钟为最近使用过的对话发送一个很小的 OK 请求，在不破坏缓存的前提下让它保持活跃。会消耗少量 token。')+'</small></div><button type="button" role="switch" aria-checked="'+(on?'true':'false')+'" aria-labelledby="cachePrewarmTitle" class="cache-switch'+(on?' on':'')+'" data-do="toggle-cache-prewarm" '+(cachePrewarm.enabled===null?'disabled':'')+'><span aria-hidden="true"></span></button></section>';
+  return '<section class="cache-prewarm-card" aria-labelledby="cachePrewarmTitle"><div class="cache-prewarm-copy"><strong id="cachePrewarmTitle">'+t('全局缓存预热')+'</strong><small>'+t('部分供应商会很快丢弃 KV 缓存；开启后每 5 分钟发送一个很小的 OK 请求，让最近用过的对话缓存保持活跃；会消耗少量 token。')+'</small></div><button type="button" role="switch" aria-checked="'+(on?'true':'false')+'" aria-labelledby="cachePrewarmTitle" class="cache-switch'+(on?' on':'')+'" data-do="toggle-cache-prewarm" '+(cachePrewarm.enabled===null?'disabled':'')+'><span aria-hidden="true"></span></button></section>';
 }
 function renderModelSettings(){
-  const intro='<h3>'+t('供应商与模型')+'</h3>'+cachePrewarmMarkup()+'<section class="settings-usage"><span>'+t('共消耗 Tokens')+'</span><strong id="settingsTokenUsage" aria-live="polite">'+tokenUsageText()+'</strong><small>'+t('仅统计本地保留、具备用量数据的模型步骤；不含模拟运行，也不是供应商额度。')+'</small></section>';
+  const intro='<h3>'+t('供应商与模型')+'</h3>'+cachePrewarmMarkup()+'<button type="button" class="settings-usage usage-entry" data-do="open-usage" title="'+t('查看用量统计')+'"><span>'+t('共消耗 Tokens')+'</span><strong id="settingsTokenUsage" aria-live="polite">'+tokenUsageText()+'</strong><small>'+t('仅统计本地保留、具备用量数据的模型步骤；不含模拟运行，也不是供应商额度。')+'</small></button>';
   if(providerData.request||providerData.mode==='loading')return intro+'<p class="quiet" role="status">'+t('正在读取后端配置…')+'</p>';
   if(providerData.mode==='preview')return intro+'<p class="quiet">'+t('静态预览不连接供应商，也不会接收或保存 API Key。')+'</p>';
   if(!providerData.configured)return intro+'<p class="quiet" role="status">'+t('无法读取后端供应商配置。')+'</p>'+button('settings-retry-providers',t('重新读取'),undefined,'secondary');
@@ -284,7 +299,7 @@ function protocolOptions(selected,inherit=false){
 }
 
 function providerFormMarkup(p){
-  const preset=p.preset||(isGoProvider(p)?'opencode-go':isMiniMaxProvider(p)?'minimax':p.id==='deepseek'||providerHostname(p.base_url)==='api.deepseek.com'?'deepseek':null);
+  const preset=p.preset||(isGoProvider(p)?'opencode-go':isGlmProvider(p)?'glm':isMiniMaxProvider(p)?(String(p.base_url||p.url||'').includes('/anthropic')?'minimax-mplan':'minimax'):p.id==='deepseek'||providerHostname(p.base_url)==='api.deepseek.com'?'deepseek':null);
   const keyUrl=providerPresetDefinitions[preset]?.keyUrl;
   const exists=providerData.configured.some(provider=>provider.id===p.id);
   return '<form id="providerForm" data-provider-id="'+escapeHTML(p.id)+'" autocomplete="off" method="post"><div class="field-pair"><label class="field">'+t('供应商名称')+'<input name="name" required value="'+escapeHTML(p.name)+'"></label><label class="field">'+t('默认协议')+'<select name="protocol">'+protocolOptions(p.protocol)+'</select></label></div>'+
@@ -293,7 +308,7 @@ function providerFormMarkup(p){
     '<button type="button" class="icon-btn" data-do="show-key" aria-label="'+t('显示输入的 API Key')+'" aria-pressed="false">'+icon('eye')+'</button></div>'+
     '<div class="provider-key-actions">'+(p.api_key_configured?button('settings-reveal-key',t('查看已保存 Key'),undefined,'text-btn'):'')+
     (keyUrl?'<a href="'+keyUrl+'" target="_blank" rel="noopener noreferrer">'+t('前往供应商获取 API Key ↗')+'</a>':'')+'</div></div>'+
-    '<div class="panel-title">'+t('模型 · {count}/5',{count:p.models.length})+'</div>'+p.models.map((m,i)=>modelRowMarkup(m,i)).join('')+
+    '<div class="panel-title">'+t('模型 · {count}',{count:p.models.length})+'</div>'+p.models.map((m,i)=>modelRowMarkup(m,i)).join('')+
     (p.models.some(m=>isDeepSeek1214Model(p,m.id))?'<p class="model-release-note">'+t(deepSeek1214Note(p))+'</p>':'')+
     button('add-model',icon('plus')+t('添加模型'),undefined,'text-btn')+'<div class="actions">'+button('close-settings',t('取消'),undefined,'secondary')+'<button type="submit" class="primary" '+(settingsBusy?'disabled':'')+'>'+t('保存')+'</button></div></form>';
 }
@@ -327,6 +342,7 @@ function mountSettingsPage(content) {
   $('settingsPage').scrollTop=0;
 }
 function closeSettingsPage() {
+  if(typeof hideUsagePage==='function')hideUsagePage();
   closeMenu();
   if($('dialog').open)closeDialog();
   $('settingsPage').hidden=true;
@@ -354,7 +370,7 @@ function themePreview(kind,label,active){
 }
 function renderBasicSettings(){
   const chosen=selectedThemePreference();
-  return '<h3>'+t('基础设置')+'</h3><div class="basic-section"><div class="basic-label">'+t('界面语言')+'</div>'+button('language-menu','<span>'+escapeHTML(basicSettings.language)+'</span>'+icon('down'),undefined,'language-trigger')+'<small class="settings-note">'+t('切换语言后会刷新页面，全部界面文案随之切换。')+'</small></div><div class="basic-section"><div class="basic-label">'+t('主题')+'</div><div class="theme-choices" role="group" aria-label="'+t('选择主题')+'">'+[['system',t('跟随系统')],['light',t('浅色')],['dark',t('深色')]].map(([value,label])=>themePreview(value,label,value===chosen)).join('')+'</div></div><label class="field">'+t('自定义指令')+'<textarea id="instruction" rows="4" aria-describedby="instructionNote" placeholder="'+t('记录你的工作偏好…')+'">'+escapeHTML(basicSettings.instruction)+'</textarea><small id="instructionNote" class="settings-note">'+t('离开输入框后自动保存到本机，并注入系统提示。')+'</small></label>'+button('onboarding',t('重新查看首次引导'),undefined,'secondary');
+  return '<h3>'+t('基础设置')+'</h3><div class="basic-section"><div class="basic-label">'+t('界面语言')+'</div>'+button('language-menu','<span>'+escapeHTML(basicSettings.language)+'</span>'+icon('down'),undefined,'language-trigger')+'<small class="settings-note">'+t('切换语言后会刷新页面，全部界面文案随之切换。')+'</small></div><div class="basic-section"><div class="basic-label">'+t('主题')+'</div><div class="theme-choices" role="group" aria-label="'+t('选择主题')+'">'+[['system',t('跟随系统')],['light',t('浅色')],['dark',t('深色')]].map(([value,label])=>themePreview(value,label,value===chosen)).join('')+'</div></div><label class="field">'+t('自定义指令')+'<textarea id="instruction" rows="4" aria-describedby="instructionNote" placeholder="'+t('记录你的工作偏好…')+'">'+escapeHTML(basicSettings.instruction)+'</textarea><small id="instructionNote" class="settings-note">'+t('离开输入框后自动保存到本机，并注入系统提示。')+'</small></label>'+button('onboarding',t('重新查看首次引导'),undefined,'secondary')+'<p class="quiet settings-version">'+releaseVersionText()+'</p>';
 }
 async function uploadSkillFile(input){
   const file=input.files&&input.files[0];
@@ -408,7 +424,21 @@ async function openAboutWebsite(){
   else window.location.assign(destination);
 }
 function renderAboutSettings(){
-  return '<div class="about-header"><span class="budian about-mascot" aria-hidden="true"></span><div><h3>budian harness</h3><p>'+t('让想法，开始构建。')+'</p></div></div><div class="about-links"><button type="button" class="about-row about-link-button" data-do="about-agreement"><span><strong>'+t('用户协议')+'</strong><small>'+t('使用条款与约定 · 草案')+'</small></span>'+icon('chevron')+'</button><a class="about-row" href="https://github.com/zerobudian/budian-harness" target="_blank" rel="noopener noreferrer"><span><strong>'+t('GitHub 仓库')+'</strong><small>github.com/zerobudian/budian-harness</small></span><span class="about-address" aria-hidden="true">↗</span></a></div><div class="about-feedback"><div class="agent-info-heading">'+t('联系我们')+'</div><a href="mailto:zerobudian@gmail.com?subject=%E4%BD%BF%E7%94%A8%E4%BD%93%E9%AA%8C%E5%8F%8D%E9%A6%88" class="about-row"><span><strong>'+t('使用体验与建议')+'</strong><small>'+t('分享你对产品的想法')+'</small></span><span class="about-address">zerobudian@gmail.com</span></a><a href="mailto:zerobudian@gmail.com?subject=Bug%20%E5%8F%8D%E9%A6%88" class="about-row"><span><strong>'+t('Bug 反馈')+'</strong><small>'+t('告诉我们遇到的问题')+'</small></span><span class="about-address">zerobudian@gmail.com</span></a></div><div class="about-footer"><button type="button" class="about-row about-link-button" data-do="about-website"><span><strong>'+t('项目官网')+'</strong><small>'+t('访问 budian harness 官方网站')+' · '+t('点击时将连接第三方 ipwho.is 查询出口 IP 地区；该服务可看到你的 IP。失败时打开 YouTube。')+'</small></span><span class="about-address" aria-hidden="true">↗</span></button></div>';
+  return '<div class="about-header"><span class="budian about-mascot" aria-hidden="true"></span><div><h3>budian harness</h3><p>'+t('让想法，开始构建。')+'</p><p class="about-version-line">'+releaseVersionText()+'</p></div></div><div class="about-links"><button type="button" class="about-row about-link-button" data-do="about-agreement"><span><strong>'+t('用户协议')+'</strong><small>'+t('使用条款与约定 · 正式版')+'</small></span>'+icon('chevron')+'</button><a class="about-row" href="https://github.com/zerobudian/budian-harness" target="_blank" rel="noopener noreferrer"><span><strong>'+t('GitHub 仓库')+'</strong><small>github.com/zerobudian/budian-harness</small></span><span class="about-address" aria-hidden="true">↗</span></a></div><div class="about-feedback"><div class="agent-info-heading">'+t('联系我们')+'</div><a href="mailto:zerobudian@gmail.com?subject=%E4%BD%BF%E7%94%A8%E4%BD%93%E9%AA%8C%E5%8F%8D%E9%A6%88" class="about-row"><span><strong>'+t('使用体验与建议')+'</strong><small>'+t('分享你对产品的想法')+'</small></span><span class="about-address">zerobudian@gmail.com</span></a><a href="mailto:zerobudian@gmail.com?subject=Bug%20%E5%8F%8D%E9%A6%88" class="about-row"><span><strong>'+t('Bug 反馈')+'</strong><small>'+t('告诉我们遇到的问题')+'</small></span><span class="about-address">zerobudian@gmail.com</span></a></div><section class="about-website" aria-labelledby="aboutWebsiteHeading"><div class="agent-info-heading" id="aboutWebsiteHeading">'+t('官方网站')+'</div><button type="button" class="about-row about-link-button about-website-row" data-do="about-website" aria-label="'+escapeHTML(t('项目官网')+' · '+t('budian harness 官网')+' · '+t('将在新标签页打开'))+'"><span class="about-website-copy"><span class="about-website-title"><strong>'+t('项目官网')+'</strong><span class="about-website-domain">'+t('budian harness 官网')+'</span></span><small>'+t('访问 budian harness 官方网站')+'</small></span><span class="about-external" aria-hidden="true">↗</span></button></section>';
+}
+function agreementCopyMarkup(){
+  const section=(title,body)=>'<h3>'+t(title)+'</h3><p>'+t(body)+'</p>';
+  return '<div class="agreement-copy">'+
+    '<p class="agreement-meta">'+t('正式版 · 更新日期：2026年12月15日 · 版本 {version}',{version:APP_VERSION})+'</p>'+
+    section('一、协议说明','本协议为 budian harness（以下简称“本产品”）用户协议的正式版。使用本产品前，请阅读并理解本协议全部内容；开始使用本产品，即表示你同意受本协议约束。如不同意，请停止使用。')+
+    section('二、合法使用与用户确认','请合法使用本产品，并遵守适用的法律法规及第三方服务条款。你需要确认自己有权访问和处理所选择的文件、工作区与账号。')+
+    section('三、用户责任','你需要对授权代理执行的操作以及使用生成结果的方式负责。请在执行重要操作前后检查相关文件、命令与生成结果；本产品按现状提供，不保证模型输出准确、完整。')+
+    section('四、代理与工具','代理可能读取或修改文件、执行命令和访问网络。请根据任务选择权限，并检查重要操作及生成结果；你应对自己授权的操作负责。')+
+    section('五、模型与第三方服务','你可以连接自己的模型供应商。相关服务、使用额度和数据处理受对应供应商的条款约束；请妥善管理 API Key 与登录凭据。')+
+    section('六、适用法律与用户权利','本产品的使用应遵守你所在地适用的法律法规。若本协议与适用法律中的强制性规定冲突，以该规定为准；本协议不排除或限制法律赋予你的消费者、隐私及其他不可放弃的权利。')+
+    section('七、免责声明与责任限制','在法律允许的最大范围内，本产品按“现状”和“可用状态”提供，不保证模型输出准确完整、工具执行持续可用或适合特定用途。对于模型生成内容、你授权的文件与命令操作、第三方服务、网络或系统故障及不可抗力造成的损失，我们在法律允许免责的范围内概不负责；依法不得免除或限制的责任除外。')+
+    section('八、反馈与联系','如有使用体验建议、问题或疑问，可通过关于页面提供的邮箱联系我们。')+
+    '</div>';
 }
 
 function renderModelEditLevels(){
@@ -421,7 +451,6 @@ function renderModelEditLevels(){
 function modelDialog(index){
   if(!settingsDraft||settingsBusy)return;
   stashProviderForm();
-  if(index===-1&&settingsDraft.models.length>=5){toast(t('每个供应商最多配置 5 个模型'));return;}
   const config=settingsDraft.models[index];
   modelEditLevels=modelEffortLevels(config);
   const searchAllowed=nativeSearchAllowed(settingsDraft);
@@ -432,7 +461,9 @@ function modelDialog(index){
     '<label class="field">'+t('模型协议')+'<select name="protocol">'+protocolOptions(config?.protocol,true)+'</select></label>'+
     '<div class="checks"><label><input name="image" type="checkbox" '+(config?.image?'checked':'')+'>'+t('图片理解')+'</label>'+
     '<label><input name="search" type="checkbox" '+(!searchAllowed?'disabled':config?.native_search?'checked':'')+'>'+t('原生搜索')+'</label>'+
-    '<label><input name="economy" type="checkbox" '+(config?.economy_context?'checked':'')+'>'+t('节约模式 · 384K')+'</label></div><p class="quiet">'+searchNotice+'</p>'+
+    '<label><input name="economy" type="checkbox" '+(config?.economy_context?'checked':'')+'>'+t('节约模式 · 384K')+'</label>'+
+    '<label><input name="enabled" type="checkbox" '+(config?.enabled!==false?'checked':'')+'>'+t('启用此模型')+'</label></div><p class="quiet">'+searchNotice+'</p>'+
+    '<p class="quiet">'+t('关闭后不会出现在模型选择器，但仍保存在供应商配置中。')+'</p>'+
     '<p class="quiet">'+t('开启后把上下文上限压到 384K；关闭后恢复原上限。')+'</p>'+
     (config&&Number(config.context)>0&&Number(config.context)<ECONOMY_CONTEXT_LIMIT?'<p class="quiet">'+t('该模型上限低于 384K，保持原值')+'</p>':'')+
     '<details '+(!modelEditLevels.length?'open':'')+'><summary>'+t('高级配置')+'</summary><p class="quiet">'+t('按供应商支持的顺序填写思考档位，至少保留一档。可拖动或用箭头调整顺序。')+'</p><div id="efforts" class="efforts"></div>'+
@@ -535,6 +566,9 @@ async function saveSettingsProvider(form){
 }
 
 function handleSettingsPageAction(action,value,element) {
+  if(action==='open-usage'){if(typeof openUsagePage==='function')openUsagePage();return true;}
+  if(action==='close-usage'){if(typeof closeUsagePage==='function')closeUsagePage();return true;}
+  if(action==='usage-retry'){if(typeof retryUsagePage==='function')retryUsagePage();return true;}
   if(action==='toggle-cache-prewarm'){toggleCachePrewarm();return true;}
   if(action==='about-website'){openAboutWebsite();return true;}
   if(action==='install-skill'){const input=$('skillFile');if(input)input.click();return true;}
@@ -577,7 +611,7 @@ function handleSettingsPageAction(action,value,element) {
   if(action==='setup-retry'){loadProviderData(true);showApiSetup();return true;}
   if(action==='setup-preset'){beginProviderPreset(value,element);return true;}
   if(action==='setup-back'){setupProviderEditing=false;settingsDraft=null;settingsSelectedProviderId=null;showApiSetup();return true;}
-  if(action==='about-agreement'){dialog(t('用户协议 · 草案'),'<div class="agreement-copy"><h3>'+t('协议要点')+'</h3><p><strong>'+t('合法使用')+'</strong> '+t('请合法使用本产品，并遵守适用的法律法规及第三方服务条款。你需要确认自己有权访问和处理所选择的文件、工作区与账号。')+'</p><p><strong>'+t('后果自负')+'</strong> '+t('后果自负：你对授权代理执行的操作与使用生成结果的方式负责；本产品按现状提供，不保证模型输出准确完整。')+'</p><details class="agreement-full"><summary>'+t('完整条款草案')+'</summary><p>'+t('本协议为 budian harness 的草案，正式发布前将进一步完善。')+'</p><h3>'+t('使用与责任')+'</h3><p>'+t('请合法使用本产品，并遵守适用的法律法规及第三方服务条款。你需要确认自己有权访问和处理所选择的文件、工作区与账号。')+'</p><h3>'+t('代理与工具')+'</h3><p>'+t('代理可能读取或修改文件、执行命令和访问网络。请根据任务选择权限，并检查重要操作及生成结果；你应对自己授权的操作负责。')+'</p><h3>'+t('模型与第三方服务')+'</h3><p>'+t('你可以连接自己的模型供应商。相关服务、使用额度和数据处理受对应供应商的条款约束；请妥善管理 API Key 与登录凭据。')+'</p><h3>'+t('适用法律与用户权利')+'</h3><p>'+t('本产品的使用应遵守你所在地适用的法律法规。若本协议与适用法律中的强制性规定冲突，以该规定为准；本协议不排除或限制法律赋予你的消费者、隐私及其他不可放弃的权利。')+'</p><h3>'+t('免责声明与责任限制')+'</h3><p>'+t('在法律允许的最大范围内，本产品按“现状”和“可用状态”提供，不保证模型输出准确完整、工具执行持续可用或适合特定用途。对于模型生成内容、你授权的文件与命令操作、第三方服务、网络或系统故障及不可抗力造成的损失，我们在法律允许免责的范围内概不负责；依法不得免除或限制的责任除外。')+'</p><h3>'+t('反馈与联系')+'</h3><p>'+t('如有使用体验建议、问题或疑问，可通过关于页面提供的邮箱联系我们。')+'</p></details></div>');return true;}
+  if(action==='about-agreement'){dialog(t('用户协议'),agreementCopyMarkup());return true;}
   if(action==='language-menu'){menu(element,'<div class="language-menu">'+['简体中文','English'].map(name=>button('choose-language','<span>'+escapeHTML(name)+'</span>'+(name===basicSettings.language?icon('check'):''),name,'language-option')).join('')+'</div>');return true;}
   // 切换语言走 setBudianLang 整页 reload（保存草稿并持久化），不在本地重渲染。
   if(action==='choose-language'){basicSettings.instruction=$('instruction')?.value||'';basicSettings.language=value;window.setBudianLang(value==='English'?'en':'zh');return true;}
@@ -614,13 +648,12 @@ function handleSettingsPageSubmit(form,data) {
     if(!Number.isSafeInteger(context)||context<=0){toast(t('请输入有效的上下文窗口'));return true;}
     if(!modelEditLevels.length){toast(t('请按模型能力至少配置一个思考档位'));return true;}
     if(settingsDraft.models.some((item,other)=>item.id===id&&other!==index)){toast(t('此供应商已配置同名模型'));return true;}
-    if(index===-1&&settingsDraft.models.length>=5){toast(t('每个供应商最多配置 5 个模型'));return true;}
     const previous=settingsDraft.models[index];
     const config={id,name:previous?.id===id?previous.name:id,context,output:previous?.output??null,
       image:data.has('image'),native_search:nativeSearchAllowed(settingsDraft)&&data.has('search'),
       // ultra 是行为档（API 侧固定发 high），不能写进供应商配置。
       efforts:[...modelEditLevels].filter(level=>level!=='ultra'),default_effort:(()=>{const kept=modelEditLevels.filter(level=>level!=='ultra');return kept.includes(previous?.default_effort)?previous.default_effort:kept[0]||'high';})(),
-      protocol:data.get('protocol')||null,economy_context:data.has('economy')};
+      protocol:data.get('protocol')||null,economy_context:data.has('economy'),enabled:data.has('enabled')};
     if(index===-1)settingsDraft.models.push(config);else settingsDraft.models[index]=config;
     renderSettings();toast(t('模型已加入草稿，保存供应商后生效'));return true;
   }
@@ -639,7 +672,13 @@ window.addEventListener('submit',event=>{
 },true);
 
 window.addEventListener('popstate',()=>{
-  if(location.hash==='#settings')renderSettings();else if(!$('settingsPage').hidden)closeSettingsPage();
+  if(location.hash==='#usage'){
+    if(typeof openUsagePage==='function')openUsagePage({history:false});
+    return;
+  }
+  const wasUsage=typeof hideUsagePage==='function'&&hideUsagePage();
+  if(location.hash==='#settings')renderSettings();
+  else if(!$('settingsPage').hidden||wasUsage)closeSettingsPage();
 });
 $('dialog').addEventListener('close',()=>{if(!$('dialog').open)clearRevealedKey();});
 window.addEventListener('pagehide',()=>{

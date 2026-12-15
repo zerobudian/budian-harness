@@ -104,7 +104,7 @@ def test_provider_api_crud_and_secret_isolation(tmp_path):
 
         too_many = dict(body)
         too_many["models"] = [
-            {**body["models"][0], "id": f"m{index}"} for index in range(6)
+            {**body["models"][0], "id": f"m{index}"} for index in range(21)
         ]
         assert client.put("/api/providers/custom2", json=too_many).status_code == 400
 
@@ -265,6 +265,8 @@ def test_router_mode_uses_saved_providers_and_reports_missing_key(tmp_path):
         ids = [model["id"] for model in payload["models"]]
         assert "deepseek-flash" in ids
         assert "kimi-k3.1-pro" in ids
+        assert "minimax-m4" in ids
+        assert "glm-5.4" not in ids
 
         session = client.post("/api/sessions", json={
             "title": "router", "workspace": str(tmp_path), "mode": "full",

@@ -17,6 +17,29 @@
 > 2026-12-15 再修右栏空态真实居中：全量 **923 passed / 4:27**（CSS 契约 47）；对比度 P1-5/P1-6 复核通过。
 >
 > 2026-12-15 再修供应商预设二级菜单锚点 + 手机供应商名截断：全量 **925 passed / 4:22**（CSS 契约 48、provider preset 5）。
+>
+> 2026-12-15 晚间（ZCode 对话页复刻 / 集成轮）：基线 `59e9c9d`；后端审计 5 条回归加入前
+> **988 passed**，加入后 **993 passed / 7:00**（本仓库基线实测）。视觉线 `64b49a2` 与
+> QA parity `b36be56` 待合并，最终全量数字待补；范围与待补项见 `docs/backlog.md` 顶部。
+>
+> 2026-12-15 深夜（合并收口）：集成 `f4207cb`（含 `7ca9ed4`、`b36be56`、`64b49a2`、
+> `fe270df`、`60ccd11` 等）。上一阶段 `59e9c9d` 的 993 passed / 7:00 为历史快照，不代表
+> 当前合并结果；**当前最终全量与部署数字由根代理收尾**。剩余待补见 `docs/backlog.md`
+> 顶部第 8 节。
+>
+> 2026-12-15 深夜二轮（当时候选）：集成 `2d3ca60`（含 `538b443`、`0a989c2`、`32566bb`、
+> `d65d0bb`、`0c00e15`、上一版 docs `9da3fd8`）。阶段性独立验证：sub-review 在 `0c00e15`
+> 全量 **1007 passed**、干净基线部署预演通过；该提交早于 2d3ca60 后续合入，不作为最终结果。
+> **最终全量、部署与重启决策由根代理收尾**。剩余四项见 `docs/backlog.md` 顶部。
+>
+> 2026-12-15 晚间（最终交付）：代码候选 `177d826`（含 `2d3ca60`、`d48d2ca` QA harness 修复、
+> `ad009e3` 模型圆角、`f7fd58c` 审计测试）；全量 **1022 passed / 531.86s**（墙钟 558s；
+> 0 failed / 0 error / 0 skipped；仅 pytest-asyncio 配置弃用 warning）；最终 QA 390/1440 ×
+> light/dark 四组 **23/23**；自定义 390/1280 视觉与交互全部通过；最终 QA 证据已合入
+> `docs/ui-qa/final-verify/`（52 张截图 + `final-qa-report.md`）。头部 P1（sr-only 标题栏）
+> 本次未合入，相关改动保留在 `ui-fix-header-zcode` 分支/工作树；最终树保留 48px 可见标题栏。
+> 最终 main 为父 `9a6d799` 的单提交（无 merge、不 push）；用户已授权提交后安全重启 8787，
+> 重启结果见最终交付说明。
 
 ## 一、原始 7 条要求
 
@@ -26,9 +49,29 @@
 | 2 | Mix 上下文：≤750 字用户指示 + ~500 字会话规则；系统提示冻结、只在重建时更新；冷工具只留索引；压缩即交接（原轨迹不保留，见 `docs/token-budget.md`） | `directives.py`（`USER_INSTRUCTION_LIMIT=750`、`SESSION_RULES_LIMIT=500`）；`runtime.py` `_prompt_freeze` 与尾部 `<context-reminder>` 差量；MCP 冷索引；`context.py` 0.85 压缩阈值，压缩/换模型才重建 | `test_directives.py`、`test_directives_api.py`、`test_prompt_freeze.py`、`test_acceptance_compaction.py`、`test_midrun_compaction.py` |
 | 3 | MCP 支持 + 第三方 Skill 兼容 | `mcp.py`（stdio 客户端、崩溃重连、32MiB 行上限）、`tools/mcp.py`（`mcp_list`/`mcp_call`）；agent-browser 技能兼容 | `test_mcp.py`、`test_mcp_robustness.py`、`test_skills_compat.py`、`docs/mcp-real-server.md`（真实 filesystem 服务器 16 工具） |
 | 4 | 主代理可见 Agent 名册；完成是通知 + 回传内容，不改系统提示 | `runtime.py` 名册每轮注入；`_notify_parent` 4,000 字符摘要 + 事件 ID；`list_agents` 工具 | `test_agents_runtime.py`、`test_child_summary.py`、`test_agent_user_api.py` |
-| 5 | UI 参考 ZCode 但不照抄；保留小蓝视觉；设置/引导/错误页冻结；模型选择器冻结 | `dist/`（全幅、品牌蓝、字号令牌、手机工具栏）；视觉复核存图 | `test_css_contract.py`、`docs/ui-review/`（9 张截图 + report.json） |
+| 5 | UI 参考 ZCode 但不照抄；保留小蓝视觉；设置/引导/错误页冻结；模型选择器冻结（**2026-12-15 晚间解冻，范围见下方“旧冻结项解冻说明”**） | `dist/`（全幅、品牌蓝、字号令牌、手机工具栏）；视觉复核存图；最终候选 `177d826` 已含本轮 ZCode 首页/对话/输入区、状态层、trace 顺序、QA 报告、zcomp 圆角与 QA harness 修复（见 `docs/backlog.md` 顶部）；`docs/zcode-parity.md`、`docs/ui-qa/` | `test_css_contract.py`、`test_ui_home_shell_zcode.py`、`test_ui_conversation_zcode.py`、`test_ui_composer_picker_zcode.py`、`test_ui_composer_status_zcode.py`、`test_ui_content_contract.py`、`test_ui_zcode_parity_contract.py`、`docs/ui-review/`（9 张截图 + report.json） |
 | 6 | 集成 agent-browser（Apache-2.0），源码入仓，CLI 声明为原生工具 | `third_party/agent-browser`（v0.45.0 全源码）、`tools/browser.py`、`third_party/README.md` | `test_browser_tool.py`、`test_browser_auth.py`、`docs/mcp-and-browser.md` |
 | 7 | 中途换模型：重建上下文（不压缩）、并入通知、改身份声明、追加更换说明 | `runtime.py` 模型切换路径 + `session.model.changed` 事件 | `test_model_switch.py` |
+
+### 旧冻结项解冻说明（2026-12-15 晚间）
+
+> 原始 2026-12-13 要求中的“设置/引导/错误页冻结；模型选择器冻结”作为历史结论保留；
+> 本轮按新的用户决定解冻模型选择器并记录范围，不改写当时结论。
+
+- **模型选择器解冻**：允许重做触发器、桌面 popover、移动端模型弹层、模型行/思考档位/额度区，
+  以及相关输入区外壳与工具栏；按 ZCode 源码复刻，不再受旧冻结限制。
+- **已合入 `f4207cb`**：`6ca854f`（首页）、`49bbf8a`（对话）、`e24aa0b`（输入区/模型选择器）、
+  `622c17d`（汇总）；后续 `fe270df`（对话视觉）、`64b49a2`（输入区/模型菜单）也已合入；
+  详见 `docs/backlog.md` 顶部。
+- **上一候选 `2d3ca60` 再合入**：`538b443`（状态层）、`0a989c2`（trace 顺序）、`32566bb`
+  （backend queue）、`d65d0bb`（QA 报告）、`a6c4c4a`（水位复审）；详见 `docs/backlog.md` 顶部。
+- **最终候选 `177d826` 再合入**：`d48d2ca`（QA harness 0.5 修复）、`ad009e3`（zcomp 圆角）、
+  `f7fd58c`（审计测试）；详见 `docs/backlog.md` 顶部。
+- **交付余项**：头部标题栏 P1（sr-only 标题栏）未合入；相关改动保留在 `ui-fix-header-zcode`
+  分支/工作树。最终全量/视觉已完成（1022 passed，23/23 × 4）；最终 main 单提交与 8787 安全重启
+  由根代理在交付时执行（详见 `docs/backlog.md` 顶部“最终交付”）。
+- **设置 / 引导 / 错误页**：本轮只做用户要求的必要文案与交互——协议一次展开、正式版
+  `1.0.1`、首次引导协议链接；未重做这些页面布局，错误页未改。原有冻结作为历史基线保留。关于页官网入口简化为“官方网站 → 项目官网 ↗”，不展示长隐私描述。
 
 ## 二、追加约束
 
@@ -73,7 +116,7 @@
 
 ```sh
 cd backend
-python3 -m pytest -q                       # 923 passed（2026-12-15 上午）
+python3 -m pytest -q                       # 177d826 最终全量 1022 passed / 531.86s（墙钟 558s）
 python3 scripts/bench.py --runs 3
 python3 scripts/tool_bench.py --runs 15
 python3 scripts/e2e_bench.py --runs 10

@@ -6,7 +6,7 @@ import json
 import platform
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 from .approval_rules import classify as classify_by_rule
 from .config import Settings
@@ -95,7 +95,13 @@ class BudgetedEventQueue(asyncio.Queue):
     4000 × 2MB 工具结果 ≈ 8GB。现在单订阅者字节预算 8MB，超出丢最旧并计数；
     sender 看到 dropped_events>0 会以 1013 关闭，客户端重连后从 seq 回放补齐。
     对外契约不变：get()/get_nowait() 仍返回事件字典（尺寸在平行 deque 里记账）。
+
+    例外：单条事件本身超过字节预算且队列为空时，丢弃它不会留下任何事件可唤醒
+    正在 ``await queue.get()`` 的 sender。此时压入单例 OVERFLOW_WAKEUP；sender
+    取到后先看到 dropped_events>0，以 1013 结束，不会把哨兵发给客户端。
     """
+
+    OVERFLOW_WAKEUP = object()
 
     def __init__(self, max_events: int = 4000, max_bytes: int = _WS_QUEUE_MAX_BYTES) -> None:
         super().__init__(maxsize=max_events)
@@ -120,6 +126,13 @@ class BudgetedEventQueue(asyncio.Queue):
         if size > self._max_bytes:
             # 单事件超预算（现有上限下不会发生，防御性）：丢弃该事件本身。
             self.dropped_events += 1
+            if self.empty():
+                # 唤醒可能阻塞在空队列上的 sender；它会在发送前看到 dropped_events。
+                try:
+                    super().put_nowait(self.OVERFLOW_WAKEUP)
+                    self._sizes.append(0)
+                except asyncio.QueueFull:
+                    pass
             return
         while self._bytes + size > self._max_bytes and not self.empty():
             dropped = self.get_nowait()
@@ -145,14 +158,50 @@ class EventBus:
 
     Persisted events carry a session sequence number; transient deltas do not.
     A reconnecting client replays the persisted log and then subscribes live.
+
+    transient 事件没有 ``seq``，但重连回放期间它会和已落库事件一起排队，发送端
+    可能在已回放的 ``run.completed`` 之后才把它送达。为了避免旧 delta 把前端
+    busy/streaming 重新点亮，发布 transient 时打上 ``anchor_seq`` —— 发布瞬间
+    该会话已落库的最大序号；发送端按回放游标丢弃已被回放覆盖的旧 transient。
     """
 
-    def __init__(self) -> None:
+    def __init__(
+        self, seq_provider: Callable[[str], int] | None = None
+    ) -> None:
         self._subscribers: dict[str, set[BudgetedEventQueue]] = {}
+        self._seq_provider = seq_provider
+        self._watermarks: dict[str, int] = {}
+
+    def _watermark(self, session_id: str) -> int:
+        current = self._watermarks.get(session_id)
+        if current is not None:
+            return current
+        value = 0
+        if self._seq_provider is not None:
+            try:
+                value = int(self._seq_provider(session_id) or 0)
+            except Exception:  # noqa: BLE001 - 水位仅用于排序，查询失败退回 0
+                value = 0
+        self._watermarks[session_id] = value
+        return value
+
+    def observe_persisted(self, session_id: str, seq: int) -> None:
+        """Store 落库回调：任何持久化事件都要推进 transient 的锚点水位。
+
+        没有订阅者时不缓存水位：下次 subscribe 会用 store.last_seq 重新预热，
+        避免长期进程为每个历史会话保留一条水位记录。
+        """
+        if session_id not in self._subscribers:
+            return
+        if isinstance(seq, int) and seq > self._watermarks.get(session_id, 0):
+            self._watermarks[session_id] = seq
 
     def subscribe(self, session_id: str) -> BudgetedEventQueue:
         queue = BudgetedEventQueue()
         self._subscribers.setdefault(session_id, set()).add(queue)
+        # 预热期水位：订阅发生在回放之前，回放期间发布的 transient 也要有
+        # 准确锚点，不能等下一次持久化事件才初始化。
+        self._watermark(session_id)
         return queue
 
     def unsubscribe(self, session_id: str, queue: asyncio.Queue[dict[str, Any]]) -> None:
@@ -162,14 +211,29 @@ class EventBus:
         subscribers.discard(queue)
         if not subscribers:
             self._subscribers.pop(session_id, None)
+            # 最后一个订阅者离开后水位可丢：重新订阅会从 store.last_seq 预热。
+            self._watermarks.pop(session_id, None)
 
     def publish(self, session_id: str, event: dict[str, Any]) -> None:
+        subscribers = self._subscribers.get(session_id)
+        if not subscribers:
+            return
+        seq = event.get("seq")
+        if isinstance(seq, int):
+            self._watermarks[session_id] = max(
+                self._watermark(session_id), seq
+            )
+            outbound = event
+        else:
+            # 不修改调用方持有的原字典；每个订阅者拿到的都是同一份带锚点副本。
+            outbound = dict(event)
+            outbound.setdefault("anchor_seq", self._watermark(session_id))
         try:
-            size = len(json.dumps(event, ensure_ascii=False, default=str))
+            size = len(json.dumps(outbound, ensure_ascii=False, default=str))
         except (TypeError, ValueError):
-            size = len(str(event))
-        for queue in list(self._subscribers.get(session_id, ())):
-            queue.put_budgeted(event, size)
+            size = len(str(outbound))
+        for queue in list(subscribers):
+            queue.put_budgeted(outbound, size)
 
 
 def _read_agents_md(workspace: Path | None) -> str:
@@ -457,7 +521,10 @@ class Runtime:
         self.settings = settings
         self.default_model = default_model
         self.model_contexts = dict(model_contexts or {})
-        self.bus = EventBus()
+        self.bus = EventBus(seq_provider=store.last_seq)
+        # 直接写 store 的路径（指令、定时触发、会话创建）也要推进水位，否则
+        # transient 会带上过期 anchor_seq，重连回放后被发送端误判丢弃。
+        store.add_event_listener(self.bus.observe_persisted)
         self.shells = ShellManager(emit=self._shell_event)
         # 后台任务的访问权按「同一代理树」判定：父代理能看/停自己子代理起的任务
         # （右栏面板本来就列出来），其它会话一律拒绝。
@@ -1433,7 +1500,12 @@ class Runtime:
                 current_text = ""
                 current_persisted = False
                 reasoning_parts: list[str] = []
+                # 同一 assistant 步骤内可能先出正文再出推理（也有供应商反向）。历史
+                # 回放没有 transient 的 reasoning.delta，必须把「推理是否晚于正文」
+                # 落进 assistant.message，UI 才能复现实时看到的前后顺序。
+                reasoning_after_text: bool | None = None
                 tool_states: dict[int, dict[str, Any]] = {}
+                tool_after_text: dict[int, bool] = {}
                 step_usage: dict[str, Any] = {}
                 applied_step_usage: dict[str, Any] = {}
                 self.bus.publish(session_id, {
@@ -1587,6 +1659,8 @@ class Runtime:
                             },
                         })
                     elif chunk.type == "reasoning" and chunk.text:
+                        if reasoning_after_text is None:
+                            reasoning_after_text = bool(current_text)
                         reasoning_parts.append(chunk.text)
                         # 仅当供应商公开返回推理内容时转发给 UI；不写入事件库。
                         self.bus.publish(session_id, {
@@ -1602,6 +1676,11 @@ class Runtime:
                             },
                         })
                     elif chunk.type == "tool_call" and chunk.tool_call:
+                        try:
+                            call_index = int(chunk.tool_call.get("index", 0))
+                        except (TypeError, ValueError):
+                            call_index = 0
+                        tool_after_text.setdefault(call_index, bool(current_text))
                         self._merge_tool_call(tool_states, chunk.tool_call)
                     elif chunk.type == "done" and chunk.finish_reason:
                         finish_reason = str(chunk.finish_reason)
@@ -1620,6 +1699,11 @@ class Runtime:
                 # completion_tokens_details.reasoning_tokens。流结束后用同一套
                 # CJK 加权估算补进 step_usage，再并进总用量，保证统计/日志不为 0。
                 reasoning_summary = "".join(reasoning_parts).strip()
+                reasoning_order = (
+                    {"reasoning_after_text": reasoning_after_text}
+                    if reasoning_after_text is not None
+                    else {}
+                )
                 reported_reasoning_tokens = int(
                     (usage_total.get("completion_tokens_details") or {}).get(
                         "reasoning_tokens"
@@ -1656,6 +1740,11 @@ class Runtime:
                     ) or 0
                 )
                 tool_calls = self._finalize_tool_calls(tool_states)
+                tool_call_after_text = [
+                    tool_after_text.get(index, bool(current_text))
+                    for index in sorted(tool_states)
+                    if tool_states[index]["function"]["name"]
+                ]
 
                 if not tool_calls:
                     if not current_text and not reasoning_summary:
@@ -1678,6 +1767,7 @@ class Runtime:
                         "reasoning": reasoning_summary or None,
                         "reasoning_tokens": step_reasoning_tokens,
                         "finish_reason": finish_reason,
+                        **reasoning_order,
                     })
                     current_persisted = True
                     last_assistant_id = current_assistant_id
@@ -1689,6 +1779,7 @@ class Runtime:
                     "run_id": run_id,
                     "text": current_text,
                     "tool_calls": tool_calls,
+                    "tool_calls_after_text": tool_call_after_text,
                     "model": model,
                     "effort": effort,
                     "step": step,
@@ -1697,6 +1788,7 @@ class Runtime:
                     "reasoning": reasoning_summary or None,
                     "reasoning_tokens": step_reasoning_tokens,
                     "finish_reason": finish_reason,
+                    **reasoning_order,
                 })
                 current_persisted = True
                 messages.append(Message(
