@@ -1,7 +1,20 @@
-# 长期待办（更新：2026-12-15 上午 · ZCode UI 对齐续）
+# 长期待办（更新：2026-12-15 上午 · 设置页文案与 i18n）
 
 上一轮暂停点（2026-12-13 16:47）的视觉审计项已清掉一批，本文件按「已完成 / 待确认 / 未动」重排。
 每条都带证据位置或复验方式；恢复时先读本文件，再决定先做哪一批。
+
+## 已完成（2026-12-15 上午 · 设置页文案与 i18n）
+
+- **自定义指令说明**：原“保存后会写入本机设置…”会让用户找不存在的保存按钮；改为
+  “离开输入框后自动保存到本机，并注入系统提示。”，与 `change` 事件失焦自动保存一致。
+- **英文说明纠正**：旧词典把行为写成草稿（“Kept as a draft only for this page session;
+  never sent to the backend system prompt.”），与已上线的保存/注入行为相反；改为
+  “Saved to this device when you leave the field, then injected into the system prompt.”。
+  同时补齐 `自定义指令已保存/保存失败` 的英文 toast，英文界面不再回退成中文。
+- **复核**：390px 深/浅色下设置页四个页签（基础、模型、Agents、关于）均无横向溢出；
+  英文设置页的说明与两个 toast 词条实测正确，加载的是 `settings-page.js?v=20261215a`。
+- **回归测试**：新增 `test_custom_instruction_copy_is_accurate_and_localized`；全量
+  911 passed（2026-12-15 上午）。
 
 ## 已完成（2026-12-15 上午 · 继续打磨）
 

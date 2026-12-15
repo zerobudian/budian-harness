@@ -8,7 +8,8 @@ if (typeof i18nRegister === 'function') i18nRegister({
   '界面语言':'Interface language','切换语言后会刷新页面，全部界面文案随之切换。':'Switching language reloads the page and updates all interface text.',
   '主题':'Theme','选择主题':'Choose theme','跟随系统':'Follow system','浅色':'Light','深色':'Dark',
   '自定义指令':'Custom instructions','记录你的工作偏好…':'Capture your work preferences…',
-  '保存后会写入本机设置，并注入系统提示。':'Kept as a draft only for this page session; never sent to the backend system prompt.',
+  '离开输入框后自动保存到本机，并注入系统提示。':'Saved to this device when you leave the field, then injected into the system prompt.',
+  '自定义指令已保存':'Custom instructions saved','自定义指令保存失败':'Failed to save custom instructions',
   '重新查看首次引导':'Replay first-run guide',
   // 全局缓存预热
   '全局缓存预热':'Global cache prewarm',
@@ -350,7 +351,7 @@ function themePreview(kind,label,active){
 }
 function renderBasicSettings(){
   const chosen=selectedThemePreference();
-  return '<h3>'+t('基础设置')+'</h3><div class="basic-section"><div class="basic-label">'+t('界面语言')+'</div>'+button('language-menu','<span>'+escapeHTML(basicSettings.language)+'</span>'+icon('down'),undefined,'language-trigger')+'<small class="settings-note">'+t('切换语言后会刷新页面，全部界面文案随之切换。')+'</small></div><div class="basic-section"><div class="basic-label">'+t('主题')+'</div><div class="theme-choices" role="group" aria-label="'+t('选择主题')+'">'+[['system',t('跟随系统')],['light',t('浅色')],['dark',t('深色')]].map(([value,label])=>themePreview(value,label,value===chosen)).join('')+'</div></div><label class="field">'+t('自定义指令')+'<textarea id="instruction" rows="4" aria-describedby="instructionNote" placeholder="'+t('记录你的工作偏好…')+'">'+escapeHTML(basicSettings.instruction)+'</textarea><small id="instructionNote" class="settings-note">'+t('保存后会写入本机设置，并注入系统提示。')+'</small></label>'+button('onboarding',t('重新查看首次引导'),undefined,'secondary');
+  return '<h3>'+t('基础设置')+'</h3><div class="basic-section"><div class="basic-label">'+t('界面语言')+'</div>'+button('language-menu','<span>'+escapeHTML(basicSettings.language)+'</span>'+icon('down'),undefined,'language-trigger')+'<small class="settings-note">'+t('切换语言后会刷新页面，全部界面文案随之切换。')+'</small></div><div class="basic-section"><div class="basic-label">'+t('主题')+'</div><div class="theme-choices" role="group" aria-label="'+t('选择主题')+'">'+[['system',t('跟随系统')],['light',t('浅色')],['dark',t('深色')]].map(([value,label])=>themePreview(value,label,value===chosen)).join('')+'</div></div><label class="field">'+t('自定义指令')+'<textarea id="instruction" rows="4" aria-describedby="instructionNote" placeholder="'+t('记录你的工作偏好…')+'">'+escapeHTML(basicSettings.instruction)+'</textarea><small id="instructionNote" class="settings-note">'+t('离开输入框后自动保存到本机，并注入系统提示。')+'</small></label>'+button('onboarding',t('重新查看首次引导'),undefined,'secondary');
 }
 async function uploadSkillFile(input){
   const file=input.files&&input.files[0];

@@ -418,3 +418,14 @@ def test_sidebar_omits_empty_pinned_group():
     app = (DIST / "app.js").read_text(encoding="utf-8")
     assert "const pinned=sessions.filter(session=>session.pin&&!session.archived).map(row).join('');" in app
     assert "(pinned?'<div class=\"nav-group\"><div class=\"nav-label\">'+t('置顶')+'</div>'+pinned+'</div>':'')" in app
+
+
+def test_custom_instruction_copy_is_accurate_and_localized():
+    """自定义指令失焦自动保存；旧英文“只作草稿、永不下发”与实际行为相反，必须去掉。"""
+    settings = (DIST / "settings-page.js").read_text(encoding="utf-8")
+    assert "保存后会写入本机设置，并注入系统提示。" not in settings
+    assert "Kept as a draft only for this page session; never sent to the backend system prompt." not in settings
+    assert "'离开输入框后自动保存到本机，并注入系统提示。':'Saved to this device when you leave the field, then injected into the system prompt.'" in settings
+    assert "'自定义指令已保存':'Custom instructions saved'" in settings
+    assert "'自定义指令保存失败':'Failed to save custom instructions'" in settings
+    assert "t('离开输入框后自动保存到本机，并注入系统提示。')" in settings
