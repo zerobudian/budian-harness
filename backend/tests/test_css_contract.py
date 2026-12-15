@@ -497,3 +497,31 @@ def test_setup_page_centers_like_welcome_page():
     picker = _css("model-picker.css")
     assert "  /* 与欢迎页共用同一个视觉中心；内容高于视口时 auto 退化为 0，仍可顶部滚动。 */\n  margin:auto;" in picker
     assert "  margin:0 auto;\n  padding:max(48px, env(safe-area-inset-top))" not in picker
+
+
+def test_deepseek_1214_release_tag_and_model_page_note():
+    """oc 与 DeepSeek 官方的静默升级要在选择器和模型页可见，模型名/id 不改。"""
+    picker = (DIST / "model-picker.js").read_text(encoding="utf-8")
+    settings = (DIST / "settings-page.js").read_text(encoding="utf-8")
+    css = _css("model-picker.css")
+    assert "function isDeepSeek1214Model(provider,id)" in picker
+    assert "deepseek-v4.1-flash" in picker and "deepseek-flash" in picker
+    assert 'class="release-tail"' in picker
+    assert 'model-release-note' in settings
+    assert "模型名不变，已静默升级至 DeepSeek-v4.1-1214；1M 上下文、384K 最大输出、128K 思考预算，支持图文输入；并行工具调用大幅降低端到端（e2e）耗时。" in settings
+    assert ".popover.model-popover .picker-model .release-tail" in css
+    assert ".settings-page .model-release-note" in css
+
+
+def test_minimax_deepseek_flash_1214_integration():
+    """MiniMax 自部署 DeepSeek-Flash（1214）要进入预设、能力表、选择器短名和模型页说明。"""
+    app = (DIST / "app.js").read_text(encoding="utf-8")
+    picker = (DIST / "model-picker.js").read_text(encoding="utf-8")
+    settings = (DIST / "settings-page.js").read_text(encoding="utf-8")
+    assert "function isMiniMaxProvider(provider)" in picker
+    assert "'DeepSeek-Flash':{context:1000000" in picker
+    assert "MiniMax 自部署 DeepSeek V4.1 Flash（1214）已上线，官方 API 全量开放；1M 上下文、图文输入、可开关思考；并行工具调用大幅降低端到端（e2e）耗时。" in picker
+    assert "models:['MiniMax-M4','DeepSeek-Flash']" in settings
+    assert "isMiniMaxProvider(p)?'minimax'" in settings
+    assert "models:['MiniMax-M4','DeepSeek-Flash']" in app
+    assert "'DeepSeek-Flash':'DeepSeek V4.1 Flash'" in app

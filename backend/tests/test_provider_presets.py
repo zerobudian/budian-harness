@@ -23,12 +23,12 @@ def test_glm_preset_has_two_sites_and_models():
     assert "sites:[{id:'cn',label:'国内站'" in page
 
 
-def test_minimax_preset_has_two_sites_and_m4():
+def test_minimax_preset_has_two_sites_and_deepseek_flash():
     page = _read("settings-page.js")
     assert "minimax:{name:'MiniMax'" in page
     assert "https://api.minimax.cn/v1" in page
     assert "https://api.minimax.io/v1" in page
-    assert "models:['MiniMax-M4']" in page
+    assert "models:['MiniMax-M4','DeepSeek-Flash']" in page
 
 
 def test_preset_site_selection_resolves_base_url():
@@ -42,6 +42,6 @@ def test_preset_site_selection_resolves_base_url():
 def test_preset_models_carry_capability_metadata():
     picker = _read("model-picker.js")
     assert "glmPresetMetadata" in picker and "minimaxPresetMetadata" in picker
-    for model in ("'glm-5.4'", "'glm-5.3-flash'", "'MiniMax-M4'"):
+    for model in ("'glm-5.4'", "'glm-5.3-flash'", "'MiniMax-M4'", "'DeepSeek-Flash'"):
         assert model in picker, model
     assert "preset==='glm'?glmPresetMetadata" in picker

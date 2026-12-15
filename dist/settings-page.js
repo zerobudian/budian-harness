@@ -37,6 +37,8 @@ if (typeof i18nRegister === 'function') i18nRegister({
   '仅 DeepSeek 官方 API 主机支持原生搜索。':'Only the official DeepSeek API host supports native search.',
   '原生搜索使用 DeepSeek 官方 API。':'Native search uses the official DeepSeek API.',
   '模型设置':'Model settings','填写供应商公布的 Token 上限':"Enter the provider's published token limit",
+  '模型名不变，已静默升级至 DeepSeek-v4.1-1214；1M 上下文、384K 最大输出、128K 思考预算，支持图文输入；并行工具调用大幅降低端到端（e2e）耗时。':'The model name is unchanged; silently upgraded to DeepSeek-v4.1-1214. Supports 1M context, 384K max output, a 128K thinking budget, and image input. Parallel tool calls significantly reduce end-to-end (e2e) time.',
+  'MiniMax 自部署 DeepSeek V4.1 Flash（1214）已上线，官方 API 全量开放；1M 上下文、图文输入、可开关思考；并行工具调用大幅降低端到端（e2e）耗时。':'MiniMax self-hosted DeepSeek V4.1 Flash (1214) is live, with its official API fully available. Supports 1M context, image input, and toggleable thinking. Parallel tool calls significantly reduce end-to-end (e2e) time.',
   '节约模式 · 384K':'Economy mode · 384K',
   '开启后把上下文上限压到 384K；关闭后恢复原上限。':'Caps the context window at 384K; turn it off to restore the original limit.',
   '该模型上限低于 384K，保持原值':'This model already has a limit below 384K; its original value is kept.',
@@ -126,7 +128,7 @@ const providerPresetDefinitions={
   glm:{name:'GLM',models:['glm-5.4','glm-5.3-flash'],keyUrl:'https://bigmodel.cn/usercenter/proj-mgmt/apikeys',
     sites:[{id:'cn',label:'国内站',base_url:'https://open.bigmodel.cn/api/paas/v4'},
            {id:'global',label:'国外站',base_url:'https://api.z.ai/api/paas/v4'}]},
-  minimax:{name:'MiniMax',models:['MiniMax-M4'],keyUrl:'https://platform.minimaxi.com/user-center/basic-information/interface-key',
+  minimax:{name:'MiniMax',models:['MiniMax-M4','DeepSeek-Flash'],keyUrl:'https://platform.minimaxi.com/user-center/basic-information/interface-key',
     sites:[{id:'cn',label:'国内站',base_url:'https://api.minimax.cn/v1'},
            {id:'global',label:'国外站',base_url:'https://api.minimax.io/v1'}]},
   custom:{name:'',base_url:'',models:[]}
@@ -282,7 +284,7 @@ function protocolOptions(selected,inherit=false){
 }
 
 function providerFormMarkup(p){
-  const preset=p.preset||(isGoProvider(p)?'opencode-go':p.id==='deepseek'||providerHostname(p.base_url)==='api.deepseek.com'?'deepseek':null);
+  const preset=p.preset||(isGoProvider(p)?'opencode-go':isMiniMaxProvider(p)?'minimax':p.id==='deepseek'||providerHostname(p.base_url)==='api.deepseek.com'?'deepseek':null);
   const keyUrl=providerPresetDefinitions[preset]?.keyUrl;
   const exists=providerData.configured.some(provider=>provider.id===p.id);
   return '<form id="providerForm" data-provider-id="'+escapeHTML(p.id)+'" autocomplete="off" method="post"><div class="field-pair"><label class="field">'+t('供应商名称')+'<input name="name" required value="'+escapeHTML(p.name)+'"></label><label class="field">'+t('默认协议')+'<select name="protocol">'+protocolOptions(p.protocol)+'</select></label></div>'+
@@ -292,6 +294,7 @@ function providerFormMarkup(p){
     '<div class="provider-key-actions">'+(p.api_key_configured?button('settings-reveal-key',t('查看已保存 Key'),undefined,'text-btn'):'')+
     (keyUrl?'<a href="'+keyUrl+'" target="_blank" rel="noopener noreferrer">'+t('前往供应商获取 API Key ↗')+'</a>':'')+'</div></div>'+
     '<div class="panel-title">'+t('模型 · {count}/5',{count:p.models.length})+'</div>'+p.models.map((m,i)=>modelRowMarkup(m,i)).join('')+
+    (p.models.some(m=>isDeepSeek1214Model(p,m.id))?'<p class="model-release-note">'+t(deepSeek1214Note(p))+'</p>':'')+
     button('add-model',icon('plus')+t('添加模型'),undefined,'text-btn')+'<div class="actions">'+button('close-settings',t('取消'),undefined,'secondary')+'<button type="submit" class="primary" '+(settingsBusy?'disabled':'')+'>'+t('保存')+'</button></div></form>';
 }
 

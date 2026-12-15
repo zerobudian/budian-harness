@@ -124,6 +124,7 @@
 .settings-page .settings-content { padding:0;overflow:visible;max-width:700px; }
 .settings-page .settings-content h3 { font-size:16px;font-weight:600;margin:0 0 16px; }
 .settings-page .settings-intro { margin:-8px 0 18px; }
+.settings-page .model-release-note { margin:8px 0 12px; color:var(--muted); font-size:var(--fs-11); line-height:1.55; }
 .settings-page .field { font-size:13px;font-weight:500;gap:6px;margin-bottom:16px; }
 .settings-page .field input,.settings-page .field select,.settings-page .field textarea,.settings-page .field-control { font-size:13px;min-height:36px;padding:8px 10px;border-radius:8px; }
 .settings-page .provider-head { margin-bottom:28px;flex-wrap:nowrap; }
@@ -1825,6 +1826,16 @@ body { font:14px/1.6 var(--font); letter-spacing:normal; }
   font-size: 10px;
   font-weight: 550;
   line-height: 16px;
+}
+.popover.model-popover .picker-model .release-tail {
+  flex: none;
+  margin-left: -4px;
+  border-radius: 5px;
+  padding: 0 5px;
+  background: var(--mp-surface-2);
+  color: var(--mp-muted);
+  font: 550 10px/16px var(--mono);
+  letter-spacing: .02em;
 }
 .popover.model-popover .picker-model:hover { background: var(--mp-surface-2); }
 .popover.model-popover .picker-model:active { background: var(--mp-surface-3); }

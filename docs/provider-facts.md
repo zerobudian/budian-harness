@@ -1,4 +1,4 @@
-# 预设模型规格与价格（2026-12-14 核对）
+# 预设模型规格与价格（2026-12-15 核对）
 
 本表是预设供应商 / 预设模型的事实底稿：仓库里 `providers/catalog.py`、`dist/app.js`、
 `dist/model-picker.js` 的上下文、输出、模态、思考档位以这里为准。价格只用于判断"能不能用得起"，
@@ -21,6 +21,8 @@
 | GLM 国外 `api.z.ai/api/paas/v4` | 同上两个 ID | 同上 | 同上 | 同上 | 同上 | 按 z.ai 定价页（美元） |
 | MiniMax 国内 `api.minimax.cn/v1` | `MiniMax-M4` | 1,000,000 | 524,288 | 文本、图片、视频 | low / medium / high / xhigh / max（默认 max） | 输入 5 元 / 输出 20 元 / 缓存读 0.3 元 |
 | MiniMax 国外 `api.minimax.io/v1` | `MiniMax-M4` | 1,000,000 | 524,288 | 文本、图片、视频 | 同上 | 输入 $0.80 / 输出 $3.10 / 缓存读 $0.05 |
+| MiniMax 国内 `api.minimax.cn/v1` | `DeepSeek-Flash`（V4.1 Flash 1214） | 1,000,000 | — | 文本、图片 | low / high / max（可开关思考） | 对齐 DeepSeek 官方刊例价，闲时五折 |
+| MiniMax 国外 `api.minimax.io/v1` | `DeepSeek-Flash`（V4.1 Flash 1214） | 1,000,000 | — | 文本、图片 | 同上 | 按 MiniMax 国外站定价 |
 
 ## 逐条出处
 
@@ -45,6 +47,12 @@
   思考常开、档位 low→max，默认 max；国内输入 5 元 / 输出 20 元 / 缓存读 0.3 元，海外 $0.80 / $3.10 / $0.05。
   <https://minimax.cn/blog/m4>、<https://platform.minimaxi.com/docs/guides/text-generation>、
   定价交叉验证 <https://www.orcarouter.ai/zh-CN/blog/how-to-use-minimax-m4>
+- **MiniMax 自部署 DeepSeek-Flash（V4.1 Flash 1214）**：1M 上下文、图文输入、可开关思考；
+  API 模型 id `DeepSeek-Flash`，国内 `api.minimax.cn/v1`、国外 `api.minimax.io/v1`；
+  官方 API 已全量开放，价格对齐 DeepSeek 官方刊例价、闲时五折。
+  官方公告 <https://mp.weixin.qq.com/s/yLXeZeFQT92hgd_L92ntuw>；
+  API 概览 <https://platform.minimax.io/docs/api-reference/api-overview>；
+  中文调用文档 <https://platform.minimaxi.com/docs/guides/text-generation>。
 - **Claude Haiku 5.5**：1M 上下文、128K 输出、自适应思考（effort 参数），默认 medium。
   <https://platform.claude.com/docs/zh-CN/models/haiku-5-5/overview>
 - **GPT-6 Luna**：1,050,000 上下文、128,000 输出、输入只有 text / image（不支持 PDF），

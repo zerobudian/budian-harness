@@ -393,7 +393,7 @@ function compressContext() {
   toast(t('上下文已压缩'));
 }
 
-let providers=[{id:'deepseek',name:'DeepSeek',url:'https://api.deepseek.com',protocol:'OpenAI Chat',models:['deepseek-flash'],context:1000000,image:true,search:true},{id:'opencode',name:'OpenCode Go',preset:'opencode-go',url:'https://opencode.ai/inference/go',protocol:'按模型自动',models:[...openCodeGoPresetModels],context:1000000,image:true,search:true},{id:'glm',name:'GLM',preset:'glm',url:'https://open.bigmodel.cn/api/paas/v4',protocol:'OpenAI Chat',models:['glm-5.4','glm-5.3-flash'],context:1000000,image:true,search:false},{id:'minimax',name:'MiniMax',preset:'minimax',url:'https://api.minimax.cn/v1',protocol:'OpenAI Chat',models:['MiniMax-M4'],context:1000000,image:true,search:false}];
+let providers=[{id:'deepseek',name:'DeepSeek',url:'https://api.deepseek.com',protocol:'OpenAI Chat',models:['deepseek-flash'],context:1000000,image:true,search:true},{id:'opencode',name:'OpenCode Go',preset:'opencode-go',url:'https://opencode.ai/inference/go',protocol:'按模型自动',models:[...openCodeGoPresetModels],context:1000000,image:true,search:true},{id:'glm',name:'GLM',preset:'glm',url:'https://open.bigmodel.cn/api/paas/v4',protocol:'OpenAI Chat',models:['glm-5.4','glm-5.3-flash'],context:1000000,image:true,search:false},{id:'minimax',name:'MiniMax',preset:'minimax',url:'https://api.minimax.cn/v1',protocol:'OpenAI Chat',models:['MiniMax-M4','DeepSeek-Flash'],context:1000000,image:true,search:false}];
 let providerIndex=0, settingsTab='基础', efforts=['low','high','max'];
 const current=()=>sessions.find(s=>s.id===active);
 function toast(text) { $('toast').textContent=text; $('toast').hidden=false; clearTimeout(toast.timer); toast.timer=setTimeout(()=>$('toast').hidden=true,2600); }
@@ -1454,6 +1454,7 @@ function ensureGoalTicker(){
 // 保留品牌和型号，不能把不同模型都简写成 Flash。
 const MODEL_SHORT_NAMES={
   'deepseek-v4.1-flash':'DeepSeek V4.1 Flash','deepseek-flash':'DeepSeek Flash',
+  'DeepSeek-Flash':'DeepSeek V4.1 Flash',
   'glm-5.3':'GLM-5.3','kimi-k3.1-pro':'Kimi K3.1 Pro',
   'claude-haiku-5-5':'Claude Haiku 5.5','gpt-6-luna':'GPT-6 Luna',
 };

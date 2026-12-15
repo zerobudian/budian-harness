@@ -123,6 +123,28 @@ function isGoProvider(provider) {
     (providerHostname(url)==='opencode.ai'&&/^\/inference\/go(?:\/|$)/.test(new URL(url).pathname));
 }
 
+// oc / DeepSeek 官方模型名与 id 不变，仅静默升级；MiniMax 以第三方 id DeepSeek-Flash 自部署。
+// 三者都指向 1214，仅在 UI 上给对应模型加“1214”尾标。
+function isMiniMaxProvider(provider) {
+  if(!provider)return false;
+  const host=providerHostname(provider.url||provider.base_url);
+  return provider.id==='minimax'||provider.preset==='minimax'||host==='api.minimax.cn'||host==='api.minimax.io';
+}
+
+function isDeepSeek1214Model(provider,id) {
+  if(!provider||!id)return false;
+  if(isMiniMaxProvider(provider))return id==='DeepSeek-Flash';
+  const officialDeepSeek=provider.id==='deepseek'||provider.preset==='deepseek'||
+    providerHostname(provider.url||provider.base_url)==='api.deepseek.com';
+  return (isGoProvider(provider)||officialDeepSeek)&&
+    (id==='deepseek-v4.1-flash'||id==='deepseek-flash');
+}
+
+function deepSeek1214Note(provider) {
+  if(isMiniMaxProvider(provider))return 'MiniMax 自部署 DeepSeek V4.1 Flash（1214）已上线，官方 API 全量开放；1M 上下文、图文输入、可开关思考；并行工具调用大幅降低端到端（e2e）耗时。';
+  return '模型名不变，已静默升级至 DeepSeek-v4.1-1214；1M 上下文、384K 最大输出、128K 思考预算，支持图文输入；并行工具调用大幅降低端到端（e2e）耗时。';
+}
+
 function nativeSearchAllowed(provider) {
   return !isGoProvider(provider)&&providerHostname(provider.url||provider.base_url)==='api.deepseek.com';
 }
@@ -159,13 +181,14 @@ function pickerProviders() {
 }
 
 // GLM / MiniMax 的预设能力：上下文与输出按官方文档（2026-12），两家都支持图片输入、
-// reasoning_effort 调档，但都没有原生联网搜索，所以 native_search 一律 false。
+// reasoning_effort 调档；MiniMax 另提供第三方 DeepSeek-Flash（V4.1 Flash 1214）。
 const glmPresetMetadata={
   'glm-5.4':{context:1048576,output:131072,image:true,search:false,efforts:['low','high','max'],protocol:'OpenAI Chat'},
   'glm-5.3-flash':{context:1048576,output:131072,image:true,search:false,efforts:['low','high','max'],protocol:'OpenAI Chat'}
 };
 const minimaxPresetMetadata={
-  'MiniMax-M4':{context:1000000,output:524288,image:true,search:false,efforts:['low','medium','high','xhigh','max'],protocol:'OpenAI Chat'}
+  'MiniMax-M4':{context:1000000,output:524288,image:true,search:false,efforts:['low','medium','high','xhigh','max'],protocol:'OpenAI Chat'},
+  'DeepSeek-Flash':{context:1000000,output:null,image:true,search:false,efforts:['low','high','max'],protocol:'OpenAI Chat'}
 };
 
 function presetModelCapability(preset,id) {
@@ -328,7 +351,7 @@ function pickerContents(provider) {
   return '<section class="model-picker" role="dialog" aria-label="'+t('模型选择器')+'">'+
     '<button type="button" class="picker-provider" data-do="picker-providers" aria-label="'+t('切换供应商')+'">'+providerMark(provider)+'<span>'+escapeHTML(provider.name)+'</span>'+icon('chevron')+'</button>'+note+
     '<div class="picker-models"><div class="picker-section-head"><div class="picker-section-label">'+t('模型')+'</div>'+button('picker-settings',t('前往设置'),undefined,'picker-settings-link')+'</div><div role="group" aria-label="'+t('可用模型')+'">'+
-      (provider.models.length ? provider.models.map(({id,image})=>'<button type="button" class="picker-model" data-do="picker-model" data-value="'+escapeHTML(id)+'" title="'+escapeHTML(id)+'" aria-pressed="'+(model===id)+'"><span>'+escapeHTML(typeof shortModelName==='function'?shortModelName(id):id)+'</span>'+(image?'<span class="vision-badge">'+t('视觉')+'</span>':'')+(model===id?icon('check'):'')+'</button>').join('') : '<p class="picker-empty">'+t('还没有模型')+'</p>')+
+      (provider.models.length ? provider.models.map(({id,image})=>'<button type="button" class="picker-model" data-do="picker-model" data-value="'+escapeHTML(id)+'" title="'+escapeHTML(id)+'" aria-pressed="'+(model===id)+'"><span>'+escapeHTML(typeof shortModelName==='function'?shortModelName(id):id)+'</span>'+(isDeepSeek1214Model(provider,id)?'<span class="release-tail" title="DeepSeek-v4.1-1214">1214</span>':'')+(image?'<span class="vision-badge">'+t('视觉')+'</span>':'')+(model===id?icon('check'):'')+'</button>').join('') : '<p class="picker-empty">'+t('还没有模型')+'</p>')+
     '</div></div>'+
     (efforts.length?'<div class="picker-thinking'+(effort==='ultra'?' is-ultra':'')+'"><div class="thinking-heading"><label for="effortRange">'+t('思考强度')+'</label><output id="effortLabel" for="effortRange">'+escapeHTML(effortLabels[effort]||effort)+'</output></div><div class="thinking-slider '+sliderClass+'" style="--progress:'+progress+';--particle-duration:'+speed+';--nebula-hue:'+hue+';'+meteorVars(percent/100, effort)+'"><div class="thinking-track"><div class="thinking-fill"></div><div class="thinking-particles" aria-hidden="true">'+effortParticleMarkup()+'</div></div><div class="thinking-stops" data-tiers="'+efforts.length+'" aria-hidden="true">'+effortStopsMarkup(efforts,rangeIndex)+'</div><span class="thinking-thumb" aria-hidden="true"></span><input id="effortRange" type="range" min="0" max="'+(efforts.length-1)+'" step="any" value="'+rangeIndex+'" aria-label="'+t('思考强度')+'" aria-valuetext="'+escapeHTML(effortLabels[effort]||effort)+'" '+(efforts.length===1?'disabled':'')+'></div></div>':'<p class="picker-no-thinking">'+t('此模型未配置思考强度')+'</p>')+
     (isGoProvider(provider)&&providerData.mode!=='preview'?'<section class="picker-quota" id="pickerQuota" aria-label="'+t('OpenCode Go 额度')+'" aria-live="polite">'+quotaMarkup()+'</section>':'')+'</section>';
