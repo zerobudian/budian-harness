@@ -2846,8 +2846,18 @@ button.agent-runtime-row:hover { background:var(--hover); }
   .composer-toolbar .icon-btn { min-height: 44px; }
   .composer-toolbar .tools > .icon-btn,
   .composer-toolbar .icon-btn { min-width: 44px; }
+  /* 短名只有 Flash 时模型控件会缩到 34px；控件宽度也必须有 44px 命中区。
+     模型名较长时会按内容自然撑开；320px/200% 规则在后面仍覆盖为 92px。 */
+  .composer-toolbar .model-control { min-width: 44px; }
   .reveal-left { min-width: 44px; min-height: 44px; }
   .top-stats { min-height: 44px; }
+}
+
+/* 上下文环的 ::after 热区左右外扩 8px；环与模型控件间隙只有 5px，会吃掉模型
+   控件左缘 3px。341–650px 补 3px 间距；≤340 模型控件已有 92px 宽且保持原换行
+   布局，即使重叠 3px 实际可点宽度仍远超 44px。 */
+@media (min-width: 341px) and (max-width: 650px) {
+  .composer-toolbar .context-gauge { margin-right: 4px; }
 }
 
 /* 首页：欢迎语 + 输入框作为一个整体按高度垂直居中（用户 2026-12-14 指定）。

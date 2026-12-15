@@ -276,6 +276,23 @@ def test_toolbar_survives_200_percent_text_zoom():
     assert "min-width: 92px" in narrow
 
 
+def test_mobile_model_control_meets_touch_width():
+    """模型短名只有 Flash 时只有 34px；触控宽度也要达到 44px，320 放大场景仍为 92px。"""
+    css = _css("model-picker.css")
+    assert ".composer-toolbar .model-control { min-width: 44px; }" in css
+    narrow = css.split("@media (max-width: 340px)", 1)[1][:400]
+    assert "min-width: 92px" in narrow
+
+
+def test_mobile_context_gauge_hit_area_does_not_cover_model_control():
+    """上下文环 ::after 外扩热区会覆盖模型控件左缘；341–650px 补 3px，320 保持原布局。"""
+    css = _css("model-picker.css")
+    assert "@media (min-width: 341px) and (max-width: 650px)" in css
+    assert ".composer-toolbar .context-gauge { margin-right: 4px; }" in css
+    narrow = css.split("@media (max-width: 340px)", 1)[1][:400]
+    assert "min-width: 92px" in narrow
+
+
 def test_mobile_composer_input_meets_touch_height():
     css = _css("model-picker.css")
     assert "height:44px;min-height:44px" in css.replace(" ", "")

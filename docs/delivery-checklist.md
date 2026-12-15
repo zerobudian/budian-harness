@@ -11,6 +11,8 @@
 > 本表下方各条的实现位置仍是有效索引；测试数字以上面这行为准。
 >
 > 2026-12-15 再叠 1214 标识 / MiniMax 接入：全量 **920 passed / 4:28**（CSS 契约 44、并行工具 9）。
+>
+> 2026-12-15 再补移动端模型控件触控宽度：全量 **922 passed / 4:48**（CSS 契约 46）。
 
 ## 一、原始 7 条要求
 
@@ -67,7 +69,7 @@
 
 ```sh
 cd backend
-python3 -m pytest -q                       # 920 passed（2026-12-15 上午）
+python3 -m pytest -q                       # 922 passed（2026-12-15 上午）
 python3 scripts/bench.py --runs 3
 python3 scripts/tool_bench.py --runs 15
 python3 scripts/e2e_bench.py --runs 10
