@@ -443,3 +443,19 @@ def test_trace_chevron_uses_hover_reveal_on_fine_pointers():
     assert ".run-trace-heading:hover .run-trace-chevron," in picker
     assert ".run-trace-heading:focus-visible .run-trace-chevron," in picker
     assert ".run-trace[open] > .run-trace-heading .run-trace-chevron { opacity:1; }" in picker
+
+
+def test_trace_group_header_has_leading_icon_and_completed_steps_scroll():
+    """ZCode 对齐：组头用现有 spark 作为前置图标；仅已完成组限制高度并内部滚动。"""
+    app = (DIST / "app.js").read_text(encoding="utf-8")
+    picker = _css("model-picker.css")
+    assert '<span class="run-trace-overview"><span class="run-trace-icon" aria-hidden="true">' in app
+    assert "icon('spark')+'</span><span class=\"run-trace-overview-text\">" in app
+    assert 'data-trace-scroll="steps"' in app
+    assert ".run-trace-overview { display:flex;align-items:center;gap:6px;min-width:0;overflow:hidden;font-variant-numeric:tabular-nums; }" in picker
+    assert ".run-trace-overview-text { min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap; }" in picker
+    assert '.run-trace[data-trace-live="false"] > .run-trace-steps {' in picker
+    block = picker.split('.run-trace[data-trace-live="false"] > .run-trace-steps {', 1)[1].split("}", 1)[0]
+    assert "max-height:min(calc(16lh + 120px),55dvh);" in block
+    assert "overflow-y:auto;" in block
+    assert "scrollbar-width:thin;" in block

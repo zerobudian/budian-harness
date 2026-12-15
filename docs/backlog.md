@@ -1,7 +1,21 @@
-# 长期待办（更新：2026-12-15 上午 · 折叠箭头与窄屏复核）
+# 长期待办（更新：2026-12-15 上午 · ZCode 组头图标与组内滚动）
 
 上一轮暂停点（2026-12-13 16:47）的视觉审计项已清掉一批，本文件按「已完成 / 待确认 / 未动」重排。
 每条都带证据位置或复验方式；恢复时先读本文件，再决定先做哪一批。
+
+## 已完成（2026-12-15 上午 · ZCode 组头图标与组内滚动）
+
+- **组头前置图标**：复用现有 spark 图标放进 `.run-trace-overview`，不新增网格项；
+  320/390/1440 实测 14×14、与摘要对齐，overview flex 后无横向溢出。
+- **已完成组内滚动**：`.run-trace[data-trace-live="false"] > .run-trace-steps` 加
+  `max-height:min(calc(16lh + 120px),55dvh)`、`overflow-y:auto`、`scrollbar-width:thin`；
+  运行中的组不限高，保留自动展开/跟随。steps 加 `data-trace-scroll="steps"`，
+  接入现有 `readTraceView/restoreTraceView` 流程恢复滚动位置。
+- **实测**：320/390/1440 的同一个长过程组，scrollHeight 814/814/766，可见高 312/464/478px；
+  `scrollTop` 可从 0 改到 120；文档横向溢出 0、无页面错误；加载
+  `model-picker.css?v=20261215v` / `app.js?v=20261215d`。
+- **回归测试**：新增 `test_trace_group_header_has_leading_icon_and_completed_steps_scroll`；
+  全量 913 passed（2026-12-15 上午）。
 
 ## 已完成（2026-12-15 上午 · 折叠箭头与窄屏复核）
 
@@ -295,10 +309,6 @@
 - **A4 引导两屏版式不一致**：欢迎页居中 21px、配置页跳左上 29px；建议统一 480px 卡片居中。
 - **P2-4 设置页主题卡**：三张预览卡内部 mock 不一致，「跟随系统」的黑条溢出到卡片外（截图
   `shots/today/d-settings-light.png`）；移动端 3 列不可辨。
-- **ZCode 过程组头前置图标与组内滚动**：ZCode `ConsecutiveSummaryGroup` 头部有前置图标，
-  内容区 `max-h` 内部滚动。当前 budian 的折叠箭头已按 ZCode 在桌面 hover/聚焦/打开时显示
-  （触屏仍常显），但头部不加新图标、无组内二级滚动（避免把用户要看的步骤藏进内部滚动）。
-  是否引入需确认。
 
 ## 未动
 

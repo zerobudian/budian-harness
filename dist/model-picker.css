@@ -754,7 +754,11 @@ a.about-row:hover strong { color:#3479e3; }
 /* 无可展开推理时的思考标签：与 .thinking-toggle 同款小号 muted 布局，圆点内联在文字左侧。 */
 .thinking-time { display:flex;align-items:center;gap:8px;min-height:30px;padding:3px 7px;color:#64748a;font-size:12px; }
 /* “本轮进展”摘要行与右侧展开箭头。 */
-.run-trace-overview { min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-variant-numeric:tabular-nums; }
+.run-trace-overview { display:flex;align-items:center;gap:6px;min-width:0;overflow:hidden;font-variant-numeric:tabular-nums; }
+.run-trace-overview-text { min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap; }
+.run-trace-icon { display:grid;place-items:center;width:14px;height:14px;flex:none;color:var(--hint); }
+.run-trace-icon svg { width:14px;height:14px; }
+.run-trace-heading:hover .run-trace-icon { color:var(--ink); }
 .run-trace-chevron { display:grid;place-items:center;width:16px;height:16px;margin-left:auto;flex:none;color:#a0aaba; }
 .run-trace-chevron svg { width:12px;height:12px;transition:transform .18s; }
 .run-trace[open]>summary .run-trace-chevron svg { transform:rotate(180deg); }
@@ -2356,6 +2360,12 @@ body { font:14px/1.6 var(--font); letter-spacing:normal; }
 .run-trace-steps {
   gap:0; margin:4px 0 2px 10px; padding:4px 0 4px 11px;
   border-left:1px solid var(--line); min-width:0;
+}
+/* 已完成的过程组限高内滚（ZCode 分组样式）；运行中的组保持自然高度，外层继续自动跟随。 */
+.run-trace[data-trace-live="false"] > .run-trace-steps {
+  max-height:min(calc(16lh + 120px),55dvh);
+  overflow-y:auto;
+  scrollbar-width:thin;
 }
 .public-reasoning,.thinking-step .cot-placeholder {
   margin:2px 0 8px 24px; max-width:calc(100% - 24px); max-height:calc(5 * 1.6em);

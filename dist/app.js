@@ -743,7 +743,7 @@ function renderRunTrace(message,key,extraLive=false) {
   // 与 ZCode 的分段行一致：历史/已完成的流程默认展开，每步单独成行可见；
   // 用户手动收起后（view.open=false）仍尊重其选择。
   const traceOpen=Boolean(live?(previous?previous.open:true):(view?view.open:true));
-  return '<details class="trace run-trace" data-trace-key="'+escapeHTML(key)+'" data-trace-live="'+live+'" data-status="'+escapeHTML(message.runStatus||'')+'" '+(traceOpen?'open':'')+'><summary class="run-trace-heading">'+headingLive+'<span class="run-trace-overview">'+summary.join(' · ')+'</span>'+stats+'<span class="run-trace-chevron">'+icon('chevron')+'</span></summary><div class="run-trace-steps">'+rows+'</div></details>';
+  return '<details class="trace run-trace" data-trace-key="'+escapeHTML(key)+'" data-trace-live="'+live+'" data-status="'+escapeHTML(message.runStatus||'')+'" '+(traceOpen?'open':'')+'><summary class="run-trace-heading">'+headingLive+'<span class="run-trace-overview"><span class="run-trace-icon" aria-hidden="true">'+icon('spark')+'</span><span class="run-trace-overview-text">'+summary.join(' · ')+'</span></span>'+stats+'<span class="run-trace-chevron">'+icon('chevron')+'</span></summary><div class="run-trace-steps" data-trace-scroll="steps">'+rows+'</div></details>';
 }
 function formatToolDuration(ms) {
   if(typeof budianLang==='function'&&budianLang()==='en') {
