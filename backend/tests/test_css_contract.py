@@ -284,6 +284,13 @@ def test_mobile_model_control_meets_touch_width():
     assert "min-width: 92px" in narrow
 
 
+def test_inspector_empty_panel_flexes_to_fill_available_height():
+    """空态要跟随右栏真实高度居中，不能靠固定减 230px 猜高度。"""
+    css = _css("model-picker.css")
+    assert ".inspector-body > .panel-empty { flex: 1 1 auto; }" in css
+    assert "min-height: calc(100dvh - 230px)" not in css
+
+
 def test_mobile_context_gauge_hit_area_does_not_cover_model_control():
     """上下文环 ::after 外扩热区会覆盖模型控件左缘；341–650px 补 3px，320 保持原布局。"""
     css = _css("model-picker.css")

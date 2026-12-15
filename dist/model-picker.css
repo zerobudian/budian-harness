@@ -2772,8 +2772,9 @@ button.agent-runtime-row:hover { background:var(--hover); }
 /* 暗色右栏与主区同色相，不再单独发蓝。 */
 :root[data-theme="dark"] .inspector { background: var(--panel); border-left: 1px solid var(--line); box-shadow: none; }
 
-/* 右栏空态垂直居中。 */
-.inspector-body > .panel-empty { min-height: calc(100dvh - 230px); }
+/* 右栏空态垂直居中：填满右栏实际剩余高度，再由 .panel-empty 的 align-content:center 居中。
+   旧写法固定减 230px，在 900 高窗口里空态中心会比真实中心高 60px。 */
+.inspector-body > .panel-empty { flex: 1 1 auto; }
 
 /* 输入框：统一 16px 圆角与更轻的阴影，聚焦有明确反馈。 */
 .chat-mode .composer { border-radius: 16px; box-shadow: 0 2px 8px #14213d0f; }
