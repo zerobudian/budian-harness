@@ -633,7 +633,8 @@ body:has(.app.chat-mode) {
 .theme-dark .theme-mini-title { background:#dce7f5; }
 .theme-dark .theme-mini-composer { background:#2a3647;border-color:#405066; }
 .theme-dark .theme-mini-nav i:not(:first-child) { background:#637186; }
-.theme-system { background:linear-gradient(90deg,#edf2fb 50%,#1a2130 50%); }
+/* 外层分割对齐 .theme-mini-main 中线（导航 23% + gap 4px + padding 5px），避免暗半区从上下露出黑条。 */
+.theme-system { background:linear-gradient(90deg,#edf2fb calc(61.5% + 0.85px),#1a2130 calc(61.5% + 0.85px)); }
 .theme-system .theme-mini-main { background:linear-gradient(90deg,#fafcff 50%,#222c3b 50%); }
 .theme-system .theme-mini-title { background:linear-gradient(90deg,#28394d 50%,#dce7f5 50%); }
 .theme-system .theme-mini-composer { background:linear-gradient(90deg,#fff 50%,#2a3647 50%); }

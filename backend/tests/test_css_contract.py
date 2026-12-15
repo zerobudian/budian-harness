@@ -459,3 +459,10 @@ def test_trace_group_header_has_leading_icon_and_completed_steps_scroll():
     assert "max-height:min(calc(16lh + 120px),55dvh);" in block
     assert "overflow-y:auto;" in block
     assert "scrollbar-width:thin;" in block
+
+
+def test_system_theme_preview_split_aligns_with_main_pane():
+    """系统主题卡外层 50% 分割与主面板中线（61.5% + 0.85px）错位会产生上下黑条。"""
+    picker = _css("model-picker.css")
+    assert ".theme-system { background:linear-gradient(90deg,#edf2fb calc(61.5% + 0.85px),#1a2130 calc(61.5% + 0.85px)); }" in picker
+    assert "background:linear-gradient(90deg,#edf2fb 50%,#1a2130 50%);" not in picker
