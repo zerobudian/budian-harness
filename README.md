@@ -52,7 +52,7 @@ cd budian-harness
 
 端到端 87% 的时间在模型与网络，本地全部归零也只有 1.147×，所以不承诺 100×——只承诺把本地每一层压到接近地板。明细见 [`docs/optimization-report.md`](docs/optimization-report.md)。
 
-2026-12-15 本轮验收：全量 **1022 passed**；ZCode v4 parity QA 四组（390/1440 × 浅/深）**23/23**、52 张截图；视觉验证在 headless Chromium 完成，不等同真机 Safari/WKWebView。详见 [`docs/ui-qa/final-qa-report.md`](docs/ui-qa/final-qa-report.md)。
+2026-12-16 本轮验收：全量 **1233 passed**；ZCode v4 parity QA 四组（390/1440 × 浅/深）**23/23**、52 张截图；视觉验证在 headless Chromium 完成，不等同真机 Safari/WKWebView。详见 [`docs/ui-qa/final-qa-report.md`](docs/ui-qa/final-qa-report.md)。
 
 ## 文档
 
