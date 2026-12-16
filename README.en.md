@@ -6,7 +6,7 @@
 
 A lightweight local runtime that optimizes the agent and the substrate together.
 
-Current UI version: **0.3** (2026-12-16)
+Current UI version: **1.0.3-1216** (2026-12-16)
 
 - **Model efficiency** — a frozen system prompt with delta-only updates, handoff compaction (the old trajectory is dropped), per-model economy mode at 384K: fewer tokens for the same work.
 - **Agent quality** — tools really run, every step can be approved and replayed, read-only commands are short-circuited by rules and grey areas go to an AI auditor. Capability and precision are not traded away.
