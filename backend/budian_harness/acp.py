@@ -1,0 +1,1161 @@
+"""Agent Client Protocol (ACP) stdio server for the local budian runtime.
+
+Speaks newline-delimited JSON-RPC 2.0 on stdin/stdout and reuses the same
+EventStore/Runtime as the HTTP UI.  Logs never go to stdout.
+"""
+
+from __future__ import annotations
+
+import argparse
+import asyncio
+import base64
+import json
+import logging
+import mimetypes
+import sys
+from pathlib import Path
+from typing import Any, Awaitable, Callable
+from urllib.parse import unquote, urlsplit
+from uuid import uuid4
+
+from .config import Settings
+from .media import DEFAULT_MAX_IMAGE_BYTES, MediaError
+from .runtime import ActiveRunError, BudgetedEventQueue, Runtime
+from .store import EventStore
+
+logger = logging.getLogger(__name__)
+
+PROTOCOL_VERSION = 1
+VERSION = "0.1.0"
+MAX_TOOL_RESULT_CHARS = 20_000
+
+PARSE_ERROR = -32700
+INVALID_REQUEST = -32600
+METHOD_NOT_FOUND = -32601
+INVALID_PARAMS = -32602
+INTERNAL_ERROR = -32603
+SESSION_BUSY = -31900
+RESOURCE_NOT_FOUND = -32002
+
+_IMAGE_EXTENSIONS = {
+    "image/png": ".png",
+    "image/jpeg": ".jpg",
+    "image/jpg": ".jpg",
+    "image/webp": ".webp",
+    "image/gif": ".gif",
+}
+
+
+class AcpError(Exception):
+    def __init__(self, code: int, message: str, data: Any = None) -> None:
+        super().__init__(message)
+        self.code = code
+        self.message = message
+        self.data = data
+
+
+def build_runtime(
+    settings: Settings, *, provider: Any = None
+) -> tuple[Runtime, EventStore, Any]:
+    from .app import active_presets, effective_context, make_provider
+    from .providers import MockProvider
+    from .providers.router import ProviderRouter
+    from .search import SearchClient
+    from .settings_store import (
+        SettingsError,
+        SettingsStore,
+        default_secret_store,
+        default_settings,
+    )
+    from .skills import SkillManager
+
+    settings.ensure_dirs()
+    store = EventStore(settings.db_path)
+    settings_store = SettingsStore(
+        settings.data_dir / "settings.json",
+        default_secret_store(settings.data_dir),
+    )
+    try:
+        if not settings_store.load():
+            settings_store.save(default_settings())
+        else:
+            settings_store.migrate_presets()
+    except SettingsError as exc:
+        settings_store.fallback_to_empty(f"加载设置失败（{exc}），已用默认配置启动。")
+
+    router = ProviderRouter(
+        settings_store,
+        settings_store.secrets,
+        user_agent=settings.user_agent,
+        timeout=settings.request_timeout,
+    )
+    effective_provider = settings.provider
+    if (
+        provider is None
+        and not settings.mock_only
+        and effective_provider == "mock"
+        and any(
+            configured.enabled
+            and configured.api_key_ref
+            and settings_store.secrets.get(configured.api_key_ref)
+            for configured in settings_store.list_providers()
+        )
+    ):
+        effective_provider = "router"
+    router_mode = provider is None and effective_provider == "router"
+    if router_mode:
+        configured_presets: list[dict[str, Any]] = []
+        seen_model_ids: set[str] = set()
+        for configured_provider in settings_store.list_providers():
+            if not configured_provider.enabled:
+                continue
+            for model in configured_provider.models:
+                if not model.enabled or model.id in seen_model_ids:
+                    continue
+                seen_model_ids.add(model.id)
+                configured_presets.append({
+                    "id": model.id,
+                    "name": model.name,
+                    "context": effective_context(model.context, model.economy_context),
+                })
+        presets = configured_presets or active_presets(settings)
+    else:
+        presets = active_presets(settings)
+    base_provider = provider or (
+        MockProvider() if router_mode else make_provider(settings)
+    )
+    skill_manager = SkillManager(settings.data_dir)
+    search_api_key = settings.deepseek_api_key
+    search_base_url = settings.deepseek_base_url
+    if not search_api_key:
+        for configured in settings_store.list_providers():
+            if not configured.enabled or not configured.api_key_ref:
+                continue
+            if urlsplit(configured.base_url).hostname != "api.deepseek.com":
+                continue
+            stored_key = settings_store.secrets.get(configured.api_key_ref)
+            if stored_key:
+                search_api_key = stored_key
+                search_base_url = configured.base_url
+                break
+    search_client = SearchClient(
+        api_key=search_api_key,
+        base_url=search_base_url,
+        user_agent=settings.user_agent,
+    )
+    if settings.provider == "deepseek":
+        server_tool_models = {
+            model["id"] for model in presets if model.get("native_search")
+        }
+    elif effective_provider == "router":
+        server_tool_models = {
+            model.id
+            for configured_provider in settings_store.list_providers()
+            if configured_provider.enabled
+            and urlsplit(configured_provider.base_url).hostname == "api.deepseek.com"
+            for model in configured_provider.models
+            if model.native_search and model.enabled
+        }
+    else:
+        server_tool_models = set()
+    runtime = Runtime(
+        store,
+        base_provider,
+        settings,
+        default_model=settings.default_model or presets[0]["id"],
+        model_contexts={
+            model["id"]: effective_context(
+                model["context"], model.get("economy_context")
+            )
+            for model in presets
+            if model.get("context")
+        },
+        provider_router=router if router_mode else None,
+        skill_manager=skill_manager,
+        server_tool_models=server_tool_models,
+        search_client=search_client,
+    )
+    return runtime, store, router
+
+
+def _reconcile_stale_runs(store: EventStore, runtime: Runtime) -> None:
+    for stale in store.list_runs("running"):
+        session_id = stale["session_id"]
+        if store.get_session(session_id) is None:
+            continue
+        terminal = store.terminal_run_event(session_id, stale["id"])
+        if terminal is not None:
+            data = terminal.get("data") or {}
+            status = str(terminal.get("type") or "").split(".", 1)[-1]
+            if status not in {"completed", "failed", "cancelled", "interrupted"}:
+                status = "interrupted"
+            usage = data.get("usage") if isinstance(data.get("usage"), dict) else None
+            error = data.get("error") if isinstance(data.get("error"), str) else None
+            store.finish_run(stale["id"], status=status, usage=usage, error=error)
+            continue
+        runtime._append(session_id, "run.interrupted", {
+            "run_id": stale["id"],
+            "reason": "process_restart",
+            "started_at": stale.get("started_at"),
+        })
+        store.finish_run(stale["id"], status="interrupted")
+
+
+def _tool_kind(name: str) -> str:
+    if name in {"read_file", "read_image", "read_skill", "read_history"}:
+        return "read"
+    if name in {"write_file", "edit_file"}:
+        return "edit"
+    if name in {"search_history", "web_search", "list_dir", "list_agents"}:
+        return "search"
+    if name in {"shell", "shell_start", "shell_read", "shell_stop", "wait"}:
+        return "execute"
+    if name in {"web_fetch", "browser", "mcp_call"}:
+        return "fetch"
+    if name in {
+        "update_plan",
+        "set_goal",
+        "edit_goal",
+        "start_goal",
+        "complete_goal",
+        "block_goal",
+        "pause_goal",
+        "resume_goal",
+        "delete_goal",
+        "ask_user",
+    }:
+        return "think"
+    return "other"
+
+
+def _tool_title(name: str, arguments: dict[str, Any] | None) -> str:
+    if not name:
+        return "tool"
+    arguments = arguments if isinstance(arguments, dict) else {}
+    if name in {"read_file", "write_file", "edit_file", "read_image"}:
+        path = arguments.get("path") or arguments.get("file_path")
+        if isinstance(path, str) and path:
+            return f"{name} · {path}"
+    if name in {"shell", "shell_start"}:
+        command = arguments.get("command") or arguments.get("cmd")
+        if isinstance(command, str) and command:
+            return f"{name} · {command[:120]}"
+    if name == "web_fetch":
+        url = arguments.get("url")
+        if isinstance(url, str) and url:
+            return f"web_fetch · {url[:120]}"
+    return name
+
+
+def _parse_tool_arguments(raw: Any) -> tuple[dict[str, Any] | None, Any]:
+    if isinstance(raw, dict):
+        return raw, raw
+    if not isinstance(raw, str):
+        return None, raw
+    try:
+        parsed = json.loads(raw)
+    except (TypeError, ValueError):
+        return None, raw
+    if isinstance(parsed, dict):
+        return parsed, parsed
+    return None, raw
+
+
+class SessionBridge:
+    """Bridges one budian session's EventBus stream to ACP session updates."""
+
+    def __init__(self, server: "AcpServer", session_id: str) -> None:
+        self.server = server
+        self.session_id = session_id
+        self.runtime = server.runtime
+        self.store = server.store
+        self.queue = self.runtime.bus.subscribe(session_id)
+        self._pump_task = asyncio.create_task(self._pump(), name=f"acp-pump:{session_id}")
+        self._ui_tasks: set[asyncio.Task[Any]] = set()
+        self._tool_calls: dict[tuple[str, str], list[str]] = {}
+        self._tool_meta: dict[str, dict[str, Any]] = {}
+        self._last_ask_call: dict[str, str] = {}
+        self._outcomes: dict[str, dict[str, Any]] = {}
+        self._outcome_waiters: dict[str, list[asyncio.Future[dict[str, Any]]]] = {}
+        self._streamed: dict[str, dict[str, str]] = {}
+        self._last_finish_reason: str | None = None
+        self._turn_lock = asyncio.Lock()
+
+    async def _pump(self) -> None:
+        try:
+            while True:
+                event = await self.queue.get()
+                if event is BudgetedEventQueue.OVERFLOW_WAKEUP or not isinstance(event, dict):
+                    continue
+                try:
+                    await self._handle_event(event)
+                except asyncio.CancelledError:
+                    raise
+                except Exception:  # noqa: BLE001 - keep streaming on malformed events
+                    logger.exception("ACP event mapping failed")
+        except asyncio.CancelledError:
+            pass
+
+    async def _send_update(self, update: dict[str, Any]) -> None:
+        await self.server.send_notification("session/update", {
+            "sessionId": self.session_id,
+            "update": update,
+        })
+
+    def _record_outcome(self, run_id: str, outcome: dict[str, Any]) -> None:
+        for key in [key for key in self._tool_calls if key[0] == run_id]:
+            self._tool_calls.pop(key, None)
+        self._last_ask_call.pop(run_id, None)
+        for call_id in [
+            call_id for call_id, meta in self._tool_meta.items()
+            if meta.get("run_id") == run_id
+        ]:
+            self._tool_meta.pop(call_id, None)
+        self._outcomes[run_id] = outcome
+        while len(self._outcomes) > 128:
+            oldest = next(iter(self._outcomes))
+            if oldest not in {rid for rid in self._outcome_waiters}:
+                self._outcomes.pop(oldest, None)
+            else:
+                break
+        for waiter in self._outcome_waiters.pop(run_id, []):
+            if not waiter.done():
+                waiter.set_result(outcome)
+
+    async def _wait_outcome(self, run_id: str) -> dict[str, Any]:
+        outcome = self._outcomes.get(run_id)
+        if outcome is not None:
+            return outcome
+        loop = asyncio.get_running_loop()
+        waiter: asyncio.Future[dict[str, Any]] = loop.create_future()
+        self._outcome_waiters.setdefault(run_id, []).append(waiter)
+        return await waiter
+
+    def _spawn_ui_task(self, coro: Awaitable[Any], name: str) -> None:
+        task = asyncio.create_task(coro, name=name)
+        self._ui_tasks.add(task)
+        task.add_done_callback(self._ui_tasks.discard)
+
+    async def _handle_event(self, event: dict[str, Any]) -> None:
+        event_type = event.get("type")
+        data = event.get("data")
+        if not isinstance(event_type, str) or not isinstance(data, dict):
+            return
+
+        if event_type == "assistant.delta":
+            text = data.get("text")
+            if isinstance(text, str) and text:
+                message_id = str(data.get("message_id") or "")
+                self._streamed.setdefault(message_id, {})["text"] = (
+                    self._streamed.get(message_id, {}).get("text", "") + text
+                )
+                await self._send_update({
+                    "sessionUpdate": "agent_message_chunk",
+                    "messageId": message_id or None,
+                    "content": {"type": "text", "text": text},
+                })
+            return
+
+        if event_type == "assistant.reasoning.delta":
+            text = data.get("text")
+            if isinstance(text, str) and text:
+                message_id = str(data.get("message_id") or "")
+                self._streamed.setdefault(message_id, {})["reasoning"] = (
+                    self._streamed.get(message_id, {}).get("reasoning", "") + text
+                )
+                await self._send_update({
+                    "sessionUpdate": "agent_thought_chunk",
+                    "messageId": f"{message_id}:thinking" if message_id else None,
+                    "content": {"type": "text", "text": text},
+                })
+            return
+
+        if event_type == "assistant.message":
+            message_id = str(data.get("message_id") or "")
+            seen = self._streamed.setdefault(message_id, {})
+            text = data.get("text")
+            if isinstance(text, str) and text:
+                streamed = seen.get("text", "")
+                if text.startswith(streamed):
+                    remainder = text[len(streamed):]
+                elif not streamed:
+                    remainder = text
+                else:
+                    remainder = ""
+                if remainder:
+                    seen["text"] = streamed + remainder
+                    await self._send_update({
+                        "sessionUpdate": "agent_message_chunk",
+                        "messageId": message_id or None,
+                        "content": {"type": "text", "text": remainder},
+                    })
+            reasoning = data.get("reasoning")
+            if isinstance(reasoning, str) and reasoning:
+                streamed = seen.get("reasoning", "")
+                if reasoning.startswith(streamed):
+                    remainder = reasoning[len(streamed):]
+                elif not streamed:
+                    remainder = reasoning
+                else:
+                    remainder = ""
+                if remainder:
+                    seen["reasoning"] = streamed + remainder
+                    await self._send_update({
+                        "sessionUpdate": "agent_thought_chunk",
+                        "messageId": f"{message_id}:thinking" if message_id else None,
+                        "content": {"type": "text", "text": remainder},
+                    })
+            finish_reason = data.get("finish_reason")
+            if isinstance(finish_reason, str):
+                self._last_finish_reason = finish_reason
+            return
+
+        if event_type == "tool.call":
+            call_id = str(data.get("tool_call_id") or "")
+            run_id = str(data.get("run_id") or "")
+            name = str(data.get("name") or "")
+            if not call_id:
+                return
+            parsed, raw_input = _parse_tool_arguments(data.get("arguments"))
+            title = _tool_title(name, parsed)
+            kind = _tool_kind(name)
+            self._tool_meta[call_id] = {
+                "title": title,
+                "kind": kind,
+                "rawInput": raw_input,
+                "name": name,
+                "run_id": run_id,
+            }
+            if data.get("sensitive"):
+                self._tool_calls.setdefault((run_id, name), []).append(call_id)
+            if name == "ask_user":
+                self._last_ask_call[run_id] = call_id
+            await self._send_update({
+                "sessionUpdate": "tool_call",
+                "toolCallId": call_id,
+                "title": title,
+                "kind": kind,
+                "status": "pending",
+                "rawInput": raw_input,
+            })
+            return
+
+        if event_type == "tool.result":
+            call_id = str(data.get("tool_call_id") or "")
+            if not call_id:
+                return
+            content = data.get("content")
+            if isinstance(content, str):
+                text = content
+            else:
+                try:
+                    text = json.dumps(content, ensure_ascii=False)
+                except (TypeError, ValueError):
+                    text = str(content)
+            if len(text) > MAX_TOOL_RESULT_CHARS:
+                text = text[:MAX_TOOL_RESULT_CHARS] + "\n…（输出已截断）"
+            await self._send_update({
+                "sessionUpdate": "tool_call_update",
+                "toolCallId": call_id,
+                "status": "failed" if data.get("is_error") else "completed",
+                "content": [{
+                    "type": "content",
+                    "content": {"type": "text", "text": text},
+                }],
+            })
+            return
+
+        if event_type == "approval.requested":
+            approval_id = str(data.get("approval_id") or "")
+            if not approval_id:
+                return
+            run_id = str(data.get("run_id") or "")
+            tool = str(data.get("tool") or "")
+            queue = self._tool_calls.get((run_id, tool))
+            call_id = queue.pop(0) if queue else f"approval:{approval_id}"
+            self._spawn_ui_task(
+                self._ask_permission(
+                    approval_id, run_id, tool, call_id, data.get("options"),
+                ),
+                name=f"acp-approval:{approval_id}",
+            )
+            return
+
+        if event_type == "question.asked":
+            question_id = str(data.get("question_id") or "")
+            run_id = str(data.get("run_id") or "")
+            questions = data.get("questions")
+            if not question_id or not isinstance(questions, list) or not questions:
+                return
+            self._spawn_ui_task(
+                self._ask_question(question_id, run_id, questions),
+                name=f"acp-question:{question_id}",
+            )
+            return
+
+        if event_type == "plan.updated":
+            items = data.get("items")
+            if not isinstance(items, list):
+                return
+            entries = []
+            for raw in items:
+                if not isinstance(raw, dict):
+                    continue
+                status = str(raw.get("status") or "pending")
+                if status not in {"pending", "in_progress", "completed"}:
+                    status = "pending"
+                entries.append({
+                    "content": str(raw.get("text") or ""),
+                    "priority": "medium",
+                    "status": status,
+                })
+            await self._send_update({
+                "sessionUpdate": "plan",
+                "entries": entries,
+            })
+            return
+
+        if event_type == "context.updated":
+            used = data.get("used_tokens")
+            size = data.get("context_limit")
+            if isinstance(used, int) and isinstance(size, int) and size > 0:
+                await self._send_update({
+                    "sessionUpdate": "usage_update",
+                    "used": max(0, used),
+                    "size": size,
+                })
+            return
+
+        if event_type == "run.completed":
+            run_id = str(data.get("run_id") or "")
+            if run_id:
+                finish_reason = self._last_finish_reason
+                stop_reason = (
+                    "max_tokens"
+                    if finish_reason in {"length", "max_tokens"}
+                    else "end_turn"
+                )
+                self._last_finish_reason = None
+                self._record_outcome(run_id, {"stopReason": stop_reason})
+            return
+
+        if event_type == "run.failed":
+            run_id = str(data.get("run_id") or "")
+            if run_id:
+                self._record_outcome(run_id, {
+                    "error": str(data.get("error") or "run failed"),
+                    "run_id": run_id,
+                })
+            return
+
+        if event_type == "run.cancelled":
+            run_id = str(data.get("run_id") or "")
+            if run_id:
+                self._record_outcome(run_id, {"stopReason": "cancelled"})
+            return
+
+    async def _ask_permission(
+        self,
+        approval_id: str,
+        run_id: str,
+        tool: str,
+        call_id: str,
+        raw_options: Any = None,
+    ) -> None:
+        decision = "deny"
+        try:
+            meta = self._tool_meta.get(call_id, {})
+            options = raw_options if isinstance(raw_options, list) else [
+                "allow", "allow_always", "deny",
+            ]
+            acp_options: list[dict[str, Any]] = []
+            for option in options:
+                if option == "allow":
+                    acp_options.append({
+                        "optionId": "allow",
+                        "name": "允许本次",
+                        "kind": "allow_once",
+                    })
+                elif option == "allow_always":
+                    acp_options.append({
+                        "optionId": "allow_always",
+                        "name": "始终允许",
+                        "kind": "allow_always",
+                    })
+                elif option == "deny":
+                    acp_options.append({
+                        "optionId": "deny",
+                        "name": "拒绝",
+                        "kind": "reject_once",
+                    })
+            if not acp_options:
+                acp_options = [{
+                    "optionId": "deny", "name": "拒绝", "kind": "reject_once",
+                }]
+            tool_call: dict[str, Any] = {
+                "toolCallId": call_id,
+                "title": meta.get("title") or _tool_title(tool, None),
+                "kind": meta.get("kind") or _tool_kind(tool),
+                "status": "pending",
+            }
+            if "rawInput" in meta:
+                tool_call["rawInput"] = meta["rawInput"]
+            result = await self.server.request_client("session/request_permission", {
+                "sessionId": self.session_id,
+                "toolCall": tool_call,
+                "options": acp_options,
+            })
+            outcome = result.get("outcome") if isinstance(result, dict) else None
+            if isinstance(outcome, dict) and outcome.get("outcome") == "selected":
+                option_id = outcome.get("optionId")
+                if option_id in {"allow", "allow_always", "deny"}:
+                    decision = option_id
+        except asyncio.CancelledError:
+            self.runtime.permissions.resolve(approval_id, "deny")
+            raise
+        except Exception:  # noqa: BLE001 - permission failures deny safely
+            logger.exception("ACP permission flow failed")
+        finally:
+            if not asyncio.current_task().cancelling():
+                self.runtime.permissions.resolve(approval_id, decision)
+
+    async def _ask_question(
+        self,
+        question_id: str,
+        run_id: str,
+        questions: list[Any],
+    ) -> None:
+        try:
+            normalized = [q for q in questions if isinstance(q, dict)]
+            if not normalized:
+                return
+            lines = []
+            for index, question in enumerate(normalized, start=1):
+                text = str(question.get("question") or "").strip()
+                lines.append(f"{index}. {text}")
+                for option_index, option in enumerate(question.get("options") or [], start=1):
+                    if not isinstance(option, dict):
+                        continue
+                    label = str(option.get("label") or "").strip()
+                    description = str(option.get("description") or "").strip()
+                    suffix = f" — {description}" if description else ""
+                    lines.append(f"   {option_index}. {label}{suffix}")
+            prompt_text = "需要你回答问题：\n" + "\n".join(lines)
+
+            single = normalized[0] if len(normalized) == 1 else None
+            options = single.get("options") if isinstance(single, dict) else None
+            if single is None or not isinstance(options, list) or not options:
+                await self._send_update({
+                    "sessionUpdate": "agent_message_chunk",
+                    "content": {"type": "text", "text": prompt_text},
+                })
+                return
+
+            call_id = self._last_ask_call.get(run_id) or f"question:{question_id}"
+            acp_options = []
+            labels: dict[str, str] = {}
+            for index, option in enumerate(options, start=1):
+                if not isinstance(option, dict):
+                    continue
+                label = str(option.get("label") or "").strip()
+                if not label:
+                    continue
+                option_id = f"q{index}"
+                labels[option_id] = label
+                acp_options.append({
+                    "optionId": option_id,
+                    "name": label,
+                    "kind": "allow_once",
+                })
+            if not acp_options:
+                await self._send_update({
+                    "sessionUpdate": "agent_message_chunk",
+                    "content": {"type": "text", "text": prompt_text},
+                })
+                return
+            tool_call = {
+                "toolCallId": call_id,
+                "title": str(single.get("question") or "提问"),
+                "kind": "other",
+                "status": "pending",
+                "rawInput": {"questions": normalized},
+            }
+            result = await self.server.request_client("session/request_permission", {
+                "sessionId": self.session_id,
+                "toolCall": tool_call,
+                "options": acp_options,
+            })
+            outcome = result.get("outcome") if isinstance(result, dict) else None
+            if not (isinstance(outcome, dict) and outcome.get("outcome") == "selected"):
+                return
+            label = labels.get(str(outcome.get("optionId") or ""))
+            if label is None:
+                return
+            question_key = str(single.get("id") or "q1")
+            answers = [{"question_id": question_key, "choice": label}]
+            if not self.runtime.questions.answer(question_id, answers):
+                return
+            await self.runtime.on_question_answered(self.session_id, question_id, answers)
+        except asyncio.CancelledError:
+            raise
+        except Exception:  # noqa: BLE001 - question UI failures must not kill the pump
+            logger.exception("ACP question flow failed")
+
+    async def prompt(self, blocks: Any) -> dict[str, Any]:
+        if self._turn_lock.locked():
+            raise AcpError(SESSION_BUSY, "session is busy")
+        async with self._turn_lock:
+            text, images = self.server.build_prompt_content(blocks)
+            if not text.strip() and not images:
+                raise AcpError(INVALID_PARAMS, "prompt is empty")
+            try:
+                started = await self.runtime.start_run(
+                    self.session_id,
+                    text=text if text.strip() else "请查看以下图片。",
+                    images=images or None,
+                )
+            except ActiveRunError as exc:
+                raise AcpError(SESSION_BUSY, f"session has an active run: {exc.run_id}") from None
+            except KeyError:
+                raise AcpError(RESOURCE_NOT_FOUND, "session not found") from None
+            except (ValueError, MediaError) as exc:
+                raise AcpError(INVALID_PARAMS, str(exc)) from None
+            run_id = started["run"]["id"]
+            outcome: dict[str, Any] = {}
+            while True:
+                await self._await_run_task(run_id)
+                outcome = await self._wait_outcome(run_id)
+                if outcome.get("error") is not None:
+                    break
+                if outcome.get("stopReason") == "cancelled":
+                    break
+                active = self.store.active_run(self.session_id)
+                if active is not None and active["id"] != run_id:
+                    run_id = active["id"]
+                    continue
+                break
+            if outcome.get("error") is not None:
+                raise AcpError(
+                    INTERNAL_ERROR,
+                    str(outcome["error"]),
+                    {"run_id": run_id},
+                )
+            return {"stopReason": outcome.get("stopReason") or "end_turn"}
+
+    async def _await_run_task(self, run_id: str) -> None:
+        task = self.runtime._tasks.get(run_id)
+        if task is None:
+            return
+        try:
+            await asyncio.shield(task)
+        except asyncio.CancelledError:
+            if asyncio.current_task().cancelling():
+                raise
+        except Exception:  # noqa: BLE001 - outcome comes from run.* events
+            pass
+
+    async def cancel(self) -> None:
+        for task in list(self._ui_tasks):
+            task.cancel()
+        if self._ui_tasks:
+            await asyncio.gather(*self._ui_tasks, return_exceptions=True)
+        active = self.store.active_run(self.session_id)
+        if active is not None:
+            await self.runtime.cancel(active["id"])
+
+    async def close(self) -> None:
+        if not self._pump_task.done():
+            self._pump_task.cancel()
+        for task in list(self._ui_tasks):
+            task.cancel()
+        await asyncio.gather(
+            self._pump_task, *self._ui_tasks, return_exceptions=True,
+        )
+        self.runtime.bus.unsubscribe(self.session_id, self.queue)
+
+
+class AcpServer:
+    def __init__(
+        self,
+        settings: Settings,
+        *,
+        provider: Any = None,
+        read_line: Callable[[], Awaitable[str | None]] | None = None,
+        write_line: Callable[[str], None] | None = None,
+    ) -> None:
+        self.settings = settings
+        self._provider = provider
+        self._read_line = read_line or _stdio_read_line
+        self._write_line = write_line or _stdio_write_line
+        self.runtime: Runtime
+        self.store: EventStore
+        self.router: Any = None
+        self._scheduler: Any = None
+        self._write_lock = asyncio.Lock()
+        self._bridges: dict[str, SessionBridge] = {}
+        self._tasks: set[asyncio.Task[Any]] = set()
+        self._client_requests: dict[int, asyncio.Future[dict[str, Any]]] = {}
+        self._next_client_request_id = 1
+        self._initialized = False
+
+    async def send(self, message: dict[str, Any]) -> None:
+        line = json.dumps(message, ensure_ascii=False, separators=(",", ":"))
+        async with self._write_lock:
+            self._write_line(line + "\n")
+
+    async def send_notification(self, method: str, params: dict[str, Any]) -> None:
+        await self.send({"jsonrpc": "2.0", "method": method, "params": params})
+
+    async def request_client(self, method: str, params: dict[str, Any]) -> dict[str, Any]:
+        request_id = self._next_client_request_id
+        self._next_client_request_id += 1
+        loop = asyncio.get_running_loop()
+        future: asyncio.Future[dict[str, Any]] = loop.create_future()
+        self._client_requests[request_id] = future
+        try:
+            await self.send({
+                "jsonrpc": "2.0",
+                "id": request_id,
+                "method": method,
+                "params": params,
+            })
+            message = await future
+            result = message.get("result")
+            return result if isinstance(result, dict) else {}
+        finally:
+            self._client_requests.pop(request_id, None)
+
+    def _handle_client_response(self, message: dict[str, Any]) -> None:
+        request_id = message.get("id")
+        if not isinstance(request_id, int):
+            return
+        future = self._client_requests.pop(request_id, None)
+        if future is not None and not future.done():
+            future.set_result(message)
+
+    async def run(self) -> None:
+        self.runtime, self.store, self.router = build_runtime(
+            self.settings, provider=self._provider,
+        )
+        _reconcile_stale_runs(self.store, self.runtime)
+        from .schedules import ScheduleRunner
+
+        self._scheduler = ScheduleRunner(self.store, self.runtime)
+        self.runtime.scheduler = self._scheduler
+        self._scheduler.start()
+        try:
+            while True:
+                line = await self._read_line()
+                if line is None or line == "":
+                    break
+                line = line.strip()
+                if not line:
+                    continue
+                try:
+                    message = json.loads(line)
+                except (TypeError, ValueError):
+                    await self.send({
+                        "jsonrpc": "2.0",
+                        "id": None,
+                        "error": {"code": PARSE_ERROR, "message": "Parse error"},
+                    })
+                    continue
+                if not isinstance(message, dict):
+                    await self.send({
+                        "jsonrpc": "2.0",
+                        "id": None,
+                        "error": {"code": INVALID_REQUEST, "message": "Invalid Request"},
+                    })
+                    continue
+                self._dispatch(message)
+        finally:
+            await self._shutdown()
+
+    def _dispatch(self, message: dict[str, Any]) -> None:
+        method = message.get("method")
+        if isinstance(method, str):
+            if "id" in message:
+                task = asyncio.create_task(
+                    self._handle_request(message),
+                    name=f"acp-request:{method}",
+                )
+                self._tasks.add(task)
+                task.add_done_callback(self._tasks.discard)
+            else:
+                self._handle_notification(message)
+        else:
+            self._handle_client_response(message)
+
+    async def _handle_request(self, message: dict[str, Any]) -> None:
+        request_id = message.get("id")
+        method = str(message.get("method") or "")
+        params = message.get("params")
+        if params is None:
+            params = {}
+        try:
+            if not isinstance(params, dict):
+                raise AcpError(INVALID_PARAMS, "params must be an object")
+            result = await self._call_method(method, params)
+            await self.send({"jsonrpc": "2.0", "id": request_id, "result": result})
+        except AcpError as exc:
+            error: dict[str, Any] = {"code": exc.code, "message": exc.message}
+            if exc.data is not None:
+                error["data"] = exc.data
+            await self.send({"jsonrpc": "2.0", "id": request_id, "error": error})
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:  # noqa: BLE001 - JSON-RPC must always answer
+            logger.exception("ACP request failed: %s", method)
+            await self.send({
+                "jsonrpc": "2.0",
+                "id": request_id,
+                "error": {"code": INTERNAL_ERROR, "message": str(exc)[:2000]},
+            })
+
+    async def _call_method(self, method: str, params: dict[str, Any]) -> dict[str, Any]:
+        if method == "initialize":
+            self._initialized = True
+            return {
+                "protocolVersion": PROTOCOL_VERSION,
+                "agentCapabilities": {
+                    "loadSession": False,
+                    "promptCapabilities": {
+                        "image": True,
+                        "audio": False,
+                        "embeddedContext": True,
+                    },
+                    "mcpCapabilities": {"http": False, "sse": False},
+                },
+                "agentInfo": {
+                    "name": "budian-harness",
+                    "title": "Budian Harness",
+                    "version": VERSION,
+                },
+                "authMethods": [],
+            }
+        if not self._initialized:
+            raise AcpError(INVALID_REQUEST, "initialize must be called first")
+        if method == "authenticate":
+            return {}
+        if method == "session/new":
+            return self._new_session(params)
+        if method == "session/prompt":
+            session_id = params.get("sessionId")
+            if not isinstance(session_id, str) or not session_id:
+                raise AcpError(INVALID_PARAMS, "sessionId is required")
+            bridge = self._bridges.get(session_id)
+            if bridge is None:
+                raise AcpError(
+                    RESOURCE_NOT_FOUND,
+                    "session not found",
+                    {"sessionId": session_id},
+                )
+            return await bridge.prompt(params.get("prompt"))
+        raise AcpError(METHOD_NOT_FOUND, f"method not found: {method}")
+
+    def _new_session(self, params: dict[str, Any]) -> dict[str, Any]:
+        cwd = params.get("cwd")
+        if not isinstance(cwd, str) or not cwd.strip():
+            raise AcpError(INVALID_PARAMS, "cwd is required")
+        if not Path(cwd).is_absolute():
+            raise AcpError(INVALID_PARAMS, "cwd must be an absolute path")
+        workspace = Path(cwd)
+        if not workspace.is_dir():
+            raise AcpError(INVALID_PARAMS, f"cwd is not a directory: {cwd}")
+        mcp_servers = params.get("mcpServers")
+        if isinstance(mcp_servers, list) and mcp_servers:
+            logger.warning(
+                "ACP client supplied %d MCP server(s); this server uses its own configured MCP",
+                len(mcp_servers),
+            )
+        session = self.store.create_session(
+            title=workspace.name or "ACP",
+            workspace=str(workspace),
+        )
+        session_id = session["id"]
+        self._bridges[session_id] = SessionBridge(self, session_id)
+        return {"sessionId": session_id}
+
+    def _handle_notification(self, message: dict[str, Any]) -> None:
+        method = message.get("method")
+        params = message.get("params")
+        if method == "session/cancel" and isinstance(params, dict):
+            session_id = params.get("sessionId")
+            if isinstance(session_id, str):
+                bridge = self._bridges.get(session_id)
+                if bridge is not None:
+                    task = asyncio.create_task(
+                        bridge.cancel(), name=f"acp-cancel:{session_id}",
+                    )
+                    self._tasks.add(task)
+                    task.add_done_callback(self._tasks.discard)
+
+    def build_prompt_content(self, blocks: Any) -> tuple[str, list[str]]:
+        if not isinstance(blocks, list) or not blocks:
+            raise AcpError(INVALID_PARAMS, "prompt must be a non-empty array")
+        parts: list[str] = []
+        images: list[str] = []
+        try:
+            return self._collect_prompt_content(blocks, parts, images)
+        except Exception:
+            for path in images:
+                try:
+                    Path(path).unlink(missing_ok=True)
+                except OSError:
+                    pass
+            raise
+
+    def _collect_prompt_content(
+        self, blocks: list[Any], parts: list[str], images: list[str],
+    ) -> tuple[str, list[str]]:
+        for block in blocks:
+            if not isinstance(block, dict):
+                raise AcpError(INVALID_PARAMS, "prompt content block must be an object")
+            block_type = block.get("type")
+            if block_type == "text":
+                text = block.get("text")
+                if not isinstance(text, str):
+                    raise AcpError(INVALID_PARAMS, "text block requires text")
+                parts.append(text)
+            elif block_type == "resource_link":
+                uri = block.get("uri")
+                if not isinstance(uri, str) or not uri:
+                    raise AcpError(INVALID_PARAMS, "resource_link requires uri")
+                name = str(block.get("name") or uri)
+                description = block.get("description")
+                parsed = urlsplit(uri)
+                if parsed.scheme == "file":
+                    path = unquote(parsed.path)
+                    reference = {"name": name, "path": path}
+                    parts.append(
+                        "\n[File reference] "
+                        + json.dumps(reference, ensure_ascii=False)
+                    )
+                else:
+                    line = f"[resource_link] {name}: {uri}"
+                    if isinstance(description, str) and description.strip():
+                        line += f" — {description.strip()}"
+                    parts.append(line)
+            elif block_type == "resource":
+                resource = block.get("resource")
+                if not isinstance(resource, dict):
+                    raise AcpError(INVALID_PARAMS, "resource block requires resource")
+                uri = str(resource.get("uri") or resource.get("name") or "resource")
+                text = resource.get("text")
+                if isinstance(text, str):
+                    parts.append(f"[嵌入内容 {uri}]\n{text}")
+                    continue
+                blob = resource.get("blob")
+                mime_type = str(resource.get("mimeType") or "")
+                if isinstance(blob, str) and mime_type.startswith("image/"):
+                    images.append(self._save_image(blob, mime_type))
+                    continue
+                raise AcpError(INVALID_PARAMS, "unsupported embedded resource type")
+            elif block_type == "image":
+                data = block.get("data")
+                mime_type = block.get("mimeType")
+                if not isinstance(data, str) or not isinstance(mime_type, str):
+                    raise AcpError(INVALID_PARAMS, "image block requires data and mimeType")
+                images.append(self._save_image(data, mime_type))
+            else:
+                raise AcpError(
+                    INVALID_PARAMS, f"unsupported prompt content type: {block_type}",
+                )
+        return "\n\n".join(part for part in parts if part), images
+
+    def _save_image(self, data: str, mime_type: str) -> str:
+        cleaned = "".join(data.split())
+        try:
+            raw = base64.b64decode(cleaned, validate=True)
+        except Exception:
+            raise AcpError(INVALID_PARAMS, "image data is not valid base64") from None
+        if not raw:
+            raise AcpError(INVALID_PARAMS, "image data is empty")
+        if len(raw) > DEFAULT_MAX_IMAGE_BYTES:
+            raise AcpError(INVALID_PARAMS, "image exceeds 10MB limit")
+        upload_dir = (self.settings.data_dir / "uploads").resolve()
+        upload_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
+        extension = _IMAGE_EXTENSIONS.get(mime_type.lower()) or (
+            mimetypes.guess_extension(mime_type) or ".img"
+        )
+        target = upload_dir / f"{uuid4().hex}{extension}"
+        target.write_bytes(raw)
+        return str(target)
+
+    async def _shutdown(self) -> None:
+        bridges = list(self._bridges.values())
+        self._bridges.clear()
+        for bridge in bridges:
+            await bridge.close()
+        tasks = list(self._tasks)
+        for task in tasks:
+            task.cancel()
+        if tasks:
+            await asyncio.gather(*tasks, return_exceptions=True)
+        for future in list(self._client_requests.values()):
+            if not future.done():
+                future.cancel()
+        self._client_requests.clear()
+        if self._scheduler is not None:
+            try:
+                await self._scheduler.stop()
+            except Exception:  # noqa: BLE001
+                pass
+        try:
+            await self.runtime.shutdown()
+        finally:
+            if self.router is not None:
+                try:
+                    await self.router.aclose()
+                except Exception:  # noqa: BLE001
+                    pass
+
+
+async def _stdio_read_line() -> str | None:
+    return await asyncio.to_thread(sys.stdin.readline)
+
+
+def _stdio_write_line(line: str) -> None:
+    sys.stdout.write(line)
+    sys.stdout.flush()
+
+
+def run_acp_stdio(settings: Settings | None = None, *, provider: Any = None) -> None:
+    settings = settings or Settings()
+    server = AcpServer(settings, provider=provider)
+
+    async def _main() -> None:
+        await server.run()
+
+    try:
+        asyncio.run(_main())
+    except KeyboardInterrupt:
+        pass
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(
+        prog="budian-harness-acp",
+        description="Budian Harness ACP stdio server",
+    )
+    parser.add_argument("--mock", action="store_true", help="use the offline mock provider")
+    parser.add_argument("--data-dir", type=Path, default=None)
+    args = parser.parse_args()
+    settings = Settings()
+    if args.data_dir is not None:
+        settings.data_dir = args.data_dir.expanduser()
+    if args.mock:
+        settings.provider = "mock"
+        settings.mock_only = True
+    run_acp_stdio(settings)
+
+
+__all__ = [
+    "AcpError",
+    "AcpServer",
+    "PROTOCOL_VERSION",
+    "SessionBridge",
+    "build_runtime",
+    "main",
+    "run_acp_stdio",
+]
