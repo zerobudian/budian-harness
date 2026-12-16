@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import asyncio
 import os
+import re
+import shlex
 import signal
 import time
 from dataclasses import dataclass, field
@@ -331,6 +333,7 @@ class ShellManager:
             process = await asyncio.create_subprocess_shell(
                 command,
                 cwd=str(cwd),
+                env=_shell_env(),
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.STDOUT,
                 start_new_session=True,
@@ -639,6 +642,7 @@ class ShellManager:
         process = await asyncio.create_subprocess_shell(
             command,
             cwd=str(cwd),
+            env=_shell_env(),
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.STDOUT,
             start_new_session=True,
@@ -864,6 +868,21 @@ class ShellManager:
 _SECRET_FILES = ("secrets.json",)
 
 
+def _shell_env() -> dict[str, str]:
+    """Subprocess environment without the app's own credentials.
+
+    审计（2026-12-14）：Shell 直接继承后端的 ``os.environ``，``BUDIAN_API_TOKEN`` /
+    ``BUDIAN_*_API_KEY`` 等应用凭据因此会出现在命令输出、后台日志与模型上下文里。
+    应用自己的变量统一用 ``BUDIAN_`` 前缀；保留其余环境，避免破坏用户已有的 CLI
+    登录态（SSH_AUTH_SOCK、云厂商 profile 等）。
+    """
+
+    return {
+        key: value for key, value in os.environ.items()
+        if not key.upper().startswith("BUDIAN_")
+    }
+
+
 def _clip_shell_output(text: str, limit: int = 8000) -> str:
     """事件里的 shell 输出摘要：保留头尾，中间标出省略量。"""
 
@@ -883,8 +902,14 @@ def _secret_command(command: str, data_dir: Any) -> str | None:
     同名的普通文件不受影响。
     """
 
-    lowered = command.lower()
-    if not any(name in lowered for name in _SECRET_FILES):
+    # 除了原样路径，还要挡住 shell 的 glob / 引号 / 转义拼接：
+    # `.*/[b]udian-harness/secrets[.]json`、`cat secrets'.'json` 等。
+    variants = {command.lower(), re.sub(r"[\[\]]", "", command.lower())}
+    try:
+        variants.add(" ".join(shlex.split(command, posix=True)).lower())
+    except ValueError:
+        pass
+    if not any(name in variant for name in _SECRET_FILES for variant in variants):
         return None
     markers = [".budian-harness"]
     if data_dir:
@@ -892,7 +917,7 @@ def _secret_command(command: str, data_dir: Any) -> str | None:
             markers.append(str(Path(data_dir).resolve()).lower())
         except OSError:
             pass
-    if any(marker and marker in lowered for marker in markers):
+    if any(marker and marker in variant for marker in markers for variant in variants):
         return "拒绝执行：命令指向应用密钥文件（secrets.json），它不属于工作区内容。"
     return None
 

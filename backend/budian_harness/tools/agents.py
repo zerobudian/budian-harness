@@ -50,6 +50,7 @@ class SpawnAgentTool:
                 description=str(args.get("description", "")),
                 prompt=str(args["prompt"]),
                 permission=str(args.get("permission") or "read-only"),
+                mode=ctx.mode,
             )
         except Exception as exc:  # noqa: BLE001 - tool boundary
             return ToolResult(f"启动子代理失败：{exc}", is_error=True)

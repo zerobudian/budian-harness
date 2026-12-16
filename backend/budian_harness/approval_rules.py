@@ -19,11 +19,12 @@ import shlex
 from typing import Any
 
 # 只在完全没有 shell 语法时判定，避免 ``ls; rm -rf /`` 这类绕过。
-_UNSAFE_SYNTAX = re.compile(r"[;|&<>`$(){}*?!~#\n\r]")
+# 方括号也是 glob：``.[b]udian-harness`` 可绕开后面的字面密钥路径拦截。
+_UNSAFE_SYNTAX = re.compile(r"[;|&<>`$(){}[\]*?!~#\n\r]")
 
 _READ_ONLY_COMMANDS = frozenset({
     "ls", "pwd", "cat", "head", "tail", "wc", "stat", "file", "du", "df",
-    "grep", "rg", "which", "whoami", "uname", "date", "printenv", "tree",
+    "grep", "rg", "which", "whoami", "uname", "date", "tree",
     "realpath", "readlink", "basename", "dirname", "diff", "find", "sort",
     "uniq", "cut", "tr", "md5sum", "sha256sum", "od", "xxd", "jq",
 })
@@ -43,11 +44,13 @@ _DENY_FLAGS: dict[str, tuple[str, ...]] = {
     "rg": ("--pre", "--pre-glob", "--search-zip"),
     "sort": ("-o", "--output", "--compress-program"),
     "find": ("-exec", "-execdir", "-ok", "-okdir", "-delete", "-fprint", "-fprintf", "-fls"),
-    "git": ("-O", "--open-files-in-pager"),
+    "git": ("-O", "--open-files-in-pager", "--paginate", "--ext-diff", "--textconv", "--filters"),
+    "xxd": ("--revert",),
+    "file": ("--compile",),
 }
 
 # 短参数可以合写（-sz、-ro），按包含判定。
-_DENY_BUNDLE: dict[str, str] = {"date": "s", "rg": "z", "sort": "o"}
+_DENY_BUNDLE: dict[str, str] = {"date": "s", "rg": "z", "sort": "o", "xxd": "rR", "file": "C"}
 
 # 带值的参数：数位置参数时它们后面的值不算位置参数。
 _VALUE_FLAGS: dict[str, frozenset[str]] = {
@@ -58,10 +61,13 @@ _VALUE_FLAGS: dict[str, frozenset[str]] = {
     "rg": frozenset({"-e", "--regexp", "-f", "--file", "-g", "--glob", "-t", "--type",
                      "-T", "--type-not", "-A", "-B", "-C", "-m", "--max-count", "--color",
                      "--context", "--replace", "-r", "--max-depth", "--threads", "-j"}),
+    "xxd": frozenset({"-c", "--cols", "-g", "--groupsize", "-l", "--len", "-o", "--offset",
+                      "-s", "--seek", "-n", "--name"}),
 }
 
 # 位置参数上限：uniq 的第二个位置参数是输出文件；date 的位置参数会改系统时间。
-_POSITIONAL_LIMITS: dict[str, int] = {"uniq": 1, "date": 0}
+# xxd 的第二个位置参数是输出文件。
+_POSITIONAL_LIMITS: dict[str, int] = {"uniq": 1, "date": 0, "xxd": 1}
 
 # 应用自己的密钥/状态目录：任何命令都不该被“只读”规则自动放行。
 _SECRET_MARKERS = (
@@ -71,6 +77,16 @@ _SECRET_MARKERS = (
     "harness.sqlite3",
     "/settings.json",
 )
+
+_PSEUDO_FS_ROOTS = ("/proc", "/sys", "/dev")
+
+
+def _mentions_pseudo_fs(text: str) -> bool:
+    lowered = text.lower()
+    return any(
+        re.search(r"(?<![\w.])" + re.escape(root) + r"(?=/|\b)", lowered) is not None
+        for root in _PSEUDO_FS_ROOTS
+    )
 
 
 def _positionals(verb: str, args: list[str]) -> list[str]:
@@ -100,9 +116,12 @@ def _denied_by_argv(verb: str, args: list[str]) -> bool:
         for prefix in _DENY_FLAGS.get(verb, ()):
             if arg == prefix or arg.startswith(prefix + "="):
                 return True
+        if verb == "git" and arg.startswith("-O"):
+            # -O 可粘连分页器名：`git grep -Oless`、`git log -O/tmp/x`。
+            return True
         if arg.startswith("-") and not arg.startswith("--") and len(arg) > 1:
             letters = _DENY_BUNDLE.get(verb)
-            if letters and letters in arg[1:]:
+            if letters and any(letter in arg[1:] for letter in letters):
                 return True
     limit = _POSITIONAL_LIMITS.get(verb)
     if limit is not None:
@@ -119,7 +138,9 @@ def _touches_secrets(command: str, argv: list[str]) -> bool:
     lowered = command.lower()
     if any(marker in lowered for marker in _SECRET_MARKERS):
         return True
-    return any(marker.strip("/") in arg.lower() for arg in argv for marker in _SECRET_MARKERS)
+    if any(marker.strip("/") in arg.lower() for arg in argv for marker in _SECRET_MARKERS):
+        return True
+    return _mentions_pseudo_fs(command) or any(_mentions_pseudo_fs(arg) for arg in argv)
 
 
 def classify_shell(command: Any) -> tuple[bool, str] | None:

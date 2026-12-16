@@ -56,6 +56,10 @@ if (typeof i18nRegister === 'function') i18nRegister({
   '请输入供应商名称':'Enter a provider name','请输入有效的 HTTP(S) Base URL':'Enter a valid HTTP(S) base URL',
   '后端拒绝配置，请检查供应商与模型字段':'Backend rejected the configuration; check provider and model fields',
   '后端保存失败，请重试':'Backend save failed; try again','供应商配置已保存到后端':'Provider configuration saved to backend',
+  '确认更换 Base URL':'Confirm Base URL change',
+  '更换 Base URL 后，已保存的 API Key 会随请求发送到新地址，请确认是否继续保存。\n旧：{old}\n新：{new}':'Changing the Base URL will send the stored API key to the new address. Save anyway?\nOld: {old}\nNew: {new}',
+  '确认保存':'Save anyway',
+  'Base URL 已更改，已保存的 API Key 将发送到新地址；如非有意，请重新填写 Key。':'Base URL changed; the stored API key will be sent to the new address. If this was not intended, enter a new key.',
   '请输入模型名称':'Enter a model name','请输入有效的上下文窗口':'Enter a valid context window',
   '请按模型能力至少配置一个思考档位':'Configure at least one thinking tier',
   '此供应商已配置同名模型':'This provider already has a model with that name',
@@ -125,6 +129,7 @@ let settingsDraft=null;
 let settingsSelectedProviderId=null;
 let settingsReturnFocus=null;
 let settingsBusy=false;
+let providerRebindResolver=null;
 let setupProviderEditing=false;
 let modelEditLevels=[];
 let draggedSettingLevel=null;
@@ -528,6 +533,30 @@ async function changeConfiguredProvider(action){
   finally{settingsBusy=false;if($('providerForm'))$('providerForm').querySelector('button[type=submit]')?.removeAttribute('disabled');}
 }
 
+function providerRebindMessage(previous,nextBaseUrl,hasNewKey){
+  if(!previous||previous.api_key_configured!==true||hasNewKey)return '';
+  const oldUrl=String(previous.base_url||'').replace(/\/+$/,'');
+  const newUrl=String(nextBaseUrl||'').replace(/\/+$/,'');
+  if(!oldUrl||!newUrl||oldUrl===newUrl)return '';
+  const host=value=>{try{return new URL(value).host||value}catch{return value}};
+  const oldHost=host(oldUrl),newHost=host(newUrl);
+  return t('更换 Base URL 后，已保存的 API Key 会随请求发送到新地址，请确认是否继续保存。\n旧：{old}\n新：{new}',{
+    old:oldHost===newHost?oldUrl:oldHost,
+    new:oldHost===newHost?newUrl:newHost
+  });
+}
+
+function confirmProviderRebind(message){
+  return new Promise(resolve=>{
+    providerRebindResolver=resolve;
+    dialog(t('确认更换 Base URL'),
+      '<div class="dialog-content"><p>'+escapeHTML(message).replace(/\n/g,'<br>')+'</p><div class="actions">'+
+      button('cancel-provider-rebind',t('取消'),undefined,'secondary')+
+      button('confirm-provider-rebind',t('确认保存'),undefined,'primary')+
+      '</div></div>');
+  });
+}
+
 async function saveSettingsProvider(form){
   if(settingsBusy||!settingsDraft||!providerData.configured)return;
   stashProviderForm();
@@ -538,7 +567,11 @@ async function saveSettingsProvider(form){
     ...m,native_search:nativeSearchAllowed(p)&&m.native_search===true
   }))};
   const keyField=form.elements.key;
-  if(keyField.value)body.api_key=keyField.value;
+  const hasNewKey=Boolean(keyField.value);
+  if(hasNewKey)body.api_key=keyField.value;
+  const previous=(providerData.configured||[]).find(provider=>provider.id===p.id);
+  const rebindWarning=providerRebindMessage(previous,p.base_url,hasNewKey);
+  if(rebindWarning&&!await confirmProviderRebind(rebindWarning))return;
   keyField.value='';keyField.type='password';
   const revealButton=form.querySelector('[data-do="show-key"]');
   revealButton?.setAttribute('aria-pressed','false');revealButton?.setAttribute('aria-label',t('显示输入的 API Key'));
@@ -557,7 +590,8 @@ async function saveSettingsProvider(form){
     if(settingsDraft===p)selectSettingsProvider(p.id);
     if(onboardingStep==='provider'&&setupProviderEditing){finishApiSetup();}
     else if(!$('settingsPage').hidden&&settingsTab==='模型')renderSettings();
-    toast(t('供应商配置已保存到后端'));
+    const warning=typeof result.data?.warning==='string'?result.data.warning:'';
+    toast(warning?t(warning):t('供应商配置已保存到后端'));
   }catch{toast(t('后端保存失败，请重试'));}
   finally{
     delete body.api_key;settingsBusy=false;
@@ -612,6 +646,12 @@ function handleSettingsPageAction(action,value,element) {
   if(action==='setup-preset'){beginProviderPreset(value,element);return true;}
   if(action==='setup-back'){setupProviderEditing=false;settingsDraft=null;settingsSelectedProviderId=null;showApiSetup();return true;}
   if(action==='about-agreement'){dialog(t('用户协议'),agreementCopyMarkup());return true;}
+  if(action==='confirm-provider-rebind'||action==='cancel-provider-rebind'){
+    const resolve=providerRebindResolver;providerRebindResolver=null;
+    closeDialog();
+    if(resolve)resolve(action==='confirm-provider-rebind');
+    return true;
+  }
   if(action==='language-menu'){menu(element,'<div class="language-menu">'+['简体中文','English'].map(name=>button('choose-language','<span>'+escapeHTML(name)+'</span>'+(name===basicSettings.language?icon('check'):''),name,'language-option')).join('')+'</div>');return true;}
   // 切换语言走 setBudianLang 整页 reload（保存草稿并持久化），不在本地重渲染。
   if(action==='choose-language'){basicSettings.instruction=$('instruction')?.value||'';basicSettings.language=value;window.setBudianLang(value==='English'?'en':'zh');return true;}
@@ -680,7 +720,11 @@ window.addEventListener('popstate',()=>{
   if(location.hash==='#settings')renderSettings();
   else if(!$('settingsPage').hidden||wasUsage)closeSettingsPage();
 });
-$('dialog').addEventListener('close',()=>{if(!$('dialog').open)clearRevealedKey();});
+$('dialog').addEventListener('close',()=>{
+  if($('dialog').open)return;
+  clearRevealedKey();
+  if(providerRebindResolver){const resolve=providerRebindResolver;providerRebindResolver=null;resolve(false);}
+});
 window.addEventListener('pagehide',()=>{
   clearRevealedKey();if($('providerKey'))$('providerKey').value='';
 });

@@ -1,10 +1,10 @@
 from __future__ import annotations
 
-from pathlib import Path
 from typing import Any
 
 from ..media import MediaError, guess_mime
 from .base import ToolContext, ToolResult, ToolSpec
+from .files import _denied_path, _resolve
 
 
 class ReadImageTool:
@@ -20,11 +20,10 @@ class ReadImageTool:
     )
 
     async def run(self, args: dict[str, Any], ctx: ToolContext) -> ToolResult:
-        raw = str(args["path"])
-        path = Path(raw).expanduser()
-        if not path.is_absolute():
-            path = ctx.workspace / path
-        path = path.resolve()
+        path = _resolve(ctx, str(args["path"]))
+        denied = _denied_path(ctx, path)
+        if denied:
+            return ToolResult(denied, is_error=True)
         if not path.is_file():
             return ToolResult(f"图片不存在：{path}", is_error=True)
         try:

@@ -43,6 +43,7 @@ class UpdateDirectivesTool:
                 },
             },
         },
+        sensitive=True,
     )
 
     async def run(self, args: dict[str, Any], ctx: ToolContext) -> ToolResult:

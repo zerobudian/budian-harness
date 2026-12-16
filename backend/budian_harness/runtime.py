@@ -589,6 +589,24 @@ class Runtime:
             self._session_locks[session_id] = lock
         return lock
 
+    def _continuation_mode(self, session_id: str) -> str:
+        """Mode a synthetic continuation of this session must use.
+
+        A run can be started with an explicit mode that differs from the
+        session row (the user picked a one-off permission for that message).
+        Wakes caused by shell completion, question answers or child messages
+        must continue with the last run's mode, never with the stale session
+        value, and never with another session's mode.
+        """
+
+        session = self.store.get_session(session_id) or {}
+        event = self.store.latest_event(session_id, "run.started") or {}
+        data = event.get("data") if isinstance(event.get("data"), dict) else {}
+        mode = data.get("mode")
+        if isinstance(mode, str) and mode:
+            return mode
+        return str(session.get("mode") or "approval")
+
     async def _wake_or_inject(
         self,
         session_id: str,
@@ -597,7 +615,6 @@ class Runtime:
         source: str,
         model: str | None = None,
         effort: str | None = None,
-        mode: str | None = None,
     ) -> str:
         """唤醒会话；抢不到锁就落进持久注入账本，绝不静默丢弃。
 
@@ -617,7 +634,7 @@ class Runtime:
                 text=text,
                 model=model if model is not None else session.get("model"),
                 effort=effort if effort is not None else session.get("effort"),
-                mode=mode or session.get("mode") or "approval",
+                mode=self._continuation_mode(session_id),
                 synthetic=True,
                 injection=source == "question",
             )
@@ -1855,7 +1872,6 @@ class Runtime:
                         usage=usage_total,
                         model=model,
                         effort=effort,
-                        mode=mode,
                     )
                 else:
                     await self._maybe_continue_goal(
@@ -1906,7 +1922,6 @@ class Runtime:
                         usage=usage_total,
                         model=model,
                         effort=effort,
-                        mode=mode,
                         failed=True,
                     )
                 except Exception:
@@ -2988,7 +3003,6 @@ class Runtime:
         usage: dict[str, Any],
         model: str,
         effort: str | None,
-        mode: str,
         failed: bool = False,
     ) -> None:
         parent_id = child_session.get("parent_session_id")
@@ -3019,7 +3033,7 @@ class Runtime:
         )
         # 唤醒父会话用父会话自己的 model/effort：透传子代理的会把父会话静默改回旧模型；
         # 抢不到锁时进注入账本，不再静默丢弃。
-        await self._wake_or_inject(parent_id, text, source="child", mode=mode)
+        await self._wake_or_inject(parent_id, text, source="child")
 
     async def spawn_agent(
         self,
@@ -3029,6 +3043,7 @@ class Runtime:
         description: str,
         prompt: str,
         permission: str,
+        mode: str | None = None,
     ) -> dict[str, Any]:
         parent = self.store.get_session(parent_session_id)
         if parent is None:
@@ -3051,12 +3066,13 @@ class Runtime:
         limit = min(self.settings.max_subagents, configured_limit)
         if self.store.count_active_children(parent_session_id) >= limit:
             raise RuntimeError(f"最多同时运行 {limit} 个子代理")
+        child_mode = mode or self._continuation_mode(parent_session_id)
         child = self.store.create_session(
             title=name,
             workspace=parent.get("workspace"),
             model=parent.get("model"),
             effort=parent.get("effort"),
-            mode=parent.get("mode") or "approval",
+            mode=child_mode,
             parent_session_id=parent_session_id,
             agent_name=name,
             agent_permission=permission,
@@ -3080,7 +3096,7 @@ class Runtime:
                 text=prompt,
                 model=parent.get("model"),
                 effort=parent.get("effort"),
-                mode=parent.get("mode") or "approval",
+                mode=child_mode,
                 synthetic=True,
             )
         except Exception:
@@ -3201,9 +3217,11 @@ class Runtime:
             })
             text = f"[子代理「{from_session.get('agent_name') or from_session_id}」消息]\n{message}"
             if self.store.active_run(root_id) is not None:
-                self.enqueue_message(root_id, text=text, mode=from_session.get("mode"))
+                self.enqueue_message(root_id, text=text, mode=self._continuation_mode(root_id))
                 return {"status": "queued", "target": "parent"}
-            await self.start_run(root_id, text=text, synthetic=True)
+            await self.start_run(
+                root_id, text=text, synthetic=True, mode=self._continuation_mode(root_id),
+            )
             return {"status": "woken", "target": "parent"}
 
         child = self._find_child(root_id, target)
@@ -3228,7 +3246,7 @@ class Runtime:
             text=message,
             model=child.get("model"),
             effort=child.get("effort"),
-            mode=child.get("mode"),
+            mode=self._continuation_mode(child["id"]),
             synthetic=True,
         )
         return {"status": "woken", "target": child["id"], "name": child.get("agent_name")}

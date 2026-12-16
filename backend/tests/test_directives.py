@@ -176,3 +176,29 @@ async def test_agent_roster_is_only_repeated_when_it_changes(tmp_path: Path):
         assert "当前子代理（最多 8 个并行）" in second
     finally:
         await runtime.shutdown()
+
+
+def test_update_directives_is_sensitive():
+    assert UpdateDirectivesTool.spec.sensitive is True
+
+
+def test_agents_md_symlink_is_refused_without_modifying_target(tmp_path: Path):
+    outside = tmp_path / "outside.md"
+    outside.write_text("original", encoding="utf-8")
+    workspace = tmp_path / "ws"
+    workspace.mkdir()
+    (workspace / "AGENTS.md").symlink_to(outside)
+
+    with pytest.raises(OSError, match="符号链接"):
+        append_rules_to_agents_md(workspace, "必须跑测试")
+    assert outside.read_text(encoding="utf-8") == "original"
+    assert not (workspace / "Agents.md").exists()
+
+    store = EventStore(tmp_path / "h.sqlite3")
+    session = store.create_session(title="dir", workspace=str(workspace))
+    ctx = ToolContext(session_id=session["id"], run_id="r", workspace=workspace, store=store,
+                      emit=lambda etype, data: store.append_event(session["id"], etype, data))
+    result = asyncio.run(UpdateDirectivesTool().run(
+        {"session_rules": "必须跑测试", "persist_rules": True}, ctx))
+    assert "符号链接" in result.content
+    assert outside.read_text(encoding="utf-8") == "original"

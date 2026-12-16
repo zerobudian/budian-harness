@@ -6,6 +6,7 @@ import stat
 from pathlib import Path
 from typing import Any
 
+from ..path_policy import is_in_data_read_dir, is_pseudo_fs
 from .base import ToolContext, ToolResult, ToolSpec
 
 
@@ -20,7 +21,7 @@ def _read_text(path: Path) -> str:
     return path.read_text(encoding="utf-8", errors="replace")
 
 
-def _denied_path(ctx: ToolContext, path: Path) -> str | None:
+def _denied_path(ctx: ToolContext, path: Path, *, write: bool = False) -> str | None:
     """应用数据目录（密钥/设置/事件库）对 agent 一律不可见。
 
     审计（2026-12-14）：``/api/files`` 早就拒绝 data_dir，但 ``read_file`` 接受任意
@@ -34,8 +35,7 @@ def _denied_path(ctx: ToolContext, path: Path) -> str | None:
         return None
     # 伪文件系统：/proc/self/environ 里就有供应商 Key（环境变量注入是受支持的配置方式），
     # 只挡 data_dir 不够（审计 2026-12-14）。/sys、/dev 同理没有读取价值。
-    parts = target.parts
-    if len(parts) > 1 and parts[0] == "/" and parts[1] in {"proc", "sys", "dev"}:
+    if is_pseudo_fs(target):
         return f"拒绝访问伪文件系统：{target}"
     data_dir = getattr(ctx, "data_dir", None)
     if not data_dir:
@@ -45,6 +45,8 @@ def _denied_path(ctx: ToolContext, path: Path) -> str | None:
     except OSError:
         return None
     if target == base or base in target.parents:
+        if not write and is_in_data_read_dir(target, base):
+            return None
         return f"拒绝访问应用数据目录：{target}（密钥与设置不属于工作区内容）"
     return None
 
@@ -154,7 +156,7 @@ class WriteFileTool:
 
     async def run(self, args: dict[str, Any], ctx: ToolContext) -> ToolResult:
         path = _resolve(ctx, str(args["path"]))
-        denied = _denied_path(ctx, path)
+        denied = _denied_path(ctx, path, write=True)
         if denied:
             return ToolResult(denied, is_error=True)
         content = str(args["content"])
@@ -197,7 +199,7 @@ class EditFileTool:
 
     async def run(self, args: dict[str, Any], ctx: ToolContext) -> ToolResult:
         path = _resolve(ctx, str(args["path"]))
-        denied = _denied_path(ctx, path)
+        denied = _denied_path(ctx, path, write=True)
         if denied:
             return ToolResult(denied, is_error=True)
         if not path.exists() or not path.is_file():
@@ -274,7 +276,12 @@ class ListDirTool:
             for entry in entries:
                 if entry.name in self._SKIP:
                     continue
-                if entry.is_dir():
+                if entry.is_symlink():
+                    # Do not follow directory links: a workspace entry can point at
+                    # the app data directory or another forbidden tree.
+                    rows.append(f"{prefix}{entry.name} (符号链接)")
+                    continue
+                if entry.is_dir(follow_symlinks=False):
                     rows.append(f"{prefix}{entry.name}/")
                     if level < depth:
                         walk(Path(entry.path), level + 1, prefix + "  ")

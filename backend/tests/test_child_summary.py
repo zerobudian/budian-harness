@@ -32,7 +32,7 @@ async def test_long_child_output_is_summarized_with_event_pointer(tmp_path: Path
     runtime.start_run = fake_start  # type: ignore[method-assign]
     await runtime._notify_parent(
         child_session=child, final_text="x" * 5000, usage={}, model="m",
-        effort="high", mode="full",
+        effort="high",
     )
     text = captured[-1]
     assert len(text) < 4600
@@ -53,7 +53,7 @@ async def test_short_child_output_is_passed_through(tmp_path: Path):
     runtime.start_run = fake_start  # type: ignore[method-assign]
     await runtime._notify_parent(
         child_session=child, final_text="短结论", usage={}, model="m",
-        effort="high", mode="full",
+        effort="high",
     )
     assert "短结论" in captured[-1] and "已截断" not in captured[-1]
 
@@ -78,13 +78,13 @@ async def test_child_completion_keeps_parent_model(tmp_path: Path):
     runtime.start_run = fake_start  # type: ignore[method-assign]
     await runtime._notify_parent(
         child_session=store.get_session(child["id"]) or child,
-        final_text="子代理完成", usage={}, model="model-child", effort="high", mode="full",
+        final_text="子代理完成", usage={}, model="model-child", effort="high",
     )
 
     assert captured["session_id"] == parent["id"]
     assert captured["model"] == "model-parent"
     assert captured["effort"] == "low"
-    assert captured["mode"] == "full"  # 父会话自己没有 mode 时回退到原来的入参
+    assert captured["mode"] == "full"  # 父会话没有 run 时回退到父会话自己的 mode
     # 父会话行本身没有被改动
     row = store.get_session(parent["id"]) or {}
     assert row["model"] == "model-parent" and row["effort"] == "low"

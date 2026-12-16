@@ -36,6 +36,7 @@ from pydantic import BaseModel, Field
 from .compression import TextGZipMiddleware
 from .config import Settings
 from .prewarm import CachePrewarmer
+from .path_policy import is_in_data_read_dir, is_pseudo_fs, is_under_data_dir
 from .queue import QueueError
 from .runtime import ActiveRunError, Runtime
 from .media import DEFAULT_MAX_IMAGE_BYTES, MediaError, normalize_image
@@ -1967,23 +1968,14 @@ def create_app(
     @app.get("/api/files", dependencies=[Depends(auth)])
     async def get_file(path: str) -> FileResponse:
         file_path = Path(path).expanduser().resolve()
+        if is_pseudo_fs(file_path):
+            raise HTTPException(status_code=403, detail="file is on a protected virtual filesystem")
         # 安全：数据目录里有 secrets.json / settings.json（真实 API Key），
         # 预览接口绝不能把本机凭据回显给前端或任何调用方。
-        # 但 data_dir/uploads 是用户自己上传的附件，必须仍可预览。
+        # 但 data_dir/uploads 与 data_dir/tool-outputs 属于用户/工具产物，必须仍可预览。
         data_dir = settings.data_dir.resolve()
-        try:
-            file_path.relative_to(data_dir)
-            inside_data_dir = True
-        except ValueError:
-            inside_data_dir = False
-        if inside_data_dir:
-            try:
-                file_path.relative_to((data_dir / "uploads").resolve())
-                inside_uploads = True
-            except ValueError:
-                inside_uploads = False
-            if not inside_uploads:
-                raise HTTPException(status_code=403, detail="file is inside the app data directory")
+        if is_under_data_dir(file_path, data_dir) and not is_in_data_read_dir(file_path, data_dir):
+            raise HTTPException(status_code=403, detail="file is inside the app data directory")
         if not file_path.is_file():
             raise HTTPException(status_code=404, detail="file not found")
         try:

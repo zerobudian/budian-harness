@@ -16,6 +16,7 @@ system prompt only when the context is rebuilt (compaction or model switch).
 
 from __future__ import annotations
 
+import os
 import unicodedata
 from dataclasses import dataclass
 from pathlib import Path
@@ -167,17 +168,45 @@ def append_rules_to_agents_md(workspace: Path, rules: str) -> Path | None:
     text = rules.strip()
     if not text:
         return None
+    workspace = Path(workspace).expanduser().resolve()
     target = workspace / "AGENTS.md"
-    for name in ("AGENTS.md", "Agents.md", "agents.md", "Agents.MD"):
+    candidate_names = ("AGENTS.md", "Agents.md", "agents.md", "Agents.MD")
+    for name in candidate_names:
         candidate = workspace / name
-        if candidate.is_file():
+        if candidate.is_symlink():
+            raise OSError(f"拒绝写入符号链接：{candidate}")
+        if candidate.exists():
+            if not candidate.is_file():
+                raise OSError(f"目标不是普通文件：{candidate}")
+            try:
+                resolved = candidate.resolve()
+                resolved.relative_to(workspace)
+            except (OSError, ValueError):
+                raise OSError(f"目标不在工作区内：{candidate}") from None
+            if resolved != candidate:
+                raise OSError(f"拒绝写入符号链接：{candidate}")
             target = candidate
             break
-    body = target.read_text(encoding="utf-8") if target.is_file() else ""
+    try:
+        target.resolve().relative_to(workspace)
+    except (OSError, ValueError):
+        raise OSError(f"目标不在工作区内：{target}") from None
+    if target.is_symlink():
+        raise OSError(f"拒绝写入符号链接：{target}")
+    nofollow = getattr(os, "O_NOFOLLOW", 0)
+    try:
+        fd = os.open(target, os.O_RDONLY | nofollow)
+    except FileNotFoundError:
+        body = ""
+    else:
+        with os.fdopen(fd, "r", encoding="utf-8") as stream:
+            body = stream.read()
     block = text if text.startswith("- ") else f"- {text}"
     if body.strip() == block.strip() or block.strip() in body:
         return None
     prefix = "" if not body else ("\n" if body.endswith("\n") else "\n\n")
     heading = "" if AGENTS_HEADING in body else f"{AGENTS_HEADING}\n"
-    target.write_text(body + prefix + heading + block + "\n", encoding="utf-8")
+    flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC | nofollow
+    with os.fdopen(os.open(target, flags, 0o600), "w", encoding="utf-8") as stream:
+        stream.write(body + prefix + heading + block + "\n")
     return target
