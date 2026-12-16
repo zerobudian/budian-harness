@@ -33,13 +33,13 @@ cd budian-harness
 - **上下文** — 85% 自动压缩交接、大输出外置、外部内容隔离。
 - **模型** — 常用供应商预设及 OpenAI/Anthropic 兼容端点，Key 仅存本机，支持运行中切换。
 - **自动化** — 快捷命令、子代理团队、定时任务与交付文件卡片。
-- **ACP 接入** — 内置 stdio 服务，可作为自定义 Agent 接入 dsh-go。
+- **ACP 接入** — 内置标准 ACP stdio 服务，支持 dsh-go 等兼容客户端作为自定义 Agent 接入。
 - **自动更新** — 关于页支持检查/手动更新；启动自动检查（24 小时节流），可更新或跳过此版本；源码包校验 sha256，失败回滚。
 - **轻量** — FastAPI + 零构建静态前端。
 
-## ACP 接入（dsh-go）
+## ACP 接入
 
-内置标准 ACP stdio 服务器，最新版 **dsh-go** 可直接作为自定义 Agent 接入（已验证 DSH Go 2.0.0）。
+内置标准 ACP（Agent Client Protocol）stdio 服务器，支持 dsh-go 及其他兼容客户端作为自定义 Agent 接入（已适配 DSH Go 2.0.0）。
 
 ```sh
 # 首次使用先执行 ./start.sh 创建 venv
@@ -48,7 +48,7 @@ cd budian-harness
 ./backend/.venv/bin/budian-harness --acp --mock --data-dir backend/.runtime
 ```
 
-在 dsh-go 的「自定义 Agent → 添加 Agent」中填入上述命令即可（建议使用绝对路径）。
+接入方式取决于客户端。以 dsh-go 为例，在「自定义 Agent → 添加 Agent」中填入上述命令即可（建议使用绝对路径）。
 
 支持模型与推理强度选择、会话管理、流式输出、审批/提问及文本/图片输入。协议细节见 [`backend/README.md`](backend/README.md)。
 
@@ -77,7 +77,7 @@ cd budian-harness
 
 ### 1.0.3-1216
 
-- 新增 ACP stdio 接入，可作为自定义 Agent 接入 dsh-go。
+- 新增标准 ACP stdio 接入，支持 dsh-go 作为自定义 Agent 接入。
 
 ### 1.0.2-1216
 

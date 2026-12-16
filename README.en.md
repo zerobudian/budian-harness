@@ -33,13 +33,13 @@ One script installs on first run, starts the backend and opens the browser (defa
 - **Context** — automatic 85% compaction with handoff, large-output externalization and untrusted-content isolation.
 - **Models** — provider presets and OpenAI/Anthropic-compatible endpoints; keys stay local; mid-run switching.
 - **Automation** — slash commands, sub-agent teams, scheduled tasks and deliverable file cards.
-- **ACP** — built-in stdio server that dsh-go can attach to as a custom Agent.
+- **ACP** — built-in standard ACP stdio server; supports dsh-go and other compatible clients as a custom Agent.
 - **Auto-update** — check or update manually from About; startup checks are throttled to 24 hours, with update or skip; sha256-verified source archive and rollback on failure.
 - **Lightweight** — FastAPI with a zero-build static frontend.
 
-## ACP integration (dsh-go)
+## ACP integration
 
-Built-in standard ACP stdio server. The latest **dsh-go** can attach to it as a custom Agent (verified with DSH Go 2.0.0).
+Built-in standard ACP (Agent Client Protocol) stdio server. Supports dsh-go and other compatible clients as a custom Agent (tested with DSH Go 2.0.0).
 
 ```sh
 # first run ./start.sh once to create the venv
@@ -48,7 +48,7 @@ Built-in standard ACP stdio server. The latest **dsh-go** can attach to it as a 
 ./backend/.venv/bin/budian-harness --acp --mock --data-dir backend/.runtime
 ```
 
-In dsh-go, open 「自定义 Agent → 添加 Agent」 and enter the command above (an absolute path is recommended).
+Setup depends on the client. For example, in dsh-go open 「自定义 Agent → 添加 Agent」 and enter the command above (an absolute path is recommended).
 
 Supports model/effort selection, session management, streaming, approvals/questions and text/image input. See [`backend/README.md`](backend/README.md) for protocol details.
 
@@ -77,7 +77,7 @@ Source: [`docs/optimization-report.md`](docs/optimization-report.md); verificati
 
 ### 1.0.3-1216
 
-- Added the ACP stdio integration so dsh-go can attach to it as a custom Agent.
+- Added standard ACP stdio integration with dsh-go support as a custom Agent.
 
 ### 1.0.2-1216
 
