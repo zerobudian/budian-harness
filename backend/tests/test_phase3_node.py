@@ -54,6 +54,42 @@ def test_switch_race_compact_targets_newly_selected_session():
     assert not any("/api/sessions/s1/" in url for url in data["compactUrls"]), data
 
 
+def test_compaction_markers_live_replay_and_recovery():
+    data = _run("compaction_markers")
+    pending = data["pending"]
+    assert [m["compaction"] for m in pending["compactions"]] == ["running"], pending
+    assert pending["compactions"][0]["text"] == "正在压缩上下文"
+    assert not pending["toast"], "compaction success must not use a toast"
+
+    after_event = data["afterEvent"]
+    assert [m["compaction"] for m in after_event["compactions"]] == ["done"], after_event
+    assert after_event["compactions"][0]["text"] == "已压缩上下文"
+    assert after_event["compactions"][0]["eventId"] == "evt-c1"
+    assert not after_event["toast"], after_event
+
+    # HTTP 回执与 WS 完成事件必须合并为同一条标记。
+    after_response = data["afterResponse"]
+    assert [m["compaction"] for m in after_response["compactions"]] == ["done"], after_response
+    assert not after_response["toast"], after_response
+
+    # 重启后只回放持久 context.compacted：标记仍在，不出现进行中状态。
+    replay = data["replay"]
+    assert [m["compaction"] for m in replay["compactions"]] == ["done"], replay
+    assert replay["compactions"][0]["text"] == "已压缩上下文"
+
+    # 自动压缩的模型重写把已有确定性标记切换为进行中，回退后恢复为已完成。
+    auto_running = data["autoRunning"]
+    assert [m["compaction"] for m in auto_running["compactions"]] == ["done", "running"], auto_running
+    assert auto_running["compactions"][1]["eventId"] == "evt-det-1"
+    auto_finished = data["autoFinished"]
+    assert [m["compaction"] for m in auto_finished["compactions"]] == ["done", "done"], auto_finished
+
+    # 无增益时清除进行中占位，不伪造已完成标记。
+    no_gain = data["noGain"]
+    assert no_gain["compactions"] == [], no_gain
+    assert "未达到压缩阈值" in no_gain["toast"]
+
+
 def test_real_session_file_diff_renders_content_inline_and_sidebar():
     data = _run("diff_rendering")
     inline = data["inline"]

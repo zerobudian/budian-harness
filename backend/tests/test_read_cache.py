@@ -26,7 +26,7 @@ def test_cached_read_returns_note_and_reuses_result(tmp_path: Path):
 
     cached = runtime._cached_read(tmp_path, {"path": "a.txt"})
     assert cached is not None
-    assert "未变化" in cached.content and cached.content.endswith("hello")
+    assert "unchanged" in cached.content and cached.content.endswith("hello")
 
     time.sleep(0.01)
     target.write_text("changed", encoding="utf-8")

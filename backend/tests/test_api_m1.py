@@ -298,7 +298,7 @@ def test_slash_commands_plan_goal_compact(tmp_path):
             message for message in provider.requests[0].messages
             if message.role == "user" and "<context-reminder>" in str(message.content)
         )
-        assert "计划模式" in reminder.content
+        assert "Plan mode is active" in reminder.content
         user_message = next(
             message for message in provider.requests[0].messages
             if message.role == "user"
@@ -321,7 +321,11 @@ def test_slash_commands_plan_goal_compact(tmp_path):
         compact = client.post(f"/api/sessions/{session['id']}/messages", json={"text": "/compact"})
         assert compact.status_code == 200
         _wait_for(client, session["id"], "run.completed")
-        assert len(provider.requests) == before
+        assert len(provider.requests) == before + 1
+        assert any(
+            "You maintain the compaction summary for Budian Harness" in str(message.content)
+            for message in provider.requests[-1].messages
+        )
         assert any(
             event["type"] == "context.compacted"
             for event in _events(client, session["id"])
@@ -367,9 +371,9 @@ def test_question_answer_injects_at_next_tool_round(tmp_path):
                 break
             time.sleep(0.02)
         assert injection is not None
-        assert "用户回答了问题" in injection["data"]["text"]
+        assert "[User answered question" in injection["data"]["text"]
         assert any(
-            "用户回答了问题" in str(message.content)
+            "[User answered question" in str(message.content)
             for request in provider.requests
             for message in request.messages
         )

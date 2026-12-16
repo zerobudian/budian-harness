@@ -43,8 +43,7 @@ def _reminder(request: ChatRequest) -> str:
         and isinstance(message.content, str)
         and "<context-reminder>" in message.content
     ]
-    assert matches, "请求末尾缺少 <context-reminder> 合成消息"
-    assert request.messages[-1] is matches[-1], "reminder 必须是请求的最后一条消息"
+    assert matches, "请求缺少 <context-reminder> 合成消息"
     return matches[-1].content
 
 
@@ -76,10 +75,19 @@ async def test_system_bytes_stable_and_reminder_changes_only_on_goal_update(tmp_
         # a) 同状态两次构建：system 字节一致（reminder 也一致）。
         assert _system(provider.requests[0]) == _system(provider.requests[1])
         assert _reminder(provider.requests[0]) == _reminder(provider.requests[1])
+        # 状态未变时不追加新的 reminder；第一轮的完整请求（含 reminder）
+        # 是第二轮请求的严格前缀，供应商前缀缓存可整段复用。
+        assert provider.requests[1].messages[
+            :len(provider.requests[0].messages)
+        ] == provider.requests[0].messages
+        assert len([
+            event for event in store.all_events(sid)
+            if event["type"] == "context.reminder"
+        ]) == 1
         # c) system 无日期；日期在末尾 reminder。
-        assert "当前日期" not in _system(provider.requests[0])
-        assert "当前日期：" in _reminder(provider.requests[0])
-        assert "当前目标" not in _reminder(provider.requests[0])
+        assert "Current date" not in _system(provider.requests[0])
+        assert "Current date:" in _reminder(provider.requests[0])
+        assert "Current goal" not in _reminder(provider.requests[0])
 
         # b) goal.updated 后：system 字节不变，变化只在末尾 reminder。
         store.append_event(sid, "goal.updated", {
@@ -89,13 +97,24 @@ async def test_system_bytes_stable_and_reminder_changes_only_on_goal_update(tmp_
         third = provider.requests[2]
         assert _system(third) == _system(provider.requests[0])
         reminder = _reminder(third)
-        assert "当前目标（常驻）" in reminder
+        assert "Current goal (pinned)" in reminder
         assert "交付前缀缓存改造" in reminder
-        assert "当前目标" not in _system(third)
+        assert "Current goal" not in _system(third)
+        assert len([
+            event for event in store.all_events(sid)
+            if event["type"] == "context.reminder"
+        ]) == 2
 
-        # reminder 不落事件库、不回写历史（事件日志保持 append-only）。
-        for event in store.all_events(sid):
-            assert "<context-reminder>" not in json.dumps(event, ensure_ascii=False)
+        # reminder 变化时以 context.reminder 事件 append-only 落库；
+        # 公开对话投影仍不暴露合成 reminder。
+        reminder_events = [
+            event for event in store.all_events(sid)
+            if event["type"] == "context.reminder"
+        ]
+        assert reminder_events and all(
+            "<context-reminder>" in event["data"]["text"]
+            for event in reminder_events
+        )
         for message in store.provider_messages(sid):
             assert "<context-reminder>" not in str(message.get("content", ""))
     finally:
@@ -156,7 +175,7 @@ async def test_spawn_agent_changes_reminder_only(tmp_path: Path):
             if child["agent_name"] == "worker"
         )
         assert worker["id"] not in _reminder(first)
-        assert f"worker（运行中，只读）" in _reminder(second)
+        assert "worker (running, read-only)" in _reminder(second)
         assert worker["id"] in _reminder(second)
 
         # reminder 排在所有 tool 结果之后（tool_calls→tool 配对约束不受影响）。
@@ -175,7 +194,7 @@ async def test_spawn_agent_changes_reminder_only(tmp_path: Path):
             child_requests = [r for r in provider.requests if r.session_id == worker["id"]]
         assert child_requests, "子代理会话应发出 provider 请求"
         child_reminder = _reminder(child_requests[0])
-        assert "主代理 [target=parent]" in child_reminder
+        assert "main agent [target=parent]" in child_reminder
     finally:
         await runtime.shutdown()
 
@@ -185,6 +204,6 @@ def test_system_prompt_has_no_date_across_languages(tmp_path: Path):
     zh_first = build_system_prompt(tmp_path)
     zh_second = build_system_prompt(tmp_path)
     assert zh_first == zh_second
-    assert "当前日期" not in zh_first
+    assert "Current date" not in zh_first
     en = build_system_prompt(tmp_path, language="en")
-    assert "当前日期" not in en and "Current date" not in en
+    assert "Current date" not in en

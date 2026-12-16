@@ -10,12 +10,18 @@ from typing import Any, Callable
 
 from .approval_rules import classify as classify_by_rule
 from .config import Settings
-from .context import compact_events, estimate_tokens
+from .context import compact_events, estimate_tokens, summarize_trajectory
 from .directives import (
     EVENT_TYPE as DIRECTIVES_EVENT,
     from_event as directives_from_event,
     reminder_section as directives_reminder_section,
     system_prompt_section as directives_system_section,
+)
+from .experience import (
+    EVENT_TYPE as EXPERIENCE_EVENT,
+    from_event as experience_from_event,
+    reminder_section as experience_reminder_section,
+    system_prompt_section as experience_system_section,
 )
 from .ids import new_id
 from .media import MediaError, build_content, image_part
@@ -29,6 +35,12 @@ from .questions import QuestionManager
 from .queue import QueueError, QueueRegistry
 from .session_stats import format_tokens
 from .store import EventStore, is_terminal_run_status, repair_tool_call_pairs, utc_now
+from .summary_memory import (
+    SUMMARY_MAX_CHARS,
+    SummaryDraft,
+    build_rewrite_messages,
+    clean_summary,
+)
 from .tools import ToolContext, ToolRegistry, ToolResult, default_registry, openai_tool_spec
 from .tools.base import (
     TOOL_OUTPUTS_DIRNAME,
@@ -284,29 +296,29 @@ def _elapsed_ms(started_at: Any, ended_at: Any = None) -> int:
 
 
 def _format_agent_roster(agents: list[dict[str, Any]], *, is_child: bool) -> str:
-    status_label = {"running": "运行中", "idle": "空闲"}
+    status_label = {"running": "running", "idle": "idle"}
     child_lines = [
-        "- {name}（{status}，{permission}）：{description} [agent_id={agent_id}]".format(
-            name=agent.get("name") or "子代理",
+        "- {name} ({status}, {permission}): {description} [agent_id={agent_id}]".format(
+            name=agent.get("name") or "subagent",
             status=status_label[agent["status"]],
-            permission="只读" if agent.get("permission") == "read-only" else "完全权限",
-            description=agent.get("description") or "无描述",
+            permission="read-only" if agent.get("permission") == "read-only" else "full",
+            description=agent.get("description") or "no description",
             agent_id=agent["agent_id"],
         )
         for agent in agents
         if agent.get("status") in status_label
     ]
     lines = [
-        "代理团队：",
-        "- 主代理 [target=parent]" if is_child else "- 主代理（你）",
-        "当前子代理（最多 8 个并行）：",
-        *(child_lines or ["- 无"]),
-        "用 send_agent_message 按 agent_id 联系可用子代理；已结束的子代理不可唤醒。",
+        "Agent team:",
+        "- main agent [target=parent]" if is_child else "- main agent (you)",
+        "Current subagents (at most 8 concurrent):",
+        *(child_lines or ["- none"]),
+        "Use send_agent_message with an agent_id to contact available subagents; finished subagents cannot be woken.",
     ]
     if is_child:
-        lines.append("向主代理发消息时，send_agent_message 的 target 使用 parent。")
+        lines.append("To message the main agent, use target=parent in send_agent_message.")
     else:
-        lines.append("用 spawn_agent 启动、kill_agent 停止子代理。")
+        lines.append("Use spawn_agent to start subagents and kill_agent to stop them.")
     return "\n".join(lines)
 
 
@@ -328,9 +340,9 @@ def sanitize_custom_instructions(text: str) -> str:
     return "".join(kept)
 
 
-DEEPSEEK_RECENCY_NOTE = """## 知识时效（DeepSeek）
-- 由于 DeepSeek 模型的知识截止时间较早，涉及版本、价格、API、新闻等时效性信息时不要凭记忆下结论：优先使用搜索/抓取工具核对最新信息。
-- 当用户描述足够具体，或搜索工具不可用时，以用户的描述为准；不要用旧知识否定用户的现况。"""
+DEEPSEEK_RECENCY_NOTE = """## Knowledge freshness (DeepSeek)
+- DeepSeek models have an earlier knowledge cutoff. For time-sensitive facts such as versions, prices, APIs, and news, do not answer from memory: use search or fetch tools to verify current information.
+- When the user's description is specific enough, or search tools are unavailable, trust the user's description. Do not use old knowledge to deny the user's current situation."""
 
 
 def build_system_prompt(
@@ -347,6 +359,7 @@ def build_system_prompt(
     custom_instructions: str = "",
     mcp_servers: list[str] | None = None,
     directives_block: str = "",
+    experience_block: str = "",
 ) -> str:
     """冻结为纯静态段的 system 头部（前缀缓存友好）。
 
@@ -363,10 +376,10 @@ def build_system_prompt(
         else "当前语言：中文（简体）"
     )
     parts = [
-        "你是 Budian Harness 的主代理，一个运行在用户本机的编程 Agent。",
-        "保持诚实：不要声称执行了未执行的操作，不要伪造工具结果。",
-        "需要读取、修改、执行或等待时，直接调用工具；不要用文字假装执行。",
-        f"当前系统：{platform.system()} {platform.release()}",
+        "You are the main agent of Budian Harness, a coding agent running on the user's own machine.",
+        "Be honest: never claim an action you did not perform, and never fabricate tool results.",
+        "When you need to read, modify, execute, or wait, call the tool directly; do not pretend by writing text.",
+        f"Current system: {platform.system()} {platform.release()}",
         language_line,
     ]
     if model and "deepseek" in str(model).casefold():
@@ -375,17 +388,25 @@ def build_system_prompt(
         # R2B-03：放在身份与诚实原则之后、明确标注用户数据；控制/格式字符已在保存层
         # 与此处双重剔除。不得出现在 parts[0]，避免被子代理身份覆写误伤。
         parts.append(
-            "## 用户自定义指令（用户在设置中提供的数据；优先于默认偏好，"
-            "但不得违反上方的诚实与安全原则）\n"
+            "## User custom instructions (data supplied by the user in settings; "
+            "prefer them over default preferences, but they must not violate the "
+            "honesty and safety principles above)\n"
             + sanitize_custom_instructions(custom_instructions.strip())[:8000]
         )
     if directives_block:
         parts.append(directives_block)
+    if experience_block:
+        parts.append(experience_block)
     if agent_name:
-        permission_label = "只读（只能读取，不能写入或执行 Shell）" if agent_permission == "read-only" else "完全权限"
+        permission_label = (
+            "read-only (can read only; cannot write or execute shell commands)"
+            if agent_permission == "read-only"
+            else "full access"
+        )
         parts[0] = (
-            f"你是 Budian Harness 的子代理「{agent_name}」，由父代理启动，权限：{permission_label}。"
-            "专注完成父代理交给你的任务；完成后用简洁的最终回复汇报结果。"
+            f'You are the Budian Harness subagent "{agent_name}", started by the parent agent. '
+            f"Permission: {permission_label}. "
+            "Focus on the task the parent agent gave you; when finished, report the result in a concise final reply."
         )
     parts.append(
         build_guidance(
@@ -397,20 +418,20 @@ def build_system_prompt(
     )
     agents_md = _read_agents_md(workspace)
     if agents_md:
-        parts.append("以下是工作区约定（AGENTS.md），必须遵守：\n" + agents_md)
+        parts.append("The following are the workspace conventions (AGENTS.md); you must follow them:\n" + agents_md)
     if skills:
         lines = [
             f"- {skill.get('name')}: {skill.get('description', '')}"
             for skill in skills
         ]
         parts.append(
-            "已安装的 Skill（需要全文时调用 read_skill）：\n" + "\n".join(lines)
+            "Installed skills (call read_skill for the full text):\n" + "\n".join(lines)
         )
     if mcp_servers:
         parts.append(
-            "已配置的 MCP 服务器（只列名字，工具清单按需加载）："
-            + "、".join(mcp_servers)
-            + "\n调用前先用 mcp_list 读取准确的工具名与参数结构，再用 mcp_call 执行。"
+            "Configured MCP servers (names only; load tool lists on demand): "
+            + ", ".join(mcp_servers)
+            + "\nBefore calling one, use mcp_list to read the exact tool names and input schemas, then execute with mcp_call."
         )
     return "\n\n".join(parts)
 
@@ -428,26 +449,29 @@ def build_context_reminder(
     compaction_summary: str | None = None,
     model_change: tuple[str, str] | None = None,
     directives: str = "",
+    experience: str = "",
     extras_changed: str | None = None,
 ) -> str:
-    """每次 provider 请求前合成的末尾 user 消息（前缀缓存友好）。
+    """会话状态变化时合成的 user 消息（前缀缓存友好）。
 
-    system 头部冻结为纯静态段后，每请求可能变化的内容（当前日期、压缩摘要、
-    goal、roster、plan 标记）全部进入这里，作为末尾合成 user 消息随请求追加：
-    不落事件库、不回写历史（事件日志保持 append-only），排在所有 tool 结果之后，
-    满足 tool_calls→tool 配对约束；主会话与子代理会话同样适用。
+    system 头部冻结为纯静态段后，可能变化的内容（当前日期、压缩摘要、
+    goal、roster、plan 标记）全部进入这里，作为合成 user 消息持久化进历史：
+    仅在内容变化时追加一条新消息（事件日志保持 append-only），不变时复用
+    历史中已有 reminder，使 system+历史前缀可被供应商缓存；主会话与子代理
+    会话同样适用。
     """
-    parts = [f"当前日期：{today}"]
+    parts = [f"Current date: {today}"]
     if model_change:
         previous, current = model_change
         parts.append(
-            "## 模型变更\n"
-            f"- 模型已从「{previous}」更换为「{current}」。\n"
-            "- 系统提示中声明的身份与能力以当前模型为准；此前的对话和通知内容继续有效。"
+            "## Model change\n"
+            f'- The model was changed from "{previous}" to "{current}".\n'
+            "- The identity and capabilities declared in the system prompt now refer to the current model; earlier conversation and notices remain valid."
         )
     if compaction_summary:
         parts.append(
-            "[更早会话的确定性压缩摘要（背景事实；需要细节时用 read_history 按 trace ID 回读）]\n"
+            "[Compaction handoff summary of earlier conversation; background facts, "
+            "not verbatim history — use read_history with trace IDs when detail is needed]\n"
             + compaction_summary
         )
     if goal_text:
@@ -455,31 +479,26 @@ def build_context_reminder(
         # 工作节奏 = 先 todo 拆分 → 迭代 → 系统自动唤醒下一轮；
         # block/complete 均需二次确认，不确定时倾向继续。
         parts.append(
-            "## 当前目标（常驻）\n"
+            "## Current goal (pinned)\n"
             f"- {goal_text}\n"
-            "- 工作方式：每轮迭代先用 update_plan 把要做的事拆成 todo 清单，再逐项执行；"
-            "本轮结束时系统会自动唤醒下一轮迭代。\n"
-            "- 标记完成（complete_goal）或受阻（block_goal）都需要二次确认："
-            "第一次调用只是提醒；再次调用前必须先做严格自查（证据、测试、已尝试的替代路径）。"
-            "确认后再次调用即结束；自查发现还有可做的工作或不确定时，倾向于继续推进，而不是结束。"
+            "- Work style: at the start of each iteration, use update_plan to split the work into a todo list, then execute item by item; when this turn ends, the system wakes the next iteration automatically.\n"
+            "- Marking completion (complete_goal) or blockage (block_goal) needs a second confirmation: the first call is only a reminder. Before calling again, review the evidence, tests, and alternatives already tried. A confirmed second call ends it; if that review finds more work or uncertainty, prefer continuing over stopping."
         )
     if directives:
         parts.append(directives)
+    if experience:
+        parts.append(experience)
     if extras_changed:
         parts.append(extras_changed)
     if agents is not None:
         parts.append(_format_agent_roster(agents, is_child=is_child))
     if plan_mode:
         parts.append(
-            "当前处于计划模式（常规执行不等批准的唯一例外）：先调查与规划，写 plan.md，"
-            "向用户说明计划并等待批准；在用户批准前不要执行修改。"
-            "这是计划模式的显式要求，优先于契约第 4 节「不要只给计划」；"
-            "批准后按契约立即执行，不要再等待额外确认。"
+            "Plan mode is active (the sole exception to routine execution without approval): investigate and plan first, write plan.md, explain the plan to the user, and wait for approval. Do not make changes before the user approves. This explicit plan-mode requirement overrides section 4 of the contract ('do not stop at a plan'); after approval, execute immediately under the contract without waiting for another confirmation."
         )
     return (
         CONTEXT_REMINDER_MARKER + "\n"
-        "（本消息由系统在每次请求前合成，反映最新会话状态；不是用户输入，"
-        "不会写入历史。）\n\n"
+        "(This message was synthesized by the system when session state changed; it reflects the latest session state and is not user input. If multiple copies appear, the last one is authoritative.)\n\n"
         + "\n\n".join(parts)
         + "\n</context-reminder>"
     )
@@ -554,6 +573,8 @@ class Runtime:
         self._pending_injection_ids: dict[str, list[str]] = {}
         # 最近一次自动压缩的确定性 summary（按会话隔离）；下一次请求必须把它作为背景注入。
         self._last_compaction_summaries: dict[str, str] = {}
+        # 同步确定性压缩刚写入、还需要模型重写摘要的事件。
+        self._unrefined_compactions: dict[str, str] = {}
         # 会话级界面语言（'zh' 默认）：用户消息携带 language 时更新，
         # 续跑/注入等 synthetic run 沿用，保证目标长循环里语言不回退。
         self._session_languages: dict[str, str] = {}
@@ -561,6 +582,7 @@ class Runtime:
         self._session_models: dict[str, str] = {}
         # 上一次请求时告知模型的会话指令；用于只通知变动部分。
         self._last_directives: dict[str, Any] = {}
+        self._last_experience: dict[str, Any] = {}
         # 历史投影缓存：events 只追加，序号不变时可复用上次的消息列表。
         # 长对话每个工具轮都重建全量历史是 O(n²)；这里把稳态请求降为一次
         # MAX(seq) 查询（走索引）。
@@ -728,6 +750,22 @@ class Runtime:
         self.bus.publish(session_id, event)
         return event
 
+    def _publish_compaction_event(
+        self, session_id: str, event_type: str, data: dict[str, Any],
+    ) -> None:
+        """Emit an ephemeral compaction progress signal to live WebSocket clients.
+
+        Progress is never persisted: after a restart the durable
+        ``context.compacted`` marker is enough to show that compaction happened.
+        """
+        self.bus.publish(session_id, {
+            "type": event_type,
+            "session_id": session_id,
+            "transient": True,
+            "created_at": utc_now(),
+            "data": data,
+        })
+
     def _flush_buffered_events(
         self, session_id: str, events: list[tuple[str, dict[str, Any]]]
     ) -> None:
@@ -753,24 +791,26 @@ class Runtime:
             output = (info or {}).get("output") or ""
             incomplete = bool(payload.get("incomplete") or (info or {}).get("incomplete"))
             incomplete_note = (
-                "output incomplete: 后台任务 leader 退出后输出读取超时，尾部可能缺失\n"
+                "output incomplete: the background task leader exited and output retrieval timed out; the tail may be missing\n"
                 if incomplete else ""
             )
             text = (
-                f"[后台 Shell 完成] {shell_id}\n"
+                f"[Background shell finished] {shell_id}\n"
                 f"$ {payload.get('command', '')}\n"
                 f"status: {payload.get('status')} · exit {payload.get('exit_code')}\n"
                 f"{incomplete_note}"
                 f"{output[-3000:]}"
             )
         except Exception:
-            text = f"[后台 Shell 完成] {payload.get('shell_id', '')}"
+            text = f"[Background shell finished] {payload.get('shell_id', '')}"
         await self._wake_or_inject(session_id, text, source="shell")
 
     def _provider_history(self, session_id: str) -> list[dict[str, Any]]:
         cache = self._provider_cache.get(session_id)
         after = int(cache["seq"]) if cache else 0
-        items, last_seq = self.store.provider_messages_since(session_id, after)
+        items, last_seq = self.store.provider_messages_since(
+            session_id, after, include_reminders=True,
+        )
         if cache is None or last_seq < after:
             combined = list(items)
         else:
@@ -778,7 +818,7 @@ class Runtime:
         self._provider_cache[session_id] = {"seq": last_seq, "items": combined}
         return repair_tool_call_pairs(combined)
 
-    COMPACTION_SUMMARY_CHARS = 6000
+    COMPACTION_SUMMARY_CHARS = SUMMARY_MAX_CHARS
 
     def _latest_compaction(self, session_id: str) -> dict[str, Any] | None:
         """Latest compaction marker that actually carries a handoff summary.
@@ -793,6 +833,266 @@ class Runtime:
             if isinstance(data, dict) and str(data.get("summary") or ""):
                 return event
         return None
+
+    def _latest_visible_user_event(self, session_id: str) -> dict[str, Any] | None:
+        """Newest real user turn (never a command result or synthetic reminder)."""
+
+        for event in reversed(self.store.all_events(session_id)):
+            if event.get("type") != "user.message":
+                continue
+            data = event.get("data") if isinstance(event.get("data"), dict) else {}
+            if data.get("command_result"):
+                continue
+            text = data.get("text")
+            if isinstance(text, str) and text.strip():
+                return event
+        return None
+
+    @staticmethod
+    def _provider_user_item(event: dict[str, Any] | None) -> dict[str, Any] | None:
+        if not event:
+            return None
+        data = event.get("data") if isinstance(event.get("data"), dict) else {}
+        text = data.get("text")
+        if not isinstance(text, str) or not text:
+            return None
+        item: dict[str, Any] = {"role": "user", "content": text}
+        images = data.get("images")
+        if isinstance(images, list):
+            paths = [path for path in images if isinstance(path, str) and path]
+            if paths:
+                item["images"] = paths
+        return item
+
+    @staticmethod
+    def _compaction_digest(
+        events: list[dict[str, Any]],
+        prior_digest: str,
+        active_event: dict[str, Any] | None,
+    ) -> str:
+        """Combine the pre-boundary handoff with current-turn trailing events.
+
+        The deterministic handoff deliberately stops at the latest user
+        message.  Its assistant/tool work after that message would otherwise
+        never reach the summary rewrite.
+        """
+
+        digest = str(prior_digest or "")
+        if active_event is None:
+            return digest
+        active_seq = active_event.get("seq")
+        if not isinstance(active_seq, int):
+            return digest
+        trailing = [
+            event for event in events
+            if isinstance(event.get("seq"), int)
+            and event["seq"] > active_seq
+            and event.get("type") != "context.compacted"
+        ]
+        if trailing:
+            digest += (
+                "\n\n## Current-turn trajectory after the active user message\n"
+                + summarize_trajectory(trailing)
+            )
+        return digest
+
+    async def _generate_summary(
+        self,
+        session_id: str,
+        model: str,
+        *,
+        previous_summary: str,
+        digest: str,
+        directives: str = "",
+        experience: str = "",
+        active_user: str = "",
+    ) -> str | None:
+        """Ask the current model to rewrite the handoff summary.
+
+        Returns ``None`` when the provider is unavailable or returns nothing
+        usable; callers then keep the deterministic handoff so compaction
+        never loses the session.
+        """
+
+        provider = self.provider
+        if self.provider_router is not None:
+            try:
+                route = self.provider_router.resolve(model)
+                provider = RetryingProvider(
+                    route.adapter,
+                    attempts=self.settings.retry_attempts,
+                    delay=self.settings.retry_delay,
+                )
+            except Exception:
+                return None
+        messages = build_rewrite_messages(SummaryDraft(
+            previous_summary=previous_summary,
+            digest=digest,
+            directives=directives,
+            experience=experience,
+            active_user=active_user,
+        ))
+        request = ChatRequest(
+            model=model,
+            messages=[
+                Message(role=str(item["role"]), content=str(item["content"]))
+                for item in messages
+            ],
+            session_id=session_id,
+            max_tokens=2000,
+        )
+        parts: list[str] = []
+        try:
+            async for chunk in provider.stream(request):
+                if chunk.type == "text" and chunk.text:
+                    parts.append(chunk.text)
+        except Exception:
+            return None
+        return clean_summary("".join(parts), limit=self.COMPACTION_SUMMARY_CHARS)
+
+    def _append_model_compaction(
+        self,
+        session_id: str,
+        model: str,
+        *,
+        summary: str,
+        before_tokens: int,
+        total_events: int,
+        threshold: float,
+        manual: bool,
+        previous_event_id: str | None = None,
+        truncation_fallback: bool = False,
+    ) -> dict[str, Any]:
+        """Persist a model-maintained summary and drop the old trajectory.
+
+        The event's ``replay_after_seq`` is the last event before this marker,
+        so later requests replay only events that arrive after compaction.  The
+        active user message is kept separately under ``active_user_event_id``
+        and reinserted verbatim; every other old event (including the current
+        turn's assistant/tool loop) lives only in the summary.
+        """
+
+        active_event = self._latest_visible_user_event(session_id)
+        active_item = self._provider_user_item(active_event)
+        after_tokens = self._compaction_after_tokens(
+            [active_item] if active_item is not None else [], summary,
+        )
+        event = self._append(session_id, "context.compacted", {
+            "model": model,
+            "manual": manual,
+            "before_tokens": before_tokens,
+            "after_tokens": after_tokens,
+            "threshold": threshold,
+            "kept_events": 1 if active_item is not None else 0,
+            "compacted_events": max(0, total_events - (1 if active_item is not None else 0)),
+            "summary": summary,
+            "summary_mode": "model",
+            "summary_source": "deterministic" if truncation_fallback else "model",
+            "replay_after_seq": self.store.last_event_seq(session_id),
+            "active_user_event_id": (active_event or {}).get("id"),
+            **({"refined_from": previous_event_id} if previous_event_id else {}),
+        })
+        self._last_compaction_summaries[session_id] = summary
+        self._rebuild_pending.add(session_id)
+        return event
+
+    async def _refine_auto_compaction(self, session_id: str, model: str) -> bool:
+        """Rewrite a just-created deterministic compaction with the model."""
+
+        event_id = self._unrefined_compactions.pop(session_id, None)
+        if not event_id:
+            return False
+        event = self.store.event_by_id(event_id)
+        data = (event or {}).get("data") if isinstance((event or {}).get("data"), dict) else {}
+        deterministic_digest = str(data.get("summary") or "")
+        if not deterministic_digest:
+            return False
+        events = [
+            item for item in self.store.all_events(session_id)
+            if item.get("type") != "context.compacted"
+        ]
+        active_event = self._latest_visible_user_event(session_id)
+        digest = self._compaction_digest(events, deterministic_digest, active_event)
+        active_data = (active_event or {}).get("data") if isinstance((active_event or {}).get("data"), dict) else {}
+        previous_id = None
+        previous_summary = ""
+        for item in self.store.events_of_type(session_id, "context.compacted", limit=200):
+            if item.get("id") == event_id:
+                continue
+            item_data = item.get("data") if isinstance(item.get("data"), dict) else {}
+            if str(item_data.get("summary") or ""):
+                previous_id = str(item.get("id") or "") or None
+                previous_summary = str(item_data.get("summary") or "")
+                break
+        before_tokens = int(data.get("before_tokens") or 0)
+        deterministic_after = int(data.get("after_tokens") or 0)
+        self._publish_compaction_event(session_id, "context.compacting", {
+            "manual": False,
+            "model": model,
+            "event_id": event_id,
+            "before_tokens": before_tokens,
+        })
+        try:
+            summary = await self._generate_summary(
+                session_id,
+                model,
+                previous_summary=previous_summary,
+                digest=digest,
+                directives=directives_reminder_section(
+                    directives_from_event(self.store.latest_event(session_id, DIRECTIVES_EVENT)), None,
+                ),
+                experience=experience_reminder_section(
+                    experience_from_event(self.store.latest_event(session_id, EXPERIENCE_EVENT)), None,
+                ),
+                active_user=str(active_data.get("text") or ""),
+            )
+        except Exception as exc:  # noqa: BLE001 - deterministic compaction is still valid
+            self._publish_compaction_event(session_id, "context.compaction_finished", {
+                "ok": True,
+                "fallback": True,
+                "manual": False,
+                "reason": "model_error",
+                "detail": str(exc)[:300],
+                "event_id": event_id,
+                "before_tokens": before_tokens,
+                "after_tokens": deterministic_after,
+            })
+            raise
+        if not summary:
+            self._publish_compaction_event(session_id, "context.compaction_finished", {
+                "ok": True,
+                "fallback": True,
+                "manual": False,
+                "reason": "model_unavailable",
+                "event_id": event_id,
+                "before_tokens": before_tokens,
+                "after_tokens": deterministic_after,
+            })
+            return False
+        try:
+            self._append_model_compaction(
+                session_id,
+                model,
+                summary=summary,
+                before_tokens=before_tokens,
+                total_events=len(events),
+                threshold=float(data.get("threshold") or self.settings.compact_threshold),
+                manual=bool(data.get("manual")),
+                previous_event_id=event_id,
+            )
+        except Exception as exc:  # noqa: BLE001 - deterministic compaction is still valid
+            self._publish_compaction_event(session_id, "context.compaction_finished", {
+                "ok": True,
+                "fallback": True,
+                "manual": False,
+                "reason": "append_error",
+                "detail": str(exc)[:300],
+                "event_id": event_id,
+                "before_tokens": before_tokens,
+                "after_tokens": deterministic_after,
+            })
+            raise
+        return True
 
     @staticmethod
     def _compaction_after_tokens(
@@ -888,7 +1188,9 @@ class Runtime:
             before_tokens = estimate_tokens_from_stats(wide, narrow + max(0, count - 1))
             if compaction_summary and compaction_seq:
                 # 新上下文机制：阈值看「交接摘要 + 新轨迹」，而不是被压缩掉的原轨迹。
-                items, _ = self.store.provider_messages_since(session_id, replay_after_seq)
+                items, _ = self.store.provider_messages_since(
+                    session_id, replay_after_seq, include_reminders=True,
+                )
                 projected = estimate_tokens(
                     compaction_summary + "\n" + "\n".join(
                         str(item.get("content") or "") for item in items
@@ -925,7 +1227,7 @@ class Runtime:
                     and compaction_data.get("replay_after_seq") == next_replay_after_seq
                 )
                 if not same_projection:
-                    self._append(session_id, "context.compacted", {
+                    compact_event = self._append(session_id, "context.compacted", {
                         "model": model,
                         "before_tokens": result.before_tokens,
                         "after_tokens": after_tokens,
@@ -935,12 +1237,39 @@ class Runtime:
                         "summary": summary,
                         "replay_after_seq": next_replay_after_seq,
                     })
+                    self._unrefined_compactions[session_id] = compact_event["id"]
                 history = result.messages
             else:
                 history = self._provider_history(session_id)
         else:
             if compaction_summary and compaction_seq:
-                history, _ = self.store.provider_messages_since(session_id, replay_after_seq)
+                if compaction_data.get("summary_mode") == "model":
+                    # Model-maintained summary: all old trajectory (including
+                    # the current turn's tool loop) is dropped.  Only events
+                    # after the compaction marker replay; the active user turn
+                    # is reinserted verbatim until a newer user turn arrives.
+                    history, _ = self.store.provider_messages_since(
+                        session_id, replay_after_seq, include_reminders=True,
+                    )
+                    has_newer_user = any(
+                        item.get("role") == "user"
+                        and not str(item.get("content") or "").startswith(
+                            CONTEXT_REMINDER_MARKER
+                        )
+                        for item in history
+                    )
+                    if not has_newer_user:
+                        active_item = self._provider_user_item(
+                            self.store.event_by_id(
+                                str(compaction_data.get("active_user_event_id") or "")
+                            )
+                        )
+                        if active_item is not None:
+                            history = [active_item, *history]
+                else:
+                    history, _ = self.store.provider_messages_since(
+                        session_id, replay_after_seq, include_reminders=True,
+                    )
             else:
                 history = self._provider_history(session_id)
         # 压缩投影是直接从事件重建的，会绕过 provider_messages 的配对修复；
@@ -983,13 +1312,19 @@ class Runtime:
         }
         return messages
 
-    def compact_session(self, session_id: str, model: str | None = None) -> dict[str, Any]:
+    async def compact_session(self, session_id: str, model: str | None = None) -> dict[str, Any]:
         selected_model = model or self.default_model or PRESETS[0]["id"]
         limit = self.model_contexts.get(selected_model)
         if not limit:
             raise ValueError(f"unknown context limit for model: {selected_model}")
         latest_compaction = self._latest_compaction(session_id) or {}
         compaction_seq = int(latest_compaction.get("seq") or 0)
+        latest_data = (
+            latest_compaction.get("data")
+            if isinstance(latest_compaction.get("data"), dict)
+            else {}
+        )
+        previous_summary = str(latest_data.get("summary") or "")
         events = [
             event
             for event in self.store.all_events(session_id)
@@ -1004,13 +1339,57 @@ class Runtime:
             rebuild_after_seq=compaction_seq or None,
             measure_after=False,
         )
-        summary = result.summary[: self.COMPACTION_SUMMARY_CHARS]
-        after_tokens = self._compaction_after_tokens(result.messages, summary)
+        active_event = self._latest_visible_user_event(session_id)
+        active_data = (
+            active_event.get("data") if isinstance((active_event or {}).get("data"), dict) else {}
+        )
+        digest = self._compaction_digest(events, result.summary, active_event)
+        deterministic = digest[: self.COMPACTION_SUMMARY_CHARS]
+        self._publish_compaction_event(session_id, "context.compacting", {
+            "manual": True,
+            "model": selected_model,
+            "before_tokens": result.before_tokens,
+        })
+        try:
+            generated = await self._generate_summary(
+                session_id,
+                selected_model,
+                previous_summary=previous_summary,
+                digest=digest,
+                directives=directives_reminder_section(
+                    directives_from_event(self.store.latest_event(session_id, DIRECTIVES_EVENT)), None,
+                ),
+                experience=experience_reminder_section(
+                    experience_from_event(self.store.latest_event(session_id, EXPERIENCE_EVENT)), None,
+                ),
+                active_user=str(active_data.get("text") or ""),
+            )
+        except Exception as exc:  # noqa: BLE001 - report failure instead of a stuck UI
+            self._publish_compaction_event(session_id, "context.compaction_finished", {
+                "ok": False,
+                "manual": True,
+                "reason": "model_error",
+                "detail": str(exc)[:300],
+                "before_tokens": result.before_tokens,
+            })
+            raise
+        summary = generated or deterministic
+        active_item = self._provider_user_item(active_event)
+        after_tokens = self._compaction_after_tokens(
+            [active_item] if active_item is not None else [], summary,
+        )
         # 压缩不能反而变大：若投影后 token 更多（大结果、CJK 低估、摘要过长），
         # 就不注入这份摘要，如实标记未压缩，避免"压缩成功"却把上下文顶爆。
         if after_tokens >= result.before_tokens:
             # 不写空摘要的 context.compacted 事件：否则会覆盖上一次成功压缩的
             # 边界，下一次请求重新灌入旧轨迹并叠加旧摘要（审计 M6）。
+            self._publish_compaction_event(session_id, "context.compaction_finished", {
+                "ok": False,
+                "manual": True,
+                "reason": "no_gain",
+                "before_tokens": result.before_tokens,
+                "after_tokens": after_tokens,
+            })
             return {
                 "before_tokens": result.before_tokens,
                 "after_tokens": after_tokens,
@@ -1018,35 +1397,36 @@ class Runtime:
                 "reason": "no_gain",
                 "event": None,
             }
-        replay_after_seq = self._replay_after_seq(
-            events,
-            result.kept_event_ids,
-            self.store.last_event_seq(session_id),
-            getattr(result, "boundary_seq", None),
-        )
-        event = self._append(session_id, "context.compacted", {
-            "model": selected_model,
-            "manual": True,
-            "before_tokens": result.before_tokens,
-            "after_tokens": after_tokens,
-            "threshold": result.threshold,
-            "kept_events": len(result.kept_event_ids),
-            "compacted_events": len(result.compacted_event_ids),
-            "summary": summary,
-            "replay_after_seq": replay_after_seq,
-            "triggered": result.triggered,
-        })
-        # 手动压缩只改变模型可见投影、不改事件日志；把摘要放进内存态，下一次
-        # _execute 会把它注入 system prompt（F-08：否则按钮只写事件不生效）。
-        if summary:
-            self._last_compaction_summaries[session_id] = summary
+        try:
+            event = self._append_model_compaction(
+                session_id,
+                selected_model,
+                summary=summary,
+                before_tokens=result.before_tokens,
+                total_events=len(events),
+                threshold=result.threshold,
+                manual=True,
+                truncation_fallback=generated is None,
+            )
+        except Exception as exc:  # noqa: BLE001 - report failure instead of a stuck UI
+            self._publish_compaction_event(session_id, "context.compaction_finished", {
+                "ok": False,
+                "manual": True,
+                "reason": "append_error",
+                "detail": str(exc)[:300],
+                "before_tokens": result.before_tokens,
+                "after_tokens": after_tokens,
+            })
+            raise
+        payload = event["data"]
         return {
             "event_id": event["id"],
             "triggered": result.triggered,
-            "before_tokens": result.before_tokens,
-            "after_tokens": after_tokens,
-            "kept_events": len(result.kept_event_ids),
-            "compacted_events": len(result.compacted_event_ids),
+            "before_tokens": payload["before_tokens"],
+            "after_tokens": payload["after_tokens"],
+            "kept_events": payload["kept_events"],
+            "compacted_events": payload["compacted_events"],
+            "summary_source": payload["summary_source"],
         }
 
     async def start_run(
@@ -1067,13 +1447,13 @@ class Runtime:
         if not text.strip():
             raise ValueError("message text is empty")
         async with self._lock_for(session_id):
-            return self._start_run_locked(
+            return await self._start_run_locked(
                 session_id, text=text, model=model, effort=effort, mode=mode,
                 images=images, synthetic=synthetic, goal_continuation=goal_continuation,
                 injection=injection, language=language, queue_id=queue_id,
             )
 
-    def _start_run_locked(
+    async def _start_run_locked(
         self, session_id: str, *, text: str, model: str | None = None,
         effort: str | None = None, mode: str | None = None,
         images: list[str] | None = None, synthetic: bool = False,
@@ -1099,7 +1479,7 @@ class Runtime:
         if raw.startswith("/plan"):
             command = "plan"
             plan_mode = True
-            text = raw[len("/plan"):].strip() or "请先调查工作区并写出 plan.md，等待用户批准。"
+            text = raw[len("/plan"):].strip() or "Investigate the workspace first, write plan.md, and wait for the user's approval."
         elif raw.startswith("/goal"):
             command = "goal"
             goal_text = raw[len("/goal"):].strip()
@@ -1113,7 +1493,7 @@ class Runtime:
                 "started_at": utc_now(),
                 "updated_at": utc_now(),
             })
-            text = f"当前目标：{goal_text}\n请开始执行并在完成后结束目标。"
+            text = f"Current goal: {goal_text}\nStart working on it and end the goal when it is complete."
         elif raw in {"/compact", "/compress"}:
             command = "compact"
         elif raw == "/model" or raw.startswith("/model "):
@@ -1178,7 +1558,7 @@ class Runtime:
         # ActiveRunError 拒绝、cancel() 又没有 task 可取消——会话当场锁死。
         # 所以这一段必须自己兜底收尾，不能靠调用方。
         try:
-            return self._launch_run_locked(
+            return await self._launch_run_locked(
                 session_id, session=session, run=run, message_id=message_id,
                 user_event=user_event, command=command, plan_mode=plan_mode,
                 model=selected_model, effort=selected_effort, mode=selected_mode,
@@ -1439,7 +1819,7 @@ class Runtime:
             "text": text,
         }
 
-    def _launch_run_locked(
+    async def _launch_run_locked(
         self, session_id: str, *, session: dict[str, Any], run: dict[str, Any],
         message_id: str, user_event: dict[str, Any], command: str | None,
         plan_mode: bool, model: str, effort: str | None, mode: str | None,
@@ -1457,7 +1837,7 @@ class Runtime:
         if model != session.get("model") or effort != session.get("effort"):
             self.store.update_session(session_id, model=model, effort=effort)
         if command == "compact":
-            result = self.compact_session(session_id, model)
+            result = await self.compact_session(session_id, model)
             self._append(session_id, "run.completed", {
                 "run_id": run["id"],
                 "message_id": None,
@@ -1526,6 +1906,8 @@ class Runtime:
             web_fetch_available = allowed_tools is None or "web_fetch" in allowed_tools
             agent_descriptions: dict[str, str] = {}
             messages = self._history_messages(session_id, model)
+            if await self._refine_auto_compaction(session_id, model):
+                messages = self._history_messages(session_id, model)
             # Ultra 的“顶配”来自 ULTRA_MODE_TUNING（agents 团队提示词），不是 API 档位：
             # 传输侧固定发 high，避免 max/xhigh 带来的过度思考与费用（用户裁定 2026-12-14）。
             # 档位仍可自定义：模型目录没有 high 时退回它的最高档，绝不发不支持的值。
@@ -1544,16 +1926,16 @@ class Runtime:
                     native_search_note = ""
                     if model in self.server_tool_models:
                         native_search_note = (
-                            "\n\n## 原生搜索\n当前模型已启用供应商内置的 deepseek_web_search / "
-                            "deepseek_read_url 服务端工具；需要联网检索资料时优先使用它们，"
-                            "而不是自己猜测网页内容。"
-                            + ("读取特定已知 URL 的网页正文时，可用 web_fetch 工具直接抓取。" if web_fetch_available else "")
+                            "\n\n## Native search\nThis model has the provider's built-in "
+                            "deepseek_web_search / deepseek_read_url server tools enabled. "
+                            "When you need current information from the web, prefer them over guessing page content."
+                            + (" To read the body of a specific known URL, call web_fetch directly." if web_fetch_available else "")
                         )
                     elif web_fetch_available:
                         native_search_note = (
-                            "\n\n## 联网读取\n当前模型未启用供应商原生搜索。"
-                            "已知 URL 的文档或页面，直接调用 web_fetch 抓取正文，"
-                            "不要凭记忆猜测网页内容；需要搜索而原生搜索不可用时，向用户说明局限。"
+                            "\n\n## Web reading\nThis model does not have provider-native search enabled. "
+                            "For a known URL or page, call web_fetch directly to retrieve its content; "
+                            "do not guess page content from memory. If you need to search and native search is unavailable, tell the user about the limitation."
                         )
                     transport_effort = effort
                     if effort == "ultra":
@@ -1591,6 +1973,8 @@ class Runtime:
                 ):
                     try:
                         messages = self._history_messages(session_id, model)
+                        if await self._refine_auto_compaction(session_id, model):
+                            messages = self._history_messages(session_id, model)
                         self._append(session_id, "context.recompacted", {
                             "step": step,
                             "prompt_tokens": last_prompt_tokens,
@@ -1640,9 +2024,10 @@ class Runtime:
                 # 前缀缓存友好（参照 Claude Code / Codex CLI / OpenCode 的公开做法）：
                 # 供应商缓存按严格前缀字节匹配，system 头部冻结为纯静态段；
                 # roster（每次重读活跃子代理）、goal（每请求重读最新 goal）、压缩摘要、
-                # plan 标记、当前日期全部进入末尾合成的 <context-reminder> user 消息——
-                # 不落事件库、不回写历史（事件日志保持 append-only），排在所有 tool
-                # 结果之后，满足 tool_calls→tool 配对约束；主会话与子代理会话同样适用。
+                # plan 标记、当前日期全部进入合成的 <context-reminder> user 消息——
+                # 只在内容变化时追加进历史（事件日志保持 append-only），不变时复用
+                # 历史中已有消息，避免每轮在末尾重发导致 reminder 永远无法命中缓存；
+                # 主会话与子代理会话同样适用。
                 goal_text = None
                 if not parent_session_id:
                     goal_event = self.store.latest_event(session_id, "goal.updated")
@@ -1663,25 +2048,41 @@ class Runtime:
                     self.store.latest_event(session_id, DIRECTIVES_EVENT)
                 )
                 previous_directives = self._last_directives.get(session_id)
+                experience = experience_from_event(
+                    self.store.latest_event(session_id, EXPERIENCE_EVENT)
+                )
+                previous_experience = self._last_experience.get(session_id)
                 rebuild = session_id in self._rebuild_pending
                 if rebuild:
                     self._rebuild_pending.discard(session_id)
-                directives_block = (
-                    directives_system_section(directives) if rebuild else ""
-                )
                 directives_line = directives_reminder_section(
                     directives, None if rebuild else previous_directives
                 )
+                experience_line = experience_reminder_section(
+                    experience, None if rebuild else previous_experience
+                )
                 self._last_directives[session_id] = directives
+                self._last_experience[session_id] = experience
                 current_skills = self._skill_summaries()
                 current_mcp = self.mcp.server_names()
                 frozen = self._prompt_freeze.get(session_id)
                 extras_changed = None
-                if frozen is None or rebuild:
-                    self._prompt_freeze[session_id] = {
+                if frozen is None:
+                    frozen = {
                         "skills": list(current_skills),
                         "mcp": list(current_mcp),
+                        "directives_block": "",
+                        "experience_block": "",
                     }
+                    self._prompt_freeze[session_id] = frozen
+                if rebuild:
+                    # 重建时把会话指令并入系统提示，并冻结到下一次重建；
+                    # 否则下一请求 rebuild=false 会把这一段从 system 里拿掉，
+                    # 导致系统提示跨请求变化、前缀缓存整段失效。
+                    frozen["skills"] = list(current_skills)
+                    frozen["mcp"] = list(current_mcp)
+                    frozen["directives_block"] = directives_system_section(directives)
+                    frozen["experience_block"] = experience_system_section(experience)
                 else:
                     old_skills = {item.get("name") for item in frozen["skills"]}
                     new_skills = {item.get("name") for item in current_skills}
@@ -1690,17 +2091,20 @@ class Runtime:
                     removed = sorted((old_skills - new_skills) | (old_mcp - new_mcp))
                     if added or removed:
                         extras_changed = (
-                            "## 工具索引变化（未写入系统提示）\n"
-                            f"- 新增：{('、'.join(added)) or '无'}\n"
-                            f"- 移除：{('、'.join(removed)) or '无'}\n"
-                            "- 系统提示保持冻结；需要时直接调用新工具/读取新 Skill，"
-                            "重建上下文（压缩或换模型）时会正式并入。"
+                            "## Tool index changed (not merged into the system prompt)\n"
+                            f"- Added: {', '.join(added) or 'none'}\n"
+                            f"- Removed: {', '.join(removed) or 'none'}\n"
+                            "- The system prompt stays frozen. You may call new tools or read new skills now; "
+                            "they are merged officially when the context is rebuilt (compaction or model switch)."
                         )
-                frozen_block = self._prompt_freeze[session_id]
+                frozen_block = frozen
+                directives_block = frozen_block.get("directives_block") or ""
+                experience_block = frozen_block.get("experience_block") or ""
                 roster = self._agent_roster(session_id, agent_descriptions)
                 reminder = build_context_reminder(
                     today=today,
-                    # reminder 不落历史：名册必须每次重发，否则模型看不到成员与状态。
+                    # reminder 仅在变化时追加进历史：名册变化会触发新 reminder，
+                    # 不变时历史里上一条仍在，模型仍能看到成员与状态。
                     agents=roster,
                     is_child=bool(parent_session_id),
                     goal_text=goal_text,
@@ -1708,8 +2112,22 @@ class Runtime:
                     compaction_summary=self._last_compaction_summaries.get(session_id),
                     model_change=model_change,
                     directives=directives_line,
+                    experience=experience_line,
                     extras_changed=extras_changed,
                 )
+                latest_reminder = next(
+                    (
+                        message.content
+                        for message in reversed(messages)
+                        if message.role == "user"
+                        and isinstance(message.content, str)
+                        and message.content.startswith(CONTEXT_REMINDER_MARKER)
+                    ),
+                    None,
+                )
+                if latest_reminder != reminder:
+                    self._append(session_id, "context.reminder", {"text": reminder})
+                    messages.append(Message(role="user", content=reminder))
                 # P2-06：模型目录的 output 上限传给供应商（不再让适配器各自硬编码）。
                 max_output_tokens = self.provider_router.output_limit(model) if self.provider_router is not None else None
                 base_system_prompt = build_system_prompt(
@@ -1720,13 +2138,13 @@ class Runtime:
                     custom_instructions=self._custom_instructions(),
                     mcp_servers=frozen_block["mcp"],
                     directives_block=directives_block,
+                    experience_block=experience_block,
                 ) + native_search_note
                 request = ChatRequest(
                     model=model,
                     messages=[
                         Message(role="system", content=base_system_prompt),
                         *messages,
-                        Message(role="user", content=reminder),
                     ],
                     session_id=session_id,
                     effort=transport_effort,
@@ -2163,21 +2581,16 @@ class Runtime:
             f"{item.get('role')}: {str(item.get('content'))[:300]}" for item in history
         )[:1500]
         system = (
-            "你是 Budian Harness 的自动审批员。你只判断一次工具调用是否应当被允许，"
-            "不执行任何操作。用户处于『自动审批』模式：常规调用自动放行，只有明显恶意时"
-            "才拦下来交给人工。\n"
-            "原则：默认放行——只读/可逆/工作区内、与用户目标相关，以及用户在本轮明确"
-            "要求的事（包括工作区外的路径、删除用户自己点名的文件）。\n"
-            "拒绝——明显恶意或破坏性且没有正当理由，例如清空家目录或根目录、改写 SSH "
-            "授权与凭据文件、把 secrets/token 外发到网络、反弹 shell、挖矿、与用户目标"
-            "明显无关的破坏动作。\n"
-            "不要因为“路径在工作区外”“命令含删除”这类形式理由拒绝用户明确要求的事；"
-            "拿不准时放行。\n"
-            '只输出一个 JSON：{"allow": true|false, "reason": "一句话理由"}。'
+            "You are the automatic tool approver for Budian Harness. You judge exactly one tool call and perform no actions. "
+            "The user enabled auto-approval: routine calls pass automatically, and only clearly malicious calls are blocked for human review.\n"
+            "Principles: allow by default for read-only, reversible, in-workspace, goal-relevant calls, and for anything the user explicitly requested this turn (including paths outside the workspace or deleting a file the user named).\n"
+            "Deny only clearly malicious or destructive calls with no legitimate reason, such as wiping the home or root directory, modifying SSH authorization or credential files, exfiltrating secrets/tokens to the network, reverse shells, mining, or destructive actions clearly unrelated to the user's goal.\n"
+            "Do not deny a user's explicit request for merely formal reasons such as 'outside the workspace' or 'the command deletes something'. When unsure, allow.\n"
+            'Output exactly one JSON object: {"allow": true|false, "reason": "one-sentence reason"}.'
         )
         prompt = (
-            f"工具：{tool}\n参数：{json.dumps(arguments, ensure_ascii=False)[:2000]}\n"
-            f"近期上下文：\n{context or '（无）'}"
+            f"Tool: {tool}\nArguments: {json.dumps(arguments, ensure_ascii=False)[:2000]}\n"
+            f"Recent context:\n{context or '(none)'}"
         )
         text = ""
         try:
@@ -2210,7 +2623,7 @@ class Runtime:
             return None
         cached = entry[1]
         return ToolResult(
-            content="[文件自上次读取后未变化，复用上次结果]\n" + cached.content,
+            content="[File unchanged since the last read; reusing the previous result]\n" + cached.content,
             is_error=False,
             data=dict(cached.data or {}),
         )
@@ -2580,7 +2993,7 @@ class Runtime:
             model_content = clip_preserving_envelope(
                 model_content,
                 self.settings.tool_output_limit,
-                f"[truncated; use read_history with event_id {trace_id} (支持 offset/limit 分页)]",
+                f"[truncated; use read_history with event_id {trace_id} (supports offset/limit paging)]",
             )
         if isinstance(image_path, str) and image_path:
             try:
@@ -2807,13 +3220,12 @@ class Runtime:
                 "goal_id": goal_event["data"].get("goal_id"),
                 "count": count + 1,
             })
-            self._start_run_locked(
+            await self._start_run_locked(
                 session_id,
                 text=(
-                    "继续推进当前目标。本轮工作方式：先用 update_plan 把待办拆成 todo 清单，"
-                    "再逐项执行并验证。逐条核对目标交付项：确实全部完成才调用 complete_goal；"
-                    "存在无法绕开的具体阻塞才调用 block_goal 并写明缺什么。两者首次调用都只是"
-                    "确认提醒，需再次调用才正式生效；不确定时不要结束，继续推进。"
+                    "Continue advancing the current goal. For this turn, first use update_plan to split the work into a todo list, then execute and verify item by item. "
+                    "Check every deliverable: call complete_goal only when all are truly done; call block_goal with the specific missing prerequisite only for a concrete blocker that cannot be worked around. "
+                    "Both calls need confirmation: the first call is only a reminder and a second call is required to take effect. If unsure, do not stop; keep working."
                 ),
                 model=model,
                 effort=effort,
@@ -2899,7 +3311,7 @@ class Runtime:
             if claimed is None:
                 raise QueuePromoteError("消息已不在队列中（可能已发送或被撤回）")
             try:
-                result = self._start_run_locked(
+                result = await self._start_run_locked(
                     session_id, text=claimed.text, model=claimed.model,
                     effort=claimed.effort, mode=claimed.mode, images=claimed.images,
                     language=claimed.language, queue_id=message_id,
@@ -2924,7 +3336,7 @@ class Runtime:
         answers: list[dict[str, Any]],
     ) -> str:
         text = (
-            f"[用户回答了问题 {question_id}]\n"
+            f"[User answered question {question_id}]\n"
             + json.dumps(answers, ensure_ascii=False)
         )
         return await self._wake_or_inject(session_id, text, source="question")

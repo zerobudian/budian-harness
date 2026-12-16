@@ -52,7 +52,12 @@ async function bootBridge(options = {}) {
       if (postHandler) return await postHandler(call);
       return h.respondJson({ message_id: "m-1" }, 201);
     }
-    if (call.url.endsWith("/compact") && call.method === "POST") return h.respondJson({ ok: true });
+    if (call.url.includes("/compact") && call.method === "POST") {
+      if (typeof options.compactHandler === "function") {
+        return await options.compactHandler(call, h, handlerState);
+      }
+      return h.respondJson({ ok: true });
+    }
     return h.respondJson({ ok: true });
   });
 
@@ -265,6 +270,106 @@ async function scenarioQueueWithdrawFailure() {
   return { before, after, deletes, queueGets };
 }
 
+function readCompactionState(h, sid) {
+  return JSON.parse(h.evalInContext(`JSON.stringify({
+    compactions: (sessions.find(s=>s.id===${JSON.stringify(sid)})?.messages||[])
+      .filter(m=>m&&m.compaction)
+      .map(m=>({compaction:m.compaction,text:m.text,eventId:m.compactionEventId,ts:m.ts})),
+    toast: document.getElementById("toast").textContent,
+    toastHidden: document.getElementById("toast").hidden,
+  })`));
+}
+
+async function scenarioCompactionMarkers() {
+  const handlerState = {};
+  const h = await bootBridge({
+    sessions: [{ id: "s1", title: "S1", workspace: "/w" }],
+    compactHandler: () => new Promise(resolve => { handlerState.resolveCompact = resolve; }),
+  });
+  await switchToSessionViaClick(h, "s1");
+  const ws = h.wsInstances[h.wsInstances.length - 1];
+  if (!ws) throw new Error("no websocket connected");
+
+  h.getElementById("prompt").value = "/compact";
+  const sendPromise = h.evalInContext("window.send()");
+  for (let i = 0; i < 100 && !handlerState.resolveCompact; i++) await h.flushMicrotasks(1);
+  if (!handlerState.resolveCompact) throw new Error("compact did not start");
+  await h.flushMicrotasks(10);
+  const pending = readCompactionState(h, "s1");
+
+  const event = {
+    type: "context.compacted", id: "evt-c1", seq: 1,
+    created_at: "2026-12-17T01:00:00Z",
+    data: {
+      manual: true, before_tokens: 3000, after_tokens: 600,
+      summary_mode: "model",
+    },
+  };
+  ws.message(event);
+  await h.flushMicrotasks(10);
+  const afterEvent = readCompactionState(h, "s1");
+
+  handlerState.resolveCompact(h.respondJson({
+    ok: true, triggered: true, before_tokens: 3000, after_tokens: 600,
+    event_id: "evt-c1", event: event.data,
+  }));
+  try { await sendPromise; } catch (_) {}
+  await h.flushMicrotasks(20);
+  const afterResponse = readCompactionState(h, "s1");
+
+  // 重启/刷新：新页面只重放持久事件，不应出现进行中标记或重复标记。
+  const h2 = await bootBridge({
+    sessions: [{ id: "s1", title: "S1", workspace: "/w" }],
+  });
+  await switchToSessionViaClick(h2, "s1");
+  const ws2 = h2.wsInstances[h2.wsInstances.length - 1];
+  ws2.message(event);
+  await h2.flushMicrotasks(10);
+  const replay = readCompactionState(h2, "s1");
+
+  // 自动压缩：确定性压缩先落库，随后模型重写开始；重写不可用时应回到“已压缩”，
+  // 仍只有一条标记，不会卡在“正在压缩”。
+  const autoEvent = {
+    type: "context.compacted", id: "evt-det-1", seq: 3,
+    created_at: "2026-12-17T01:01:00Z",
+    data: { manual: false, before_tokens: 2000, after_tokens: 500, summary: "digest" },
+  };
+  ws.message(autoEvent);
+  await h.flushMicrotasks(10);
+  ws.message({
+    type: "context.compacting", transient: true, anchor_seq: 3,
+    created_at: "2026-12-17T01:01:01Z",
+    data: { manual: false, model: "deepseek-flash", event_id: "evt-det-1", before_tokens: 2000 },
+  });
+  await h.flushMicrotasks(10);
+  const autoRunning = readCompactionState(h, "s1");
+  ws.message({
+    type: "context.compaction_finished", transient: true, anchor_seq: 3,
+    created_at: "2026-12-17T01:01:02Z",
+    data: {
+      ok: true, fallback: true, manual: false, reason: "model_unavailable",
+      event_id: "evt-det-1", before_tokens: 2000, after_tokens: 500,
+    },
+  });
+  await h.flushMicrotasks(10);
+  const autoFinished = readCompactionState(h, "s1");
+
+  // 手动无增益：请求回执清除进行中标记，不留下“已压缩”。
+  const h3 = await bootBridge({
+    sessions: [{ id: "s1", title: "S1", workspace: "/w" }],
+    compactHandler: () => h3.respondJson({
+      ok: true, triggered: false, before_tokens: 20, after_tokens: 20,
+    }),
+  });
+  await switchToSessionViaClick(h3, "s1");
+  h3.getElementById("prompt").value = "/compact";
+  await h3.evalInContext("window.send()");
+  await h3.flushMicrotasks(20);
+  const noGain = readCompactionState(h3, "s1");
+
+  return { pending, afterEvent, afterResponse, replay, autoRunning, autoFinished, noGain };
+}
+
 async function scenarioReconnect() {
   // 1) 瞬断（1006）按退避重连。
   const h = await bootBridge({ sessions: [{ id: "s1", title: "S1", workspace: "/w" }] });
@@ -336,6 +441,7 @@ const SCENARIOS = {
   send_202_race: scenario202Race,
   queue_withdraw_failure: scenarioQueueWithdrawFailure,
   reconnect: scenarioReconnect,
+  compaction_markers: scenarioCompactionMarkers,
 };
 
 async function main() {

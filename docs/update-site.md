@@ -11,9 +11,9 @@
 
 ```json
 {
-  "version": "1.0.4-1217",
+  "version": "1.0.5-1217",
   "released_at": "2026-12-16T22:00:00+08:00",
-  "changelog": [{"version": "1.0.4-1217", "date": "2026-12-16", "changes": ["…"]}],
+  "changelog": [{"version": "1.0.5-1217", "date": "2026-12-17", "changes": ["…"]}],
   "source": {
     "type": "github-archive",
     "repo": "https://github.com/zerobudian/budian-harness",

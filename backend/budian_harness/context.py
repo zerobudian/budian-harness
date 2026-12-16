@@ -45,6 +45,7 @@ PINNED_IN_SUMMARY_TYPES = {
 }
 _HANDLED_EVENT_TYPES = {
     "user.message",
+    "context.reminder",
     "assistant.message",
     "tool.call",
     "tool.result",
@@ -345,6 +346,12 @@ def _build_messages(
                 if paths and not old:
                     message["images"] = paths
                 messages.append(message)
+            continue
+
+        if event_type == "context.reminder":
+            text = data.get("text")
+            if isinstance(text, str) and text:
+                messages.append({"role": "user", "content": text})
             continue
 
         if event_type == "assistant.message":
@@ -872,4 +879,27 @@ def compact_events(
     )
 
 
-__all__ = ["CompactionResult", "compact_events", "estimate_tokens"]
+def summarize_trajectory(events: list[dict[str, Any]], *, max_tool_chars: int = 800) -> str:
+    """Bounded deterministic digest of an arbitrary event slice.
+
+    Used as the new-trajectory input to the model summary rewrite.  Unlike
+    ``compact_events``' handoff (which intentionally stops before the active
+    user message), this helper renders every event it is given so current-turn
+    assistant/tool work is not lost from the digest.
+    """
+
+    return _build_summary(
+        events,
+        triggered=True,
+        cutoff=len(events),
+        before_tokens=0,
+        max_tool_chars=max(0, int(max_tool_chars)),
+    )
+
+
+__all__ = [
+    "CompactionResult",
+    "compact_events",
+    "estimate_tokens",
+    "summarize_trajectory",
+]

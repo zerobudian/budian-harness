@@ -94,6 +94,12 @@ def repair_tool_call_pairs(messages: list[dict[str, Any]]) -> list[dict[str, Any
 
 def _map_provider_event(event_type: str, data: dict[str, Any]) -> dict[str, Any] | None:
     """Map one persisted event to a provider-facing message (stateless)."""
+    if event_type == "context.reminder":
+        text = data.get("text")
+        if not (isinstance(text, str) and text):
+            return None
+        return {"role": "user", "content": text}
+
     if event_type == "user.message":
         # Slash-command feedback is rendered as a system note by the UI but is
         # not a user turn: never send it back to the model.
@@ -830,17 +836,26 @@ class EventStore:
         return repair_tool_call_pairs(items)
 
     def provider_messages_since(
-        self, session_id: str, after_seq: int
+        self, session_id: str, after_seq: int, *, include_reminders: bool = False
     ) -> tuple[list[dict[str, Any]], int]:
-        """Model-visible turns with an event seq > ``after_seq`` (incremental)."""
+        """Model-visible turns with an event seq > ``after_seq`` (incremental).
+
+        Synthetic ``context.reminder`` messages are only included when the
+        runtime asks for the provider history (``include_reminders=True``);
+        the public ``provider_messages`` view keeps excluding them.
+        """
+        event_types = ["user.message", "assistant.message", "tool.result"]
+        if include_reminders:
+            event_types.append("context.reminder")
+        placeholders = ",".join("?" for _ in event_types)
         conn = connect(self.db_path)
         try:
             rows = conn.execute(
                 "SELECT seq, type, data FROM events "
                 "WHERE session_id=? AND seq > ? "
-                "AND type IN ('user.message', 'assistant.message', 'tool.result') "
+                f"AND type IN ({placeholders}) "
                 "ORDER BY seq ASC",
-                (session_id, int(after_seq)),
+                (session_id, int(after_seq), *event_types),
             ).fetchall()
         finally:
             conn.close()

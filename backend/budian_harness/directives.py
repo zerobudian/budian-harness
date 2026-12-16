@@ -80,12 +80,12 @@ def _clean(value: Any, limit: int, label: str) -> str:
     if value is None:
         return ""
     if not isinstance(value, str):
-        raise DirectivesError(f"{label} 必须是字符串。")
+        raise DirectivesError(f"{label} must be a string.")
     text = sanitize(value).strip()
     if len(text) > limit:
         raise DirectivesError(
-            f"{label} 超过 {limit} 字上限（当前 {len(text)} 字）。"
-            "请压缩成更短的表述；长期有效的规则应写入 AGENTS.md 而不是这里。"
+            f"{label} exceeds the {limit}-character limit ({len(text)} now). "
+            "Shorten it; put long-lived rules in AGENTS.md instead of here."
         )
     return text
 
@@ -129,17 +129,17 @@ def reminder_section(directives: Directives, previous: Directives | None) -> str
     if previous is not None and not changed_instruction and not changed_rules:
         # Nothing changed: keep the block byte-identical for cache stability.
         pass
-    lines = ["## 会话指令（由用户/模型动态维护，优先于默认偏好，但不得违反诚实与安全原则）"]
+    lines = ["## Session directives (dynamically maintained by the user/model; they take precedence over default preferences but must not violate the honesty and safety principles)"]
     if directives.user_instruction:
-        marker = "（刚刚更新）" if changed_instruction and previous is not None else ""
-        lines.append(f"用户指示{marker}：\n{directives.user_instruction}")
+        marker = " (just updated)" if changed_instruction and previous is not None else ""
+        lines.append(f"User instruction{marker}:\n{directives.user_instruction}")
     if directives.session_rules:
-        marker = "（刚刚更新）" if changed_rules and previous is not None else ""
-        lines.append(f"会话规则{marker}：\n{directives.session_rules}")
+        marker = " (just updated)" if changed_rules and previous is not None else ""
+        lines.append(f"Session rules{marker}:\n{directives.session_rules}")
     if previous is not None and (changed_instruction or changed_rules):
         lines.append(
-            "以上仅变动部分已标注；未变动的内容未重复通知。"
-            "长期有效的规则应写入 AGENTS.md，系统提示重建后会自动并入。"
+            "Only changed fields are marked above; unchanged content is not repeated. "
+            "Promote long-lived rules to AGENTS.md; they are merged automatically when the context is rebuilt."
         )
     return "\n".join(lines)
 
@@ -148,15 +148,15 @@ def system_prompt_section(directives: Directives) -> str:
     """Full block merged into the system prompt when the context is rebuilt."""
     if directives.is_empty():
         return ""
-    parts = ["## 会话指令（已并入系统提示；后续更新以尾部通知为准）"]
+    parts = ["## Session directives (merged into the system prompt; later updates arrive as tail notices)"]
     if directives.user_instruction:
-        parts.append("用户指示：\n" + directives.user_instruction)
+        parts.append("User instruction:\n" + directives.user_instruction)
     if directives.session_rules:
-        parts.append("会话规则：\n" + directives.session_rules)
+        parts.append("Session rules:\n" + directives.session_rules)
     return "\n\n".join(parts)
 
 
-AGENTS_HEADING = "## 会话规则（持久化）"
+AGENTS_HEADING = "## Session rules (persisted)"
 
 
 def _rule_paragraphs(text: str) -> list[str]:

@@ -254,7 +254,12 @@ class RecordingProvider:
 
     async def stream(self, request: ChatRequest):
         self.requests.append(request)
-        yield Chunk(type="text", text="ok")
+        is_summary = any(
+            "You maintain the compaction summary for Budian Harness"
+            in str(message.content)
+            for message in request.messages
+        )
+        yield Chunk(type="text", text="COMPACTED-SUMMARY" if is_summary else "ok")
         yield Chunk(type="usage", usage={"prompt_tokens": 10, "completion_tokens": 1})
         yield Chunk(type="done")
 
@@ -274,7 +279,7 @@ async def test_manual_compact_summary_is_injected_into_next_request(tmp_path):
             "tool_call_id": f"c{index}", "content": "R" * 3000,
         })
 
-    manual = runtime.compact_session(session_id, "tiny")
+    manual = await runtime.compact_session(session_id, "tiny")
     assert manual["triggered"] is True
     assert manual["after_tokens"] < manual["before_tokens"]
 
@@ -288,15 +293,23 @@ async def test_manual_compact_summary_is_injected_into_next_request(tmp_path):
     finally:
         runtime.bus.unsubscribe(session_id, queue)
 
+    run_request = next(
+        request for request in provider.requests
+        if any(
+            message.role == "user" and str(message.content) == "继续"
+            for message in request.messages
+        )
+    )
     reminder = next(
-        m for m in provider.requests[0].messages
+        m for m in run_request.messages
         if m.role == "user" and "<context-reminder>" in str(m.content)
     )
-    assert "更早会话的确定性压缩摘要" in reminder.content
-    assert "# Session handoff" in reminder.content
+    assert "Compaction handoff summary" in reminder.content
+    assert "COMPACTED-SUMMARY" in reminder.content
     # 压缩摘要属于动态内容：system（前缀缓存静态段）不得再携带它。
-    system = next(m for m in provider.requests[0].messages if m.role == "system")
-    assert "更早会话的确定性压缩摘要" not in system.content
+    system = next(m for m in run_request.messages if m.role == "system")
+    assert "Compaction handoff summary" not in system.content
+    assert "COMPACTED-SUMMARY" not in system.content
     await runtime.shutdown()
 
 

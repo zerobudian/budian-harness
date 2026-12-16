@@ -6,7 +6,7 @@
 
 A lightweight local runtime that optimizes the agent and the substrate together.
 
-Current UI version: **1.0.4-1217**
+Current UI version: **1.0.5-1217**
 
 - **Model efficiency** — delta-only prompt updates, handoff compaction and per-model 384K economy mode.
 - **Tool safety** — real execution, approvals, interruption and replay.
@@ -68,6 +68,13 @@ Supports model/effort selection, session management, streaming, approvals/questi
 Source: [`docs/optimization-report.md`](docs/optimization-report.md); verification record: [`docs/ui-qa/final-qa-report.md`](docs/ui-qa/final-qa-report.md).
 
 ## Changelog
+
+### 1.0.5-1217
+
+- Three independent memory layers: user instructions, model-maintained experience (`update_experience`) and the compaction summary, injected separately without cross-writing.
+- System prompts, injected reminders and delta notices now share English wording; only the language-localization line follows the UI language.
+- Compaction summaries are rewritten by the model from the previous summary plus the new trajectory digest (falling back to the deterministic summary on failure), keeping the active user message verbatim. The conversation shows a small “Compacting context → Context compacted” marker that scrolls with the thread and survives restarts; successful compaction no longer raises a toast.
+- Reworked feedback UI: toasts are stackable glass cards with pause/close controls; native `<dialog>` panels share a title bar, close button and mobile drawer styling.
 
 ### 1.0.4-1217
 

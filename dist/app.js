@@ -9,7 +9,7 @@ const escapeHTML = value => String(value).replace(/[&<>"']/g, char => ({"&":"&am
 // i18n：本文件所有界面文案的英文词典（key 为中文原文，zh 为默认语言时 t() 原样返回）。
 // i18n.js 是首个 defer 脚本，先于本文件执行，这里可直接调用注册。
 if (typeof i18nRegister === 'function') i18nRegister({
-  '新建对话':'New chat','设置':'Settings','工作区':'Workspace','置顶':'Pinned','上下文已压缩':'Context compacted',
+  '新建对话':'New chat','设置':'Settings','工作区':'Workspace','置顶':'Pinned','正在压缩上下文':'Compacting context','已压缩上下文':'Context compacted',
   '收起会话栏':'Hide sessions','关闭会话栏':'Close sessions',
   '运行中':'Running','已完成':'Completed','已结束':'Stopped','已失败':'Failed','已终止':'Killed','工作中':'Working','运行失败':'Run failed',
   '子智能体':'Sub-agent','子代理':'Sub-agents','本轮子代理':'Sub-agents this round','全部子代理':'All sub-agents','向子代理发送消息':'Message the sub-agent','发送给子代理':'Send to sub-agent',
@@ -106,7 +106,8 @@ if (typeof i18nRegister === 'function') i18nRegister({
   '先整理任务与实施步骤，确认后再开始执行':'Outline tasks and steps first; execute after confirmation','设定持续目标，让代理围绕目标推进任务':'Set a persistent goal for the agent to work toward','整理当前上下文，保留可回查的历史记录':'Compact the current context, keeping history for review',
   '切换本会话模型，可写 id 或序号':'Switch this session\'s model by id or index','查看当前上下文用量':'Show current context usage',
   '暂时只能查看真实会话的统计':'Stats are available for real sessions only','发送消息后，这里会显示用时、上下文和 token 用量。':'Send a message to see duration, context and token usage here.',
-  '已引用 {n} 个文件':'Referenced {n} file(s)','收起':'Collapse','展开':'Expand'
+  '已引用 {n} 个文件':'Referenced {n} file(s)','收起':'Collapse','展开':'Expand',
+  '关闭通知':'Dismiss notification'
 });
 const paths = {
   spark:'M12 3l1.8 5.4L19 10l-5.2 1.6L12 17l-1.8-5.4L5 10l5.2-1.6zM19 15v4M17 17h4', menu:'M4 6h16M4 12h16M4 18h16', compose:'M14 4H5a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2h13a2 2 0 0 0 2-2v-9M10 14l1-4 8-8 3 3-8 8-4 1z',
@@ -410,13 +411,109 @@ function compressContext() {
   current().contextTokens=0;
   contextTokens=0;
   renderStrip();
-  toast(t('上下文已压缩'));
 }
 
 let providers=[{id:'deepseek',name:'DeepSeek',url:'https://api.deepseek.com',protocol:'OpenAI Chat',models:['deepseek-flash'],context:1000000,image:true,search:true},{id:'opencode',name:'OpenCode Go',preset:'opencode-go',url:'https://opencode.ai/inference/go',protocol:'按模型自动',models:[...openCodeGoPresetModels],context:1000000,image:true,search:true},{id:'glm',name:'GLM',preset:'glm',url:'https://open.bigmodel.cn/api/paas/v4',protocol:'OpenAI Chat',models:['glm-5.4','glm-5.3-flash'],context:1000000,image:true,search:false},{id:'minimax',name:'MiniMax',preset:'minimax',url:'https://api.minimax.cn/v1',protocol:'OpenAI Chat',models:['MiniMax-M4','DeepSeek-Flash'],context:1000000,image:true,search:false},{id:'minimax-mplan',name:'MiniMax M Plan',preset:'minimax-mplan',url:'https://api.minimax.cn/anthropic',protocol:'Anthropic Messages',models:['MiniMax-M4','DeepSeek-Flash'],context:1000000,image:true,search:false}];
 let providerIndex=0, settingsTab='基础', efforts=['low','high','max'];
 const current=()=>sessions.find(s=>s.id===active);
-function toast(text) { $('toast').textContent=text; $('toast').hidden=false; clearTimeout(toast.timer); toast.timer=setTimeout(()=>$('toast').hidden=true,2600); }
+const toastItems=new Map();
+let toastSeq=0;
+let toastDialogRaised=false;
+function raiseToastLayer() {
+  const stack=$('toastStack');
+  if(!stack||typeof stack.showPopover!=='function')return;
+  try{
+    const modal=typeof document.querySelector==='function'?document.querySelector('dialog[open]'):null;
+    const opened=typeof stack.matches==='function'&&stack.matches(':popover-open');
+    if(modal){
+      if(opened&&toastDialogRaised)return;
+      if(opened&&typeof stack.hidePopover==='function')stack.hidePopover();
+      stack.showPopover();
+      toastDialogRaised=true;
+      return;
+    }
+    toastDialogRaised=false;
+    if(!opened)stack.showPopover();
+  }catch(_){/* browsers without the Popover API keep the fixed-layer fallback */}
+}
+function toastKind(message) {
+  const text=String(message||''), lower=text.toLowerCase();
+  if(/失败|错误|无法|找不到|缺少|异常|中断|failed|failure|error|unable|cannot|can't|missing|invalid/.test(lower)) return 'error';
+  if(/请先|请按|请输入|尚未|需要|拒绝|警告|注意|warning|attention|required|denied/.test(text)) return 'warning';
+  if(/已保存|已复制|已创建|已选择|已切换|已提交|已停止|已暂停|已删除|已恢复|已是最新|已更新|已添加|已加入|已归档|已开启|已关闭|已获准|已发送|已引用|已完成|已启用|已跳过|已安装|已压缩|saved|copied|created|updated|completed|success/.test(text)) return 'success';
+  return 'info';
+}
+function dismissToast(item, immediate) {
+  if(!item||item.dismissed)return;
+  item.dismissed=true;
+  clearTimeout(item.timer);
+  if(toastItems.get(item.message)===item)toastItems.delete(item.message);
+  const reduced=typeof matchMedia==='function'&&matchMedia('(prefers-reduced-motion: reduce)').matches;
+  if(immediate||reduced){item.node.remove();return;}
+  item.node.classList.add('is-leaving');
+  setTimeout(()=>item.node.remove(),190);
+}
+function pauseToast(item) {
+  if(!item||item.dismissed||!item.timer)return;
+  clearTimeout(item.timer);
+  item.timer=0;
+  const elapsed=Math.max(0,Date.now()-item.startedAt);
+  item.remaining=Math.max(1200,item.remaining-elapsed);
+}
+function resumeToast(item) {
+  if(!item||item.dismissed||item.timer||item.remaining<=0)return;
+  item.startedAt=Date.now();
+  item.timer=setTimeout(()=>dismissToast(item),item.remaining);
+}
+function toast(text, options) {
+  const message=String(text==null?'':text).trim();
+  if(!message)return;
+  const live=$('toast');
+  if(live){
+    live.textContent=message;
+    live.hidden=false;
+    clearTimeout(toast.timer);
+    toast.timer=setTimeout(()=>{live.hidden=true;live.textContent='';},3000);
+  }
+  const stack=$('toastStack');
+  if(!stack)return;
+  const opts=options&&typeof options==='object'?options:{};
+  const kind=['info','success','warning','error'].includes(opts.kind)?opts.kind:toastKind(message);
+  const fallback=kind==='error'?5200:kind==='warning'?4200:3200;
+  const requested=Number(opts.duration);
+  const duration=Number.isFinite(requested)&&requested>0?Math.max(1200,requested):fallback;
+  const previous=toastItems.get(message);
+  if(previous)dismissToast(previous,true);
+  const node=document.createElement('div');
+  node.className='toast-item toast-'+kind;
+  node.dataset.toastId=String(++toastSeq);
+  node.setAttribute('role','status');
+  node.setAttribute('style','--toast-duration:'+duration+'ms');
+  node.innerHTML=
+    '<span class="toast-icon" aria-hidden="true">'+icon(kind==='error'||kind==='warning'?'alert':kind==='success'?'check':'spark')+'</span>'+
+    '<span class="toast-message">'+escapeHTML(message)+'</span>'+
+    '<span class="toast-progress" aria-hidden="true"></span>'+
+    '<button type="button" class="toast-dismiss" aria-label="'+escapeHTML(t('关闭通知'))+'" title="'+escapeHTML(t('关闭通知'))+'">'+icon('x')+'</button>';
+  stack.appendChild(node);
+  raiseToastLayer();
+  const item={node,message,kind,remaining:duration,timer:0,startedAt:0,dismissed:false};
+  item.startedAt=Date.now();
+  item.timer=setTimeout(()=>dismissToast(item),duration);
+  node.addEventListener('mouseenter',()=>pauseToast(item));
+  node.addEventListener('mouseleave',()=>resumeToast(item));
+  node.addEventListener('focusin',()=>pauseToast(item));
+  node.addEventListener('focusout',()=>resumeToast(item));
+  node.addEventListener('click',event=>{
+    const target=event.target&&event.target.closest?event.target.closest('.toast-dismiss'):null;
+    if(target)dismissToast(item);
+  });
+  toastItems.set(message,item);
+  while(toastItems.size>4){
+    const first=toastItems.values().next().value;
+    if(!first)break;
+    dismissToast(first,true);
+  }
+}
 function closeMenu() {
   // 复位所有带 aria-expanded 的触发器（工作区三角靠它翻回朝上）。
   document.querySelectorAll('[aria-expanded="true"][data-do="workspace"]').forEach(node=>node.setAttribute('aria-expanded','false'));
@@ -430,11 +527,37 @@ function closeMenu() {
   if($('popover').parentElement!==document.body)document.body.append($('popover'));
 }
 function dialog(title, content, wide=false) {
-  closeMenu(); $('dialog').classList.toggle('wide',wide);
-  $('dialogBody').innerHTML='<div class="dialog-head"><h2>'+title+'</h2>'+button('close-dialog',icon('x'),undefined,'icon-btn',t('关闭'))+'</div>'+content;
-  if(!$('dialog').open) $('dialog').showModal();
+  closeMenu();
+  const dlg=$('dialog');
+  dlg.classList.toggle('wide',wide);
+  $('dialogBody').innerHTML=
+    '<div class="dialog-head">'+
+      '<span class="dialog-mark" aria-hidden="true">'+icon('spark')+'</span>'+
+      '<h2 id="dialogTitle">'+title+'</h2>'+
+      button('close-dialog',icon('x'),undefined,'icon-btn dialog-close',t('关闭'))+
+    '</div>'+
+    '<div class="dialog-body">'+content+'</div>';
+  if(!dlg.dataset.feedbackGuard){
+    dlg.dataset.feedbackGuard='1';
+    dlg.addEventListener('click',event=>{if(event.target===dlg)closeDialog();});
+    dlg.addEventListener('close',()=>{toastDialogRaised=false;});
+  }
+  if(!dlg.open) dlg.showModal();
+  toastDialogRaised=false;
+  if($('toastStack')?.children?.length)raiseToastLayer();
+  requestAnimationFrame(()=>{
+    if(!dlg.open)return;
+    const body=$('dialogBody');
+    const first=body&&body.querySelector?body.querySelector('input:not([type="hidden"]):not([readonly]):not([disabled]),textarea:not([disabled]),select:not([disabled])'):null;
+    if(first&&!first.closest?.('[hidden]')&&typeof first.focus==='function'){
+      first.focus({preventScroll:true});
+      return;
+    }
+    const close=dlg.querySelector?dlg.querySelector('.dialog-close'):null;
+    if(close&&typeof close.focus==='function')close.focus({preventScroll:true});
+  });
 }
-function closeDialog() { $('dialog').close(); }
+function closeDialog() { const dlg=$('dialog'); if(dlg.open)dlg.close(); }
 function updateDrawers() {
   const small=matchMedia('(max-width:910px)').matches;
   $('scrim').hidden=!(small && !$('app').classList.contains('hide-right') || matchMedia('(max-width:650px)').matches && !$('app').classList.contains('hide-left'));
@@ -1297,6 +1420,7 @@ function turnList(){
 // 重放时前面所有段都没变，只 append 新段、只替换正在流式的最后一段。
 function turnUserKind(user){
   if(!user)return '';
+  if(user.compaction)return 'compaction';
   if(user.commandResult)return 'command';
   if(user.synthetic||user.injection)return 'note';
   return 'user';
@@ -1319,6 +1443,14 @@ function userSlotInnerHtml(turn){
 function turnUserMarkup(turn){
   if(!turn.user)return '';
   const kind=turnUserKind(turn.user);
+  if(kind==='compaction'){
+    const running=turn.user.compaction==='running';
+    return '<div class="turn compaction-turn" id="msg'+turn.userIndex+'" data-turn-kind="compaction" data-compaction="'+escapeHTML(turn.user.compaction)+'">'+
+      '<div class="compaction-marker'+(running?' is-running':'')+'"'+(running?' role="status" aria-live="polite"':'')+'>'+
+        (running?'<span class="compaction-spinner" aria-hidden="true"></span>':'')+
+        '<span>'+escapeHTML((running?t('正在压缩上下文'):t('已压缩上下文'))+(running?'…':''))+'</span>'+
+      '</div></div>';
+  }
   if(kind==='command'){
     const commandIcon=turn.user.commandResult==='model'?'spark':turn.user.commandResult==='context'?'clock':'terminal';
     // 命令回显（/model、/context 这类只有命令本身的）收成胶囊，回执正文才用系统行卡片。
@@ -1476,7 +1608,7 @@ function turnAssistantMarkup(turn){
 }
 function userSlotSignature(turn){
   const user=turn.user||{};
-  return [turnUserKind(user),String(user.text||'').length,mdStrHash(user.text||''),(Array.isArray(user.images)?user.images:[]).join(','),user.commandResult||'',user.synthetic?1:0,user.injection?1:0,user.ts||''].join('|');
+  return [turnUserKind(user),user.compaction||'',String(user.text||'').length,mdStrHash(user.text||''),(Array.isArray(user.images)?user.images:[]).join(','),user.commandResult||'',user.synthetic?1:0,user.injection?1:0,user.ts||''].join('|');
 }
 function userSignature(turn){
   return turn.user?userSlotSignature(turn):'-';

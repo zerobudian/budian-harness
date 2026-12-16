@@ -1,0 +1,554 @@
+/* ==========================================================================
+   Unified feedback surfaces: toasts + native <dialog> shell
+   Loaded last so it owns the final interaction look in light, dark and mobile.
+   ========================================================================== */
+
+:root {
+  --feedback-warning: #b36a18;
+  --feedback-warning-bg: #fff0dc;
+  --toast-bottom: calc(104px + env(safe-area-inset-bottom, 0px));
+  --toast-width: min(430px, calc(100vw - 28px));
+}
+
+:root[data-theme="dark"] {
+  --feedback-warning: #f0b568;
+  --feedback-warning-bg: #3c2f20;
+}
+
+/* ---------- Toasts ---------- */
+
+.toast-stack,
+.toast-stack[popover] {
+  position: fixed;
+  inset: auto auto var(--toast-bottom) 50%;
+  z-index: 70;
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 8px;
+  width: var(--toast-width);
+  max-width: calc(100vw - 28px);
+  height: auto;
+  max-height: none;
+  margin: 0;
+  padding: 0;
+  overflow: visible;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  color: var(--ink);
+  transform: translateX(-50%);
+  pointer-events: none;
+}
+
+.toast-stack[popover]:not(:popover-open) { display: none; }
+
+.toast-item {
+  --toast-tone: var(--accent);
+  --toast-tone-bg: var(--accent-bg);
+  position: relative;
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: center;
+  column-gap: 10px;
+  min-height: 46px;
+  padding: 8px 9px 9px 10px;
+  overflow: hidden;
+  border: 1px solid color-mix(in srgb, var(--ink) 11%, transparent);
+  border-radius: 14px;
+  background: var(--panel);
+  color: var(--ink);
+  box-shadow:
+    0 1px 0 rgba(255, 255, 255, .62) inset,
+    0 18px 48px -16px rgba(15, 20, 35, .32),
+    0 4px 12px rgba(15, 20, 35, .08);
+  pointer-events: auto;
+  animation: toast-in 280ms var(--motion-enter) both;
+}
+
+@supports (backdrop-filter: blur(1px)) {
+  .toast-item {
+    background: color-mix(in srgb, var(--panel) 88%, transparent);
+    -webkit-backdrop-filter: blur(18px) saturate(1.25);
+    backdrop-filter: blur(18px) saturate(1.25);
+  }
+}
+
+.toast-success { --toast-tone: var(--green); --toast-tone-bg: var(--green-bg); }
+.toast-warning { --toast-tone: var(--feedback-warning); --toast-tone-bg: var(--feedback-warning-bg); }
+.toast-error { --toast-tone: var(--red); --toast-tone-bg: var(--red-bg); }
+
+.toast-icon {
+  display: inline-grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  flex: none;
+  border-radius: 9px;
+  background: var(--toast-tone-bg);
+  color: var(--toast-tone);
+}
+
+.toast-icon svg { width: 15px; height: 15px; stroke-width: 1.9; }
+
+.toast-message {
+  min-width: 0;
+  font-size: var(--fs-13);
+  font-weight: 500;
+  line-height: 1.45;
+  letter-spacing: .002em;
+  overflow-wrap: anywhere;
+}
+
+.toast-dismiss {
+  display: inline-grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  flex: none;
+  border-radius: 8px;
+  color: var(--muted);
+  opacity: .62;
+  transition: opacity var(--motion-fast) ease, background-color var(--motion-fast) ease, color var(--motion-fast) ease;
+}
+
+.toast-dismiss:hover {
+  opacity: 1;
+  background: var(--hover);
+  color: var(--ink);
+}
+
+.toast-dismiss svg { width: 14px; height: 14px; }
+
+.toast-progress {
+  position: absolute;
+  right: 0;
+  bottom: 0;
+  left: 0;
+  height: 2px;
+  background: var(--toast-tone);
+  opacity: .48;
+  transform-origin: left center;
+  animation: toast-progress var(--toast-duration, 3200ms) linear forwards;
+}
+
+.toast-item:hover .toast-progress,
+.toast-item:focus-within .toast-progress { animation-play-state: paused; }
+
+.toast-item.is-leaving {
+  pointer-events: none;
+  animation: toast-out 180ms var(--motion-exit) both;
+}
+
+#toast.toast-live {
+  position: fixed !important;
+  width: 1px !important;
+  height: 1px !important;
+  margin: -1px !important;
+  padding: 0 !important;
+  overflow: hidden !important;
+  clip: rect(0 0 0 0) !important;
+  clip-path: inset(50%) !important;
+  white-space: nowrap !important;
+  border: 0 !important;
+  opacity: 0 !important;
+  pointer-events: none !important;
+}
+
+/* ---------- Persistent in-conversation compaction marker ---------- */
+
+.compaction-turn {
+  display: flex;
+  justify-content: center;
+  margin: 2px 0 10px;
+  padding: 0 16px;
+}
+
+.compaction-marker {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  max-width: 100%;
+  color: var(--muted);
+  font-family: var(--font);
+  font-size: var(--fs-11);
+  font-weight: 450;
+  line-height: 1.5;
+  letter-spacing: .015em;
+  text-align: center;
+  user-select: none;
+  opacity: .82;
+}
+
+.compaction-marker.is-running {
+  color: color-mix(in srgb, var(--muted) 82%, var(--ink));
+  opacity: .96;
+}
+
+.compaction-spinner {
+  width: 11px;
+  height: 11px;
+  flex: none;
+  border: 1.5px solid color-mix(in srgb, currentColor 26%, transparent);
+  border-top-color: currentColor;
+  border-radius: 50%;
+  animation: compaction-spin 800ms linear infinite;
+}
+
+@keyframes compaction-spin {
+  to { transform: rotate(360deg); }
+}
+
+#conversation .compaction-turn { margin: 2px 0 10px; }
+#conversation .compaction-marker { padding: 0; border: 0; background: transparent; }
+
+/* ---------- Dialogs (native top layer, unified shell) ---------- */
+
+body:has(dialog#dialog[open]) { overflow: hidden; }
+
+dialog#dialog {
+  width: min(480px, calc(100vw - 28px));
+  max-width: calc(100vw - 28px);
+  max-height: min(86dvh, 840px);
+  margin: auto;
+  padding: 0;
+  overflow: hidden;
+  border: 1px solid color-mix(in srgb, var(--ink) 11%, transparent);
+  border-radius: 22px;
+  background: var(--panel);
+  color: var(--ink);
+  box-shadow:
+    0 1px 0 rgba(255, 255, 255, .56) inset,
+    0 32px 90px -24px rgba(13, 18, 34, .48),
+    0 12px 32px -12px rgba(13, 18, 34, .18);
+}
+
+dialog#dialog[open] {
+  display: flex;
+  flex-direction: column;
+  animation: dialog-enter 240ms var(--motion-enter) both;
+}
+
+dialog#dialog.wide { width: min(820px, calc(100vw - 28px)); }
+dialog#dialog:has(.goal-edit-dialog) { width: min(720px, calc(100vw - 28px)); }
+dialog#dialog:has(.skill-install-dialog) { width: min(440px, calc(100vw - 28px)); }
+
+dialog#dialog::backdrop {
+  background: rgba(14, 18, 30, .44);
+  -webkit-backdrop-filter: blur(7px) saturate(.94);
+  backdrop-filter: blur(7px) saturate(.94);
+  animation: dialog-backdrop-in 200ms ease-out both;
+}
+
+@supports not ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
+  dialog#dialog::backdrop { background: rgba(14, 18, 30, .56); }
+  .toast-item { background: var(--panel); }
+}
+
+:root[data-theme="dark"] dialog#dialog {
+  border-color: color-mix(in srgb, var(--ink) 16%, transparent);
+  box-shadow:
+    0 1px 0 rgba(255, 255, 255, .07) inset,
+    0 34px 96px -20px rgba(0, 0, 0, .68),
+    0 12px 32px -12px rgba(0, 0, 0, .42);
+}
+
+:root[data-theme="dark"] dialog#dialog::backdrop { background: rgba(4, 6, 12, .64); }
+
+:root[data-theme="dark"] .toast-item {
+  border-color: color-mix(in srgb, var(--ink) 15%, transparent);
+  box-shadow:
+    0 1px 0 rgba(255, 255, 255, .07) inset,
+    0 20px 52px -14px rgba(0, 0, 0, .58),
+    0 4px 12px rgba(0, 0, 0, .28);
+}
+
+#dialogBody {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  max-height: min(86dvh, 840px);
+}
+
+dialog#dialog .dialog-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex: none;
+  min-height: 58px;
+  padding: 14px 16px 13px 18px;
+  border-bottom: 1px solid color-mix(in srgb, var(--ink) 8%, transparent);
+  background: linear-gradient(
+    180deg,
+    color-mix(in srgb, var(--soft) 68%, transparent),
+    color-mix(in srgb, var(--soft) 18%, transparent)
+  );
+}
+
+.dialog-mark {
+  display: inline-grid;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  flex: none;
+  border-radius: 10px;
+  background: var(--accent-bg);
+  color: var(--accent);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 14%, transparent);
+}
+
+.dialog-mark svg { width: 16px; height: 16px; }
+
+dialog#dialog .dialog-head h2 {
+  flex: 1;
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  color: var(--ink);
+  font-family: var(--font);
+  font-size: var(--fs-15);
+  font-weight: 650;
+  line-height: 1.4;
+  letter-spacing: -.012em;
+  overflow-wrap: anywhere;
+}
+
+dialog#dialog .dialog-head .icon-btn,
+dialog#dialog .dialog-head .dialog-close {
+  display: inline-grid;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  min-width: 32px;
+  min-height: 32px;
+  margin-left: auto;
+  padding: 0;
+  flex: none;
+  border: 0;
+  border-radius: 10px;
+  background: transparent;
+  color: var(--muted);
+  transition: background-color var(--motion-fast) ease, color var(--motion-fast) ease;
+}
+
+dialog#dialog .dialog-head .icon-btn svg,
+dialog#dialog .dialog-head .dialog-close svg { width: 15px; height: 15px; }
+
+dialog#dialog .dialog-head .icon-btn:hover,
+dialog#dialog .dialog-head .dialog-close:hover {
+  background: var(--hover);
+  color: var(--ink);
+}
+
+dialog#dialog .dialog-body {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+  scrollbar-color: color-mix(in srgb, var(--ink) 22%, transparent) transparent;
+}
+
+dialog#dialog .dialog-body::-webkit-scrollbar { width: 9px; }
+dialog#dialog .dialog-body::-webkit-scrollbar-thumb {
+  border: 3px solid transparent;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--ink) 24%, transparent);
+  background-clip: padding-box;
+}
+
+dialog#dialog .dialog-body > .dialog-content,
+dialog#dialog .dialog-body > form.dialog-content {
+  padding: 16px 20px 20px;
+}
+
+dialog#dialog .dialog-body > .agreement-copy {
+  max-height: none;
+  overflow: visible;
+  padding: 14px 20px 22px;
+}
+
+dialog#dialog .dialog-body > .update-dialog,
+dialog#dialog .dialog-body > .update-progress {
+  padding: 16px 20px 22px;
+}
+
+dialog#dialog .dialog-body > .goal-edit-dialog {
+  padding: 12px 20px 20px;
+}
+
+dialog#dialog .dialog-body > .field:first-child,
+dialog#dialog .dialog-body > .dialog-content > .field:first-child { margin-top: 0; }
+
+dialog#dialog .dialog-content > p:last-of-type { margin-bottom: 0; }
+
+dialog#dialog .actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 18px;
+}
+
+dialog#dialog .primary,
+dialog#dialog .secondary {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-height: 34px;
+  padding: 6px 13px;
+  border-radius: 9px;
+  font-family: var(--font);
+  font-size: var(--fs-13);
+  font-weight: 600;
+  line-height: 1.25;
+  white-space: nowrap;
+  transition:
+    background-color var(--motion-fast) ease,
+    border-color var(--motion-fast) ease,
+    color var(--motion-fast) ease,
+    transform var(--motion-fast) ease;
+}
+
+dialog#dialog .primary {
+  border: 1px solid color-mix(in srgb, var(--accent) 82%, var(--ink));
+  background: var(--accent);
+  color: var(--panel);
+  box-shadow: 0 1px 2px rgba(15, 20, 35, .16), 0 1px 0 rgba(255, 255, 255, .18) inset;
+}
+
+dialog#dialog .primary:hover {
+  background: color-mix(in srgb, var(--accent) 88%, var(--ink));
+  color: var(--panel);
+}
+
+dialog#dialog .secondary {
+  border: 1px solid var(--line);
+  background: var(--soft);
+  color: var(--ink);
+}
+
+dialog#dialog .secondary:hover {
+  border-color: color-mix(in srgb, var(--ink) 20%, var(--line));
+  background: var(--hover);
+  color: var(--ink);
+}
+
+dialog#dialog .primary:active,
+dialog#dialog .secondary:active { transform: translateY(1px); }
+
+dialog#dialog .field input,
+dialog#dialog .field select,
+dialog#dialog .field textarea,
+dialog#dialog .field-control {
+  min-height: 38px;
+  border-radius: 10px;
+  background: var(--panel);
+}
+
+dialog#dialog .field input:focus-visible,
+dialog#dialog .field select:focus-visible,
+dialog#dialog .field textarea:focus-visible,
+dialog#dialog .field-control:focus-visible {
+  border-color: var(--accent);
+  outline: 2px solid transparent;
+  box-shadow: 0 0 0 3px var(--accent-bg);
+}
+
+/* ---------- Motion ---------- */
+
+@keyframes toast-in {
+  from { opacity: 0; transform: translateY(12px) scale(.975); }
+  to { opacity: 1; transform: translateY(0) scale(1); }
+}
+
+@keyframes toast-out {
+  from { opacity: 1; transform: translateY(0) scale(1); }
+  to { opacity: 0; transform: translateY(7px) scale(.98); }
+}
+
+@keyframes toast-progress {
+  from { transform: scaleX(1); }
+  to { transform: scaleX(0); }
+}
+
+@keyframes dialog-enter {
+  from { opacity: 0; transform: translateY(10px) scale(.975); }
+  to { opacity: 1; transform: translateY(0) scale(1); }
+}
+
+@keyframes dialog-sheet-enter {
+  from { opacity: 0; transform: translateY(28px) scale(.985); }
+  to { opacity: 1; transform: translateY(0) scale(1); }
+}
+
+@keyframes dialog-backdrop-in {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+
+/* ---------- Mobile: bottom sheet with safe areas ---------- */
+
+@media (max-width: 650px) {
+  :root { --toast-bottom: calc(96px + env(safe-area-inset-bottom, 0px)); --toast-width: calc(100vw - 24px); }
+
+  .toast-item { min-height: 48px; border-radius: 15px; padding: 8px 9px 9px 10px; }
+  .toast-message { font-size: var(--fs-13); }
+
+  dialog#dialog {
+    width: calc(100vw - 16px);
+    max-width: calc(100vw - 16px);
+    max-height: calc(100dvh - 16px - env(safe-area-inset-top, 0px) - max(10px, env(safe-area-inset-bottom, 0px)));
+    margin: auto auto max(10px, env(safe-area-inset-bottom, 0px));
+    border-radius: 22px;
+  }
+
+  dialog#dialog[open] { animation: dialog-sheet-enter 260ms var(--motion-enter) both; }
+  dialog#dialog.wide,
+  dialog#dialog:has(.goal-edit-dialog),
+  dialog#dialog:has(.skill-install-dialog) { width: calc(100vw - 16px); max-width: calc(100vw - 16px); }
+
+  #dialogBody { max-height: calc(100dvh - 16px - env(safe-area-inset-top, 0px) - max(10px, env(safe-area-inset-bottom, 0px))); }
+
+  dialog#dialog .dialog-head { min-height: 54px; padding: 12px 12px 11px 15px; gap: 9px; }
+  dialog#dialog .dialog-head h2 { font-size: var(--fs-15); }
+
+  dialog#dialog .dialog-body > .dialog-content,
+  dialog#dialog .dialog-body > form.dialog-content,
+  dialog#dialog .dialog-body > .agreement-copy,
+  dialog#dialog .dialog-body > .update-dialog,
+  dialog#dialog .dialog-body > .update-progress { padding: 14px 16px 18px; }
+
+  dialog#dialog .dialog-body > .goal-edit-dialog { padding: 10px 16px 16px; }
+  dialog#dialog .actions { gap: 7px; }
+  dialog#dialog .primary,
+  dialog#dialog .secondary { min-height: 38px; }
+}
+
+/* ---------- Accessibility ---------- */
+
+@media (prefers-reduced-motion: reduce) {
+  .toast-item,
+  .toast-item.is-leaving,
+  dialog#dialog[open],
+  dialog#dialog::backdrop {
+    animation: none !important;
+  }
+
+  .toast-progress { animation: none; transform: scaleX(1); opacity: .26; }
+  .compaction-spinner { animation: none; border-top-color: currentColor; opacity: .65; }
+  .toast-dismiss,
+  dialog#dialog .primary,
+  dialog#dialog .secondary { transition: none; }
+}
+
+@media (forced-colors: active) {
+  .toast-item,
+  dialog#dialog { border: 1px solid CanvasText; }
+  .toast-progress { background: Highlight; }
+  .dialog-mark,
+  .toast-icon { border: 1px solid CanvasText; }
+}

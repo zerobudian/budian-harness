@@ -105,7 +105,7 @@ def test_agreement_is_formal_and_preserves_existing_facts():
 
 def test_release_version_is_shared_by_settings_and_about():
     settings = _read("settings-page.js")
-    assert "const APP_VERSION='1.0.4-1217';" in settings
+    assert "const APP_VERSION='1.0.5-1217';" in settings
     assert "'正式版 · 版本 {version}'" in settings
 
     basic = _function_body(settings, "renderBasicSettings")
@@ -116,7 +116,7 @@ def test_release_version_is_shared_by_settings_and_about():
 
     # The version has one source in dist; no stale internal version display remains.
     text = _all_user_facing_text()
-    assert text.count("1.0.4-1217") == 1
+    assert text.count("1.0.5-1217") == 1
     for stale in (
         "0.1.0",
         "1.0.0",
@@ -130,6 +130,30 @@ def test_release_version_is_shared_by_settings_and_about():
         "内部测试版",
     ):
         assert stale not in text
+
+
+def test_compaction_marker_is_inline_and_success_is_not_a_toast():
+    app = _read("app.js")
+    bridge = _read("api-bridge.js")
+    css = _read("feedback.css")
+    index = _read("index.html")
+
+    assert 'data-turn-kind="compaction"' in app
+    assert "data-compaction=" in app
+    assert "compaction-spinner" in app
+    assert "正在压缩上下文" in app
+    assert "已压缩上下文" in app
+    assert "toast(t('上下文已压缩'))" not in app
+    assert 'say(t("上下文已压缩' not in bridge
+    assert 'case "context.compacting"' in bridge
+    assert 'case "context.compaction_finished"' in bridge
+    assert "beginCompactionMarker" in bridge
+    assert "finishCompactionMarker" in bridge
+    assert "clearCompactionRunning" in bridge
+    assert ".compaction-turn" in css
+    assert ".compaction-marker" in css
+    assert ".compaction-spinner" in css
+    assert "feedback.css?v=20261217b" in index
 
 
 def test_about_website_is_a_formal_group_without_long_privacy_copy():

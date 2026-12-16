@@ -109,6 +109,7 @@ sh scripts/test.sh -k goal       # 追加参数透传给 pytest
 | `shell_start` / `shell_read` / `shell_stop` | 后台 Shell、增量读取、停止 |
 | `wait` | 最长 15 分钟 |
 | `update_plan` | To Do / Plan 状态，推送 `plan.updated` |
+| `update_experience` | 用短小可复用的经验/已验证事实/重复失败模式维护会话经验记忆（最多 12 条 / 1200 字符），推送 `session.experience` |
 | `set_goal` / `edit_goal` / `start_goal` / `complete_goal` / `block_goal` | 目标状态机；`complete_goal` 二次确认 |
 | `pause_goal` / `resume_goal` / `delete_goal` | 目标暂停/恢复/删除；删除写 `deleted` 状态，不删历史事件 |
 | `ask_user` | 多问题、A/B/C 预设与自补选项；非阻塞，回答在下一工具轮注入或唤醒新运行 |
@@ -132,6 +133,7 @@ sh scripts/test.sh -k goal       # 追加参数透传给 pytest
 
 - 默认 85% 阈值（`BUDIAN_COMPACT_THRESHOLD` 可覆盖；`config.py` / `session_stats.py` 默认 `0.85`）。
 - 确定性轨迹压缩：用户消息与模型回答原文保留；旧工具结果截断并附 `[trace:<id>]`；文件变更保留 path/±行数；最新 Goal/Plan 固定进摘要。
+- 模型摘要重写：压缩时把旧摘要与新轨迹摘要交给模型合并、去重、更新结论，失败时回退确定性摘要；当前活跃用户原话始终保留。手动与自动压缩期间通过瞬态 `context.compacting` / `context.compaction_finished` 通知前端，完成后写入持久 `context.compacted`。
 - 原始事件永不删除；`read_history` 可按 trace ID 回读。
 - 每次请求前检查历史占用；也支持 `POST /api/sessions/{id}/compact` 手动压缩。
 
@@ -199,9 +201,9 @@ sh scripts/test.sh -k goal       # 追加参数透传给 pytest
 | GET | `/api/remote` | 远程控制占位，固定 `501 {"detail":"此功能开发中"}` |
 | WS | `/ws/sessions/{id}?after=0` | 历史回放 + 实时事件 |
 
-事件类型：`session.created`、`user.message`、`run.started`、`assistant.message`、`tool.call`、`tool.result`、`file.changed`、`shell.completed`、`shell.background.*`、`approval.*`、`question.*`、`plan.updated`、`goal.updated`、`goal.continued`、`context.updated`、`context.compacted`、`agent.spawned`、`agent.message`、`agent.completed`、`agent.failed`、`agent.killed`、`deliverables.presented`、`schedule.fired`、`run.completed`、`run.failed`、`run.cancelled`。
+事件类型：`session.created`、`user.message`、`run.started`、`assistant.message`、`tool.call`、`tool.result`、`file.changed`、`shell.completed`、`shell.background.*`、`approval.*`、`question.*`、`plan.updated`、`goal.updated`、`goal.continued`、`session.experience`、`context.updated`、`context.compacted`、`agent.spawned`、`agent.message`、`agent.completed`、`agent.failed`、`agent.killed`、`deliverables.presented`、`schedule.fired`、`run.completed`、`run.failed`、`run.cancelled`。
 
-流式 `assistant.delta`、`assistant.reasoning.delta`、`run.status` 是瞬态事件，不落库；轮结束时 `assistant.message` 中的最终 `reasoning` 会落库。
+流式 `assistant.delta`、`assistant.reasoning.delta`、`run.status` 以及压缩进度 `context.compacting` / `context.compaction_finished` 是瞬态事件，不落库；轮结束时 `assistant.message` 中的最终 `reasoning` 会落库。
 
 ## 测试
 

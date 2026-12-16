@@ -38,14 +38,14 @@
     "请先选择会话": "Please select a session first",
     "压缩失败：网络错误": "Compaction failed: network error",
     "压缩失败：{detail}": "Compaction failed: {detail}",
-    "上下文已压缩：{a} → {b} tokens": "Context compacted: {a} → {b} tokens",
     "当前上下文未达到压缩阈值": "Context is below the compaction threshold",
+    "正在压缩上下文": "Compacting context",
+    "已压缩上下文": "Context compacted",
     "当前没有正在运行的任务": "No run in progress",
     "停止失败：网络错误": "Stop failed: network error",
     "停止失败：{detail}": "Stop failed: {detail}",
     "已请求停止运行": "Stop requested",
     "运行已结束": "The run already ended",
-    "上下文已压缩": "Context compacted",
     "审批超时，工具未执行": "Approval timed out; the tool was not run",
     "已停止目标自动续跑": "Stopped automatic goal continuation",
     "子代理「{name}」已完成": "Sub-agent “{name}” finished",
@@ -1206,6 +1206,86 @@
     return false;
   }
 
+  function beginCompactionMarker(sid, data, event) {
+    const session = localSession(sid);
+    if (!session) return null;
+    if (!Array.isArray(session.messages)) session.messages = [];
+    const eventId = String((data && data.event_id) || (event && event.id) || "");
+    let marker = null;
+    if (eventId) {
+      marker = session.messages.find(item => item && item.compaction && item.compactionEventId === eventId) || null;
+    }
+    if (!marker) marker = session.messages.find(item => item && item.compaction === "running") || null;
+    if (!marker) {
+      marker = {
+        role: "user",
+        synthetic: true,
+        compaction: "running",
+        compactionEventId: eventId,
+        ts: (event && event.created_at) || Date.now(),
+        text: t("正在压缩上下文"),
+      };
+      session.messages.push(marker);
+    } else {
+      marker.compaction = "running";
+      if (eventId) marker.compactionEventId = eventId;
+      marker.text = t("正在压缩上下文");
+      if (event && event.created_at) marker.ts = event.created_at;
+    }
+    if (data && typeof data.manual === "boolean") marker.compactionManual = data.manual;
+    return marker;
+  }
+
+  function finishCompactionMarker(sid, data, event) {
+    const session = localSession(sid);
+    if (!session) return null;
+    if (!Array.isArray(session.messages)) session.messages = [];
+    const eventId = String((event && event.id) || (data && data.event_id) || "");
+    const refinedFrom = String((data && data.refined_from) || "");
+    let marker = null;
+    if (refinedFrom) {
+      marker = session.messages.find(item =>
+        item && item.compaction &&
+        (item.compactionEventId === refinedFrom || item.compactionRefinedFrom === refinedFrom)
+      ) || null;
+    }
+    if (!marker && eventId) {
+      marker = session.messages.find(item => item && item.compaction && item.compactionEventId === eventId) || null;
+    }
+    if (!marker) marker = session.messages.find(item => item && item.compaction === "running") || null;
+    if (!marker) {
+      marker = {
+        role: "user",
+        synthetic: true,
+        compaction: "done",
+        compactionEventId: eventId,
+        compactionRefinedFrom: refinedFrom,
+        ts: (event && event.created_at) || Date.now(),
+        text: t("已压缩上下文"),
+      };
+      session.messages.push(marker);
+    } else {
+      marker.compaction = "done";
+      marker.compactionEventId = eventId || marker.compactionEventId || "";
+      marker.compactionRefinedFrom = refinedFrom;
+      marker.text = t("已压缩上下文");
+      if (event && event.created_at) marker.ts = event.created_at;
+    }
+    return marker;
+  }
+
+  function clearCompactionRunning(sid, eventId) {
+    const session = localSession(sid);
+    if (!session || !Array.isArray(session.messages)) return;
+    const wanted = String(eventId || "");
+    for (let index = session.messages.length - 1; index >= 0; index -= 1) {
+      const item = session.messages[index];
+      if (!item || item.compaction !== "running") continue;
+      if (wanted && item.compactionEventId && item.compactionEventId !== wanted) continue;
+      session.messages.splice(index, 1);
+    }
+  }
+
   async function compactSession() {
     const sid = syncVisibleSession();
     if (!sid) {
@@ -1214,14 +1294,20 @@
     }
     const chosen = resolveModel();
     const query = chosen ? "?model=" + encodeURIComponent(chosen) : "";
+    beginCompactionMarker(sid, null, null);
+    if (isVisibleSession(sid)) scheduleRender(0);
     let result;
     try {
       result = await api("/api/sessions/" + encodeURIComponent(sid) + "/compact" + query, { method: "POST" });
     } catch (e) {
+      clearCompactionRunning(sid);
+      if (isVisibleSession(sid)) scheduleRender(0);
       say(t("压缩失败：网络错误"));
       return;
     }
     if (!result.ok) {
+      clearCompactionRunning(sid);
+      if (isVisibleSession(sid)) scheduleRender(0);
       say(t("压缩失败：{detail}", { detail: errText(result) }));
       return;
     }
@@ -1231,8 +1317,9 @@
     if (session) session.contextTokens = after;
     if (isVisibleSession(sid)) A.contextTokens = after;
     if (data.triggered) {
-      say(t("上下文已压缩：{a} → {b} tokens", { a: Number(data.before_tokens) || 0, b: after }));
+      finishCompactionMarker(sid, data, null);
     } else {
+      clearCompactionRunning(sid);
       say(t("当前上下文未达到压缩阈值"));
     }
     if (isVisibleSession(sid)) {
@@ -2012,11 +2099,29 @@
           break;
         }
 
-        case "context.compacted": {
-          if (isCurrent) {
-            if (data.manual) say(t("上下文已压缩"));
-            renderStripSafe();
+        case "context.compacting": {
+          if (localSession(sid)) {
+            beginCompactionMarker(sid, data, event);
+            if (isCurrent) scheduleRender(20);
           }
+          break;
+        }
+
+        case "context.compaction_finished": {
+          if (localSession(sid)) {
+            if (data && data.ok && data.fallback) finishCompactionMarker(sid, data, event);
+            else clearCompactionRunning(sid, data && data.event_id);
+            if (isCurrent) scheduleRender(20);
+          }
+          break;
+        }
+
+        case "context.compacted": {
+          if (localSession(sid)) {
+            finishCompactionMarker(sid, data, event);
+            if (isCurrent) scheduleRender(20);
+          }
+          if (isCurrent) renderStripSafe();
           break;
         }
 

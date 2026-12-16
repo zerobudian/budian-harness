@@ -21,6 +21,21 @@ class MockProvider:
     QUESTION_MARKER = "演示提问"
 
     async def stream(self, request: ChatRequest) -> AsyncIterator[Chunk]:
+        # The offline/demo provider cannot really rewrite a summary.  Echo the
+        # deterministic trajectory digest instead so compaction remains useful
+        # without a configured provider and tests keep a stable handoff.
+        summary_digest = self._summary_digest(request)
+        if summary_digest is not None:
+            for index in range(0, len(summary_digest), 12):
+                yield Chunk(type="text", text=summary_digest[index:index + 12])
+            yield Chunk(type="usage", usage={
+                "prompt_tokens": 0,
+                "completion_tokens": max(1, len(summary_digest) // 4),
+                "cost": 0.0,
+                "billing_source": "mock",
+            })
+            yield Chunk(type="done")
+            return
         last_message = self._last_turn(request)
         last = last_message.content if last_message is not None else ""
         if self._wants_question(last_message):
@@ -68,6 +83,24 @@ class MockProvider:
             "billing_source": "mock",
         })
         yield Chunk(type="done")
+
+    @staticmethod
+    def _summary_digest(request: ChatRequest) -> str | None:
+        system = "\n".join(
+            str(message.content) for message in request.messages
+            if message.role == "system"
+        )
+        if "You maintain the compaction summary for Budian Harness" not in system:
+            return None
+        user = "\n".join(
+            str(message.content) for message in request.messages
+            if message.role == "user"
+        )
+        marker = "## New trajectory digest (merge and rewrite with the previous summary)\n"
+        if marker not in user:
+            return ""
+        digest = user.split(marker, 1)[1]
+        return digest.split("\n\nOutput the complete rewritten handoff summary in English.", 1)[0].strip()
 
     def _last_turn(self, request: ChatRequest):
         """runtime 会在每次请求末尾追加合成的 <context-reminder> user 消息；

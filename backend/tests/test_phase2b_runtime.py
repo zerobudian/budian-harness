@@ -61,7 +61,7 @@ async def test_m5_manual_compact_measures_truncated_summary(tmp_path):
         model_contexts={"m1": 1_000_000},
     )
     try:
-        result = runtime.compact_session(sid, "m1")
+        result = await runtime.compact_session(sid, "m1")
         assert result["triggered"] is True, result
         assert result["reason"] if "reason" in result else True
         assert result["after_tokens"] < result["before_tokens"]
@@ -87,7 +87,7 @@ async def test_m6_no_gain_does_not_overwrite_successful_compaction_boundary(tmp_
             "triggered": True,
         })
         store.append_event(sid, "user.message", {"text": "hi"})
-        result = runtime.compact_session(sid, "m1")
+        result = await runtime.compact_session(sid, "m1")
         assert result["triggered"] is False
         assert result["reason"] == "no_gain"
         # no_gain 不得写空摘要事件覆盖上一次成功压缩边界。

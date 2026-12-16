@@ -6,7 +6,7 @@
   <meta name="description" content="budian harness · AI 编程工作台原型" data-i18n-content="budian harness · AI coding workbench prototype">
   <title>BUDIAN HARNESS</title>
   <link rel="icon" href="assets/xiaolan.svg?v=1.2" type="image/svg+xml">
-  <link rel="stylesheet" href="ui.css?v=20261216f">
+  <link rel="stylesheet" href="ui.css?v=20261217a">
   <link rel="stylesheet" href="model-picker.css?v=20261216am">
   <link rel="stylesheet" href="session-stats.css?v=20261214c">
   <link rel="stylesheet" href="usage-page.css?v=20261216b">
@@ -14,15 +14,16 @@
 <link rel="stylesheet" href="zd-home-shell.css?v=20261216c">
   <link rel="stylesheet" href="zd-conversation.css?v=20261216e">
   <link rel="stylesheet" href="zd-composer.css?v=20261216j">
+  <link rel="stylesheet" href="feedback.css?v=20261217b">
   <script defer src="i18n.js?v=20261214d"></script>
   <script defer src="slash-commands.js?v=20261214c"></script>
   <script defer src="session-stats.js?v=20261214c"></script>
-<script defer src="app.js?v=20261216b"></script>
-  <script defer src="api-bridge.js?v=20261216e"></script>
+  <script defer src="app.js?v=20261217b"></script>
+  <script defer src="api-bridge.js?v=20261217b"></script>
   <script defer src="xiaolan.js?v=20261216a"></script>
   <script defer src="model-picker.js?v=20261216a"></script>
   <script defer src="greeting.js?v=20261214d"></script>
-  <script defer src="settings-page.js?v=20261216f"></script>
+  <script defer src="settings-page.js?v=20261217a"></script>
   <script defer src="usage-page.js?v=20261216b"></script>
   <script defer src="assets/xiaolan-ui.js?v=1.2"></script>
 </head>
@@ -106,10 +107,11 @@
 <input type="file" id="attachment" multiple hidden>
 <input type="file" id="folder" webkitdirectory multiple hidden>
 <div id="popover" class="popover" hidden></div>
-<div id="toast" role="status" class="toast" hidden></div>
-<!-- 仅供读屏：视觉反馈走 toast，但「回复完成」这类状态不该弹窗，放进这个隐藏的 live region。 -->
+<div id="toastStack" class="toast-stack" popover="manual" aria-live="polite" aria-relevant="additions text" aria-atomic="false"></div>
+<div id="toast" class="toast-live" aria-hidden="true" hidden></div>
+<!-- 仅供读屏：视觉反馈走 toastStack，但「回复完成」这类状态不该弹窗，放进这个隐藏的 live region。 -->
 <div id="liveNote" class="sr-only" role="status" aria-live="polite"></div>
-<dialog id="dialog"><div id="dialogBody"></div></dialog>
+<dialog id="dialog" aria-labelledby="dialogTitle"><div id="dialogBody"></div></dialog>
 <noscript><div class="noscript" data-i18n="budian harness needs JavaScript to run.">budian harness 原型需要 JavaScript 来演示交互。</div></noscript>
 </body>
 </html>

@@ -1387,7 +1387,7 @@ def create_app(
         if store.get_session(session_id) is None:
             raise HTTPException(status_code=404, detail="session not found")
         try:
-            return app.state.runtime.compact_session(session_id, model)
+            return await app.state.runtime.compact_session(session_id, model)
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from None
 
@@ -1419,9 +1419,9 @@ def create_app(
             if body.action in {"start", "resume"}:
                 runtime._goal_continuations[session_id] = 0
                 if store.active_run(session_id) is None:
-                    runtime._start_run_locked(
+                    await runtime._start_run_locked(
                         session_id,
-                        text="请开始推进当前目标，拆解任务并执行验证。",
+                        text="Start advancing the current goal: break it into tasks, execute them, and verify the result.",
                         synthetic=True,
                     )
             active = store.active_run(session_id)

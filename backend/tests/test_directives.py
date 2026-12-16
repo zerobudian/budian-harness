@@ -48,20 +48,20 @@ def test_reminder_marks_only_changed_field():
     previous = Directives(user_instruction="旧目标", session_rules="旧规则")
     current = Directives(user_instruction="旧目标", session_rules="新规则")
     text = reminder_section(current, previous)
-    assert "会话规则（刚刚更新）" in text
-    assert "用户指示（刚刚更新）" not in text
+    assert "Session rules (just updated)" in text
+    assert "User instruction (just updated)" not in text
 
 
 def test_reminder_stays_quiet_when_nothing_changed():
     same = Directives(user_instruction="目标", session_rules="规则")
     text = reminder_section(same, same)
-    assert "刚刚更新" not in text
+    assert "just updated" not in text
     assert "目标" in text
 
 
 def test_first_request_has_no_update_marker():
     text = reminder_section(Directives(user_instruction="目标"), None)
-    assert "刚刚更新" not in text
+    assert "just updated" not in text
     assert "目标" in text
 
 
@@ -74,7 +74,7 @@ def test_agents_md_promotion_is_idempotent(tmp_path: Path):
     target = append_rules_to_agents_md(tmp_path, "提交前必须跑测试")
     assert target is not None
     body = (tmp_path / "AGENTS.md").read_text(encoding="utf-8")
-    assert "## 会话规则（持久化）" in body and "提交前必须跑测试" in body
+    assert "## Session rules (persisted)" in body and "提交前必须跑测试" in body
     assert append_rules_to_agents_md(tmp_path, "提交前必须跑测试") is None
     assert (tmp_path / "AGENTS.md").read_text(encoding="utf-8") == body
 
@@ -142,15 +142,25 @@ async def test_runtime_injects_directives_in_tail_and_merges_after_rebuild(tmp_p
         })
         await drive("第二轮")
         second_reminder = runtime.provider.requests[1].messages[-1].content
-        assert "会话规则（刚刚更新）" in second_reminder
-        assert "用户指示（刚刚更新）" not in second_reminder
+        assert "Session rules (just updated)" in second_reminder
+        assert "User instruction (just updated)" not in second_reminder
 
         # 重建（模拟压缩后）-> 系统提示并入，且尾部不再重复标记
         runtime._rebuild_pending.add(sid)
         await drive("第三轮")
         third = runtime.provider.requests[2]
         assert "先做 MCP" in third.messages[0].content
-        assert "已并入系统提示" in third.messages[0].content
+        assert "merged into the system prompt" in third.messages[0].content
+        # 重建后的下一轮：已并入的指令块必须继续冻结在系统提示里，
+        # 不能因 rebuild=false 被拿掉；状态未变时也不追加新的 reminder。
+        await drive("第四轮")
+        fourth = runtime.provider.requests[3]
+        assert fourth.messages[0].content == third.messages[0].content
+        assert "先做 MCP" in fourth.messages[0].content
+        assert len([
+            event for event in store.all_events(sid)
+            if event["type"] == "context.reminder"
+        ]) == 3
     finally:
         await runtime.shutdown()
 
@@ -169,11 +179,21 @@ async def test_agent_roster_is_only_repeated_when_it_changes(tmp_path: Path):
 
         await drive("第一轮")
         await drive("第二轮")
-        first = runtime.provider.requests[0].messages[-1].content
-        second = runtime.provider.requests[1].messages[-1].content
-        # reminder 不落历史：名册必须每轮重发，模型才看得到成员与状态
-        assert "代理团队" in first and "代理团队" in second
-        assert "当前子代理（最多 8 个并行）" in second
+        first_request = runtime.provider.requests[0]
+        second_request = runtime.provider.requests[1]
+        first = next(
+            message.content for message in reversed(first_request.messages)
+            if message.role == "user" and "<context-reminder>" in str(message.content)
+        )
+        # reminder 只在变化时追加：名册未变时第二轮直接复用第一轮请求前缀，
+        # 模型仍能在历史里看到成员与状态。
+        assert "Agent team:" in first
+        assert first_request.messages == second_request.messages[:len(first_request.messages)]
+        assert "Current subagents (at most 8 concurrent):" in first
+        assert len([
+            event for event in store.all_events(sid)
+            if event["type"] == "context.reminder"
+        ]) == 1
     finally:
         await runtime.shutdown()
 

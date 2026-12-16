@@ -246,6 +246,8 @@ def _tool_kind(name: str) -> str:
         "resume_goal",
         "delete_goal",
         "ask_user",
+        "update_directives",
+        "update_experience",
     }:
         return "think"
     return "other"

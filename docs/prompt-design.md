@@ -1,6 +1,6 @@
 # 系统提示设计（Harness × 模型行为调优）
 
-> 版本：2026-12-13 · 实现：`backend/budian_harness/prompt_guidance.py` + `runtime.build_system_prompt()`
+> 版本：2026-12-17（1.0.5-1217）· 实现：`backend/budian_harness/prompt_guidance.py` + `runtime.build_system_prompt()`
 > 目标：系统提示承载**完整《代理运行契约》**（Identity + 10 章 + Core Operating Principle）、
 > 仓库特有约定、Ultra 原文与档位执行规模；契约对主代理、子代理和所有思考档位常驻。
 
@@ -150,3 +150,14 @@ python3 -m pytest -q tests/test_prompt_guidance.py tests/test_prefix_cache.py \
 - 委派是否真的发生仍取决于模型判断；提示给出触发场景与档位规模，但未做大规模后验统计。
 - 子代理不注入档位调优是产品设计（避免与 parent 的规模参数冲突），其进度靠
   `update_plan`；若未来子代理也需要档位语义，应新增独立段而不是复用主代理 `EFFORT_TUNING`。
+
+## 7. 1.0.5-1217 补充（2026-12-17）
+
+- **语言口径**：系统提示、注入提醒、差异通知统一使用英文；仅语言本地化行根据用户语言输出中文或英文。提示结构与字母契约保持稳定，仍不引入每请求变化，前缀缓存不受影响。
+- **三层记忆分离**：
+  1. 用户指令（`directives.py`，模型用工具维护）在对话中持续存在；
+  2. 经验记忆（`experience.py`，模型用 `update_experience` 维护，最多 12 条 / 1200 字符）记录可复用教训、已验证事实和重复失败模式，不写进度或任务状态；
+  3. 压缩摘要（`summary_memory.py`）只在压缩时由模型重写，输入为旧摘要与受长度限制的新轨迹摘要，要求合并、去重、更新结论并保留有效 `[trace:<id>]`，禁止把用户指令和经验层复制进摘要。
+- **摘要重写与回退**：模型调用失败或返回空时使用确定性摘要；当前活跃用户消息以 `active_user_event_id` 单独保留并原话重放。压缩后历史只重放压缩点之后的事件，避免旧工具结果和摘要叠加。
+- **反馈与状态**：压缩进度只通过瞬态 `context.compacting` / `context.compaction_finished` 推送；成功后持久 `context.compacted` 生成对话流内的“已压缩上下文”小字标记（随对话滚动、重启回放保留），进行中显示“正在压缩上下文”。压缩成功不再使用 toast。
+- **验证**：定向测试覆盖摘要重写、压缩回退、经验记忆、提示契约、压缩标记实时/回放/去重与资源版本契约；未跑全量回归。

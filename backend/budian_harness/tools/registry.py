@@ -13,6 +13,7 @@ from .agents import (
 from .ask import AskUserTool
 from .browser import BrowserTool
 from .directives import UpdateDirectivesTool
+from .experience import UpdateExperienceTool
 from .files import (
     EditFileTool,
     GlobTool,
@@ -108,6 +109,7 @@ def default_registry(shells: ShellManager, mcp_manager=None) -> ToolRegistry:
         WebFetchTool(),
         BrowserTool(),
         UpdateDirectivesTool(),
+        UpdateExperienceTool(),
     ]
     if mcp_manager is not None and mcp_manager.has_servers():
         from .mcp import MCPCallTool, MCPListTool
