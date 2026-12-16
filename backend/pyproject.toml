@@ -21,6 +21,7 @@ dev = [
 
 [project.scripts]
 budian-harness = "budian_harness.main:main"
+budian-harness-acp = "budian_harness.acp:main"
 
 [build-system]
 requires = ["setuptools>=69"]

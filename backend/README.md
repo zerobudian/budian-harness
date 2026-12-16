@@ -33,6 +33,16 @@ BUDIAN_PROVIDER=router \
 
 打开 `http://127.0.0.1:8787` 加载现有 `dist/`。API 在 `/api/*`，WebSocket 在 `/ws/sessions/{id}`。
 
+### ACP（Agent Client Protocol）
+
+```sh
+# stdio 模式接入支持 ACP 的客户端（如 DSH）；不启动 HTTP/UI
+.venv/bin/budian-harness --acp --data-dir .runtime
+.venv/bin/budian-harness --acp --mock --data-dir .runtime
+```
+
+也可用 `budian-harness-acp` 入口。支持 `initialize`、`session/new`、`session/prompt`、`session/cancel`，把思考/正文/工具调用/计划/用量事件映射为 `session/update`；敏感工具审批与 `ask_user` 提问走 `session/request_permission`。提示输入支持 `text`、`resource_link`、`resource`（文本及图片 blob）与 `image`；`session/load`、客户端传入的 `mcpServers` 与 `session/list` 暂不支持。
+
 ### 脚本入口
 
 ```sh

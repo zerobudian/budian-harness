@@ -18,6 +18,7 @@ def main() -> None:
     parser.add_argument("--port", type=int, default=None)
     parser.add_argument("--data-dir", type=Path, default=None)
     parser.add_argument("--mock", action="store_true", help="use the offline mock provider (never upgrades to a real provider)")
+    parser.add_argument("--acp", action="store_true", help="run as an Agent Client Protocol server over stdio")
     parser.add_argument("--no-ui", action="store_true", help="do not serve ../dist")
     parser.add_argument(
         "--open", action="store_true",
@@ -41,6 +42,11 @@ def main() -> None:
         settings.mock_only = True
     if args.no_ui:
         settings.serve_ui = False
+    if args.acp:
+        from .acp import run_acp_stdio
+
+        run_acp_stdio(settings)
+        return
 
     settings.ensure_dirs()
     if args.parent_pid:
