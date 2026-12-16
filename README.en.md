@@ -84,6 +84,7 @@ Verification on 2026-12-16 (asset version `20261216`): **1233 tests passed**; ZC
 - The new-version dialog offers **Update / Skip this version**; skipping suppresses automatic prompts for that version only, while higher versions still notify.
 - The update manifest pins the official GitHub repository, commit and source-archive `sha256`; the client downloads the archive from the official repository and verifies `sha256`, the packaged version and backend syntax.
 - The maintenance worker only fast-forwards; a local branch that is ahead or diverged, a dirty working tree or a mismatched branch is rejected. It restarts the service and health-checks it, rolling back on failure. Source checkouts (`.git`) only for now.
+- Added read-only `grep` / `glob` file tools: regex line search (with `include` filtering) and glob file/directory discovery; they never follow symlinks, skip the app data directory and common dependency directories, and are available to read-only sub-agents.
 - README documents auto-update behavior, boundaries and this changelog.
 
 ### 1.0.3-1216 (2026-12-16)

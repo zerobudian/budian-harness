@@ -13,7 +13,14 @@ from .agents import (
 from .ask import AskUserTool
 from .browser import BrowserTool
 from .directives import UpdateDirectivesTool
-from .files import EditFileTool, ListDirTool, ReadFileTool, WriteFileTool
+from .files import (
+    EditFileTool,
+    GlobTool,
+    GrepTool,
+    ListDirTool,
+    ReadFileTool,
+    WriteFileTool,
+)
 from .history import ReadHistoryTool, SearchHistoryTool
 from .image import ReadImageTool
 from .present import PresentFilesTool
@@ -68,6 +75,8 @@ def default_registry(shells: ShellManager, mcp_manager=None) -> ToolRegistry:
         WriteFileTool(),
         EditFileTool(),
         ListDirTool(),
+        GlobTool(),
+        GrepTool(),
         ShellTool(shells),
         ShellStartTool(shells),
         ShellReadTool(shells),

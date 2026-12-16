@@ -1,7 +1,9 @@
 from __future__ import annotations
 
 import difflib
+import fnmatch
 import os
+import re
 import stat
 from pathlib import Path
 from typing import Any
@@ -64,6 +66,126 @@ def _safe_rel(ctx: ToolContext, path: Path) -> str:
         return str(path.relative_to(ctx.workspace.resolve()))
     except ValueError:
         return str(path)
+
+
+_WALK_SKIP_DIRS = {
+    ".git",
+    "node_modules",
+    ".venv",
+    "venv",
+    "__pycache__",
+    ".pytest_cache",
+    ".ruff_cache",
+    ".mypy_cache",
+    ".tox",
+}
+_MAX_SCAN_ENTRIES = 20_000
+_GREP_MAX_FILE_BYTES = 2_000_000
+_GREP_MAX_LINE_CHARS = 400
+
+
+def _parse_glob_pattern(raw: Any) -> list[str]:
+    pattern = str(raw or "").strip()
+    if not pattern:
+        raise ValueError("glob 模式不能为空")
+    if pattern.startswith("/") or (
+        len(pattern) >= 2 and pattern[0].isalpha() and pattern[1] == ":"
+    ):
+        raise ValueError("glob 模式必须是相对路径")
+    while pattern.startswith("./"):
+        pattern = pattern[2:]
+    parts = [part for part in pattern.split("/") if part not in ("", ".")]
+    if not parts:
+        raise ValueError("glob 模式不能为空")
+    if any(part == ".." for part in parts):
+        raise ValueError("glob 模式不能包含 ..")
+    return parts
+
+
+def _glob_matches(
+    rel_parts: tuple[str, ...],
+    pattern_parts: list[str],
+    *,
+    basename_anywhere: bool,
+) -> bool:
+    if basename_anywhere and len(pattern_parts) == 1:
+        return bool(rel_parts) and fnmatch.fnmatchcase(
+            rel_parts[-1], pattern_parts[0]
+        )
+    memo: dict[tuple[int, int], bool] = {}
+
+    def match(pattern_index: int, path_index: int) -> bool:
+        key = (pattern_index, path_index)
+        if key in memo:
+            return memo[key]
+        if pattern_index == len(pattern_parts):
+            result = path_index == len(rel_parts)
+        elif pattern_parts[pattern_index] == "**":
+            result = match(pattern_index + 1, path_index) or (
+                path_index < len(rel_parts)
+                and match(pattern_index, path_index + 1)
+            )
+        elif path_index >= len(rel_parts):
+            result = False
+        else:
+            result = fnmatch.fnmatchcase(
+                rel_parts[path_index], pattern_parts[pattern_index]
+            ) and match(pattern_index + 1, path_index + 1)
+        memo[key] = result
+        return result
+
+    return match(0, 0)
+
+
+def _walk_entries(root: Path, ctx: ToolContext, state: dict[str, Any]):
+    """Traverse root without following links; skip blocked data trees and noise."""
+
+    stack: list[tuple[Path, tuple[str, ...]]] = [(root, ())]
+    while stack:
+        directory, rel = stack.pop()
+        try:
+            with os.scandir(directory) as iterator:
+                entries = sorted(iterator, key=lambda item: item.name)
+        except OSError:
+            continue
+        children: list[tuple[Path, tuple[str, ...]]] = []
+        for entry in entries:
+            state["entries"] += 1
+            if state["entries"] > _MAX_SCAN_ENTRIES:
+                state["truncated"] = True
+                return
+            try:
+                if entry.is_symlink():
+                    continue
+                is_dir = entry.is_dir(follow_symlinks=False)
+                is_file = entry.is_file(follow_symlinks=False)
+            except OSError:
+                continue
+            if is_dir and entry.name in _WALK_SKIP_DIRS:
+                continue
+            path = Path(entry.path)
+            if is_dir:
+                if _denied_path(ctx, path):
+                    continue
+            elif not is_file:
+                continue
+            child_rel = rel + (entry.name,)
+            yield path, child_rel, is_dir
+            if is_dir:
+                children.append((path, child_rel))
+        for child in reversed(children):
+            stack.append(child)
+
+
+def _clamped_int(
+    args: dict[str, Any], name: str, default: int, low: int, high: int
+) -> int:
+    raw = args.get(name, default)
+    try:
+        value = int(default if raw is None else raw)
+    except (TypeError, ValueError):
+        value = default
+    return max(low, min(high, value))
 
 
 def build_diff(old: str, new: str, path: str) -> tuple[int, int, str]:
@@ -312,3 +434,207 @@ class ListDirTool:
         if not rows:
             return ToolResult(f"{_safe_rel(ctx, root)} 是空目录")
         return ToolResult(f"{_safe_rel(ctx, root)}/\n" + "\n".join(rows[:1000]))
+
+
+class GlobTool:
+    spec = ToolSpec(
+        name="glob",
+        description=(
+            "按 glob 模式查找文件/目录（支持 **；无斜杠时匹配任意层级的文件名，"
+            "如 *.py）；跳过 .git、node_modules、.venv 等且不跟随符号链接。"
+        ),
+        parameters={
+            "type": "object",
+            "properties": {
+                "pattern": {"type": "string", "description": "相对 glob 模式，如 **/*.py"},
+                "path": {"type": "string", "description": "搜索根目录，默认工作区"},
+                "max_results": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 1000,
+                    "description": "最多返回项数，默认 200",
+                },
+            },
+            "required": ["pattern"],
+        },
+        read_only=True,
+    )
+
+    async def run(self, args: dict[str, Any], ctx: ToolContext) -> ToolResult:
+        try:
+            pattern_parts = _parse_glob_pattern(args.get("pattern"))
+        except ValueError as exc:
+            return ToolResult(str(exc), is_error=True)
+        root = _resolve(ctx, str(args.get("path", ".")))
+        denied = _denied_path(ctx, root)
+        if denied:
+            return ToolResult(denied, is_error=True)
+        if not root.exists() or not root.is_dir():
+            return ToolResult(f"搜索根目录不存在或不是目录：{root}", is_error=True)
+        max_results = _clamped_int(args, "max_results", 200, 1, 1000)
+        basename_anywhere = len(pattern_parts) == 1
+        state: dict[str, Any] = {"entries": 0, "truncated": False}
+        matches: list[str] = []
+        for path, rel, is_dir in _walk_entries(root, ctx, state):
+            if not _glob_matches(
+                rel, pattern_parts, basename_anywhere=basename_anywhere
+            ):
+                continue
+            display = _safe_rel(ctx, path).replace(os.sep, "/")
+            matches.append(display + ("/" if is_dir else ""))
+        matches.sort()
+        scope = _safe_rel(ctx, root).replace(os.sep, "/") or "."
+        pattern = str(args.get("pattern", "")).strip()
+        notes: list[str] = []
+        if len(matches) > max_results:
+            notes.append(f"仅显示前 {max_results} 项（共 {len(matches)} 项）")
+        if state["truncated"]:
+            notes.append(
+                f"已达到扫描上限 {_MAX_SCAN_ENTRIES} 项，结果可能不完整"
+            )
+        suffix = "".join(f"\n[{note}]" for note in notes)
+        if not matches:
+            return ToolResult(f"{scope} 未找到匹配 {pattern} 的文件或目录{suffix}")
+        shown = matches[:max_results]
+        header = f"{scope} 匹配 {pattern}（{len(matches)} 项）"
+        return ToolResult(header + "\n" + "\n".join(shown) + suffix)
+
+
+class GrepTool:
+    spec = ToolSpec(
+        name="grep",
+        description=(
+            "按 Python 正则逐行搜索文本文件，返回 路径:行号:内容；可用 include "
+            "按 glob 过滤文件（如 *.py）；跳过二进制、超大文件与符号链接。"
+        ),
+        parameters={
+            "type": "object",
+            "properties": {
+                "pattern": {"type": "string", "description": "正则表达式"},
+                "path": {"type": "string", "description": "文件或目录，默认工作区"},
+                "include": {
+                    "type": "string",
+                    "description": "可选 glob 文件过滤，如 *.py 或 src/**/*.ts",
+                },
+                "ignore_case": {"type": "boolean", "description": "忽略大小写，默认 false"},
+                "max_results": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 500,
+                    "description": "最多返回匹配行数，默认 100",
+                },
+            },
+            "required": ["pattern"],
+        },
+        read_only=True,
+    )
+
+    async def run(self, args: dict[str, Any], ctx: ToolContext) -> ToolResult:
+        pattern = str(args.get("pattern") or "")
+        if not pattern:
+            return ToolResult("搜索正则不能为空", is_error=True)
+        try:
+            regex = re.compile(
+                pattern,
+                re.IGNORECASE if bool(args.get("ignore_case")) else 0,
+            )
+        except re.error as exc:
+            return ToolResult(f"正则表达式无效：{exc}", is_error=True)
+        include_parts: list[str] | None = None
+        if args.get("include"):
+            try:
+                include_parts = _parse_glob_pattern(args.get("include"))
+            except ValueError as exc:
+                return ToolResult(f"include 无效：{exc}", is_error=True)
+        root = _resolve(ctx, str(args.get("path", ".")))
+        denied = _denied_path(ctx, root)
+        if denied:
+            return ToolResult(denied, is_error=True)
+        if not root.exists():
+            return ToolResult(f"路径不存在：{root}", is_error=True)
+        if not root.is_dir():
+            try:
+                if not stat.S_ISREG(root.stat().st_mode):
+                    return ToolResult(f"grep 只能搜索普通文件或目录：{root}", is_error=True)
+            except OSError as exc:
+                return ToolResult(f"无法读取文件：{root}（{exc}）", is_error=True)
+        max_results = _clamped_int(args, "max_results", 100, 1, 500)
+        state: dict[str, Any] = {"entries": 0, "truncated": False}
+        matches: list[tuple[str, int, str]] = []
+        skipped = 0
+        has_more = False
+
+        def selected(rel_parts: tuple[str, ...]) -> bool:
+            if include_parts is None:
+                return True
+            return _glob_matches(
+                rel_parts,
+                include_parts,
+                basename_anywhere=len(include_parts) == 1,
+            )
+
+        def scan_file(path: Path) -> None:
+            nonlocal skipped, has_more
+            display = _safe_rel(ctx, path).replace(os.sep, "/")
+            try:
+                fd = os.open(path, os.O_RDONLY | getattr(os, "O_NONBLOCK", 0))
+                with os.fdopen(fd, "rb") as stream:
+                    info = os.fstat(stream.fileno())
+                    if not stat.S_ISREG(info.st_mode):
+                        skipped += 1
+                        return
+                    if info.st_size > _GREP_MAX_FILE_BYTES:
+                        skipped += 1
+                        return
+                    raw = stream.read(_GREP_MAX_FILE_BYTES + 1)
+            except OSError:
+                skipped += 1
+                return
+            if len(raw) > _GREP_MAX_FILE_BYTES:
+                skipped += 1
+                return
+            if b"\x00" in raw[:4096]:
+                skipped += 1
+                return
+            text = raw.decode("utf-8", errors="replace")
+            for line_number, line in enumerate(text.splitlines(), start=1):
+                if not regex.search(line):
+                    continue
+                snippet = line[:_GREP_MAX_LINE_CHARS]
+                if len(line) > _GREP_MAX_LINE_CHARS:
+                    snippet += "…"
+                matches.append((display, line_number, snippet))
+                if len(matches) > max_results:
+                    has_more = True
+                    return
+
+        if root.is_dir():
+            for path, rel, is_dir in _walk_entries(root, ctx, state):
+                if is_dir or not selected(rel):
+                    continue
+                scan_file(path)
+                if has_more:
+                    break
+        else:
+            if selected((root.name,)):
+                scan_file(root)
+        scope = _safe_rel(ctx, root).replace(os.sep, "/") or "."
+        notes: list[str] = []
+        if has_more:
+            notes.append(f"仅显示前 {max_results} 处匹配")
+        if skipped:
+            notes.append(f"已跳过 {skipped} 个二进制、超大或不可读文件")
+        if state["truncated"]:
+            notes.append(
+                f"已达到扫描上限 {_MAX_SCAN_ENTRIES} 项，结果可能不完整"
+            )
+        suffix = "".join(f"\n[{note}]" for note in notes)
+        if not matches:
+            return ToolResult(f"{scope} 中未找到匹配 {pattern}{suffix}")
+        shown = matches[:max_results]
+        header = f"{scope} 中搜索 {pattern}：{len(shown)} 处匹配"
+        body = "\n".join(
+            f"{display}:{line_number}: {snippet}"
+            for display, line_number, snippet in shown
+        )
+        return ToolResult(header + "\n" + body + suffix)

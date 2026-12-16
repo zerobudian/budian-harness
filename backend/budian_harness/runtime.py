@@ -61,6 +61,8 @@ class ActiveRunError(RuntimeError):
 READ_ONLY_TOOLS = {
     "read_file",
     "list_dir",
+    "glob",
+    "grep",
     "read_image",
     "read_skill",
     "search_history",

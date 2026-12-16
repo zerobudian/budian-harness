@@ -222,7 +222,14 @@ def _tool_kind(name: str) -> str:
         return "read"
     if name in {"write_file", "edit_file"}:
         return "edit"
-    if name in {"search_history", "web_search", "list_dir", "list_agents"}:
+    if name in {
+        "search_history",
+        "web_search",
+        "list_dir",
+        "glob",
+        "grep",
+        "list_agents",
+    }:
         return "search"
     if name in {"shell", "shell_start", "shell_read", "shell_stop", "wait"}:
         return "execute"
@@ -260,6 +267,14 @@ def _tool_title(name: str, arguments: dict[str, Any] | None) -> str:
         url = arguments.get("url")
         if isinstance(url, str) and url:
             return f"web_fetch · {url[:120]}"
+    if name in {"glob", "grep"}:
+        pattern = arguments.get("pattern")
+        if isinstance(pattern, str) and pattern:
+            title = f"{name} · {pattern[:120]}"
+            path = arguments.get("path")
+            if isinstance(path, str) and path:
+                title += f" · {path[:120]}"
+            return title
     return name
 
 

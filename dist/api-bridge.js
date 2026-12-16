@@ -84,6 +84,8 @@
     "写入 {path}": "Write {path}",
     "修改 {path}": "Edit {path}",
     "浏览 {path}": "Browse {path}",
+    "搜索文本 {pattern}": "Search text {pattern}",
+    "查找文件 {pattern}": "Find files {pattern}",
     "文件": "File",
     "目录": "directory",
     "命令": "Command",
@@ -1306,7 +1308,7 @@
   function toolKind(name) {
     if (name === "write_file" || name === "edit_file") return "modify";
     if (name === "shell" || name === "shell_start" || name === "shell_read" || name === "shell_stop") return "shell";
-    if (name === "read_file" || name === "list_dir" || name === "read_skill" || name === "read_history" ||
+    if (name === "read_file" || name === "list_dir" || name === "glob" || name === "grep" || name === "read_skill" || name === "read_history" ||
       name === "search_history" || name === "web_fetch" || name === "web_search") return "read";
     return "tool";
   }
@@ -1334,6 +1336,8 @@
       case "write_file": return t("写入 {path}", { path: path || t("文件") });
       case "edit_file": return t("修改 {path}", { path: path || t("文件") });
       case "list_dir": return t("浏览 {path}", { path: path || t("目录") });
+      case "grep": return t("搜索文本 {pattern}", { pattern: data.pattern ? String(data.pattern).slice(0, 80) : "" });
+      case "glob": return t("查找文件 {pattern}", { pattern: data.pattern ? String(data.pattern).slice(0, 80) : "" });
       case "shell": return "Shell · " + (command || t("命令"));
       case "shell_start": return t("后台 Shell · {command}", { command: command || t("命令") });
       case "shell_read": return t("读取 Shell 输出");
@@ -1377,7 +1381,7 @@
         // 模型一开始说话，之前的思考/工具过程即结束，之后的新步骤另起过程段。
         afterText: typeof afterText === "boolean" ? afterText : Boolean(message && message.text)
       };
-      const file = fileFromArgs(args);
+      const file = (name === "grep" || name === "glob") ? "" : fileFromArgs(args);
       if (file) step.file = file;
       const data = argsObject(args);
       if (typeof data.command === "string" && data.command) step.command = data.command;
@@ -1393,7 +1397,7 @@
       const step = record.step;
       step.kind = toolKind(name);
       step.label = toolLabel(name, args);
-      const file = fileFromArgs(args);
+      const file = (name === "grep" || name === "glob") ? "" : fileFromArgs(args);
       if (file) step.file = file;
       const data = argsObject(args);
       if (typeof data.command === "string" && data.command) step.command = data.command;
