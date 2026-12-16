@@ -35,6 +35,8 @@ BUDIAN_PROVIDER=router \
 
 ### ACP（Agent Client Protocol）
 
+内置 ACP stdio 服务器，可直接被最新版 **dsh-go**（已适配 DSH Go 2.0.0 / 12160327）作为自定义 ACP Agent 原生接入，无需额外桥接进程。
+
 ```sh
 # stdio 模式接入支持 ACP 的客户端（如 DSH）；不启动 HTTP/UI
 .venv/bin/budian-harness --acp --data-dir .runtime
