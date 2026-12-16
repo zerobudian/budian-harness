@@ -30,12 +30,30 @@
     <article>
       <h1>budian harness 更新检查</h1>
       <p>供客户端每日读取版本号与更新日志；机器可读清单位于 <a href="latest.json">latest.json</a>。</p>
-      <div class="version" id="version">1.0.3-1216</div>
+      <div class="version" id="version">1.0.5-1217</div>
       <h2>当前发布</h2>
-      <p>发布日期：<code>2026-12-16</code></p>
-      <p>源码提交：<code>440502a3d457558ce9b42548290361962b1b22d3</code></p>
+      <p>发布日期：<code>2026-12-17</code></p>
+      <p>源码提交：<code>8a362d990101a27e718f8b271a487bed08b09a75</code></p>
+      <p>源码包 sha256：<code>bc503ecd78bb42c8da560c9d95f732e8dd7f49b54e4dfc63a29432a6aa00ac0c</code></p>
       <h2>更新日志</h2>
       <div id="changelog">
+        <div class="entry">
+          <strong>1.0.5-1217</strong> <span class="meta">2026-12-17</span>
+          <ul>
+            <li>三层记忆独立维护：用户指令、经验记忆（update_experience）与压缩摘要分层注入</li>
+            <li>系统提示、注入提醒与差异通知统一为英文，仅语言本地化行跟随界面语言</li>
+            <li>压缩摘要由模型依据旧摘要与新轨迹重写并保留当前用户原话；对话流显示“正在压缩上下文… → 已压缩上下文”标记，成功压缩不再弹 toast</li>
+            <li>反馈界面重做：toast 支持堆叠、暂停与关闭，原生 dialog 统一标题栏与移动端抽屉样式</li>
+          </ul>
+        </div>
+        <div class="entry">
+          <strong>1.0.4-1217</strong> <span class="meta">2026-12-16</span>
+          <ul>
+            <li>关于页新增检查更新/手动更新，启动自动检查 24 小时节流</li>
+            <li>更新清单固定仓库、提交与源码包 sha256，维护进程校验后应用并在失败时回滚</li>
+            <li>新增只读 grep / glob 工具</li>
+          </ul>
+        </div>
         <div class="entry">
           <strong>1.0.3-1216</strong> <span class="meta">2026-12-16</span>
           <ul>
@@ -56,7 +74,7 @@
       <div class="links">
         <a href="https://github.com/zerobudian/budian-harness">GitHub 仓库</a>
         <a href="latest.json">latest.json</a>
-        <a href="https://github.com/zerobudian/budian-harness/archive/refs/heads/main.zip">源码压缩包</a>
+        <a href="https://github.com/zerobudian/budian-harness/archive/8a362d990101a27e718f8b271a487bed08b09a75.tar.gz">源码压缩包</a>
       </div>
     </article>
   </main>
