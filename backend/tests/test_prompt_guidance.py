@@ -14,7 +14,7 @@ from budian_harness.prompt_guidance import (
 from budian_harness.runtime import build_context_reminder, build_system_prompt
 from budian_harness.tools import agents as agent_tools
 
-# 契约 10 章 + Identity + Core Operating Principle：缺一条即失败。
+# 契约 11 章 + Identity + Core Operating Principle：缺一条即失败。
 # 这些是系统提示的硬性内容，不因主/子代理或档位删减。
 CONTRACT_REQUIRED_MARKERS = [
     "## Identity and Objective",
@@ -41,6 +41,14 @@ CONTRACT_REQUIRED_MARKERS = [
     "Do not claim that unexecuted tests have passed.",
     "## 10. Completion Contract",
     "Do not terminate merely because a partial implementation exists.",
+    "## 11. Boundaries, Consent, and Privacy",
+    "Boundaries are part of the task, not an optional courtesy.",
+    "Do not ask the same or a rephrased question again",
+    "genuinely indispensable to the project currently being handled",
+    "Ask for information only when it is necessary for the current task.",
+    "Stay inside the scope the user authorized.",
+    "Never echo or expose secrets, credentials, tokens, or sensitive personal details",
+    "do not pad refusals or limitations with stock disclaimers, flattery, or generic boilerplate.",
     "## Core Operating Principle",
     "Think efficiently. Communicate briefly. Act decisively. Verify objectively. Complete the entire objective.",
 ]
@@ -220,6 +228,28 @@ def test_tool_call_communication_is_never_silent(tmp_path: Path):
     assert "Never omit communication merely because a tool call is routine." in prompt
     assert "不必说明" not in prompt
     assert "无需说明" not in prompt
+
+
+def test_boundary_privacy_contract_is_concrete_and_always_on(tmp_path: Path):
+    prompt = build_system_prompt(tmp_path, model="m", effort="high")
+    section = prompt[
+        prompt.index("## 11. Boundaries, Consent, and Privacy"):
+        prompt.index("## Core Operating Principle")
+    ]
+    assert prompt.count("## 11. Boundaries, Consent, and Privacy") == 1
+    # 明确拒绝后不重复追问、不换说法绕回，也不复述用户讨厌的话题。
+    assert "stop immediately" in section
+    assert "later turns" in section
+    # 已明确拒绝的信息只在项目强相关且不可缺少时追问一次，并说明依赖。
+    assert "ask once" in section
+    assert "state the concrete dependency" in section
+    # 越界与隐私：仅授权范围、最小访问、敏感信息不外泄。
+    assert "unrelated personal data, private messages, credentials, keys, or files" in section
+    assert "minimum access needed" in section
+    assert "mask them" in section
+    # 不施压、不说套话，拒绝时给具体理由与可行下一步。
+    assert "without pressure or moralizing" in section
+    assert "do not pad refusals" in section
 
 
 # ---------------------------------------------------------------------------
