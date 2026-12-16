@@ -8,9 +8,9 @@ A lightweight local runtime that optimizes the agent and the substrate together.
 
 Current UI version: **1.0.4-1217**
 
-- **Model efficiency** — frozen system prompt with delta-only updates, handoff compaction and per-model economy mode at 384K.
-- **Agent quality** — real tool execution, approval and replay, rule-based read-only short-circuiting and AI review for grey areas.
-- **Ultra Agent Team** — sub-agents run as a team (up to 8 by default); the parent sees a roster and a completion summary each round.
+- **Model efficiency** — delta-only prompt updates, handoff compaction and per-model 384K economy mode.
+- **Tool safety** — real execution, approvals, interruption and replay.
+- **Agent teams** — up to 8 parallel sub-agents by default.
 
 Quick start · Capabilities · Performance · Changelog · Docs · Known limits · [简体中文](README.md)
 
@@ -28,14 +28,14 @@ One script installs on first run, starts the backend and opens the browser (defa
 
 ## Capabilities
 
-- **Chat UI** — responsive chat interface with segmented trace, composer status, model/effort picker, usage details, light/dark themes and the Xiaolan desktop pet.
-- **Tools** — file read/write/edit, read-only `grep` / `glob`, shell, images, web search/fetch, built-in browser and MCP; tool calls can be approved, interrupted and replayed.
-- **Context** — automatic 85% compaction with handoff, large-output externalization and untrusted-content isolation.
-- **Models** — provider presets and OpenAI/Anthropic-compatible endpoints; keys stay local; mid-run switching.
-- **Automation** — slash commands, sub-agent teams, scheduled tasks and deliverable file cards.
-- **ACP** — built-in standard ACP stdio server; supports dsh-go and other compatible clients as a custom Agent.
-- **Auto-update** — check or update manually from About; startup checks are throttled to 24 hours, with update or skip; sha256-verified source archive and rollback on failure.
-- **Lightweight** — FastAPI with a zero-build static frontend.
+- Chat UI: segmented trace, model/effort switching, usage details, light/dark themes, Xiaolan pet
+- Tools: file read/write/edit, `grep` / `glob`, shell, images, web search/fetch, built-in browser, MCP
+- Context: 85% automatic compaction with handoff, large-output externalization, untrusted-content isolation
+- Models: provider presets, OpenAI/Anthropic-compatible endpoints, local keys, mid-run switching
+- Automation: slash commands, sub-agent teams, scheduled tasks, deliverable cards
+- Protocol: standard ACP stdio server, supporting dsh-go and other compatible clients
+- Updates: check/manual update, 24-hour throttling, update/skip, sha256 verification, rollback
+- Stack: FastAPI + zero-build static frontend
 
 ## ACP integration
 
