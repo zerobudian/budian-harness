@@ -15,4 +15,4 @@
 wrangler pages deploy update-site --project-name=budian-updates --branch=main
 ```
 
-客户端每天读取一次 `latest.json`；`version` 或 `commit` 与本地不同即提示更新，确认后由维护进程按 `source.url` / `source.branch` 拉取代码。
+客户端每天读取一次 `latest.json`；`version` 与本地不同即提示更新（`commit` 记录该版本对应的应用源码提交，供维护进程拉取和核对，不单独作为更新判定条件）。
