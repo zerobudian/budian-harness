@@ -78,7 +78,7 @@ def test_agreement_opens_complete_text_in_one_click_from_every_entry():
 def test_agreement_is_formal_and_preserves_existing_facts():
     settings = _read("settings-page.js")
     body = _function_body(settings, "agreementCopyMarkup")
-    assert "正式版 · 更新日期：2026年12月15日 · 版本 {version}" in body
+    assert "正式版 · 更新日期：2026年12月16日 · 版本 {version}" in body
     for heading in (
         "一、协议说明",
         "二、合法使用与用户确认",

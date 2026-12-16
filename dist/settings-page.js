@@ -102,7 +102,7 @@ if (typeof i18nRegister === 'function') i18nRegister({
   '项目官网':'Project website','访问 budian harness 官方网站':'Visit the budian harness website',
   '官方网站':'Official website','budian harness 官网':'budian harness website','将在新标签页打开':'Opens in a new tab',
   // 用户协议正文（正式版，逐节如实翻译）
-  '正式版 · 更新日期：2026年12月15日 · 版本 {version}':'Official release · Updated December 15, 2026 · version {version}',
+  '正式版 · 更新日期：2026年12月16日 · 版本 {version}':'Official release · Updated December 16, 2026 · version {version}',
   '一、协议说明':'1. About this agreement',
   '本协议为 budian harness（以下简称“本产品”）用户协议的正式版。使用本产品前，请阅读并理解本协议全部内容；开始使用本产品，即表示你同意受本协议约束。如不同意，请停止使用。':'This is the official User Agreement for budian harness (the "Product"). Read and understand it in full before using the Product; by starting to use the Product, you agree to be bound by this agreement. If you do not agree, please stop using the Product.',
   '二、合法使用与用户确认':'2. Lawful use and user confirmation',
@@ -607,7 +607,7 @@ function renderAboutSettings(){
 function agreementCopyMarkup(){
   const section=(title,body)=>'<h3>'+t(title)+'</h3><p>'+t(body)+'</p>';
   return '<div class="agreement-copy">'+
-    '<p class="agreement-meta">'+t('正式版 · 更新日期：2026年12月15日 · 版本 {version}',{version:APP_VERSION})+'</p>'+
+    '<p class="agreement-meta">'+t('正式版 · 更新日期：2026年12月16日 · 版本 {version}',{version:APP_VERSION})+'</p>'+
     section('一、协议说明','本协议为 budian harness（以下简称“本产品”）用户协议的正式版。使用本产品前，请阅读并理解本协议全部内容；开始使用本产品，即表示你同意受本协议约束。如不同意，请停止使用。')+
     section('二、合法使用与用户确认','请合法使用本产品，并遵守适用的法律法规及第三方服务条款。你需要确认自己有权访问和处理所选择的文件、工作区与账号。')+
     section('三、用户责任','你需要对授权代理执行的操作以及使用生成结果的方式负责。请在执行重要操作前后检查相关文件、命令与生成结果；本产品按现状提供，不保证模型输出准确、完整。')+
