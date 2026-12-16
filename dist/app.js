@@ -2865,7 +2865,7 @@ function startApplication() {
   try { needsOnboarding=localStorage.getItem('budian-onboarded')!=='true'; } catch {}
   showStartupLoading(()=>{
     if(needsOnboarding)showOnboardingWelcome();
-    else { $('onboarding').hidden=true; onboardingStep=''; }
+    else { $('onboarding').hidden=true; onboardingStep=''; if(typeof window.maybeAutoCheckUpdates==='function')setTimeout(()=>window.maybeAutoCheckUpdates(),300); }
   });
 }
 // 斜杠命令的本地/真实共用：按 id、名称前缀或 1-based 序号解析模型。
@@ -3385,7 +3385,7 @@ document.addEventListener('submit',event=>{
   if(typeof handleSettingsPageSubmit==='function'&&handleSettingsPageSubmit(form,data))return;
   switch(form.id) {
     case 'composer':send();break;
-    case 'providerForm': Object.assign(providers[providerIndex],{name:data.get('name'),url:data.get('url'),protocol:data.get('protocol'),key:data.get('key')});renderSettings();if(onboardingStep==='provider'){closeDialog();$('onboarding').hidden=true;onboardingStep='';try{localStorage.setItem('budian-onboarded','true');}catch{}}toast(t('已保存'));break;
+    case 'providerForm': Object.assign(providers[providerIndex],{name:data.get('name'),url:data.get('url'),protocol:data.get('protocol'),key:data.get('key')});renderSettings();if(onboardingStep==='provider'){closeDialog();$('onboarding').hidden=true;onboardingStep='';try{localStorage.setItem('budian-onboarded','true');}catch{}if(typeof window.maybeAutoCheckUpdates==='function')setTimeout(()=>window.maybeAutoCheckUpdates(),300);}toast(t('已保存'));break;
     case 'modelForm': {const p=providers[providerIndex],index=Number(form.dataset.index),name=data.get('name');if(index===-1)p.models.push(name);else p.models[index]=name;Object.assign(configFor(name),{context:Number(data.get('context')),image:data.has('image'),search:data.has('search'),efforts:[...efforts]});renderSettings();toast(t('模型配置已保存'));break;}
     case 'workspacePathForm': {
       const raw=String(data.get('path')||'').trim();

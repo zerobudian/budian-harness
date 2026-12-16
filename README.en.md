@@ -6,7 +6,7 @@
 
 A lightweight local runtime that optimizes the agent and the substrate together.
 
-Current UI version: **1.0.3-1216** (2026-12-16)
+Current UI version: **1.0.4-1217** (2026-12-16)
 
 - **Model efficiency** — a frozen system prompt with delta-only updates, handoff compaction (the old trajectory is dropped), per-model economy mode at 384K: fewer tokens for the same work.
 - **Agent quality** — tools really run, every step can be approved and replayed, read-only commands are short-circuited by rules and grey areas go to an AI auditor. Capability and precision are not traded away.
@@ -34,6 +34,7 @@ One script installs on first run, starts the backend and opens the browser (defa
 - **Models** — DeepSeek, OpenCode Go, GLM and MiniMax presets plus any OpenAI/Anthropic-compatible endpoint; keys stay local; mid-run model switching.
 - **Automation** — `/plan` `/goal` `/compact` `/model` `/context` commands, sub-agent teams, scheduled tasks and deliverable file cards.
 - **Native ACP** — built-in ACP stdio server that the latest **dsh-go** can attach to natively as a custom Agent, with model/effort selection, session resume, approvals and streaming events.
+- **Auto-update** — About can check for updates or update manually; startup checks are throttled to once per 24 hours and a new version offers **Update / Skip this version**; the source archive is pulled from the pinned GitHub repository and verified by sha256, then a maintenance process applies it, restarts and rolls back on failure.
 - **Lightweight** — FastAPI plus a zero-build static frontend; no Node build chain, no system browser or sandbox dependency.
 
 ## ACP integration (dsh-go)
@@ -85,10 +86,12 @@ Verification on 2026-12-16 (asset version `20261216`): **1233 tests passed**; ZC
 | [`docs/repo-audit-100x.md`](docs/repo-audit-100x.md) | Full-repo audit: opportunities, evidence, risk |
 | [`docs/e2e-real.md`](docs/e2e-real.md) | Feature matrix with a real model and a real MCP server |
 | [`docs/ui-qa/final-qa-report.md`](docs/ui-qa/final-qa-report.md) | Final four-group visual/interaction QA, 52 screenshots and metrics |
+| [`docs/update-site.md`](docs/update-site.md) | Update site, sha256 manifest verification and publishing flow |
 
 ## Known limits
 
 - The desktop scaffold is in the repo, but by decision it is not compiled, signed or auto-updated for now; the day-to-day deliverable is the responsive web UI (`./start.sh` + browser).
+- Source auto-update currently supports only a Git source checkout whose branch can fast-forward; desktop package updates are not wired yet.
 - Remote device control remains a `501` API placeholder and never returns fabricated data; the ZCode v4 conversation shell no longer shows the experimental front-end entry.
 - The chat page still keeps a visible 48px title bar; an sr-only header remains a follow-up P1 (not part of this release).
 - Compaction token counts are CJK-weighted estimates, not tokenizer-exact; original events are never deleted.

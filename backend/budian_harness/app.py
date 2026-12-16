@@ -7,6 +7,7 @@ import logging
 import mimetypes
 import os
 import secrets as secure_random
+import sys
 import tempfile
 from collections import OrderedDict
 from contextlib import asynccontextmanager
@@ -61,6 +62,7 @@ from .questions import QuestionError
 from .session_stats import StatsAccumulator, collect_session_stats
 from .skills import SkillError, SkillManager
 from .store import EventStore, utc_now
+from .updates import UpdateError, UpdateManager
 from .tools.state import (
     GoalStateError,
     goal_deleted,
@@ -231,6 +233,14 @@ class BasicSettingsBody(BaseModel):
     max_subagents: int | None = Field(default=None, ge=1, le=8)
     approval_auditor: bool | None = None
     cache_prewarm: bool | None = None
+
+
+class UpdateCheckBody(BaseModel):
+    force: bool = False
+
+
+class UpdateVersionBody(BaseModel):
+    version: str = Field(min_length=1, max_length=64)
 
 
 def _validate_session_workspace(workspace: str) -> None:
@@ -694,6 +704,22 @@ def create_app(
 
     app = FastAPI(title="Budian Harness Backend", version=VERSION, lifespan=lifespan)
     app.state.settings = settings
+    parent_pid: int | None = None
+    try:
+        if "--parent-pid" in sys.argv:
+            parent_pid = int(sys.argv[sys.argv.index("--parent-pid") + 1])
+    except (ValueError, IndexError):
+        parent_pid = None
+    app.state.update_manager = UpdateManager(
+        data_dir=settings.data_dir,
+        ui_dir=settings.ui_dir,
+        host=settings.host,
+        port=settings.port,
+        mock=settings.provider == "mock" or settings.mock_only,
+        serve_ui=settings.serve_ui,
+        open_browser="--open" in sys.argv,
+        parent_pid=parent_pid,
+    )
     # The browser gets an opaque, process-local session, never the API token.
     browser_session = secure_random.token_urlsafe(32)
     cookie_name = "budian_session"
@@ -1871,6 +1897,40 @@ def create_app(
         if prewarmer is not None and isinstance(payload.get("cache_prewarm"), bool):
             prewarmer.enabled = bool(result.get("cache_prewarm", True))
         return result
+
+    @app.get("/api/update/state", dependencies=[Depends(auth)])
+    def read_update_state() -> dict[str, Any]:
+        manager: UpdateManager = app.state.update_manager
+        return manager.snapshot()
+
+    @app.post("/api/update/check", dependencies=[Depends(auth)])
+    def check_for_update(body: UpdateCheckBody) -> dict[str, Any]:
+        manager: UpdateManager = app.state.update_manager
+        try:
+            return manager.check(force=body.force)
+        except UpdateError as exc:
+            raise HTTPException(status_code=502, detail=str(exc)) from exc
+
+    @app.post("/api/update/skip", dependencies=[Depends(auth)])
+    def skip_update(body: UpdateVersionBody) -> dict[str, Any]:
+        manager: UpdateManager = app.state.update_manager
+        try:
+            return manager.skip(body.version)
+        except UpdateError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+    @app.get("/api/update/status", dependencies=[Depends(auth)])
+    def read_update_status() -> dict[str, Any]:
+        manager: UpdateManager = app.state.update_manager
+        return manager.status()
+
+    @app.post("/api/update/apply", dependencies=[Depends(auth)])
+    def apply_update(body: UpdateVersionBody) -> dict[str, Any]:
+        manager: UpdateManager = app.state.update_manager
+        try:
+            return manager.apply(body.version)
+        except UpdateError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
 
     @app.get("/api/settings/token-usage", dependencies=[Depends(auth)])
     def local_token_usage() -> dict[str, int]:

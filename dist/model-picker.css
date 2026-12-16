@@ -677,6 +677,14 @@ dialog:has(.skill-install-dialog) .dialog-head .icon-btn svg { width:15px;height
 .settings-page .about-header h3 { margin:0;font-size:22px; }
 .about-header p { margin:4px 0 0;color:var(--muted);font-size:13px; }
 .about-links,.about-feedback { border-top:1px solid var(--line); }
+.about-updates { margin-top:28px;border-top:1px solid var(--line);padding-top:14px; }
+.about-updates .agent-info-heading { margin:0 0 6px; }
+.about-update-row { display:flex;align-items:center;justify-content:space-between;gap:16px;padding:12px 0;flex-wrap:wrap; }
+.about-update-copy { display:grid;gap:4px;min-width:0; }
+.about-update-copy strong { font-size:14px;font-weight:600; }
+.about-update-status { color:var(--muted);font-size:12px;line-height:1.5; }
+.about-update-actions { display:flex;gap:8px;flex-wrap:wrap; }
+.about-update-actions button { min-height:34px;padding:7px 12px; }
 .about-row { display:flex;align-items:center;justify-content:space-between;gap:12px;padding:15px 0;min-height:68px;border-bottom:1px solid var(--line);color:var(--ink);text-decoration:none; }
 a.about-row:hover strong { color:#3479e3; }
 .about-pending { color:var(--muted);font-size:12px;white-space:nowrap; }
@@ -702,6 +710,17 @@ a.about-row:hover strong { color:#3479e3; }
 .agreement-copy { padding:8px 22px 24px;color:var(--ink);font-size:14px;line-height:1.75;max-height:60dvh;overflow:auto; }
 .agreement-copy h3 { margin:18px 0 4px;font-size:14px;font-weight:600; }
 .agreement-copy p { margin:0;color:var(--muted); }
+.update-dialog { padding:8px 22px 22px; }
+.update-dialog h3 { margin:18px 0 8px;font-size:14px; }
+.update-dialog .update-summary { margin:0 0 6px; }
+.update-dialog .meta { margin:0;color:var(--muted);font-size:12px; }
+.update-notes { margin:6px 0 12px;padding-left:20px;color:var(--muted);font-size:13px;line-height:1.7; }
+.update-notes li { margin:3px 0; }
+.update-dialog-actions { display:flex;justify-content:flex-end;gap:10px;margin-top:18px; }
+.update-progress { padding:10px 22px 24px;display:grid;gap:10px; }
+.update-progress-message { display:flex;align-items:center;gap:8px;margin:0;font-weight:600; }
+.update-progress-detail { margin:0;color:var(--muted);font-size:13px;line-height:1.6; }
+.update-progress button[hidden] { display:none; }
 /* Language control stays compact while preserving comfortable touch targets. */
 .language-trigger { max-width:300px;min-height:42px;padding:8px 11px;font-size:14px; }
 .popover.language-popover { width:178px;min-width:0;padding:4px;border-radius:10px; }

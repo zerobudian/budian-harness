@@ -5,6 +5,22 @@
 if (typeof i18nRegister === 'function') i18nRegister({
   // 标签页（内部标识符仍是中文原文，仅在展示点套 t()）与基础设置
   '基础':'Basics','模型':'Models','关于':'About','设置分类':'Settings sections','基础设置':'Basic settings',
+  '版本更新':'Version updates','检查与管理更新':'Check and manage updates','检查更新':'Check for updates',
+  '手动更新':'Manual update','尚未检查更新':'Not checked yet','上次检查：{time}':'Last checked: {time}',
+  '发现新版本 {version}':'New version {version}','已跳过版本 {version}':'Skipped version {version}',
+  '已跳过此版本':'Skipped this version','正在检查更新…':'Checking for updates…','已是最新版本':'You are up to date',
+  '当前版本：{current} → {latest}':'Current: {current} → {latest}','发布日期：{date}':'Released: {date}',
+  '更新日志':'Changelog','暂无更新说明':'No release notes','更新':'Update','跳过此版本':'Skip this version',
+  '此版本已被跳过；你仍可手动更新。':'This version was skipped; you can still update manually.',
+  '更新会下载源码并校验 sha256，随后重启本地服务；当前对话页面会短暂断开。':'The update downloads source and verifies sha256, then restarts the local service; this page will disconnect briefly.',
+  '正在更新':'Updating','正在启动更新维护进程…':'Starting the update maintenance process…',
+  '正在拉取源码并校验 sha256…':'Pulling source and verifying sha256…','校验通过，正在应用更新…':'Verified; applying the update…',
+  '更新已应用，正在重启服务…':'Update applied; restarting the service…',
+  '更新完成，正在重新加载…':'Update complete; reloading…','服务正在重启…':'Service is restarting…',
+  '更新失败':'Update failed','更新状态':'Update status',
+  '检查更新失败：{detail}':'Update check failed: {detail}',
+  '无法连接更新服务，请稍后重试':'Unable to reach the update service; try again later',
+  '更新等待超时':'Timed out waiting for the update',
   '界面语言':'Interface language','切换语言后会刷新页面，全部界面文案随之切换。':'Switching language reloads the page and updates all interface text.',
   '主题':'Theme','选择主题':'Choose theme','跟随系统':'Follow system','浅色':'Light','深色':'Dark',
   '自定义指令':'Custom instructions','记录你的工作偏好…':'Capture your work preferences…',
@@ -134,7 +150,7 @@ if (typeof i18nRegister === 'function') i18nRegister({
 });
 
 // 版本号只从这里读取，设置页与关于页共用同一份展示文案。
-const APP_VERSION='1.0.3-1216';
+const APP_VERSION='1.0.4-1217';
 function releaseVersionText(){return t('正式版 · 版本 {version}',{version:APP_VERSION});}
 
 // 语言触发器显示当前界面语言（简体中文 / English 是菜单专有名词，不进词典）。
@@ -376,6 +392,7 @@ function renderSettings() {
   const renderers={基础:renderBasicSettings,模型:renderModelSettings,Agents:renderAgentSettings,关于:renderAboutSettings};
   if(settingsTab==='模型'&&!$('settingsTokenUsage'))refreshTokenUsage();
   mountSettingsPage('<div class="settings-layout"><nav class="settings-nav" aria-label="'+t('设置分类')+'">'+Object.keys(renderers).map(tab=>button('settings-tab',t(tab),tab,tab===settingsTab?'selected':'')).join('')+'</nav><div class="settings-content">'+renderers[settingsTab]()+'</div></div>');
+  if(settingsTab==='关于')refreshUpdateStateLine();
   if(providerData.request)providerData.request.then(()=>{
     if(!$('settingsPage').hidden&&settingsTab==='模型')renderSettings();
   });
@@ -602,8 +619,154 @@ async function openAboutWebsite(){
   else window.location.assign(destination);
 }
 function renderAboutSettings(){
-  return '<div class="about-header"><span class="budian about-mascot" aria-hidden="true"></span><div><h3>budian harness</h3><p>'+t('让想法，开始构建。')+'</p><p class="about-version-line">'+releaseVersionText()+'</p></div></div><div class="about-links"><button type="button" class="about-row about-link-button" data-do="about-agreement"><span><strong>'+t('用户协议')+'</strong><small>'+t('使用条款与约定 · 正式版')+'</small></span>'+icon('chevron')+'</button><a class="about-row" href="https://github.com/zerobudian/budian-harness" target="_blank" rel="noopener noreferrer"><span><strong>'+t('GitHub 仓库')+'</strong><small>github.com/zerobudian/budian-harness</small></span><span class="about-address" aria-hidden="true">↗</span></a></div><div class="about-feedback"><div class="agent-info-heading">'+t('联系我们')+'</div><a href="mailto:zerobudian@gmail.com?subject=%E4%BD%BF%E7%94%A8%E4%BD%93%E9%AA%8C%E5%8F%8D%E9%A6%88" class="about-row"><span><strong>'+t('使用体验与建议')+'</strong><small>'+t('分享你对产品的想法')+'</small></span><span class="about-address">zerobudian@gmail.com</span></a><a href="mailto:zerobudian@gmail.com?subject=Bug%20%E5%8F%8D%E9%A6%88" class="about-row"><span><strong>'+t('Bug 反馈')+'</strong><small>'+t('告诉我们遇到的问题')+'</small></span><span class="about-address">zerobudian@gmail.com</span></a></div><section class="about-website" aria-labelledby="aboutWebsiteHeading"><div class="agent-info-heading" id="aboutWebsiteHeading">'+t('官方网站')+'</div><button type="button" class="about-row about-link-button about-website-row" data-do="about-website" aria-label="'+escapeHTML(t('项目官网')+' · '+t('budian harness 官网')+' · '+t('将在新标签页打开'))+'"><span class="about-website-copy"><span class="about-website-title"><strong>'+t('项目官网')+'</strong><span class="about-website-domain">'+t('budian harness 官网')+'</span></span><small>'+t('访问 budian harness 官方网站')+'</small></span><span class="about-external" aria-hidden="true">↗</span></button></section>';
+  return '<div class="about-header"><span class="budian about-mascot" aria-hidden="true"></span><div><h3>budian harness</h3><p>'+t('让想法，开始构建。')+'</p><p class="about-version-line">'+releaseVersionText()+'</p></div></div><div class="about-links"><button type="button" class="about-row about-link-button" data-do="about-agreement"><span><strong>'+t('用户协议')+'</strong><small>'+t('使用条款与约定 · 正式版')+'</small></span>'+icon('chevron')+'</button><a class="about-row" href="https://github.com/zerobudian/budian-harness" target="_blank" rel="noopener noreferrer"><span><strong>'+t('GitHub 仓库')+'</strong><small>github.com/zerobudian/budian-harness</small></span><span class="about-address" aria-hidden="true">↗</span></a></div>'+updateAboutMarkup()+'<div class="about-feedback"><div class="agent-info-heading">'+t('联系我们')+'</div><a href="mailto:zerobudian@gmail.com?subject=%E4%BD%BF%E7%94%A8%E4%BD%93%E9%AA%8C%E5%8F%8D%E9%A6%88" class="about-row"><span><strong>'+t('使用体验与建议')+'</strong><small>'+t('分享你对产品的想法')+'</small></span><span class="about-address">zerobudian@gmail.com</span></a><a href="mailto:zerobudian@gmail.com?subject=Bug%20%E5%8F%8D%E9%A6%88" class="about-row"><span><strong>'+t('Bug 反馈')+'</strong><small>'+t('告诉我们遇到的问题')+'</small></span><span class="about-address">zerobudian@gmail.com</span></a></div><section class="about-website" aria-labelledby="aboutWebsiteHeading"><div class="agent-info-heading" id="aboutWebsiteHeading">'+t('官方网站')+'</div><button type="button" class="about-row about-link-button about-website-row" data-do="about-website" aria-label="'+escapeHTML(t('项目官网')+' · '+t('budian harness 官网')+' · '+t('将在新标签页打开'))+'"><span class="about-website-copy"><span class="about-website-title"><strong>'+t('项目官网')+'</strong><span class="about-website-domain">'+t('budian harness 官网')+'</span></span><small>'+t('访问 budian harness 官方网站')+'</small></span><span class="about-external" aria-hidden="true">↗</span></button></section>';
 }
+let updateStateCache=null, updateAutoStarted=false, updateActionBusy=false;
+function updateTimeText(iso){
+  try{
+    if(!iso)return '';
+    const date=new Date(iso),lang=typeof budianLang==='function'?budianLang():'zh';
+    if(Number.isNaN(date.getTime()))return String(iso);
+    return date.toLocaleString(lang==='en'?'en-US':'zh-CN',{month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit'});
+  }catch{return String(iso||'');}
+}
+function updateStatusText(state){
+  if(!state)return t('尚未检查更新');
+  if(state.update_available&&state.latest)return t('发现新版本 {version}',{version:state.latest.version})+(state.skipped?' · '+t('已跳过此版本'):'');
+  if(state.skipped_version)return t('已跳过版本 {version}',{version:state.skipped_version});
+  if(state.last_check_at)return t('上次检查：{time}',{time:updateTimeText(state.last_check_at)});
+  return t('尚未检查更新');
+}
+function updateAboutMarkup(){
+  return '<div class="about-updates"><div class="agent-info-heading">'+t('版本更新')+'</div><div class="about-update-row"><div class="about-update-copy"><strong>'+t('检查与管理更新')+'</strong><small class="about-update-status" id="updateStatus">'+escapeHTML(updateStatusText(updateStateCache))+'</small></div><div class="about-update-actions">'+button('update-check',t('检查更新'),undefined,'secondary')+button('update-manual',t('手动更新'),undefined,'secondary')+'</div></div></div>';
+}
+function updateStatusLine(state){
+  updateStateCache=state||updateStateCache;
+  const el=$('updateStatus');
+  if(el)el.textContent=updateStatusText(updateStateCache);
+}
+async function updateFetch(path,options){
+  const init=Object.assign({cache:'no-store',headers:{Accept:'application/json'}},options||{});
+  if(init.body!==undefined&&typeof init.body!=='string')init.body=JSON.stringify(init.body);
+  if(init.body!==undefined)init.headers['Content-Type']='application/json';
+  const response=await fetch(path,init);
+  let data=null;
+  try{data=await response.json();}catch{}
+  if(!response.ok){
+    const detail=data&&typeof data.detail==='string'&&data.detail?data.detail:('HTTP '+response.status);
+    throw new Error(detail);
+  }
+  return data||{};
+}
+async function refreshUpdateStateLine(){
+  try{updateStatusLine(await updateFetch('/api/update/state'));}catch{}
+}
+function updateNotesMarkup(latest){
+  const entries=latest&&Array.isArray(latest.changelog)?latest.changelog:[];
+  const entry=entries.find(item=>item&&item.version===latest.version)||entries[0];
+  const changes=entry&&Array.isArray(entry.changes)?entry.changes:[];
+  if(!changes.length)return '<p class="settings-note">'+t('暂无更新说明')+'</p>';
+  return '<ul class="update-notes">'+changes.map(change=>'<li>'+escapeHTML(String(change))+'</li>').join('')+'</ul>';
+}
+function openUpdateDialog(data){
+  const latest=data&&data.latest?data.latest:{};
+  const current=data&&data.current_version?data.current_version:APP_VERSION;
+  const version=latest.version||'';
+  const released=latest.released_at?String(latest.released_at).slice(0,10):'';
+  const content='<div class="update-dialog">'+
+    '<p class="update-summary">'+t('当前版本：{current} → {latest}',{current:escapeHTML(current),latest:escapeHTML(version)})+'</p>'+
+    (released?'<p class="meta">'+t('发布日期：{date}',{date:escapeHTML(released)})+'</p>':'')+
+    (data&&data.skipped?'<p class="settings-note">'+t('此版本已被跳过；你仍可手动更新。')+'</p>':'')+
+    '<h3>'+t('更新日志')+'</h3>'+updateNotesMarkup(latest)+
+    '<p class="settings-note">'+t('更新会下载源码并校验 sha256，随后重启本地服务；当前对话页面会短暂断开。')+'</p>'+
+    '<div class="actions update-dialog-actions">'+
+    '<button type="button" class="secondary" data-do="update-skip" data-value="'+escapeHTML(version)+'">'+t('跳过此版本')+'</button>'+
+    '<button type="button" class="primary" data-do="update-apply" data-value="'+escapeHTML(version)+'">'+t('更新')+'</button>'+
+    '</div></div>';
+  dialog(t('发现新版本 {version}',{version:escapeHTML(version)}),content);
+}
+function updateProgressText(state,detail){
+  const messages={starting:t('正在启动更新维护进程…'),pulling:t('正在拉取源码并校验 sha256…'),applying:t('校验通过，正在应用更新…'),restarting:t('更新已应用，正在重启服务…'),completed:t('更新完成，正在重新加载…'),failed:t('更新失败')};
+  return messages[state]||detail||t('更新状态');
+}
+function renderUpdateProgress(state,detail){
+  const failed=state==='failed';
+  const message=$('updateProgressMessage'),details=$('updateProgressDetail'),spinner=$('updateProgressSpinner'),close=$('updateProgressClose');
+  if(message)message.textContent=updateProgressText(state,detail);
+  if(details)details.textContent=detail||'';
+  if(spinner)spinner.hidden=failed||state==='completed';
+  if(close)close.hidden=!failed;
+}
+function openUpdateProgressDialog(){
+  dialog(t('正在更新'),'<div class="update-progress"><p class="update-progress-message" role="status"><span class="spinner" id="updateProgressSpinner" aria-hidden="true"></span><span id="updateProgressMessage">'+t('正在启动更新维护进程…')+'</span></p><p class="update-progress-detail" id="updateProgressDetail"></p><div class="actions"><button type="button" class="primary" id="updateProgressClose" data-do="close-dialog" hidden>'+t('关闭')+'</button></div></div>');
+}
+async function pollUpdateStatus(){
+  for(let attempt=0;attempt<300;attempt++){
+    try{
+      const status=await updateFetch('/api/update/status');
+      if(status.state==='completed'){
+        renderUpdateProgress('completed','');
+        window.setTimeout(()=>{try{location.reload();}catch{}},700);
+        return;
+      }
+      if(status.state==='failed'){
+        renderUpdateProgress('failed',status.error||t('更新失败'));
+        return;
+      }
+      renderUpdateProgress(status.state||'starting','');
+    }catch(_){
+      renderUpdateProgress('restarting',t('服务正在重启…'));
+    }
+    await new Promise(resolve=>window.setTimeout(resolve,1000));
+  }
+  renderUpdateProgress('failed',t('更新等待超时'));
+}
+async function applyUpdate(version){
+  openUpdateProgressDialog();
+  try{
+    await updateFetch('/api/update/apply',{method:'POST',body:{version:String(version||'')}});
+    pollUpdateStatus();
+  }catch(error){
+    renderUpdateProgress('failed',error&&error.message?error.message:t('更新失败'));
+  }
+}
+async function runUpdateCheck(manual){
+  updateStatusLine(Object.assign({},updateStateCache||{},{last_check_at:null}));
+  const el=$('updateStatus');if(el)el.textContent=t('正在检查更新…');
+  try{
+    const result=await updateFetch('/api/update/check',{method:'POST',body:{force:true}});
+    updateStatusLine(result);
+    if(!(result.update_available&&result.latest)){toast(t('已是最新版本'));return;}
+    if(manual){await applyUpdate(result.latest.version);return;}
+    openUpdateDialog(result);
+  }catch(error){
+    const detail=error&&error.message?error.message:t('无法连接更新服务，请稍后重试');
+    toast(t('检查更新失败：{detail}',{detail}));
+    refreshUpdateStateLine();
+  }
+}
+async function skipUpdateVersion(version){
+  try{
+    const result=await updateFetch('/api/update/skip',{method:'POST',body:{version:String(version||'')}});
+    updateStatusLine(result);
+    closeDialog();
+    toast(t('已跳过版本 {version}',{version:version}));
+  }catch(error){
+    toast(error&&error.message?error.message:t('更新失败'));
+  }
+}
+async function maybeAutoCheckUpdates(){
+  if(updateAutoStarted)return;
+  updateAutoStarted=true;
+  try{
+    const result=await updateFetch('/api/update/check',{method:'POST',body:{force:false}});
+    updateStatusLine(result);
+    if(result.checked&&result.update_available&&!result.skipped&&result.should_prompt&&result.latest){
+      openUpdateDialog(result);
+    }
+  }catch(_){}
+}
+window.maybeAutoCheckUpdates=maybeAutoCheckUpdates;
 function agreementCopyMarkup(){
   const section=(title,body)=>'<h3>'+t(title)+'</h3><p>'+t(body)+'</p>';
   return '<div class="agreement-copy">'+
@@ -825,6 +988,10 @@ function handleSettingsPageAction(action,value,element) {
   if(action==='setup-preset'){beginProviderPreset(value,element);return true;}
   if(action==='setup-back'){setupProviderEditing=false;settingsDraft=null;settingsSelectedProviderId=null;showApiSetup();return true;}
   if(action==='about-agreement'){dialog(t('用户协议'),agreementCopyMarkup());return true;}
+  if(action==='update-check'){if(!updateActionBusy){updateActionBusy=true;runUpdateCheck(false).finally(()=>{updateActionBusy=false;});}return true;}
+  if(action==='update-manual'){if(!updateActionBusy){updateActionBusy=true;runUpdateCheck(true).finally(()=>{updateActionBusy=false;});}return true;}
+  if(action==='update-skip'){skipUpdateVersion(value);return true;}
+  if(action==='update-apply'){applyUpdate(value);return true;}
   if(action==='confirm-provider-rebind'||action==='cancel-provider-rebind'){
     const resolve=providerRebindResolver;providerRebindResolver=null;
     closeDialog();
