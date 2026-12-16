@@ -29,7 +29,7 @@ One script installs on first run, starts the backend and opens the browser (defa
 ## Capabilities
 
 - **Chat UI** — responsive ZCode v4 experience: segmented trace, composer status, model/effort picker, usage details, light/dark themes and the Xiaolan desktop pet.
-- **Tools** — files, shell, images, web search/fetch, built-in browser and MCP; every event is persisted, approvable, interruptible and replayable.
+- **Tools** — file read/write/edit, dedicated read-only `grep` / `glob` (regex search and pattern discovery), shell, images, web search/fetch, built-in browser and MCP; every event is persisted, approvable, interruptible and replayable.
 - **Context** — automatic 85% compaction with handoff, large-output externalization, untrusted-content envelope.
 - **Models** — DeepSeek, OpenCode Go, GLM and MiniMax presets plus any OpenAI/Anthropic-compatible endpoint; keys stay local; mid-run model switching.
 - **Automation** — `/plan` `/goal` `/compact` `/model` `/context` commands, sub-agent teams, scheduled tasks and deliverable file cards.
