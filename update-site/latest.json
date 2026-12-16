@@ -1,0 +1,33 @@
+{
+  "schema": 1,
+  "product": "budian-harness",
+  "channel": "stable",
+  "version": "1.0.3-1216",
+  "released_at": "2026-12-16T16:20:26+08:00",
+  "commit": "440502a3d457558ce9b42548290361962b1b22d3",
+  "source": {
+    "type": "git",
+    "url": "https://github.com/zerobudian/budian-harness.git",
+    "branch": "main"
+  },
+  "changelog": [
+    {
+      "version": "1.0.3-1216",
+      "date": "2026-12-16",
+      "changes": [
+        "界面版本更新为 1.0.3-1216",
+        "新增 ACP stdio 接入，支持被 dsh-go 作为自定义 Agent 接入",
+        "README 精简并补充当前版本与 ACP 说明"
+      ]
+    },
+    {
+      "version": "1.0.2-1216",
+      "date": "2026-12-16",
+      "changes": [
+        "完成审计整改阶段 2A、2B、3 及离线回归测试",
+        "新增小蓝桌宠设置、事件驱动与 Tauri 窗口接入",
+        "更新 README 中英文能力说明与验收记录"
+      ]
+    }
+  ]
+}

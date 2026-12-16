@@ -1,0 +1,64 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>budian harness 更新检查</title>
+  <style>
+    :root{color-scheme:light dark;--bg:#f5f7fb;--card:#fff;--ink:#1b2430;--muted:#637083;--line:#dfe6f0;--accent:#3479e3}
+    @media(prefers-color-scheme:dark){:root{--bg:#101720;--card:#182230;--ink:#eef3fa;--muted:#9aa9bd;--line:#2b394c;--accent:#7aa9ff}}
+    *{box-sizing:border-box}
+    body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.6 -apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif}
+    main{max-width:720px;margin:0 auto;padding:28px 16px 48px}
+    article{background:var(--card);border:1px solid var(--line);border-radius:16px;padding:22px;box-shadow:0 18px 40px -30px rgba(27,36,48,.5)}
+    h1{margin:0 0 4px;font-size:22px}
+    h2{margin:24px 0 10px;font-size:16px}
+    p{margin:6px 0;color:var(--muted)}
+    .version{display:inline-block;margin-top:10px;padding:5px 10px;border-radius:99px;background:rgba(52,121,227,.12);color:var(--accent);font-weight:700}
+    code{font-family:ui-monospace,SFMono-Regular,Consolas,monospace;font-size:13px;word-break:break-all}
+    ul{padding-left:20px;margin:8px 0}
+    li{margin:4px 0}
+    .entry{padding:14px 0;border-top:1px solid var(--line)}
+    .entry:first-child{border-top:0;padding-top:0}
+    .meta{font-size:12px;color:var(--muted)}
+    .links{margin-top:18px;display:flex;gap:14px;flex-wrap:wrap}
+    a{color:var(--accent)}
+  </style>
+</head>
+<body>
+  <main>
+    <article>
+      <h1>budian harness 更新检查</h1>
+      <p>供客户端每日读取版本号与更新日志；机器可读清单位于 <a href="latest.json">latest.json</a>。</p>
+      <div class="version" id="version">1.0.3-1216</div>
+      <h2>当前发布</h2>
+      <p>发布日期：<code>2026-12-16</code></p>
+      <p>源码提交：<code>440502a3d457558ce9b42548290361962b1b22d3</code></p>
+      <h2>更新日志</h2>
+      <div id="changelog">
+        <div class="entry">
+          <strong>1.0.3-1216</strong> <span class="meta">2026-12-16</span>
+          <ul>
+            <li>界面版本更新为 1.0.3-1216</li>
+            <li>新增 ACP stdio 接入，支持被 dsh-go 作为自定义 Agent 接入</li>
+            <li>README 精简并补充当前版本与 ACP 说明</li>
+          </ul>
+        </div>
+        <div class="entry">
+          <strong>1.0.2-1216</strong> <span class="meta">2026-12-16</span>
+          <ul>
+            <li>完成审计整改阶段 2A、2B、3 及离线回归测试</li>
+            <li>新增小蓝桌宠设置、事件驱动与 Tauri 窗口接入</li>
+            <li>更新 README 中英文能力说明与验收记录</li>
+          </ul>
+        </div>
+      </div>
+      <div class="links">
+        <a href="https://github.com/zerobudian/budian-harness">GitHub 仓库</a>
+        <a href="latest.json">latest.json</a>
+        <a href="https://github.com/zerobudian/budian-harness/archive/refs/heads/main.zip">源码压缩包</a>
+      </div>
+    </article>
+  </main>
+</body>
+</html>
