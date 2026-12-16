@@ -947,14 +947,14 @@ class AcpServer:
             return {
                 "protocolVersion": PROTOCOL_VERSION,
                 "agentCapabilities": {
-                    "loadSession": False,
+                    "loadSession": True,
                     "promptCapabilities": {
                         "image": True,
                         "audio": False,
                         "embeddedContext": True,
                     },
                     "mcpCapabilities": {"http": False, "sse": False},
-                    "sessionCapabilities": {"options": {}},
+                    "sessionCapabilities": {"options": {}, "resume": {}},
                 },
                 "agentInfo": {
                     "name": "budian-harness",
@@ -969,6 +969,10 @@ class AcpServer:
             return {}
         if method == "session/new":
             return self._new_session(params)
+        if method == "session/load":
+            return await self._load_session(params, replay=True)
+        if method == "session/resume":
+            return await self._load_session(params, replay=False)
         if method == "session/options":
             return self._session_options(params)
         if method == "session/set_config_option":
@@ -1020,6 +1024,156 @@ class AcpServer:
             "sessionId": session_id,
             "configOptions": self._session_config_options(session_id),
         }
+
+    async def _load_session(
+        self, params: dict[str, Any], *, replay: bool,
+    ) -> dict[str, Any]:
+        session_id = params.get("sessionId")
+        if not isinstance(session_id, str) or not session_id:
+            raise AcpError(INVALID_PARAMS, "sessionId is required")
+        session = self.store.get_session(session_id)
+        if session is None:
+            raise AcpError(
+                RESOURCE_NOT_FOUND,
+                "session not found",
+                {"sessionId": session_id},
+            )
+        cwd = params.get("cwd")
+        if not isinstance(cwd, str) or not Path(cwd).is_absolute():
+            raise AcpError(INVALID_PARAMS, "cwd must be an absolute path")
+        if not Path(cwd).is_dir():
+            raise AcpError(INVALID_PARAMS, f"cwd is not a directory: {cwd}")
+        mcp_servers = params.get("mcpServers")
+        if isinstance(mcp_servers, list) and mcp_servers:
+            logger.warning(
+                "ACP client supplied %d MCP server(s); this server uses its own configured MCP",
+                len(mcp_servers),
+            )
+        config_entries = params.get("configOptions")
+        seen_ids: set[str] = set()
+        if isinstance(config_entries, list):
+            for entry in config_entries:
+                if not isinstance(entry, dict):
+                    continue
+                config_id = entry.get("configId")
+                if not isinstance(config_id, str):
+                    continue
+                if config_id in seen_ids:
+                    raise AcpError(INVALID_PARAMS, f"duplicate configId: {config_id}")
+                seen_ids.add(config_id)
+                self._apply_config_value(
+                    session_id, config_id, entry.get("value"), strict=False,
+                )
+        if session_id not in self._bridges:
+            self._bridges[session_id] = SessionBridge(self, session_id)
+            if replay:
+                await self._replay_history(session_id)
+        return {"configOptions": self._session_config_options(session_id)}
+
+    async def _replay_history(self, session_id: str) -> None:
+        for event in self.store.all_events(session_id):
+            event_type = event.get("type")
+            data = event.get("data")
+            if not isinstance(data, dict):
+                continue
+            if event_type == "user.message":
+                if data.get("synthetic") or data.get("injection"):
+                    continue
+                text = data.get("text")
+                if isinstance(text, str) and text:
+                    await self.send_notification("session/update", {
+                        "sessionId": session_id,
+                        "update": {
+                            "sessionUpdate": "user_message_chunk",
+                            "messageId": str(data.get("message_id") or "") or None,
+                            "content": {"type": "text", "text": text},
+                        },
+                    })
+            elif event_type == "assistant.message":
+                message_id = str(data.get("message_id") or "")
+                text = data.get("text")
+                if isinstance(text, str) and text:
+                    await self.send_notification("session/update", {
+                        "sessionId": session_id,
+                        "update": {
+                            "sessionUpdate": "agent_message_chunk",
+                            "messageId": message_id or None,
+                            "content": {"type": "text", "text": text},
+                        },
+                    })
+                reasoning = data.get("reasoning")
+                if isinstance(reasoning, str) and reasoning:
+                    await self.send_notification("session/update", {
+                        "sessionId": session_id,
+                        "update": {
+                            "sessionUpdate": "agent_thought_chunk",
+                            "messageId": f"{message_id}:thinking" if message_id else None,
+                            "content": {"type": "text", "text": reasoning},
+                        },
+                    })
+            elif event_type == "tool.call":
+                call_id = data.get("tool_call_id")
+                if not isinstance(call_id, str) or not call_id:
+                    continue
+                name = str(data.get("name") or "")
+                parsed, raw_input = _parse_tool_arguments(data.get("arguments"))
+                await self.send_notification("session/update", {
+                    "sessionId": session_id,
+                    "update": {
+                        "sessionUpdate": "tool_call",
+                        "toolCallId": call_id,
+                        "title": _tool_title(name, parsed),
+                        "kind": _tool_kind(name),
+                        "status": "pending",
+                        "rawInput": raw_input,
+                    },
+                })
+            elif event_type == "tool.result":
+                call_id = data.get("tool_call_id")
+                if not isinstance(call_id, str) or not call_id:
+                    continue
+                content = data.get("content")
+                if isinstance(content, str):
+                    text = content
+                else:
+                    try:
+                        text = json.dumps(content, ensure_ascii=False)
+                    except (TypeError, ValueError):
+                        text = str(content)
+                if len(text) > MAX_TOOL_RESULT_CHARS:
+                    text = text[:MAX_TOOL_RESULT_CHARS] + "\n…（输出已截断）"
+                await self.send_notification("session/update", {
+                    "sessionId": session_id,
+                    "update": {
+                        "sessionUpdate": "tool_call_update",
+                        "toolCallId": call_id,
+                        "status": "failed" if data.get("is_error") else "completed",
+                        "content": [{
+                            "type": "content",
+                            "content": {"type": "text", "text": text},
+                        }],
+                    },
+                })
+            elif event_type == "plan.updated":
+                items = data.get("items")
+                if not isinstance(items, list):
+                    continue
+                entries = []
+                for raw in items:
+                    if not isinstance(raw, dict):
+                        continue
+                    status = str(raw.get("status") or "pending")
+                    if status not in {"pending", "in_progress", "completed"}:
+                        status = "pending"
+                    entries.append({
+                        "content": str(raw.get("text") or ""),
+                        "priority": "medium",
+                        "status": status,
+                    })
+                await self.send_notification("session/update", {
+                    "sessionId": session_id,
+                    "update": {"sessionUpdate": "plan", "entries": entries},
+                })
 
     def _model_entry(self, model_id: str | None) -> dict[str, Any] | None:
         if not model_id:
