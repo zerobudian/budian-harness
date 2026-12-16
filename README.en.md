@@ -33,7 +33,30 @@ One script installs on first run, starts the backend and opens the browser (defa
 - **Context** — automatic 85% compaction with handoff, large-output externalization, untrusted-content envelope.
 - **Models** — DeepSeek, OpenCode Go, GLM and MiniMax presets plus any OpenAI/Anthropic-compatible endpoint; keys stay local; mid-run model switching.
 - **Automation** — `/plan` `/goal` `/compact` `/model` `/context` commands, sub-agent teams, scheduled tasks and deliverable file cards.
+- **Native ACP** — built-in ACP stdio server that the latest **dsh-go** can attach to natively as a custom Agent, with model/effort selection, session resume, approvals and streaming events.
 - **Lightweight** — FastAPI plus a zero-build static frontend; no Node build chain, no system browser or sandbox dependency.
+
+## ACP integration (dsh-go)
+
+The backend ships a standard Agent Client Protocol (ACP) stdio server. The latest **dsh-go** can use it natively as a custom ACP Agent — no extra bridge or proxy process. Verified with **DSH Go 2.0.0 (12160327)** (original author ccch1mneyyy · [chimneys.ai](https://chimneys.ai)).
+
+```sh
+# The venv is created by the first ./start.sh run, or create it yourself
+./backend/.venv/bin/budian-harness --acp --data-dir backend/.runtime
+# offline mock:
+./backend/.venv/bin/budian-harness --acp --mock --data-dir backend/.runtime
+```
+
+In dsh-go open 「自定义 Agent → 添加 Agent」 and put the launch command above in the command field (an absolute path is recommended, e.g. `/your/path/budian-harness/backend/.venv/bin/budian-harness --acp --data-dir /your/path/budian-harness/backend/.runtime`).
+
+Standard ACP features exposed:
+
+- **Models and reasoning effort** — `configOptions` on `session/new` (model and thought level selectors), persisted per session, plus `session/set_config_option` and `session/options`.
+- **Session management** — `session/load` (history replay), `session/resume`, `session/list`, `session/set_title`, `session/close`, `session/delete`, `session/set_mode` (approval / full access).
+- **Interaction** — streamed thoughts and messages, tool calls/results, plans, context usage, available slash commands; sensitive tool approvals and `ask_user` map to `session/request_permission`.
+- **Inputs** — `text`, `resource_link`, `resource` (text and image blobs) and `image`.
+
+See [`backend/README.md`](backend/README.md) for protocol details and known limits; client-supplied `mcpServers`, audio input and boolean config options are not supported yet.
 
 ## Performance
 

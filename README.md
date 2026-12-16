@@ -33,7 +33,30 @@ cd budian-harness
 - **上下文** — 85% 自动压缩交接、大输出外置、第三方内容不可信信封。
 - **模型** — DeepSeek/OpenCode Go/GLM/MiniMax 预设与任意 OpenAI/Anthropic 兼容端点，Key 仅存本机，支持运行中换模型。
 - **自动化** — `/plan` `/goal` `/compact` `/model` `/context` 快捷命令、子代理团队、定时任务与交付文件卡片。
+- **ACP 原生接入** — 内置 ACP stdio 服务器，可被最新版 **dsh-go** 作为自定义 Agent 原生接入：模型/推理强度选择、会话恢复、审批与流式事件开箱即用。
 - **轻量** — FastAPI + 零构建静态前端，无 Node 构建链，不依赖系统浏览器或沙箱。
+
+## ACP 接入（dsh-go）
+
+内置标准 Agent Client Protocol（ACP）stdio 服务器，最新版 **dsh-go** 可以直接把它作为自定义 ACP Agent 原生接入，不需要额外桥接或代理进程。已适配 **DSH Go 2.0.0（12160327）**（原作者 ccch1mneyyy · [chimneys.ai](https://chimneys.ai)）。
+
+```sh
+# 首次需要先准备 venv（执行过 ./start.sh 就已就绪）
+./backend/.venv/bin/budian-harness --acp --data-dir backend/.runtime
+# 离线 mock：
+./backend/.venv/bin/budian-harness --acp --mock --data-dir backend/.runtime
+```
+
+在 dsh-go 的「自定义 Agent → 添加 Agent」里，命令填上面的启动命令（建议用机器上的绝对路径，例如 `/你的路径/budian-harness/backend/.venv/bin/budian-harness --acp --data-dir /你的路径/budian-harness/backend/.runtime`），名称随意。
+
+接入后可用标准 ACP 能力：
+
+- **模型与推理强度** — 通过 `session/new` 的 `configOptions` 提供模型和 thought level 下拉，切换后写入会话设置，支持 `session/set_config_option` 与 `session/options`。
+- **会话管理** — `session/load`（回放历史）、`session/resume`、`session/list`、`session/set_title`、`session/close`、`session/delete`、`session/set_mode`（审批 / 完全权限）。
+- **交互** — 思考与正文流式输出、工具调用与结果、计划、上下文用量、可用斜杠命令；敏感工具审批和 `ask_user` 提问映射为 `session/request_permission`。
+- **输入** — `text`、`resource_link`、`resource`（文本及图片 blob）、`image`。
+
+协议细节与已知边界见 [`backend/README.md`](backend/README.md)；`mcpServers` 由客户端传入、音频输入和布尔型 config option 暂不支持。
 
 ## 性能
 
