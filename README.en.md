@@ -12,7 +12,7 @@ Current UI version: **1.0.4-1217** (2026-12-16)
 - **Agent quality** — tools really run, every step can be approved and replayed, read-only commands are short-circuited by rules and grey areas go to an AI auditor. Capability and precision are not traded away.
 - **Ultra Agent Team** — sub-agents run as a team (up to 8 by default); the parent sees a roster every round and gets a summary plus an event id on completion, so large tasks really split.
 
-Quick start · Capabilities · Performance · Docs · Known limits · [简体中文](README.md)
+Quick start · Capabilities · Performance · Changelog · Docs · Known limits · [简体中文](README.md)
 
 ## Quick start
 
@@ -75,6 +75,26 @@ See [`backend/README.md`](backend/README.md) for protocol details and known limi
 87% of end-to-end time is model generation plus network; zeroing all local work yields only 1.147x, so we do not promise 100x — we promise to push every local layer down to the floor. Details: [`docs/optimization-report.md`](docs/optimization-report.md).
 
 Verification on 2026-12-16 (asset version `20261216`): **1233 tests passed**; ZCode v4 parity QA **23/23** in all four groups (390/1440 x light/dark) with 52 screenshots; visual checks ran in headless Chromium, not on real Safari/WKWebView devices. See [`docs/ui-qa/final-qa-report.md`](docs/ui-qa/final-qa-report.md).
+
+## Changelog
+
+### 1.0.4-1217 (2026-12-16)
+
+- About now offers **Check for updates / Manual update**; startup checks are throttled to once every 24 hours.
+- The new-version dialog offers **Update / Skip this version**; skipping suppresses automatic prompts for that version only, while higher versions still notify.
+- The update manifest pins the official GitHub repository, commit and source-archive `sha256`; the client downloads the archive from the official repository and verifies `sha256`, the packaged version and backend syntax.
+- The maintenance worker only fast-forwards; a local branch that is ahead or diverged, a dirty working tree or a mismatched branch is rejected. It restarts the service and health-checks it, rolling back on failure. Source checkouts (`.git`) only for now.
+- README documents auto-update behavior, boundaries and this changelog.
+
+### 1.0.3-1216 (2026-12-16)
+
+- Added the ACP stdio integration so dsh-go can attach to it natively as a custom Agent.
+- Condensed the README capabilities and synced verification notes.
+
+### 1.0.2-1216 (2026-12-16)
+
+- Completed audit remediation phases 2A, 2B and 3 with offline regression tests.
+- Added Xiaolan desktop-pet settings, event-driven state and Tauri window integration.
 
 ## Documentation
 
