@@ -792,6 +792,11 @@ class SessionBridge:
             await self.runtime.cancel(active["id"])
 
     async def close(self) -> None:
+        for waiters in self._outcome_waiters.values():
+            for waiter in waiters:
+                if not waiter.done():
+                    waiter.set_result({"stopReason": "cancelled"})
+        self._outcome_waiters.clear()
         if not self._pump_task.done():
             self._pump_task.cancel()
         for task in list(self._ui_tasks):
@@ -926,6 +931,14 @@ class AcpServer:
                 raise AcpError(INVALID_PARAMS, "params must be an object")
             result = await self._call_method(method, params)
             await self.send({"jsonrpc": "2.0", "id": request_id, "result": result})
+            if method in {"session/new", "session/load", "session/resume"}:
+                session_id = None
+                if isinstance(result, dict):
+                    session_id = result.get("sessionId")
+                if not isinstance(session_id, str):
+                    session_id = params.get("sessionId")
+                if isinstance(session_id, str) and session_id in self._bridges:
+                    await self._announce_commands(session_id)
         except AcpError as exc:
             error: dict[str, Any] = {"code": exc.code, "message": exc.message}
             if exc.data is not None:
@@ -954,7 +967,14 @@ class AcpServer:
                         "embeddedContext": True,
                     },
                     "mcpCapabilities": {"http": False, "sse": False},
-                    "sessionCapabilities": {"options": {}, "resume": {}},
+                    "sessionCapabilities": {
+                        "options": {},
+                        "resume": {},
+                        "close": {},
+                        "list": {},
+                        "delete": {},
+                        "title": {},
+                    },
                 },
                 "agentInfo": {
                     "name": "budian-harness",
@@ -977,6 +997,16 @@ class AcpServer:
             return self._session_options(params)
         if method == "session/set_config_option":
             return self._set_config_option(params)
+        if method == "session/set_mode":
+            return await self._set_mode(params)
+        if method == "session/close":
+            return await self._close_session(params)
+        if method == "session/delete":
+            return await self._delete_session(params)
+        if method == "session/list":
+            return self._list_sessions(params)
+        if method == "session/set_title":
+            return await self._set_title(params)
         if method == "session/prompt":
             session_id = params.get("sessionId")
             if not isinstance(session_id, str) or not session_id:
@@ -1023,6 +1053,7 @@ class AcpServer:
         return {
             "sessionId": session_id,
             "configOptions": self._session_config_options(session_id),
+            "modes": self._mode_state(session_id),
         }
 
     async def _load_session(
@@ -1068,7 +1099,10 @@ class AcpServer:
             self._bridges[session_id] = SessionBridge(self, session_id)
             if replay:
                 await self._replay_history(session_id)
-        return {"configOptions": self._session_config_options(session_id)}
+        return {
+            "configOptions": self._session_config_options(session_id),
+            "modes": self._mode_state(session_id),
+        }
 
     async def _replay_history(self, session_id: str) -> None:
         for event in self.store.all_events(session_id):
@@ -1249,7 +1283,119 @@ class AcpServer:
                     "session not found",
                     {"sessionId": session_id},
                 )
-        return {"configOptions": self._session_config_options(session_id)}
+        return {
+            "configOptions": self._session_config_options(session_id),
+            "modes": self._mode_state(session_id),
+        }
+
+    def _mode_state(self, session_id: str | None) -> dict[str, Any]:
+        session = self.store.get_session(session_id) if session_id else None
+        current = session.get("mode") if session else None
+        if current not in {"approval", "full"}:
+            current = "approval"
+        return {
+            "availableModes": [
+                {
+                    "id": "approval",
+                    "name": "审批模式",
+                    "description": "敏感操作执行前请求确认",
+                },
+                {
+                    "id": "full",
+                    "name": "完全权限",
+                    "description": "跳过敏感操作确认",
+                },
+            ],
+            "currentModeId": current,
+        }
+
+    async def _set_mode(self, params: dict[str, Any]) -> dict[str, Any]:
+        session_id = params.get("sessionId")
+        if not isinstance(session_id, str) or session_id not in self._bridges:
+            raise AcpError(
+                RESOURCE_NOT_FOUND,
+                "session not found",
+                {"sessionId": session_id},
+            )
+        mode_id = params.get("modeId")
+        if mode_id not in {"approval", "full"}:
+            raise AcpError(INVALID_PARAMS, f"unknown mode: {mode_id}")
+        self.store.update_session(session_id, mode=mode_id)
+        bridge = self._bridges[session_id]
+        await bridge._send_update({
+            "sessionUpdate": "current_mode_update",
+            "currentModeId": mode_id,
+        })
+        return {}
+
+    async def _close_session(self, params: dict[str, Any]) -> dict[str, Any]:
+        session_id = params.get("sessionId")
+        if not isinstance(session_id, str) or not session_id:
+            raise AcpError(INVALID_PARAMS, "sessionId is required")
+        bridge = self._bridges.pop(session_id, None)
+        if bridge is not None:
+            await bridge.cancel()
+            await bridge.close()
+        return {}
+
+    async def _delete_session(self, params: dict[str, Any]) -> dict[str, Any]:
+        session_id = params.get("sessionId")
+        if not isinstance(session_id, str) or not session_id:
+            raise AcpError(INVALID_PARAMS, "sessionId is required")
+        bridge = self._bridges.pop(session_id, None)
+        if bridge is not None:
+            await bridge.cancel()
+            await bridge.close()
+        if self.store.get_session(session_id) is not None:
+            self.store.update_session(session_id, archived=True)
+        return {}
+
+    def _list_sessions(self, params: dict[str, Any]) -> dict[str, Any]:
+        cwd = params.get("cwd")
+        if cwd is not None:
+            if not isinstance(cwd, str) or not Path(cwd).is_absolute():
+                raise AcpError(INVALID_PARAMS, "cwd must be an absolute path")
+        sessions = []
+        for session in self.store.list_sessions():
+            workspace = session.get("workspace")
+            if not isinstance(workspace, str) or not workspace:
+                continue
+            if cwd is not None and workspace != cwd:
+                continue
+            sessions.append({
+                "sessionId": session["id"],
+                "cwd": workspace,
+                "title": session.get("title") or None,
+                "updatedAt": session.get("updated_at"),
+            })
+        return {"sessions": sessions}
+
+    async def _set_title(self, params: dict[str, Any]) -> dict[str, Any]:
+        session_id = params.get("sessionId")
+        title = params.get("title")
+        if not isinstance(session_id, str) or not session_id:
+            raise AcpError(INVALID_PARAMS, "sessionId is required")
+        if not isinstance(title, str):
+            raise AcpError(INVALID_PARAMS, "title is required")
+        normalized = title.strip()[:200]
+        if not normalized:
+            raise AcpError(INVALID_PARAMS, "title must not be empty")
+        if self.store.get_session(session_id) is None:
+            raise AcpError(
+                RESOURCE_NOT_FOUND,
+                "session not found",
+                {"sessionId": session_id},
+            )
+        updated = self.store.update_session(session_id, title=normalized)
+        stored = str((updated or {}).get("title") or normalized)
+        bridge = self._bridges.get(session_id)
+        if bridge is not None:
+            await bridge._send_update({
+                "sessionUpdate": "session_info_update",
+                "title": stored,
+                "updatedAt": (updated or {}).get("updated_at"),
+            })
+        return {"title": stored}
 
     def _apply_config_value(
         self,
@@ -1303,6 +1449,39 @@ class AcpServer:
             session_id, config_id, params.get("value"), strict=True,
         )
         return {"configOptions": self._session_config_options(session_id)}
+
+    async def _announce_commands(self, session_id: str) -> None:
+        await self.send_notification("session/update", {
+            "sessionId": session_id,
+            "update": {
+                "sessionUpdate": "available_commands_update",
+                "availableCommands": [
+                    {
+                        "name": "plan",
+                        "description": "进入计划模式，先调查并写出计划",
+                        "input": {"hint": "可选：计划要求"},
+                    },
+                    {
+                        "name": "goal",
+                        "description": "设置持续推进的目标",
+                        "input": {"hint": "目标内容"},
+                    },
+                    {
+                        "name": "compact",
+                        "description": "压缩当前会话上下文",
+                    },
+                    {
+                        "name": "model",
+                        "description": "查看或切换当前模型",
+                        "input": {"hint": "模型 ID"},
+                    },
+                    {
+                        "name": "context",
+                        "description": "查看上下文与压缩状态",
+                    },
+                ],
+            },
+        })
 
     def _handle_notification(self, message: dict[str, Any]) -> None:
         method = message.get("method")

@@ -41,7 +41,7 @@ BUDIAN_PROVIDER=router \
 .venv/bin/budian-harness --acp --mock --data-dir .runtime
 ```
 
-也可用 `budian-harness-acp` 入口。支持 `initialize`、`session/new`、`session/prompt`、`session/cancel`，把思考/正文/工具调用/计划/用量事件映射为 `session/update`；敏感工具审批与 `ask_user` 提问走 `session/request_permission`。`session/new` 通过 ACP `configOptions` 提供模型与推理强度选择，并支持 `session/set_config_option` / `session/options`。提示输入支持 `text`、`resource_link`、`resource`（文本及图片 blob）与 `image`；支持 `session/load`（带历史回放）与 `session/resume` 恢复已有会话；客户端传入的 `mcpServers`、`session/list` 与 `session/delete` 暂不支持。
+也可用 `budian-harness-acp` 入口。支持 `initialize`、`session/new`、`session/prompt`、`session/cancel`，把思考/正文/工具调用/计划/用量事件映射为 `session/update`；敏感工具审批与 `ask_user` 提问走 `session/request_permission`。会话管理覆盖 `session/load`（带历史回放）、`session/resume`、`session/list`、`session/close`、`session/delete`、`session/set_title`、`session/set_mode`（审批/完全权限两种模式），并广播可用斜杠命令。`configOptions` 提供模型与推理强度选择，支持 `session/set_config_option` / `session/options`。提示输入支持 `text`、`resource_link`、`resource`（文本及图片 blob）与 `image`；客户端传入的 `mcpServers`、音频输入与 `session/set_config_option` 的布尔选项暂不支持。
 
 ### 脚本入口
 

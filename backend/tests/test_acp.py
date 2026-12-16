@@ -225,8 +225,8 @@ async def test_initialize_and_session_new(tmp_path):
         caps = result["agentCapabilities"]
         assert caps["promptCapabilities"]["image"] is True
         assert caps["loadSession"] is True
-        assert "options" in caps["sessionCapabilities"]
-        assert "resume" in caps["sessionCapabilities"]
+        for key in ("options", "resume", "close", "list", "delete", "title"):
+            assert key in caps["sessionCapabilities"]
 
         bad = await client.call("session/new", {"cwd": "relative", "mcpServers": []})
         assert bad["error"]["code"] == -32602
@@ -237,6 +237,13 @@ async def test_initialize_and_session_new(tmp_path):
         assert session is not None
         assert session["workspace"] == str(tmp_path)
         assert session["title"] == tmp_path.name
+        commands = await client.wait_for(
+            lambda m: m.get("method") == "session/update"
+            and m["params"]["update"].get("sessionUpdate") == "available_commands_update",
+        )
+        assert commands["params"]["sessionId"] == session_id
+        names = [c["name"] for c in commands["params"]["update"]["availableCommands"]]
+        assert {"plan", "goal", "compact", "model", "context"} <= set(names)
     finally:
         await client.close()
 
@@ -422,7 +429,7 @@ async def test_unknown_session_and_method_errors(tmp_path):
             "prompt": [{"type": "text", "text": "hi"}],
         })
         assert missing["error"]["code"] == -32002
-        unknown = await client.call("session/delete", {"sessionId": session_id})
+        unknown = await client.call("session/unknown", {"sessionId": session_id})
         assert unknown["error"]["code"] == -32601
         busy = await client.call("session/prompt", {
             "sessionId": session_id,
@@ -616,7 +623,19 @@ async def test_session_resume_without_history_replay(tmp_path):
             "mcpServers": [],
         })
         assert resumed["result"]["configOptions"]
-        assert not any(m.get("method") == "session/update" for m in second.backlog)
+        commands = await second.wait_for(
+            lambda m: m.get("method") == "session/update"
+            and m["params"]["update"].get("sessionUpdate") == "available_commands_update",
+        )
+        assert commands["params"]["sessionId"] == session_id
+        updates = [
+            m["params"]["update"] for m in second.backlog
+            if m.get("method") == "session/update"
+        ]
+        assert not any(
+            update["sessionUpdate"] in {"user_message_chunk", "agent_message_chunk"}
+            for update in updates
+        )
         response = await second.call("session/prompt", {
             "sessionId": session_id,
             "prompt": [{"type": "text", "text": "继续"}],
@@ -624,6 +643,101 @@ async def test_session_resume_without_history_replay(tmp_path):
         assert response["result"]["stopReason"] == "end_turn"
     finally:
         await second.close()
+
+
+async def test_session_list_title_mode_close_delete(tmp_path):
+    client, session_id = await _ready_client(tmp_path, TextProvider("ok"))
+    try:
+        created = await client.call("session/new", {
+            "cwd": str(tmp_path),
+            "mcpServers": [],
+        })
+        assert created["result"]["modes"]["currentModeId"] == "approval"
+        assert {mode["id"] for mode in created["result"]["modes"]["availableModes"]} == {
+            "approval", "full",
+        }
+
+        mode_result = await client.call("session/set_mode", {
+            "sessionId": session_id,
+            "modeId": "full",
+        })
+        assert mode_result["result"] == {}
+        assert client.server.store.get_session(session_id)["mode"] == "full"
+        mode_update = await client.wait_for(
+            lambda m: m.get("method") == "session/update"
+            and m["params"]["update"].get("sessionUpdate") == "current_mode_update"
+            and m["params"]["sessionId"] == session_id,
+        )
+        assert mode_update["params"]["update"]["currentModeId"] == "full"
+        bad_mode = await client.call("session/set_mode", {
+            "sessionId": session_id,
+            "modeId": "yolo",
+        })
+        assert bad_mode["error"]["code"] == -32602
+        missing_mode = await client.call("session/set_mode", {
+            "sessionId": "ses_missing",
+            "modeId": "full",
+        })
+        assert missing_mode["error"]["code"] == -32002
+
+        renamed = await client.call("session/set_title", {
+            "sessionId": session_id,
+            "title": "  我的会话  ",
+        })
+        assert renamed["result"] == {"title": "我的会话"}
+        assert client.server.store.get_session(session_id)["title"] == "我的会话"
+        empty_title = await client.call("session/set_title", {
+            "sessionId": session_id,
+            "title": "   ",
+        })
+        assert empty_title["error"]["code"] == -32602
+        missing_title = await client.call("session/set_title", {
+            "sessionId": "ses_missing",
+            "title": "x",
+        })
+        assert missing_title["error"]["code"] == -32002
+
+        listed = await client.call("session/list", {"cwd": str(tmp_path)})
+        ids = [item["sessionId"] for item in listed["result"]["sessions"]]
+        assert session_id in ids
+        item = next(
+            item for item in listed["result"]["sessions"]
+            if item["sessionId"] == session_id
+        )
+        assert item["cwd"] == str(tmp_path)
+        assert item["title"] == "我的会话"
+        assert item["updatedAt"]
+        bad_cwd = await client.call("session/list", {"cwd": "relative"})
+        assert bad_cwd["error"]["code"] == -32602
+        other_cwd = await client.call("session/list", {"cwd": str(tmp_path / "other")})
+        assert other_cwd["result"]["sessions"] == []
+
+        closed = await client.call("session/close", {"sessionId": session_id})
+        assert closed["result"] == {}
+        after_close = await client.call("session/prompt", {
+            "sessionId": session_id,
+            "prompt": [{"type": "text", "text": "hi"}],
+        })
+        assert after_close["error"]["code"] == -32002
+        reopened = await client.call("session/load", {
+            "sessionId": session_id,
+            "cwd": str(tmp_path),
+            "mcpServers": [],
+        })
+        assert reopened["result"]["modes"]["currentModeId"] == "full"
+
+        deleted = await client.call("session/delete", {"sessionId": session_id})
+        assert deleted["result"] == {}
+        listed_after = await client.call("session/list", {"cwd": str(tmp_path)})
+        assert session_id not in [
+            item["sessionId"] for item in listed_after["result"]["sessions"]
+        ]
+        deleted_missing = await client.call("session/delete", {"sessionId": "ses_missing"})
+        assert deleted_missing["result"] == {}
+        closed_missing = await client.call("session/close", {"sessionId": "ses_missing"})
+        assert closed_missing["result"] == {}
+    finally:
+        await client.close()
 
 
 def test_cli_acp_flag_routes_to_stdio(monkeypatch, tmp_path):
