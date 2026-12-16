@@ -73,7 +73,7 @@ Source: [`docs/optimization-report.md`](docs/optimization-report.md); verificati
 
 - Three independent memory layers: user instructions, model-maintained experience (`update_experience`) and the compaction summary, injected separately without cross-writing.
 - System prompts, injected reminders and delta notices now share English wording; only the language-localization line follows the UI language.
-- Compaction summaries are rewritten by the model from the previous summary plus the new trajectory digest (falling back to the deterministic summary on failure), keeping the active user message verbatim. The conversation shows a small “Compacting context → Context compacted” marker that scrolls with the thread and survives restarts; successful compaction no longer raises a toast.
+- Compaction summaries are rewritten by the model from the previous summary plus the new trajectory digest (falling back to the deterministic summary on failure), keeping the active user message verbatim. During manual and automatic compaction, a small centered “Compacting context…” line appears below the previous message and becomes “Context compacted”; it scrolls with the thread, survives restart replay, and compaction no longer raises a toast.
 - Reworked feedback UI: toasts are stackable glass cards with pause/close controls; native `<dialog>` panels share a title bar, close button and mobile drawer styling.
 
 ### 1.0.4-1217
