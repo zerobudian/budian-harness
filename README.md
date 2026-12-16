@@ -6,6 +6,8 @@
 
 轻量、把 Agent 与底层一起优化到极致的本地运行时。
 
+当前界面版本：**1.0.1**（2026-12-16）
+
 - **模型效率** — 系统提示冻结只发差量、压缩即交接（原轨迹不保留）、按模型节约模式 384K，同样任务更少 token。
 - **Agent 质量** — 工具真实执行、每一步可审批可回放、只读命令规则短路、疑难交自动审批裁决；不牺牲能力与精度。
 - **Ultra Agent Team** — 子代理并行成队（默认最多 8 个），主代理每轮看到名册、完成时收到摘要与事件 ID，大任务真正拆开跑。
@@ -26,16 +28,12 @@ cd budian-harness
 
 ## 能力
 
-- **界面** — ZCode v4 对话体验：分段轨迹与思考、输入区状态胶囊、模型/档位选择器、用量详情页；390/1280/1440 宽度与浅/深主题响应式。
-- **工具** — 文件读写与 diff、Shell（前台/后台/中断）、图片理解、网页搜索与抓取、内置浏览器（`agent-browser` 源码入仓，Apache-2.0）、MCP 客户端。网页抓取在普通失败且已配置 Key 时可回退 DeepSeek Fetch API（URL 会发送给该服务；安全策略失败不回退）。
-- **控制** — 三态审批、只读规则短路、自动审批、随时中断、运行中命令一键转后台；所有事件落库可回放。
-- **上下文** — 85% 自动压缩并交接，旧轨迹不再重放；大输出外置；第三方内容统一加不可信信封。
-- **模型** — DeepSeek、OpenCode Go、GLM（国内 bigmodel / 国外 z.ai）、MiniMax（国内 minimax.cn / 国外 minimax.io）预设，以及任意 OpenAI / Anthropic 兼容端点；预设模型 GLM-5.4、GLM-5.3-Flash、MiniMax-M4；Key 只在本机；中途换模型重建上下文并明确标注。
-- **可观测** — 顶栏「统计」浮窗：用时、步骤、改动文件、输入/输出/思考/缓存 token、上下文水位与阈值、压缩次数、tokens/秒、命中率、轮次。
-- **快捷命令** — 5 个斜杠命令：`/plan` `/goal` `/compact` `/model`（按 id 或序号换模型）`/context`（当前上下文），回执以系统提示呈现、不污染用户历史。
-- **团队** — 子代理名册、并发上限、完成摘要与 token 统计；后台任务可查看名字、运行时间与用量。
-- **自动化** — `schedule_task` 定时任务（间隔 30m/2h/1d、每 N 小时对齐整点、每天+星期；停机只补最近一次），agent 可自己建、也可改已有任务（标题、prompt、触发条件、目标会话），到点自动把 prompt 投进指定/新建会话；侧栏「定时任务」入口可直接暂停、恢复、删除；`present_files` 登记交付文件，对话里出下载卡片，下载接口按事件记录逐次校验路径。
-- **轻量** — FastAPI + 零构建静态前端，没有 Node 构建链，不依赖系统浏览器或沙箱。
+- **对话界面** — ZCode v4 响应式体验：分段轨迹、输入区状态、模型/档位选择、用量详情、浅/深主题与小蓝桌宠。
+- **工具** — 文件/Shell/图片/网页搜索抓取/内置浏览器/MCP；所有事件落库、可审批、可中断、可回放。
+- **上下文** — 85% 自动压缩交接、大输出外置、第三方内容不可信信封。
+- **模型** — DeepSeek/OpenCode Go/GLM/MiniMax 预设与任意 OpenAI/Anthropic 兼容端点，Key 仅存本机，支持运行中换模型。
+- **自动化** — `/plan` `/goal` `/compact` `/model` `/context` 快捷命令、子代理团队、定时任务与交付文件卡片。
+- **轻量** — FastAPI + 零构建静态前端，无 Node 构建链，不依赖系统浏览器或沙箱。
 
 ## 性能
 
@@ -52,7 +50,7 @@ cd budian-harness
 
 端到端 87% 的时间在模型与网络，本地全部归零也只有 1.147×，所以不承诺 100×——只承诺把本地每一层压到接近地板。明细见 [`docs/optimization-report.md`](docs/optimization-report.md)。
 
-2026-12-16 本轮验收：全量 **1233 passed**；ZCode v4 parity QA 四组（390/1440 × 浅/深）**23/23**、52 张截图；视觉验证在 headless Chromium 完成，不等同真机 Safari/WKWebView。详见 [`docs/ui-qa/final-qa-report.md`](docs/ui-qa/final-qa-report.md)。
+2026-12-16 本轮验收（资源版本 `20261216`）：全量 **1233 passed**；ZCode v4 parity QA 四组（390/1440 × 浅/深）**23/23**、52 张截图；视觉验证在 headless Chromium 完成，不等同真机 Safari/WKWebView。详见 [`docs/ui-qa/final-qa-report.md`](docs/ui-qa/final-qa-report.md)。
 
 ## 文档
 

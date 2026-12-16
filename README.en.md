@@ -6,6 +6,8 @@
 
 A lightweight local runtime that optimizes the agent and the substrate together.
 
+Current UI version: **1.0.1** (2026-12-16)
+
 - **Model efficiency** — a frozen system prompt with delta-only updates, handoff compaction (the old trajectory is dropped), per-model economy mode at 384K: fewer tokens for the same work.
 - **Agent quality** — tools really run, every step can be approved and replayed, read-only commands are short-circuited by rules and grey areas go to an AI auditor. Capability and precision are not traded away.
 - **Ultra Agent Team** — sub-agents run as a team (up to 8 by default); the parent sees a roster every round and gets a summary plus an event id on completion, so large tasks really split.
@@ -26,15 +28,11 @@ One script installs on first run, starts the backend and opens the browser (defa
 
 ## Capabilities
 
-- **Interface** — a ZCode v4 conversation experience: segmented trace/reasoning, composer status capsule, model/effort picker and usage details page; responsive at 390/1280/1440 in light and dark themes.
-- **Tools** — file edits with diffs, shell (foreground/background/interruptible), image understanding, web search/fetch, a vendored browser (`agent-browser`, Apache-2.0), an MCP client. Web fetch falls back to the DeepSeek Fetch API on ordinary failure when a key is configured (the URL is sent to that service; policy failures never fall back).
-- **Control** — three-state approvals, read-only rule short-circuits, an AI auditor, interrupt anytime, move a running command to the background; every event is persisted and replayable.
-- **Context** — automatic 85% compaction with handoff, the old trajectory is never replayed; large outputs externalized; untrusted-content envelope.
-- **Models** — DeepSeek, OpenCode Go, GLM (bigmodel.cn domestic / z.ai international) and MiniMax (minimax.cn domestic / minimax.io international) presets, plus any OpenAI / Anthropic-compatible endpoint; preset models include GLM-5.4, GLM-5.3-Flash and MiniMax-M4; keys stay local; a mid-run model switch rebuilds the context and says so.
-- **Observability** — a 统计 floating panel from the top bar: duration, steps, files, input/output/reasoning/cached tokens, context level and threshold, compaction count, tokens/second, cache hit rate and rounds.
-- **Slash commands** — five commands: `/plan` `/goal` `/compact` `/model` (by id or index) and `/context`; receipts render as system notes and never pollute the user history.
-- **Teams** — sub-agent roster, concurrency cap, completion summaries and token stats; background jobs expose name, runtime and usage.
-- **Automation** — `schedule_task` runs a prompt on an interval (30m/2h/1d), every N hours aligned to the hour, or at a daily time with optional weekdays (missed runs collapse to the latest); the agent can create tasks and edit existing ones (title, prompt, trigger, target session), and the sidebar **Scheduled tasks** panel pauses, resumes or deletes them. `present_files` registers deliverables, renders download cards in the conversation, and the download endpoint re-validates the path against the recorded event on every request.
+- **Chat UI** — responsive ZCode v4 experience: segmented trace, composer status, model/effort picker, usage details, light/dark themes and the Xiaolan desktop pet.
+- **Tools** — files, shell, images, web search/fetch, built-in browser and MCP; every event is persisted, approvable, interruptible and replayable.
+- **Context** — automatic 85% compaction with handoff, large-output externalization, untrusted-content envelope.
+- **Models** — DeepSeek, OpenCode Go, GLM and MiniMax presets plus any OpenAI/Anthropic-compatible endpoint; keys stay local; mid-run model switching.
+- **Automation** — `/plan` `/goal` `/compact` `/model` `/context` commands, sub-agent teams, scheduled tasks and deliverable file cards.
 - **Lightweight** — FastAPI plus a zero-build static frontend; no Node build chain, no system browser or sandbox dependency.
 
 ## Performance
@@ -52,7 +50,7 @@ One script installs on first run, starts the backend and opens the browser (defa
 
 87% of end-to-end time is model generation plus network; zeroing all local work yields only 1.147x, so we do not promise 100x — we promise to push every local layer down to the floor. Details: [`docs/optimization-report.md`](docs/optimization-report.md).
 
-Verification on 2026-12-16: **1233 tests passed**; ZCode v4 parity QA **23/23** in all four groups (390/1440 x light/dark) with 52 screenshots; visual checks ran in headless Chromium, not on real Safari/WKWebView devices. See [`docs/ui-qa/final-qa-report.md`](docs/ui-qa/final-qa-report.md).
+Verification on 2026-12-16 (asset version `20261216`): **1233 tests passed**; ZCode v4 parity QA **23/23** in all four groups (390/1440 x light/dark) with 52 screenshots; visual checks ran in headless Chromium, not on real Safari/WKWebView devices. See [`docs/ui-qa/final-qa-report.md`](docs/ui-qa/final-qa-report.md).
 
 ## Documentation
 
