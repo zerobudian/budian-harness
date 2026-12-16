@@ -224,8 +224,9 @@ async def test_initialize_and_session_new(tmp_path):
         assert result["authMethods"] == []
         caps = result["agentCapabilities"]
         assert caps["promptCapabilities"]["image"] is True
-        assert caps["loadSession"] is False
+        assert caps["loadSession"] is True
         assert "options" in caps["sessionCapabilities"]
+        assert "resume" in caps["sessionCapabilities"]
 
         bad = await client.call("session/new", {"cwd": "relative", "mcpServers": []})
         assert bad["error"]["code"] == -32602
@@ -421,7 +422,7 @@ async def test_unknown_session_and_method_errors(tmp_path):
             "prompt": [{"type": "text", "text": "hi"}],
         })
         assert missing["error"]["code"] == -32002
-        unknown = await client.call("session/load", {"sessionId": session_id, "cwd": str(tmp_path), "mcpServers": []})
+        unknown = await client.call("session/delete", {"sessionId": session_id})
         assert unknown["error"]["code"] == -32601
         busy = await client.call("session/prompt", {
             "sessionId": session_id,
@@ -540,6 +541,89 @@ async def test_session_config_options_select_model_and_reasoning(tmp_path):
         assert missing["error"]["code"] == -32002
     finally:
         await client.close()
+
+
+async def test_saved_session_load_replays_history_and_continues(tmp_path):
+    first, session_id = await _ready_client(tmp_path, TextProvider("第一轮回复"))
+    try:
+        response = await first.call("session/prompt", {
+            "sessionId": session_id,
+            "prompt": [{"type": "text", "text": "第一轮问题"}],
+        })
+        assert response["result"]["stopReason"] == "end_turn"
+    finally:
+        await first.close()
+
+    second = await AcpClient(_settings(tmp_path), TextProvider("第二轮回复")).start()
+    try:
+        init = await second.call("initialize", {"protocolVersion": 1, "clientCapabilities": {}})
+        assert init["result"]["agentCapabilities"]["loadSession"] is True
+        loaded = await second.call("session/load", {
+            "sessionId": session_id,
+            "cwd": str(tmp_path),
+            "mcpServers": [],
+        })
+        assert loaded["result"]["configOptions"]
+        updates = [
+            m["params"]["update"] for m in second.backlog
+            if m.get("method") == "session/update"
+        ]
+        kinds = [update["sessionUpdate"] for update in updates]
+        assert "user_message_chunk" in kinds
+        assert "agent_message_chunk" in kinds
+        assert any(
+            update["sessionUpdate"] == "user_message_chunk"
+            and "第一轮问题" in update["content"]["text"]
+            for update in updates
+        )
+        assert any(
+            update["sessionUpdate"] == "agent_message_chunk"
+            and "第一轮回复" in update["content"]["text"]
+            for update in updates
+        )
+        continued = await second.call("session/prompt", {
+            "sessionId": session_id,
+            "prompt": [{"type": "text", "text": "第二轮问题"}],
+        })
+        assert continued["result"]["stopReason"] == "end_turn"
+        missing = await second.call("session/load", {
+            "sessionId": "ses_missing",
+            "cwd": str(tmp_path),
+            "mcpServers": [],
+        })
+        assert missing["error"]["code"] == -32002
+        assert missing["error"]["data"]["sessionId"] == "ses_missing"
+    finally:
+        await second.close()
+
+
+async def test_session_resume_without_history_replay(tmp_path):
+    first, session_id = await _ready_client(tmp_path, TextProvider("ok"))
+    try:
+        await first.call("session/prompt", {
+            "sessionId": session_id,
+            "prompt": [{"type": "text", "text": "hi"}],
+        })
+    finally:
+        await first.close()
+
+    second = await AcpClient(_settings(tmp_path), TextProvider("again")).start()
+    try:
+        await second.call("initialize", {"protocolVersion": 1, "clientCapabilities": {}})
+        resumed = await second.call("session/resume", {
+            "sessionId": session_id,
+            "cwd": str(tmp_path),
+            "mcpServers": [],
+        })
+        assert resumed["result"]["configOptions"]
+        assert not any(m.get("method") == "session/update" for m in second.backlog)
+        response = await second.call("session/prompt", {
+            "sessionId": session_id,
+            "prompt": [{"type": "text", "text": "继续"}],
+        })
+        assert response["result"]["stopReason"] == "end_turn"
+    finally:
+        await second.close()
 
 
 def test_cli_acp_flag_routes_to_stdio(monkeypatch, tmp_path):
