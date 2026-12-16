@@ -56,7 +56,7 @@ class AcpError(Exception):
 
 def build_runtime(
     settings: Settings, *, provider: Any = None
-) -> tuple[Runtime, EventStore, Any]:
+) -> tuple[Runtime, EventStore, Any, list[dict[str, Any]]]:
     from .app import active_presets, effective_context, make_provider
     from .providers import MockProvider
     from .providers.router import ProviderRouter
@@ -117,6 +117,9 @@ def build_runtime(
                     "id": model.id,
                     "name": model.name,
                     "context": effective_context(model.context, model.economy_context),
+                    "efforts": list(model.efforts or []),
+                    "default_effort": model.default_effort,
+                    "input_modalities": ["text"] + (["image"] if model.image else []),
                 })
         presets = configured_presets or active_presets(settings)
     else:
@@ -175,7 +178,20 @@ def build_runtime(
         server_tool_models=server_tool_models,
         search_client=search_client,
     )
-    return runtime, store, router
+    models = [
+        {
+            "id": str(model.get("id")),
+            "name": str(model.get("name") or model.get("id")),
+            "efforts": [str(effort) for effort in (model.get("efforts") or [])],
+            "default_effort": model.get("default_effort"),
+            "input_modalities": [
+                str(item) for item in (model.get("input_modalities") or [])
+            ],
+        }
+        for model in presets
+        if model.get("id")
+    ]
+    return runtime, store, router, models
 
 
 def _reconcile_stale_runs(store: EventStore, runtime: Runtime) -> None:
@@ -259,6 +275,18 @@ def _parse_tool_arguments(raw: Any) -> tuple[dict[str, Any] | None, Any]:
     if isinstance(parsed, dict):
         return parsed, parsed
     return None, raw
+
+
+def _effort_label(effort: str) -> str:
+    return {
+        "none": "关闭",
+        "low": "低",
+        "medium": "中",
+        "high": "高",
+        "xhigh": "极高",
+        "max": "最高",
+        "ultra": "最强",
+    }.get(effort, effort)
 
 
 class SessionBridge:
@@ -790,6 +818,7 @@ class AcpServer:
         self.runtime: Runtime
         self.store: EventStore
         self.router: Any = None
+        self.models: list[dict[str, Any]] = []
         self._scheduler: Any = None
         self._write_lock = asyncio.Lock()
         self._bridges: dict[str, SessionBridge] = {}
@@ -834,7 +863,7 @@ class AcpServer:
             future.set_result(message)
 
     async def run(self) -> None:
-        self.runtime, self.store, self.router = build_runtime(
+        self.runtime, self.store, self.router, self.models = build_runtime(
             self.settings, provider=self._provider,
         )
         _reconcile_stale_runs(self.store, self.runtime)
@@ -925,6 +954,7 @@ class AcpServer:
                         "embeddedContext": True,
                     },
                     "mcpCapabilities": {"http": False, "sse": False},
+                    "sessionCapabilities": {"options": {}},
                 },
                 "agentInfo": {
                     "name": "budian-harness",
@@ -939,6 +969,10 @@ class AcpServer:
             return {}
         if method == "session/new":
             return self._new_session(params)
+        if method == "session/options":
+            return self._session_options(params)
+        if method == "session/set_config_option":
+            return self._set_config_option(params)
         if method == "session/prompt":
             session_id = params.get("sessionId")
             if not isinstance(session_id, str) or not session_id:
@@ -973,8 +1007,148 @@ class AcpServer:
             workspace=str(workspace),
         )
         session_id = session["id"]
+        for entry in params.get("configOptions") or []:
+            if isinstance(entry, dict):
+                self._apply_config_value(
+                    session_id,
+                    str(entry.get("configId") or ""),
+                    entry.get("value"),
+                    strict=False,
+                )
         self._bridges[session_id] = SessionBridge(self, session_id)
-        return {"sessionId": session_id}
+        return {
+            "sessionId": session_id,
+            "configOptions": self._session_config_options(session_id),
+        }
+
+    def _model_entry(self, model_id: str | None) -> dict[str, Any] | None:
+        if not model_id:
+            return None
+        for model in self.models:
+            if model["id"] == model_id:
+                return model
+        return None
+
+    def _current_model_id(self, session_id: str | None) -> str:
+        session = self.store.get_session(session_id) if session_id else None
+        if session and session.get("model"):
+            return str(session["model"])
+        if session_id is None and self.settings.default_model:
+            return str(self.settings.default_model)
+        default = getattr(self.runtime, "default_model", None)
+        if default:
+            return str(default)
+        return self.models[0]["id"] if self.models else ""
+
+    def _session_config_options(self, session_id: str | None) -> list[dict[str, Any]]:
+        session = self.store.get_session(session_id) if session_id else None
+        current_model = self._current_model_id(session_id)
+        effort_values = [
+            (str(model["id"]), str(model["name"]))
+            for model in self.models
+        ]
+        if current_model and not any(value == current_model for value, _ in effort_values):
+            effort_values.append((current_model, current_model))
+        config_options: list[dict[str, Any]] = [
+            {
+                "id": "model",
+                "name": "模型",
+                "category": "model",
+                "type": "select",
+                "currentValue": current_model,
+                "options": [
+                    {"value": value, "name": name}
+                    for value, name in effort_values
+                ],
+            }
+        ]
+        entry = self._model_entry(current_model)
+        efforts = list(entry.get("efforts") or []) if entry else []
+        if current_model and efforts:
+            current_effort = session.get("effort") if session else None
+            if current_effort not in efforts:
+                current_effort = entry.get("default_effort") if entry else None
+            if current_effort not in efforts:
+                current_effort = efforts[0]
+            config_options.append({
+                "id": "reasoning",
+                "name": "推理强度",
+                "category": "thought_level",
+                "type": "select",
+                "currentValue": str(current_effort),
+                "options": [
+                    {"value": effort, "name": _effort_label(effort)}
+                    for effort in efforts
+                ],
+            })
+        return config_options
+
+    def _session_options(self, params: dict[str, Any]) -> dict[str, Any]:
+        cwd = params.get("cwd")
+        if not isinstance(cwd, str) or not Path(cwd).is_absolute():
+            raise AcpError(INVALID_PARAMS, "cwd must be an absolute path")
+        session_id = params.get("sessionId")
+        if session_id is not None:
+            if not isinstance(session_id, str) or self.store.get_session(session_id) is None:
+                raise AcpError(
+                    RESOURCE_NOT_FOUND,
+                    "session not found",
+                    {"sessionId": session_id},
+                )
+        return {"configOptions": self._session_config_options(session_id)}
+
+    def _apply_config_value(
+        self,
+        session_id: str,
+        config_id: str,
+        value: Any,
+        *,
+        strict: bool,
+    ) -> bool:
+        def reject(message: str) -> bool:
+            if strict:
+                raise AcpError(INVALID_PARAMS, message)
+            return False
+
+        session = self.store.get_session(session_id)
+        if session is None:
+            return reject("session not found")
+        if config_id == "model":
+            if not isinstance(value, str) or self._model_entry(value) is None:
+                return reject(f"unknown model: {value}")
+            entry = self._model_entry(value) or {}
+            efforts = list(entry.get("efforts") or [])
+            effort = session.get("effort")
+            if effort not in efforts:
+                effort = entry.get("default_effort") if entry.get("default_effort") in efforts else (
+                    efforts[0] if efforts else None
+                )
+            self.store.update_session(session_id, model=value, effort=effort)
+            return True
+        if config_id == "reasoning":
+            model_entry = self._model_entry(self._current_model_id(session_id))
+            efforts = list(model_entry.get("efforts") or []) if model_entry else []
+            if not isinstance(value, str) or value not in efforts:
+                return reject(f"unknown reasoning effort: {value}")
+            self.store.update_session(session_id, effort=value)
+            return True
+        return reject(f"unknown config option: {config_id}")
+
+    def _set_config_option(self, params: dict[str, Any]) -> dict[str, Any]:
+        session_id = params.get("sessionId")
+        if not isinstance(session_id, str) or session_id not in self._bridges:
+            raise AcpError(
+                RESOURCE_NOT_FOUND,
+                "session not found",
+                {"sessionId": session_id},
+            )
+        config_id = params.get("configId")
+        if not isinstance(config_id, str):
+            raise AcpError(INVALID_PARAMS, "configId is required")
+        self._apply_config_value(
+            session_id, config_id, params.get("value"), strict=True,
+        )
+        return {"configOptions": self._session_config_options(session_id)}
 
     def _handle_notification(self, message: dict[str, Any]) -> None:
         method = message.get("method")

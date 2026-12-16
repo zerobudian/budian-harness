@@ -225,6 +225,7 @@ async def test_initialize_and_session_new(tmp_path):
         caps = result["agentCapabilities"]
         assert caps["promptCapabilities"]["image"] is True
         assert caps["loadSession"] is False
+        assert "options" in caps["sessionCapabilities"]
 
         bad = await client.call("session/new", {"cwd": "relative", "mcpServers": []})
         assert bad["error"]["code"] == -32602
@@ -461,6 +462,82 @@ async def test_question_asked_maps_to_permission_and_answer(tmp_path):
             if asyncio.get_running_loop().time() > deadline:
                 raise AssertionError("question.answered was not persisted in time")
             await asyncio.sleep(0.02)
+    finally:
+        await client.close()
+
+
+async def test_session_config_options_select_model_and_reasoning(tmp_path):
+    provider = TextProvider("ok")
+    client = await AcpClient(_settings(tmp_path), provider).start()
+    try:
+        await client.call("initialize", {"protocolVersion": 1, "clientCapabilities": {}})
+        options_before = await client.call("session/options", {"cwd": str(tmp_path)})
+        before_opts = options_before["result"]["configOptions"]
+        model_opt = next(opt for opt in before_opts if opt["category"] == "model")
+        assert model_opt["currentValue"] == "deepseek-v4.1-flash"
+        values = [option["value"] for option in model_opt["options"]]
+        assert "deepseek-v4.1-flash" in values
+        assert "glm-5.3" in values
+        assert "claude-haiku-5-5" in values
+        assert len(client.server.store.list_sessions()) == 0
+
+        created = await client.call("session/new", {
+            "cwd": str(tmp_path),
+            "mcpServers": [],
+            "configOptions": [{"configId": "model", "value": "glm-5.3"}],
+        })
+        session_id = created["result"]["sessionId"]
+        config_options = created["result"]["configOptions"]
+        model_state = next(opt for opt in config_options if opt["category"] == "model")
+        assert model_state["currentValue"] == "glm-5.3"
+        reasoning_state = next(
+            opt for opt in config_options if opt["category"] == "thought_level"
+        )
+        assert reasoning_state["currentValue"] == "low"
+        assert {opt["value"] for opt in reasoning_state["options"]} == {
+            "low", "high", "max",
+        }
+
+        selected = await client.call("session/set_config_option", {
+            "sessionId": session_id,
+            "configId": "model",
+            "value": "claude-haiku-5-5",
+        })
+        updated = selected["result"]["configOptions"]
+        assert next(
+            opt for opt in updated if opt["category"] == "model"
+        )["currentValue"] == "claude-haiku-5-5"
+        session = client.server.store.get_session(session_id)
+        assert session["model"] == "claude-haiku-5-5"
+        assert session["effort"] == "low"
+
+        effort = await client.call("session/set_config_option", {
+            "sessionId": session_id,
+            "configId": "reasoning",
+            "value": "xhigh",
+        })
+        assert next(
+            opt for opt in effort["result"]["configOptions"]
+            if opt["category"] == "thought_level"
+        )["currentValue"] == "xhigh"
+        assert client.server.store.get_session(session_id)["effort"] == "xhigh"
+
+        bad_model = await client.call("session/set_config_option", {
+            "sessionId": session_id, "configId": "model", "value": "nope",
+        })
+        assert bad_model["error"]["code"] == -32602
+        bad_effort = await client.call("session/set_config_option", {
+            "sessionId": session_id, "configId": "reasoning", "value": "ultra",
+        })
+        assert bad_effort["error"]["code"] == -32602
+        bad_option = await client.call("session/set_config_option", {
+            "sessionId": session_id, "configId": "temperature", "value": "1",
+        })
+        assert bad_option["error"]["code"] == -32602
+        missing = await client.call("session/set_config_option", {
+            "sessionId": "ses_missing", "configId": "model", "value": "glm-5.3",
+        })
+        assert missing["error"]["code"] == -32002
     finally:
         await client.close()
 
