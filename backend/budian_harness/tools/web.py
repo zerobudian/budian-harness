@@ -6,6 +6,7 @@ import ipaddress
 import json
 import re
 import socket
+import time
 from typing import TYPE_CHECKING, Any
 from urllib.parse import urlsplit
 
@@ -23,10 +24,16 @@ MAX_REDIRECTS = 3
 MAX_URL_CHARS = 8192
 USER_AGENT = "budian-harness/1.0"
 
-_DROP_BLOCK = re.compile(r"<(script|style|noscript|template|svg)\b[^>]*>.*?</\1>", re.IGNORECASE | re.DOTALL)
-_TITLE_RE = re.compile(r"<title[^>]*>(.*?)</title>", re.IGNORECASE | re.DOTALL)
-_BLOCK_TAGS = re.compile(r"</?(p|div|br|li|ul|ol|tr|table|h[1-6]|section|article|blockquote|pre|dt|dd|hr)\b[^>]*>", re.IGNORECASE)
-_ANY_TAG = re.compile(r"<[^>]+>")
+# HTML 解析边界（审计 2026-12-16 H14）：输入、标签数量都有硬上限；解析本身是
+# 单遍线性扫描，并且由线程+硬超时兜底，避免畸形页面阻塞事件循环。
+MAX_HTML_CHARS = 2_000_000
+MAX_HTML_TAGS = 200_000
+HTML_PARSE_TIMEOUT = 5.0
+_DROP_TAGS = frozenset({"script", "style", "noscript", "template", "svg"})
+_BLOCK_TAGS = frozenset({
+    "p", "div", "br", "li", "ul", "ol", "tr", "table", "h1", "h2", "h3", "h4", "h5", "h6",
+    "section", "article", "blockquote", "pre", "dt", "dd", "hr",
+})
 _WS_RUN = re.compile(r"[ \t\r\f\v]+")
 
 
@@ -280,14 +287,161 @@ def _guard_url(raw: str) -> str:
     return _resolve_target(raw)[0]
 
 
-def _html_to_text(page: str) -> tuple[str, str]:
-    """Extract (title, readable text) from an HTML page; zero dependencies."""
-    title_match = _TITLE_RE.search(page)
-    title = html_lib.unescape(title_match.group(1)).strip()[:1000] if title_match else ""
-    body = _DROP_BLOCK.sub(" ", page)
-    body = _BLOCK_TAGS.sub("\n", body)
-    body = _ANY_TAG.sub(" ", body)
-    body = html_lib.unescape(body)
+def _tag_name(page: str, pos: int) -> tuple[str, int] | None:
+    """读取从 pos 开始的标签名，返回 (小写标签名, 名称结束位置)；语法无效时返回 None。"""
+    start = pos
+    n = len(page)
+    while pos < n:
+        char = page[pos]
+        if char.isascii() and (char.isalnum() or char in "-_:"):
+            pos += 1
+            continue
+        break
+    if pos == start:
+        return None
+    if pos < n and not (page[pos].isspace() or page[pos] in "/>"):
+        # 例如 ``<a:b:c`` 之外的情况：名称后紧跟非法字符，不视为标签。
+        return None
+    return page[start:pos].lower(), pos
+
+
+def _tag_end(page: str, pos: int) -> int:
+    """从标签内部位置扫描到匹配的 ``>``（跳过引号内的 ``>``），返回其后位置；未闭合返回 -1。"""
+    quote = ""
+    n = len(page)
+    i = pos
+    while i < n:
+        char = page[i]
+        if quote:
+            if char == quote:
+                quote = ""
+        elif char in "\"'":
+            quote = char
+        elif char == ">":
+            return i + 1
+        i += 1
+    return -1
+
+
+def _closing_tag(page: str, tag: str, pos: int) -> tuple[int, int] | None:
+    """线性查找下一个 ``</tag ...>``，返回 (内容结束, 标签后位置)；找不到返回 None。
+
+    每次 ``find`` 都从上一个候选之后继续，所有候选合计只扫描输入一遍。
+    """
+    n = len(page)
+    i = pos
+    while True:
+        index = page.find("</", i)
+        if index < 0:
+            return None
+        name_pos = index + 2
+        while name_pos < n and page[name_pos].isspace():
+            name_pos += 1
+        parsed = _tag_name(page, name_pos)
+        if parsed is not None:
+            name, name_end = parsed
+            if name == tag:
+                end = _tag_end(page, name_end)
+                if end < 0:
+                    return None
+                return index, end
+        i = index + 2
+
+
+def _html_to_text(page: str, *, deadline: float | None = None) -> tuple[str, str]:
+    """单遍线性扫描提取 (title, 可读文本)，零依赖。
+
+    审计（2026-12-16）H14：旧实现用懒匹配正则处理 ``<script>``/``<title>``，
+    未闭合标签会导致二次复杂度回扫并冻结事件循环。这里每个字符至多被常数次
+    访问；未闭合的丢弃块/标签直接终止扫描，不做回扫。输入字符数、标签数量均有
+    上限；``deadline`` 为单调时钟截止时间，超时抛出 ``TimeoutError`` 以便线程尽快退出。
+    """
+    if len(page) > MAX_HTML_CHARS:
+        page = page[:MAX_HTML_CHARS]
+    n = len(page)
+    chunks: list[str] = []
+    title = ""
+    title_found = False
+    tag_count = 0
+    i = 0
+
+    def expired() -> bool:
+        return deadline is not None and time.monotonic() > deadline
+
+    while i < n:
+        if expired():
+            raise TimeoutError("HTML 解析超时。")
+        start = page.find("<", i)
+        if start < 0:
+            chunks.append(page[i:])
+            break
+        if start > i:
+            chunks.append(page[i:start])
+        if page.startswith("<!--", start):
+            end = page.find("-->", start + 4)
+            if end < 0:
+                break
+            i = end + 3
+            continue
+        if page.startswith("<![CDATA[", start):
+            end = page.find("]]>", start + 9)
+            if end < 0:
+                chunks.append(page[start + 9:])
+                break
+            chunks.append(page[start + 9:end])
+            i = end + 3
+            continue
+        if page.startswith("<!", start) or page.startswith("<?", start):
+            end = page.find(">", start + 2)
+            if end < 0:
+                break
+            i = end + 1
+            continue
+        closing = page.startswith("</", start)
+        parsed = _tag_name(page, start + (2 if closing else 1))
+        if parsed is None:
+            # 不是标签的 ``<``（如 "a < b"），按普通文本保留。
+            chunks.append("<")
+            i = start + 1
+            continue
+        name, name_end = parsed
+        end = _tag_end(page, name_end)
+        if end < 0:
+            # 未闭合标签：快速失败，不再尝试闭合扫描。
+            break
+        tag_count += 1
+        if tag_count > MAX_HTML_TAGS:
+            break
+        if name == "title" and not closing and not title_found:
+            closing_at = _closing_tag(page, "title", end)
+            if closing_at is None:
+                title = html_lib.unescape(page[end:]).strip()[:1000]
+                title_found = True
+                break
+            content_end, after = closing_at
+            title = html_lib.unescape(page[end:content_end]).strip()[:1000]
+            title_found = True
+            i = after
+            continue
+        if name in _DROP_TAGS:
+            if closing:
+                i = end
+                continue
+            closing_at = _closing_tag(page, name, end)
+            if closing_at is None:
+                # 未闭合的 script/style 等：丢弃剩余内容并快速结束。
+                break
+            i = closing_at[1]
+            continue
+        if name in _BLOCK_TAGS:
+            chunks.append("\n")
+        else:
+            chunks.append(" ")
+        i = end
+
+    if expired():
+        raise TimeoutError("HTML 解析超时。")
+    body = html_lib.unescape("".join(chunks))
     lines = []
     for line in body.split("\n"):
         line = _WS_RUN.sub(" ", line).strip()
@@ -297,6 +451,16 @@ def _html_to_text(page: str) -> tuple[str, str]:
     if len(text) > MAX_TEXT_CHARS:
         text = text[:MAX_TEXT_CHARS] + "\n\n[truncated]"
     return title, text
+
+
+async def _html_to_text_async(page: str, *, timeout: float | None = None) -> tuple[str, str]:
+    """在线程里执行 HTML 文本提取，并加不依赖协作的硬超时。"""
+    limit = HTML_PARSE_TIMEOUT if timeout is None else timeout
+    future = asyncio.to_thread(_html_to_text, page, deadline=time.monotonic() + limit)
+    try:
+        return await asyncio.wait_for(future, limit)
+    except asyncio.TimeoutError as exc:
+        raise TimeoutError(f"HTML 解析超时（{limit:g} 秒）。") from exc
 
 
 async def _direct_fetch(url: str, *, transport: httpx.AsyncBaseTransport | None = None) -> dict[str, Any]:
@@ -361,7 +525,7 @@ async def _direct_fetch_inner(url: str, *, transport: httpx.AsyncBaseTransport |
                 content_type = (response.headers.get("content-type") or "").split(";")[0].strip().lower()
                 decoded = raw.decode("utf-8", "replace")
                 if "html" in content_type:
-                    title, text = _html_to_text(decoded)
+                    title, text = await _html_to_text_async(decoded)
                 else:
                     title, text = "", decoded[:MAX_TEXT_CHARS] + ("\n\n[truncated]" if len(decoded) > MAX_TEXT_CHARS else "")
                 return {

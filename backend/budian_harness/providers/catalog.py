@@ -3,12 +3,15 @@ from __future__ import annotations
 import time
 from typing import Any
 
+from .effort import is_opencode_go_base_url
+
 PRESETS: list[dict[str, Any]] = [
     {
         "id": "deepseek-v4.1-flash",
         "name": "DeepSeek V4.1 Flash",
         "provider": "opencode-go",
         "protocol": "chat-completions",
+        "effort_field": "reasoning_effort",
         "base_url": "https://opencode.ai/inference/go",
         "context": 1_000_000,
         "economy_context": False,
@@ -23,6 +26,7 @@ PRESETS: list[dict[str, Any]] = [
         "name": "GLM-5.3",
         "provider": "opencode-go",
         "protocol": "chat-completions",
+        "effort_field": "reasoning_effort",
         "base_url": "https://opencode.ai/inference/go",
         "context": 1_000_000,
         "economy_context": False,
@@ -41,6 +45,7 @@ PRESETS: list[dict[str, Any]] = [
         "name": "GLM-5.4",
         "provider": "opencode-go",
         "protocol": "chat-completions",
+        "effort_field": "reasoning_effort",
         "base_url": "https://opencode.ai/inference/go",
         "context": 1_048_576,
         "economy_context": False,
@@ -55,6 +60,7 @@ PRESETS: list[dict[str, Any]] = [
         "name": "MiniMax M4",
         "provider": "opencode-go",
         "protocol": "chat-completions",
+        "effort_field": "reasoning_effort",
         "base_url": "https://opencode.ai/inference/go",
         "context": 1_000_000,
         "economy_context": False,
@@ -69,6 +75,7 @@ PRESETS: list[dict[str, Any]] = [
         "name": "Kimi K3.1 Pro",
         "provider": "opencode-go",
         "protocol": "chat-completions",
+        "effort_field": "reasoning_effort",
         "base_url": "https://opencode.ai/inference/go",
         "context": 1_048_576,
         "economy_context": False,
@@ -114,6 +121,7 @@ DEEPSEEK_PRESETS: list[dict[str, Any]] = [
         "name": "DeepSeek V4.1 Flash",
         "provider": "deepseek",
         "protocol": "chat-completions",
+        "effort_field": "reasoning_effort",
         "base_url": "https://api.deepseek.com",
         "context": 1_048_576,
         "economy_context": False,
@@ -164,6 +172,7 @@ def normalize_live_model(record: dict[str, Any]) -> dict[str, Any] | None:
         "name": record.get("name") or model_id,
         "provider": "opencode-go",
         "protocol": protocol,
+        "effort_field": "reasoning_effort" if protocol == "chat-completions" else None,
         "base_url": base_url,
         "context": limit.get("context"),
         "economy_context": False,
@@ -186,6 +195,7 @@ def normalize_deepseek_model(record: dict[str, Any]) -> dict[str, Any] | None:
         "name": record.get("name") or model_id,
         "provider": "deepseek",
         "protocol": "chat-completions",
+        "effort_field": "reasoning_effort",
         "base_url": "https://api.deepseek.com",
         "context": record.get("context_window"),
         "economy_context": False,
@@ -207,6 +217,11 @@ class ModelCatalog:
         self._cached: list[dict[str, Any]] | None = None
         self._cache_key: str | None = None
 
+    def _fallback(self) -> list[dict[str, Any]]:
+        """Only the official Go endpoint may fall back to Go preset models."""
+
+        return preset_models() if is_opencode_go_base_url(self.base_url) else []
+
     async def list_models(
         self,
         *,
@@ -214,7 +229,7 @@ class ModelCatalog:
         force: bool = False,
     ) -> tuple[list[dict[str, Any]], str]:
         if not api_key:
-            return preset_models(), "preset"
+            return self._fallback(), "preset"
 
         cache_key = api_key[-8:]
         now = time.monotonic()
@@ -235,15 +250,15 @@ class ModelCatalog:
                 response.raise_for_status()
                 payload = response.json()
         except (httpx.HTTPError, ValueError):
-            return preset_models(), "preset-fallback"
+            return self._fallback(), "preset-fallback"
 
         records = payload.get("data") if isinstance(payload, dict) else None
         if not isinstance(records, list):
-            return preset_models(), "preset-fallback"
+            return self._fallback(), "preset-fallback"
         models = [normalized for record in records if isinstance(record, dict)
                   if (normalized := normalize_live_model(record)) is not None]
         if not models:
-            return preset_models(), "preset-fallback"
+            return self._fallback(), "preset-fallback"
         self._cached = models
         self._cached_at = now
         self._cache_key = cache_key

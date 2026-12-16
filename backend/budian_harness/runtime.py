@@ -488,6 +488,7 @@ def _message_from_history(item: dict[str, Any]) -> Message | None:
     if role not in {"user", "assistant", "tool"}:
         return None
     reasoning = item.get("reasoning_content")
+    provider_state = item.get("provider_state")
     return Message(
         role=role,
         content=item.get("content") or "",
@@ -495,6 +496,7 @@ def _message_from_history(item: dict[str, Any]) -> Message | None:
         tool_call_id=item.get("tool_call_id"),
         # DeepSeek 工具循环要求：历史 assistant 轮完整回传 reasoning_content。
         reasoning_content=reasoning if isinstance(reasoning, str) and reasoning else None,
+        provider_state=provider_state if isinstance(provider_state, (dict, list)) else None,
     )
 
 
@@ -747,10 +749,16 @@ class Runtime:
             shell_id = str(payload.get("shell_id") or "")
             info = self.shells.read(shell_id, limit=4000, session_id=session_id) if shell_id else None
             output = (info or {}).get("output") or ""
+            incomplete = bool(payload.get("incomplete") or (info or {}).get("incomplete"))
+            incomplete_note = (
+                "output incomplete: 后台任务 leader 退出后输出读取超时，尾部可能缺失\n"
+                if incomplete else ""
+            )
             text = (
                 f"[后台 Shell 完成] {shell_id}\n"
                 f"$ {payload.get('command', '')}\n"
                 f"status: {payload.get('status')} · exit {payload.get('exit_code')}\n"
+                f"{incomplete_note}"
                 f"{output[-3000:]}"
             )
         except Exception:
@@ -768,6 +776,69 @@ class Runtime:
         self._provider_cache[session_id] = {"seq": last_seq, "items": combined}
         return repair_tool_call_pairs(combined)
 
+    COMPACTION_SUMMARY_CHARS = 6000
+
+    def _latest_compaction(self, session_id: str) -> dict[str, Any] | None:
+        """Latest compaction marker that actually carries a handoff summary.
+
+        ``no_gain`` manual compactions used to append a marker with an empty
+        summary, which shadowed the last successful boundary and replayed the
+        whole old trajectory on top of the old summary (audit M6).  Ignore
+        empty-summary markers defensively even if an older database has them.
+        """
+        for event in self.store.events_of_type(session_id, "context.compacted", limit=200):
+            data = event.get("data")
+            if isinstance(data, dict) and str(data.get("summary") or ""):
+                return event
+        return None
+
+    @staticmethod
+    def _compaction_after_tokens(
+        messages: list[dict[str, Any]], summary: str,
+    ) -> int:
+        """Estimate tokens for the *persisted* projection (summary is capped).
+
+        ``compact_events`` measures the untruncated summary; runtime only keeps
+        the first 6000 chars, so long sessions could look like ``no_gain`` even
+        though the stored projection is small (audit M5).
+        """
+        parts = [
+            json.dumps(message, ensure_ascii=False, sort_keys=True, default=str)
+            for message in messages
+        ]
+        if summary:
+            parts.append(summary)
+        return estimate_tokens("\n".join(parts))
+
+    @staticmethod
+    def _replay_after_seq(
+        events: list[dict[str, Any]],
+        kept_event_ids: list[str],
+        fallback_seq: int,
+        boundary_seq: int | None = None,
+    ) -> int:
+        """Seq boundary to replay from on the next request.
+
+        The compaction summary covers older events; anything the context
+        implementation chose to keep (e.g. the current/last user message for
+        H3) is listed in ``kept_event_ids``.  Persisting the seq just before the
+        first kept event lets later requests replay it instead of dropping it
+        at the compaction marker's seq.
+        """
+        if isinstance(boundary_seq, int) and boundary_seq > 0:
+            return max(0, boundary_seq - 1)
+        if not kept_event_ids:
+            return fallback_seq
+        kept = set(kept_event_ids)
+        for event in events:
+            event_id = event.get("id")
+            if event_id is not None and str(event_id) in kept:
+                seq = event.get("seq")
+                if isinstance(seq, int) and seq > 0:
+                    return max(0, seq - 1)
+                return fallback_seq
+        return fallback_seq
+
     def _history_messages(self, session_id: str, model: str) -> list[Message]:
         cached = self._history_cache.get(session_id)
         latest_seq = self.store.last_event_seq(session_id)
@@ -784,9 +855,10 @@ class Runtime:
             return list(cached["messages"])
         # 自动压缩会用新投影替换摘要；但手动 /compact 写入的摘要必须保留：
         # 手动压缩不改变事件日志、通常达不到自动阈值，下一次请求仍应携带它。
-        latest_compaction = self.store.latest_event(session_id, "context.compacted") or {}
+        latest_compaction = self._latest_compaction(session_id) or {}
         compaction_data = latest_compaction.get("data") or {}
         compaction_seq = int(latest_compaction.get("seq") or 0)
+        replay_after_seq = int(compaction_data.get("replay_after_seq") or compaction_seq)
         compaction_summary = str(compaction_data.get("summary") or "")
         if compaction_summary:
             self._last_compaction_summaries[session_id] = compaction_summary
@@ -814,7 +886,7 @@ class Runtime:
             before_tokens = estimate_tokens_from_stats(wide, narrow + max(0, count - 1))
             if compaction_summary and compaction_seq:
                 # 新上下文机制：阈值看「交接摘要 + 新轨迹」，而不是被压缩掉的原轨迹。
-                items, _ = self.store.provider_messages_since(session_id, compaction_seq)
+                items, _ = self.store.provider_messages_since(session_id, replay_after_seq)
                 projected = estimate_tokens(
                     compaction_summary + "\n" + "\n".join(
                         str(item.get("content") or "") for item in items
@@ -832,32 +904,41 @@ class Runtime:
                 context_limit=limit,
                 threshold=0.0,
                 rebuild_after_seq=compaction_seq or None,
-                measure_after=True,
+                measure_after=False,
             )
             if result.triggered:
                 self._rebuild_pending.add(session_id)
-                summary = result.summary[:6000]
+                summary = result.summary[: self.COMPACTION_SUMMARY_CHARS]
+                after_tokens = self._compaction_after_tokens(result.messages, summary)
+                next_replay_after_seq = self._replay_after_seq(
+                    events,
+                    result.kept_event_ids,
+                    self.store.last_event_seq(session_id),
+                    getattr(result, "boundary_seq", None),
+                )
                 self._last_compaction_summaries[session_id] = summary
                 same_projection = bool(
                     compaction_summary == summary
-                    and compaction_data.get("after_tokens") == result.after_tokens
+                    and compaction_data.get("after_tokens") == after_tokens
+                    and compaction_data.get("replay_after_seq") == next_replay_after_seq
                 )
                 if not same_projection:
                     self._append(session_id, "context.compacted", {
                         "model": model,
                         "before_tokens": result.before_tokens,
-                        "after_tokens": result.after_tokens,
+                        "after_tokens": after_tokens,
                         "threshold": self.settings.compact_threshold,
                         "kept_events": len(result.kept_event_ids),
                         "compacted_events": len(result.compacted_event_ids),
                         "summary": summary,
+                        "replay_after_seq": next_replay_after_seq,
                     })
                 history = result.messages
             else:
                 history = self._provider_history(session_id)
         else:
             if compaction_summary and compaction_seq:
-                history, _ = self.store.provider_messages_since(session_id, compaction_seq)
+                history, _ = self.store.provider_messages_since(session_id, replay_after_seq)
             else:
                 history = self._provider_history(session_id)
         # 压缩投影是直接从事件重建的，会绕过 provider_messages 的配对修复；
@@ -905,7 +986,7 @@ class Runtime:
         limit = self.model_contexts.get(selected_model)
         if not limit:
             raise ValueError(f"unknown context limit for model: {selected_model}")
-        latest_compaction = self.store.latest_event(session_id, "context.compacted") or {}
+        latest_compaction = self._latest_compaction(session_id) or {}
         compaction_seq = int(latest_compaction.get("seq") or 0)
         events = [
             event
@@ -919,49 +1000,49 @@ class Runtime:
             context_limit=limit,
             threshold=0.0,
             rebuild_after_seq=compaction_seq or None,
+            measure_after=False,
         )
+        summary = result.summary[: self.COMPACTION_SUMMARY_CHARS]
+        after_tokens = self._compaction_after_tokens(result.messages, summary)
         # 压缩不能反而变大：若投影后 token 更多（大结果、CJK 低估、摘要过长），
         # 就不注入这份摘要，如实标记未压缩，避免"压缩成功"却把上下文顶爆。
-        if result.after_tokens >= result.before_tokens:
-            event = self._append(session_id, "context.compacted", {
-                "model": selected_model,
-                "manual": True,
-                "before_tokens": result.before_tokens,
-                "after_tokens": result.after_tokens,
-                "threshold": result.threshold,
-                "triggered": False,
-                "reason": "no_gain",
-                "kept_events": len(result.kept_event_ids),
-                "compacted_events": len(result.compacted_event_ids),
-                "summary": "",
-            })
+        if after_tokens >= result.before_tokens:
+            # 不写空摘要的 context.compacted 事件：否则会覆盖上一次成功压缩的
+            # 边界，下一次请求重新灌入旧轨迹并叠加旧摘要（审计 M6）。
             return {
                 "before_tokens": result.before_tokens,
-                "after_tokens": result.after_tokens,
+                "after_tokens": after_tokens,
                 "triggered": False,
                 "reason": "no_gain",
-                "event": event,
+                "event": None,
             }
+        replay_after_seq = self._replay_after_seq(
+            events,
+            result.kept_event_ids,
+            self.store.last_event_seq(session_id),
+            getattr(result, "boundary_seq", None),
+        )
         event = self._append(session_id, "context.compacted", {
             "model": selected_model,
             "manual": True,
             "before_tokens": result.before_tokens,
-            "after_tokens": result.after_tokens,
+            "after_tokens": after_tokens,
             "threshold": result.threshold,
             "kept_events": len(result.kept_event_ids),
             "compacted_events": len(result.compacted_event_ids),
-            "summary": result.summary[:6000],
+            "summary": summary,
+            "replay_after_seq": replay_after_seq,
             "triggered": result.triggered,
         })
         # 手动压缩只改变模型可见投影、不改事件日志；把摘要放进内存态，下一次
         # _execute 会把它注入 system prompt（F-08：否则按钮只写事件不生效）。
-        if result.summary:
-            self._last_compaction_summaries[session_id] = result.summary[:6000]
+        if summary:
+            self._last_compaction_summaries[session_id] = summary
         return {
             "event_id": event["id"],
             "triggered": result.triggered,
             "before_tokens": result.before_tokens,
-            "after_tokens": result.after_tokens,
+            "after_tokens": after_tokens,
             "kept_events": len(result.kept_event_ids),
             "compacted_events": len(result.compacted_event_ids),
         }
@@ -1138,9 +1219,16 @@ class Runtime:
                     if not provider.enabled:
                         continue
                     for model in provider.models:
+                        # 已禁用的模型无法被 router 解析；列出/解析它们会让
+                        # /model 看似成功，下一次运行却报 No enabled provider（L6）。
+                        if not getattr(model, "enabled", True):
+                            continue
                         add(getattr(model, "id", ""), getattr(model, "name", ""))
             except Exception:
                 pass
+            # router 模式下唯一可用的是 router 真能解析的模型；不要再从
+            # model_contexts/预设兜底补入无法路由的模型。
+            return items
         for model_id in self.model_contexts:
             add(model_id)
         if not items:
@@ -1433,54 +1521,62 @@ class Runtime:
             elif parent_session_id:
                 allowed_tools = set(self.tools.names()) - {"spawn_agent"}
 
-            native_search_note = ""
             web_fetch_available = allowed_tools is None or "web_fetch" in allowed_tools
-            if model in self.server_tool_models:
-                native_search_note = (
-                    "\n\n## 原生搜索\n当前模型已启用供应商内置的 deepseek_web_search / "
-                    "deepseek_read_url 服务端工具；需要联网检索资料时优先使用它们，"
-                    "而不是自己猜测网页内容。"
-                    + ("读取特定已知 URL 的网页正文时，可用 web_fetch 工具直接抓取。" if web_fetch_available else "")
-                )
-            elif web_fetch_available:
-                native_search_note = (
-                    "\n\n## 联网读取\n当前模型未启用供应商原生搜索。"
-                    "已知 URL 的文档或页面，直接调用 web_fetch 抓取正文，"
-                    "不要凭记忆猜测网页内容；需要搜索而原生搜索不可用时，向用户说明局限。"
-                )
             agent_descriptions: dict[str, str] = {}
             messages = self._history_messages(session_id, model)
             # Ultra 的“顶配”来自 ULTRA_MODE_TUNING（agents 团队提示词），不是 API 档位：
             # 传输侧固定发 high，避免 max/xhigh 带来的过度思考与费用（用户裁定 2026-12-14）。
             # 档位仍可自定义：模型目录没有 high 时退回它的最高档，绝不发不支持的值。
             transport_effort = effort
-            if effort == "ultra":
-                supported: list[str] = []
-                for provider_config in (self.provider_router.store.list_providers()
-                                        if self.provider_router is not None else []):
-                    for model_cfg in provider_config.models:
-                        if model_cfg.id == model and model_cfg.efforts:
-                            supported = list(model_cfg.efforts)
-                            break
-                    if supported:
-                        break
-                transport_effort = "high" if "high" in supported else (supported[-1] if supported else "high")
             provider = self.provider
-            if self.provider_router is not None:
-                try:
-                    route = self.provider_router.resolve(model)
-                except RouterError as exc:
-                    raise RuntimeError(f"无法解析模型供应商：{exc}") from exc
-                provider = RetryingProvider(
-                    route.adapter,
-                    attempts=self.settings.retry_attempts,
-                    delay=self.settings.retry_delay,
-                )
+            provider_key: tuple[str, str | None] | None = None
+            native_search_note = ""
             # reminder 里的日期在整个 run 内保持一致（跨天由下一个 run 修正）。
             today = datetime.now().astimezone().strftime("%Y-%m-%d")
 
             while step < self.settings.max_tool_steps:
                 step += 1
+                # 排队消息可在运行中切换 model/effort（L3）：模型或档位变化时
+                # 重新解析路由并刷新原生搜索说明。
+                if provider_key != (model, effort):
+                    native_search_note = ""
+                    if model in self.server_tool_models:
+                        native_search_note = (
+                            "\n\n## 原生搜索\n当前模型已启用供应商内置的 deepseek_web_search / "
+                            "deepseek_read_url 服务端工具；需要联网检索资料时优先使用它们，"
+                            "而不是自己猜测网页内容。"
+                            + ("读取特定已知 URL 的网页正文时，可用 web_fetch 工具直接抓取。" if web_fetch_available else "")
+                        )
+                    elif web_fetch_available:
+                        native_search_note = (
+                            "\n\n## 联网读取\n当前模型未启用供应商原生搜索。"
+                            "已知 URL 的文档或页面，直接调用 web_fetch 抓取正文，"
+                            "不要凭记忆猜测网页内容；需要搜索而原生搜索不可用时，向用户说明局限。"
+                        )
+                    transport_effort = effort
+                    if effort == "ultra":
+                        supported: list[str] = []
+                        for provider_config in (self.provider_router.store.list_providers()
+                                                if self.provider_router is not None else []):
+                            for model_cfg in provider_config.models:
+                                if model_cfg.id == model and model_cfg.efforts:
+                                    supported = list(model_cfg.efforts)
+                                    break
+                            if supported:
+                                break
+                        transport_effort = "high" if "high" in supported else (supported[-1] if supported else "high")
+                    provider = self.provider
+                    if self.provider_router is not None:
+                        try:
+                            route = self.provider_router.resolve(model)
+                        except RouterError as exc:
+                            raise RuntimeError(f"无法解析模型供应商：{exc}") from exc
+                        provider = RetryingProvider(
+                            route.adapter,
+                            attempts=self.settings.retry_attempts,
+                            delay=self.settings.retry_delay,
+                        )
+                    provider_key = (model, effort)
                 # 运行中重压缩：历史只在 run 开始时压一次，长工具循环（审计实测 13 步
                 # 从 2KB 涨到 603KB）会在中途顶爆上下文。这里用上一轮真实的
                 # prompt_tokens 判断是否越过阈值，越过就重建一次历史（会触发压缩）。
@@ -1516,6 +1612,7 @@ class Runtime:
                 current_assistant_id = new_id("msg")
                 current_text = ""
                 current_persisted = False
+                current_provider_state: dict[str, Any] | None = None
                 reasoning_parts: list[str] = []
                 # 同一 assistant 步骤内可能先出正文再出推理（也有供应商反向）。历史
                 # 回放没有 transient 的 reasoning.delta，必须把「推理是否晚于正文」
@@ -1701,6 +1798,8 @@ class Runtime:
                         self._merge_tool_call(tool_states, chunk.tool_call)
                     elif chunk.type == "done" and chunk.finish_reason:
                         finish_reason = str(chunk.finish_reason)
+                    elif chunk.type == "provider_state" and chunk.provider_state:
+                        current_provider_state = chunk.provider_state
                     elif chunk.type == "usage" and chunk.usage:
                         step_usage = chunk.usage
                         last_prompt_tokens = int(
@@ -1764,7 +1863,7 @@ class Runtime:
                 ]
 
                 if not tool_calls:
-                    if not current_text and not reasoning_summary:
+                    if not current_text and not reasoning_summary and not current_provider_state:
                         # 供应商矩阵 P2：空流曾被伪装成正常完成——UI 空白、无解释、
                         # 不重试。现在如实失败并标记可重试（5xx 路径同款）。
                         from .providers.base import ProviderError
@@ -1784,6 +1883,7 @@ class Runtime:
                         "reasoning": reasoning_summary or None,
                         "reasoning_tokens": step_reasoning_tokens,
                         "finish_reason": finish_reason,
+                        "provider_state": current_provider_state,
                         **reasoning_order,
                     })
                     current_persisted = True
@@ -1805,6 +1905,7 @@ class Runtime:
                     "reasoning": reasoning_summary or None,
                     "reasoning_tokens": step_reasoning_tokens,
                     "finish_reason": finish_reason,
+                    "provider_state": current_provider_state,
                     **reasoning_order,
                 })
                 current_persisted = True
@@ -1813,6 +1914,7 @@ class Runtime:
                     content=current_text,
                     tool_calls=tool_calls,
                     reasoning_content="".join(reasoning_parts) or None,
+                    provider_state=current_provider_state,
                 ))
                 tool_results = await self._execute_tool_calls(
                     tool_calls,
@@ -1830,7 +1932,9 @@ class Runtime:
                         tool_call_id=call["id"],
                     ))
                 # PRD §12：任务未结束时追加的消息，在当前工具执行后发出（不等到整轮结束）。
-                self._deliver_queued_midrun(session_id, messages, model=model, effort=effort, mode=mode)
+                model, effort, mode = self._deliver_queued_midrun(
+                    session_id, messages, model=model, effort=effort, mode=mode,
+                )
                 last_assistant_id = current_assistant_id
             else:
                 raise RuntimeError(
@@ -2844,12 +2948,15 @@ class Runtime:
                 synthetic=True,
                 injection=True,
             )
-        except Exception:
-            # 起运行失败时注入不能消失：放回内存（账本上仍是未投递，
-            # 崩溃恢复也会按同一账本重放）。
-            for injection_id, text in pairs:
-                self._pending_injections.setdefault(session_id, []).append(text)
-                self._pending_injection_ids.setdefault(session_id, []).append(injection_id)
+        except BaseException:
+            # 起运行失败/被取消时注入不能消失：放回内存（账本上仍是未投递，
+            # 崩溃恢复也会按同一账本重放），并保持在后来者的前面（审计 M9）。
+            self._pending_injections[session_id] = [
+                text for _, text in pairs
+            ] + self._pending_injections.get(session_id, [])
+            self._pending_injection_ids[session_id] = [
+                injection_id for injection_id, _ in pairs
+            ] + self._pending_injection_ids.get(session_id, [])
             raise
         for injection_id, _ in pairs:
             self._mark_injection_delivered(session_id, injection_id)
@@ -2863,16 +2970,18 @@ class Runtime:
         model: str,
         effort: str | None,
         mode: str,
-    ) -> None:
+    ) -> tuple[str, str | None, str]:
         """Deliver one queued user message after the current tool round.
 
         The message becomes a normal user turn in the same run, matching the PRD
         "下一步时发出" behavior, instead of waiting for the whole run to finish.
+        The model/effort/mode carried by the queued message take effect for the
+        following steps of this run, not just as event metadata (audit L3).
         """
         while True:
             queued = self.queues.get(session_id).pop_next()
             if queued is None:
-                return
+                return model, effort, mode
             try:
                 content = build_content(queued.text, [Path(path) for path in queued.images])
                 break
@@ -2883,13 +2992,16 @@ class Runtime:
                     "transient": True, "created_at": utc_now(),
                     "data": {"queue_id": queued.id, "status": "failed", "error": str(exc)[:2000]},
                 })
+        effective_model = queued.model or model
+        effective_effort = queued.effort if queued.effort is not None else effort
+        effective_mode = queued.mode or mode
         message_id = new_id("msg")
         self._append(session_id, "user.message", {
             "message_id": message_id,
             "text": queued.text,
-            "model": queued.model or model,
-            "effort": queued.effort if queued.effort is not None else effort,
-            "mode": queued.mode or mode,
+            "model": effective_model,
+            "effort": effective_effort,
+            "mode": effective_mode,
             "synthetic": False,
             "queued": True,
             "queue_id": queued.id,
@@ -2897,6 +3009,14 @@ class Runtime:
         })
         if queued.language in {"zh", "en"}:
             self.set_session_language(session_id, queued.language)
+        session = self.store.get_session(session_id)
+        if session is not None and (
+            effective_model != session.get("model")
+            or effective_effort != session.get("effort")
+        ):
+            self.store.update_session(
+                session_id, model=effective_model, effort=effective_effort,
+            )
         messages.append(Message(role="user", content=content))
         self.bus.publish(session_id, {
             "type": "queue.updated",
@@ -2905,6 +3025,7 @@ class Runtime:
             "created_at": utc_now(),
             "data": {"queue_id": queued.id, "status": "sent"},
         })
+        return effective_model, effective_effort, effective_mode
 
     async def _drain_queue(
         self,
@@ -2934,7 +3055,10 @@ class Runtime:
                 # 并发路径（用户新消息 / promote / 另一个 drain）恰好抢先起了 run：
                 # pop 已把行标成 sent，必须回滚为 queued，等当前 run 收尾后再投递。
                 # 与 promote_queued 的 revert 语义对齐；绝不能 mark_failed 丢消息。
-                reverter = getattr(queue, "revert_promotion", None)
+                reverter = (
+                    getattr(queue, "requeue", None)
+                    or getattr(queue, "revert_promotion", None)
+                )
                 if reverter is not None:
                     reverter(message.id)
                     self.bus.publish(session_id, {
@@ -2945,6 +3069,26 @@ class Runtime:
                 else:  # 纯内存队列（无持久化）无法回到队首，只能如实标失败
                     queue.mark_failed(message.id, "session already has an active run")
                 return False
+            except asyncio.CancelledError:
+                # run.completed 后收尾阶段被取消：pop 已把行标成 sent，但消息
+                # 尚未真正起跑，必须回滚为 queued 而不是永久卡在 sent（审计 M9）。
+                reverter = (
+                    getattr(queue, "requeue", None)
+                    or getattr(queue, "revert_promotion", None)
+                )
+                if reverter is not None:
+                    reverter(message.id)
+                    try:
+                        self.bus.publish(session_id, {
+                            "type": "queue.updated", "session_id": session_id,
+                            "transient": True, "created_at": utc_now(),
+                            "data": {"queue_id": message.id, "status": "queued"},
+                        })
+                    except Exception:
+                        pass
+                else:
+                    queue.mark_failed(message.id, "run cancelled before delivery")
+                raise
             except Exception as exc:  # noqa: BLE001 - queue item failure is isolated
                 self.queues.get(session_id).mark_failed(message.id, str(exc)[:2000])
                 self.bus.publish(session_id, {
@@ -3219,9 +3363,15 @@ class Runtime:
             if self.store.active_run(root_id) is not None:
                 self.enqueue_message(root_id, text=text, mode=self._continuation_mode(root_id))
                 return {"status": "queued", "target": "parent"}
-            await self.start_run(
-                root_id, text=text, synthetic=True, mode=self._continuation_mode(root_id),
-            )
+            try:
+                await self.start_run(
+                    root_id, text=text, synthetic=True, mode=self._continuation_mode(root_id),
+                )
+            except ActiveRunError:
+                # active_run()→start_run() 之间的竞争：别的入口刚好起了 run。
+                # 必须落进队列/注入账本，不能把消息丢掉（审计 M8）。
+                self.enqueue_message(root_id, text=text, mode=self._continuation_mode(root_id))
+                return {"status": "queued", "target": "parent"}
             return {"status": "woken", "target": "parent"}
 
         child = self._find_child(root_id, target)
@@ -3241,14 +3391,19 @@ class Runtime:
         if self.store.active_run(child["id"]) is not None:
             self._queue_injection(child["id"], message, source="agent-message")
             return {"status": "queued", "target": child["id"], "name": child.get("agent_name")}
-        await self.start_run(
-            child["id"],
-            text=message,
-            model=child.get("model"),
-            effort=child.get("effort"),
-            mode=self._continuation_mode(child["id"]),
-            synthetic=True,
-        )
+        try:
+            await self.start_run(
+                child["id"],
+                text=message,
+                model=child.get("model"),
+                effort=child.get("effort"),
+                mode=self._continuation_mode(child["id"]),
+                synthetic=True,
+            )
+        except ActiveRunError:
+            # 同父分支：抢占失败时进入注入账本，下轮工具调用照常送达（审计 M8）。
+            self._queue_injection(child["id"], message, source="agent-message")
+            return {"status": "queued", "target": child["id"], "name": child.get("agent_name")}
         return {"status": "woken", "target": child["id"], "name": child.get("agent_name")}
 
     async def broadcast_agent_message(self, from_session_id: str, message: str) -> int:

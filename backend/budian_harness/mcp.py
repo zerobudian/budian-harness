@@ -93,12 +93,25 @@ class MCPClient:
         self._process: asyncio.subprocess.Process | None = None
         self._reader: asyncio.Task[None] | None = None
         self._stderr: asyncio.Task[None] | None = None
+        # Serialises lazy startup: concurrent list_tools/call_tool calls must
+        # not spawn two children or write before initialize completes.
+        self._start_lock = asyncio.Lock()
         self._pending: dict[int, asyncio.Future[dict[str, Any]]] = {}
         self._next_id = 0
         self._tool_cache: list[MCPToolInfo] | None = None
         self.stderr_tail: str = ""
 
     async def start(self) -> None:
+        async with self._start_lock:
+            await self._start_locked()
+
+    async def _ensure_started(self) -> None:
+        async with self._start_lock:
+            if self._process is None:
+                await self._start_locked()
+
+    async def _start_locked(self) -> None:
+        """Spawn + handshake; caller holds ``self._start_lock``."""
         if self._process is not None:
             return
         env = dict(os.environ)
@@ -118,10 +131,10 @@ class MCPClient:
             raise MCPError(f"MCP 服务器 {self.config.name} 的命令不存在：{self.config.command}") from None
         except OSError as exc:
             raise MCPError(f"MCP 服务器 {self.config.name} 启动失败：{exc}") from None
-        self._reader = asyncio.create_task(self._read_loop())
-        self._stderr = asyncio.create_task(self._drain_stderr())
         try:
-            result = await self._request(
+            self._reader = asyncio.create_task(self._read_loop())
+            self._stderr = asyncio.create_task(self._drain_stderr())
+            result = await self._send_request(
                 "initialize",
                 {
                     "protocolVersion": PROTOCOL_VERSION,
@@ -250,8 +263,13 @@ class MCPClient:
         self._process.stdin.write(payload + b"\n")
 
     async def _request(self, method: str, params: dict[str, Any]) -> Any:
+        await self._ensure_started()
+        return await self._send_request(method, params)
+
+    async def _send_request(self, method: str, params: dict[str, Any]) -> Any:
+        """Send one request to an already-started server."""
         if self._process is None:
-            await self.start()
+            raise MCPError(f"MCP 服务器 {self.config.name} 未运行。")
         self._next_id += 1
         msg_id = self._next_id
         future: asyncio.Future[dict[str, Any]] = asyncio.get_running_loop().create_future()

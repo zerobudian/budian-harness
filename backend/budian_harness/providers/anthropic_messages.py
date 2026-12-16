@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import copy
 import json
 from typing import TYPE_CHECKING, Any, AsyncIterator
 
@@ -56,6 +57,55 @@ def _content_blocks(content: list[dict[str, Any]]) -> list[dict[str, Any]]:
         elif part.get("type") == "text":
             blocks.append({"type": "text", "text": part.get("text", "")})
     return blocks
+
+
+def _provider_state_blocks(state: Any) -> list[dict[str, Any]]:
+    """Extract opaque Anthropic content blocks from a stored state value."""
+
+    blocks: Any = None
+    if isinstance(state, list):
+        blocks = state
+    elif isinstance(state, dict):
+        nested = state.get("anthropic")
+        if isinstance(nested, dict):
+            blocks = nested.get("blocks")
+        if blocks is None:
+            blocks = state.get("blocks")
+        if blocks is None:
+            blocks = state.get("content")
+    if not isinstance(blocks, list):
+        return []
+    return [
+        copy.deepcopy(block)
+        for block in blocks
+        if isinstance(block, dict) and isinstance(block.get("type"), str)
+    ]
+
+
+def _state_chunk(blocks: dict[int, dict[str, Any]]) -> Chunk | None:
+    ordered = []
+    for index in sorted(blocks):
+        block = blocks[index]
+        block_type = block.get("type")
+        if block_type == "text" and not str(block.get("text") or ""):
+            continue
+        if block_type == "thinking" and not (
+            str(block.get("thinking") or "") or str(block.get("signature") or "")
+        ):
+            continue
+        if block_type == "redacted_thinking" and not str(block.get("data") or ""):
+            continue
+        if block_type == "tool_use" and not (
+            block.get("id") or block.get("name") or block.get("input")
+        ):
+            continue
+        ordered.append(block)
+    if not ordered:
+        return None
+    return Chunk(
+        type="provider_state",
+        provider_state={"anthropic": {"blocks": ordered}},
+    )
 
 
 class AnthropicMessagesProvider:
@@ -119,18 +169,26 @@ class AnthropicMessagesProvider:
                 blocks = [{"type": "tool_result", "tool_use_id": message.tool_call_id, "content": content}]
             else:
                 role = message.role
-                content = message.content
-                if isinstance(content, list):
-                    blocks = _content_blocks(content)
+                state_blocks = (
+                    _provider_state_blocks(message.provider_state)
+                    if message.role == "assistant"
+                    else []
+                )
+                if state_blocks:
+                    blocks = state_blocks
                 else:
-                    blocks = [{"type": "text", "text": content}] if content else []
-                for call in message.tool_calls or []:
-                    function = call.get("function") or {}
-                    try:
-                        args = json.loads(function.get("arguments", "{}"))
-                    except (TypeError, json.JSONDecodeError):
-                        args = {}
-                    blocks.append({"type": "tool_use", "id": call["id"], "name": function.get("name", ""), "input": args})
+                    content = message.content
+                    if isinstance(content, list):
+                        blocks = _content_blocks(content)
+                    else:
+                        blocks = [{"type": "text", "text": content}] if content else []
+                    for call in message.tool_calls or []:
+                        function = call.get("function") or {}
+                        try:
+                            args = json.loads(function.get("arguments", "{}"))
+                        except (TypeError, json.JSONDecodeError):
+                            args = {}
+                        blocks.append({"type": "tool_use", "id": call["id"], "name": function.get("name", ""), "input": args})
             if messages and messages[-1]["role"] == role:
                 previous = messages[-1]["content"]
                 if isinstance(previous, str):
@@ -188,7 +246,9 @@ class AnthropicMessagesProvider:
                 usage: dict[str, Any] = {}
                 stop_reason: str | None = None
                 completed = False
-                tool_blocks: dict[int, dict[str, Any]] = {}
+                visible_emitted = False
+                blocks_by_index: dict[int, dict[str, Any]] = {}
+                tool_arguments: dict[int, str] = {}
                 async for line in response.aiter_lines():
                     if not line:
                         continue
@@ -202,6 +262,9 @@ class AnthropicMessagesProvider:
                     if payload == "[DONE]":
                         if not completed:
                             completed = True
+                            state = _state_chunk(blocks_by_index)
+                            if state is not None:
+                                yield state
                             yield Chunk(type="done", finish_reason=stop_reason)
                         continue
                     try:
@@ -213,31 +276,79 @@ class AnthropicMessagesProvider:
 
                     event_type = event.get("type")
                     if event_type == "content_block_start":
-                        block = event.get("content_block") or {}
+                        index = event.get("index", 0)
+                        if not isinstance(index, int):
+                            index = 0
+                        raw_block = event.get("content_block") or {}
+                        block = copy.deepcopy(raw_block) if isinstance(raw_block, dict) else {}
+                        if not isinstance(block.get("type"), str):
+                            block["type"] = ""
                         if block.get("type") == "tool_use":
-                            tool_blocks[event.get("index", 0)] = {"id": block.get("id"), "name": block.get("name", ""), "arguments": "", "input": block.get("input") or {}}
+                            initial = block.get("input")
+                            block["input"] = initial if isinstance(initial, dict) else {}
+                            block.setdefault("id", None)
+                            block.setdefault("name", "")
+                            tool_arguments[index] = ""
+                        blocks_by_index[index] = block
                     elif event_type == "content_block_delta":
                         delta = event.get("delta")
                         if not isinstance(delta, dict):
                             continue
+                        index = event.get("index", 0)
+                        if not isinstance(index, int):
+                            index = 0
+                        block = blocks_by_index.get(index)
                         delta_type = delta.get("type")
                         if delta_type == "text_delta":
                             text = delta.get("text")
                             if isinstance(text, str) and text:
+                                if block is None:
+                                    block = {"type": "text"}
+                                    blocks_by_index[index] = block
+                                if block.get("type") == "text":
+                                    block["text"] = str(block.get("text") or "") + text
+                                visible_emitted = True
                                 yield Chunk(type="text", text=text)
                         elif delta_type == "thinking_delta":
                             # Hidden reasoning is never shown to the user; the
                             # runtime keeps it out of transcripts and the UI.
                             thinking = delta.get("thinking")
                             if isinstance(thinking, str) and thinking:
+                                if block is None:
+                                    block = {"type": "thinking"}
+                                    blocks_by_index[index] = block
+                                if block.get("type") == "thinking":
+                                    block["thinking"] = str(block.get("thinking") or "") + thinking
+                                visible_emitted = True
                                 yield Chunk(type="reasoning", text=thinking)
-                        elif delta_type == "input_json_delta" and event.get("index") in tool_blocks:
-                            tool_blocks[event["index"]]["arguments"] += delta.get("partial_json", "")
+                        elif delta_type == "signature_delta":
+                            signature = delta.get("signature")
+                            if isinstance(signature, str) and signature:
+                                if block is None:
+                                    block = {"type": "thinking"}
+                                    blocks_by_index[index] = block
+                                if block.get("type") == "thinking":
+                                    block["signature"] = str(block.get("signature") or "") + signature
+                        elif delta_type == "input_json_delta" and block is not None:
+                            partial = delta.get("partial_json")
+                            if isinstance(partial, str):
+                                tool_arguments[index] = tool_arguments.get(index, "") + partial
                     elif event_type == "content_block_stop":
                         index = event.get("index", 0)
-                        block = tool_blocks.pop(index, None)
-                        if block is not None:
-                            yield Chunk(type="tool_call", tool_call={"index": index, "id": block["id"], "type": "function", "function": {"name": block["name"], "arguments": block["arguments"] or json.dumps(block["input"], ensure_ascii=False)}})
+                        if not isinstance(index, int):
+                            index = 0
+                        block = blocks_by_index.get(index)
+                        if block is not None and block.get("type") == "tool_use":
+                            arguments = tool_arguments.pop(index, "")
+                            if arguments:
+                                try:
+                                    parsed = json.loads(arguments)
+                                except (TypeError, json.JSONDecodeError):
+                                    parsed = None
+                                if isinstance(parsed, dict):
+                                    block["input"] = parsed
+                            visible_emitted = True
+                            yield Chunk(type="tool_call", tool_call={"index": index, "id": block.get("id"), "type": "function", "function": {"name": block.get("name", ""), "arguments": arguments or json.dumps(block.get("input") if isinstance(block.get("input"), dict) else {}, ensure_ascii=False)}})
                     elif event_type == "message_start":
                         message = event.get("message")
                         raw_usage = message.get("usage") if isinstance(message, dict) else None
@@ -254,6 +365,9 @@ class AnthropicMessagesProvider:
                             stop_reason = delta["stop_reason"]
                     elif event_type == "message_stop":
                         completed = True
+                        state = _state_chunk(blocks_by_index)
+                        if state is not None:
+                            yield state
                         yield Chunk(type="done", finish_reason=stop_reason)
                     elif event_type == "error":
                         error = event.get("error")
@@ -266,7 +380,16 @@ class AnthropicMessagesProvider:
                         )
 
                 if not completed:
-                    yield Chunk(type="done", finish_reason=stop_reason)
+                    if visible_emitted:
+                        # Keep compatibility with endpoints that end a stream
+                        # without message_stop after already delivering content.
+                        yield Chunk(type="done", finish_reason=stop_reason)
+                    else:
+                        # EOF without any visible content is safe to retry.
+                        raise ProviderError(
+                            "Anthropic stream ended before completion",
+                            retryable=True,
+                        )
         finally:
             if owns_client:
                 await client.aclose()

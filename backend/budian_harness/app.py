@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import datetime as dt
 import json
+import logging
 import mimetypes
 import os
 import secrets as secure_random
@@ -74,6 +75,7 @@ if TYPE_CHECKING:  # pragma: no cover - typing only
     from .providers import Provider
 
 VERSION = "0.1.0"
+logger = logging.getLogger(__name__)
 
 
 def should_forward_live_event(event: dict[str, Any], cursor: int) -> bool:
@@ -215,6 +217,7 @@ class ModelConfigBody(BaseModel):
     efforts: list[str] = Field(default_factory=lambda: ["high"])
     default_effort: str = "high"
     protocol: Literal["openai-chat", "openai-responses", "anthropic-messages"] | None = None
+    effort_field: str | None = None
     economy_context: bool = False
     enabled: bool = True
 
@@ -222,11 +225,29 @@ class ModelConfigBody(BaseModel):
 class BasicSettingsBody(BaseModel):
     """设置页「基础」写入体：自定义指令 + Agents 团队设置。"""
 
-    custom_instructions: str = Field(default="", max_length=8000)
+    # 必须可选：只更新显式传入的字段，不能把未传字段当成空串覆盖已存配置。
+    custom_instructions: str | None = Field(default=None, max_length=8000)
     agents_enabled: bool | None = None
     max_subagents: int | None = Field(default=None, ge=1, le=8)
     approval_auditor: bool | None = None
     cache_prewarm: bool | None = None
+
+
+def _validate_session_workspace(workspace: str) -> None:
+    """创建与 PATCH 会话共用的 workspace 校验。"""
+
+    if not workspace.strip():
+        raise HTTPException(status_code=400, detail="workspace 不能是空字符串")
+    if not os.path.isabs(workspace):
+        raise HTTPException(
+            status_code=400,
+            detail=f"workspace 必须是存在的目录绝对路径：{workspace}",
+        )
+    if not Path(workspace).is_dir():
+        raise HTTPException(
+            status_code=400,
+            detail=f"workspace 目录不存在：{workspace}",
+        )
 
 
 class ProviderBody(BaseModel):
@@ -262,6 +283,8 @@ def _provider_payload(
             key_configured = bool(secrets.get(provider.api_key_ref))
         except Exception:
             key_configured = False
+    from .providers.effort import effective_effort_field
+
     return {
         "id": provider.id,
         "name": provider.name,
@@ -284,6 +307,11 @@ def _provider_payload(
                 "efforts": model.efforts,
                 "default_effort": model.default_effort,
                 "protocol": model.protocol,
+                "effort_field": effective_effort_field(
+                    provider.base_url,
+                    model.protocol or provider.protocol,
+                    model.effort_field,
+                ),
                 "enabled": model.enabled,
             }
             for model in provider.models
@@ -415,8 +443,14 @@ def create_app(
                 settings_store.save(default_settings())
             else:
                 settings_store.migrate_presets()
-        except SettingsError:
-            pass
+        except SettingsError as exc:
+            # load() 已自行隔离损坏文件；这里兜底保存默认配置失败等启动期
+            # 错误，保证后续懒加载不会再次抛错令 API 无法启动。
+            settings_store.fallback_to_empty(
+                f"加载设置失败（{exc}），已用默认配置启动。"
+            )
+        if settings_store.recovery_warning:
+            logger.warning("%s", settings_store.recovery_warning)
         router = ProviderRouter(
             settings_store,
             settings_store.secrets,
@@ -568,6 +602,7 @@ def create_app(
         app.state.skill_manager = skill_manager
         app.state.search_client = search_client
         app.state.settings_store = settings_store
+        app.state.settings_warning = settings_store.recovery_warning
         app.state.provider_router = router
         # /api/models 等路由据此区分“自动升级后的 router”与原始启动参数。
         app.state.router_mode = router_mode
@@ -930,6 +965,8 @@ def create_app(
             "provider": effective,
             "api_key_configured": bool(key_configured),
             "compact_threshold": settings.compact_threshold,
+            # 设置文件损坏/恢复时给 UI/CLI 的可见警告（原文件已备份保留）。
+            "settings_warning": getattr(app.state, "settings_warning", None),
             # 启动对账发现「已标记发送但从未落库」的队列消息条数（静默丢消息的指标）。
             "lost_queue_items": int(getattr(app.state, "lost_queue_items", 0) or 0),
             # 桌面端最常见的故障是「后端起来了但找不到 dist/」→ 白屏，这里直接暴露。
@@ -956,6 +993,8 @@ def create_app(
     @app.get("/api/models", dependencies=[Depends(auth)])
     async def models(force: bool = False) -> dict[str, Any]:
         if getattr(app.state, "router_mode", False):
+            from .providers.effort import effective_effort_field
+
             items = [
                 {
                     "id": model.id,
@@ -970,6 +1009,11 @@ def create_app(
                     "input_modalities": ["text"] + (["image"] if model.image else []),
                     "efforts": model.efforts,
                     "default_effort": model.default_effort,
+                    "effort_field": effective_effort_field(
+                        provider.base_url,
+                        model.protocol or provider.protocol,
+                        model.effort_field,
+                    ),
                     "tools": True,
                     "source": "settings",
                 }
@@ -984,10 +1028,26 @@ def create_app(
             api_key=active_api_key(settings), force=force,
         )
         runtime = app.state.runtime
+        from .providers.effort import effective_effort_field
+
         for item in items:
             # 预设/实时目录没有用户级节约开关；这里补默认值，保持契约稳定。
             item.setdefault("economy_context", False)
             item.setdefault("context_original", item.get("context"))
+            protocol = item.get("protocol")
+            protocol = {
+                "chat-completions": "openai-chat",
+                "responses": "openai-responses",
+                "messages": "anthropic-messages",
+            }.get(protocol, protocol)
+            base_url = item.get("base_url") or (
+                getattr(settings, "deepseek_base_url", None)
+                if settings.provider == "deepseek"
+                else None
+            )
+            item["effort_field"] = effective_effort_field(
+                base_url, protocol, item.get("effort_field")
+            )
             if isinstance(item.get("context"), int):
                 runtime.model_contexts[item["id"]] = effective_context(
                     item["context"], item.get("economy_context")
@@ -999,18 +1059,7 @@ def create_app(
         store: EventStore = app.state.store
         workspace = body.workspace
         if workspace is not None:
-            if not workspace.strip():
-                raise HTTPException(status_code=400, detail="workspace 不能是空字符串")
-            if not os.path.isabs(workspace):
-                raise HTTPException(
-                    status_code=400,
-                    detail=f"workspace 必须是存在的目录绝对路径：{workspace}",
-                )
-            if not Path(workspace).is_dir():
-                raise HTTPException(
-                    status_code=400,
-                    detail=f"workspace 目录不存在：{workspace}",
-                )
+            _validate_session_workspace(workspace)
         return store.create_session(
             title=body.title,
             workspace=body.workspace,
@@ -1091,6 +1140,8 @@ def create_app(
         if store.get_session(session_id) is None:
             raise HTTPException(status_code=404, detail="session not found")
         fields = {key: value for key, value in body.model_dump(exclude_unset=True).items()}
+        if fields.get("workspace") is not None:
+            _validate_session_workspace(fields["workspace"])
         return store.update_session(session_id, **fields) or {}
 
     @app.get("/api/sessions/{session_id}/events", dependencies=[Depends(auth)])
@@ -1366,6 +1417,36 @@ def create_app(
         if app.state.store.get_session(session_id) is None:
             raise HTTPException(status_code=404, detail="session not found")
         return app.state.runtime.agent_overview(session_id)
+
+    @app.get("/api/sessions/{session_id}/pet-state", dependencies=[Depends(auth)])
+    async def get_session_pet_state(session_id: str) -> dict[str, Any]:
+        """Small read-only snapshot for the Xiaolan desktop pet."""
+
+        store: EventStore = app.state.store
+        if store.get_session(session_id) is None:
+            raise HTTPException(status_code=404, detail="session not found")
+        runtime = app.state.runtime
+        approvals = runtime.permissions.pending(session_id)
+        questions = runtime.questions.pending(session_id)
+        active = store.active_run(session_id)
+        overview = runtime.agent_overview(session_id)
+        agents = len(overview.get("agents") or [])
+        background = len(overview.get("background") or [])
+        if approvals or questions:
+            state = "ask"
+        elif active is not None or agents or background:
+            state = "thinking"
+        else:
+            state = "idle"
+        return {
+            "session_id": session_id,
+            "state": state,
+            "active_run_id": active["id"] if active else None,
+            "pending_approvals": len(approvals),
+            "pending_questions": len(questions),
+            "agents": agents,
+            "background": background,
+        }
 
     @app.post("/api/sessions/{session_id}/agents/{agent_id}/message", dependencies=[Depends(auth)])
     async def send_agent_message(session_id: str, agent_id: str, body: dict[str, Any]) -> dict[str, Any]:
@@ -1653,12 +1734,18 @@ def create_app(
         from dataclasses import replace as dataclass_replace
 
         from .providers.catalog import ModelCatalog
+        from .providers.effort import effective_effort_field, is_opencode_go_base_url
         from .settings_store import ModelConfig
 
         store: SettingsStore = app.state.settings_store
         provider = store.get_provider(provider_id)
         if provider is None:
             raise HTTPException(status_code=404, detail="provider not found")
+        if not is_opencode_go_base_url(provider.base_url):
+            raise HTTPException(
+                status_code=400,
+                detail="model sync is only available for OpenCode Go providers",
+            )
         api_key = store.secrets.get(provider.api_key_ref) if provider.api_key_ref else None
         if not api_key:
             raise HTTPException(status_code=400, detail="provider has no API key; save the key first")
@@ -1673,16 +1760,21 @@ def create_app(
             "responses": "openai-responses",
             "messages": "anthropic-messages",
         }
+        # A preset fallback means the upstream catalog was unavailable.  It may
+        # fill in missing Go presets, but must never overwrite fields the user
+        # customized on models that already exist.
+        fallback = source == "preset-fallback"
         by_id = {model.get("id"): model for model in live_models if model.get("id")}
         merged: list[ModelConfig] = []
         updated_ids: list[str] = []
         for existing in provider.models:
             live = by_id.pop(existing.id, None)
-            if live is None:
+            if live is None or fallback:
                 # 禁用/暂时不可见的模型保留原样，不删除用户配置。
                 merged.append(existing)
                 continue
             efforts = list(live.get("efforts") or existing.efforts)
+            protocol = protocol_map.get(live.get("protocol"), existing.protocol)
             merged.append(
                 ModelConfig(
                     id=existing.id,
@@ -1693,7 +1785,10 @@ def create_app(
                     native_search=existing.native_search,
                     efforts=efforts,
                     default_effort=existing.default_effort if existing.default_effort in efforts else efforts[0],
-                    protocol=protocol_map.get(live.get("protocol"), existing.protocol),
+                    protocol=protocol,
+                    effort_field=effective_effort_field(
+                        provider.base_url, protocol, existing.effort_field
+                    ),
                     economy_context=existing.economy_context,
                     enabled=existing.enabled,
                 )
@@ -1703,6 +1798,7 @@ def create_app(
         for model_id, live in by_id.items():
             if len(merged) >= store.max_models:
                 break
+            protocol = protocol_map.get(live.get("protocol"), "openai-chat")
             merged.append(
                 ModelConfig(
                     id=model_id,
@@ -1713,7 +1809,10 @@ def create_app(
                     native_search=False,
                     efforts=list(live.get("efforts") or ["low", "high", "max"]),
                     default_effort=(live.get("efforts") or ["high"])[0],
-                    protocol=protocol_map.get(live.get("protocol"), "openai-chat"),
+                    protocol=protocol,
+                    effort_field=effective_effort_field(
+                        provider.base_url, protocol, None
+                    ),
                     economy_context=False,
                 )
             )
@@ -1763,10 +1862,13 @@ def create_app(
     @app.put("/api/settings/basic", dependencies=[Depends(auth)])
     def write_basic_settings(body: BasicSettingsBody) -> dict[str, Any]:
         from .settings_store import save_basic_settings
-        result = save_basic_settings(settings.data_dir, body.model_dump())
+        # 只持久化显式传入字段：未传的 custom_instructions 等保持原值，
+        # 显式传 "" 仍按清空处理。
+        payload = body.model_dump(exclude_unset=True)
+        result = save_basic_settings(settings.data_dir, payload)
         # 开关即时生效：不需要重启后端。
         prewarmer = getattr(app.state, "cache_prewarm", None)
-        if prewarmer is not None and "cache_prewarm" in body.model_dump(exclude_none=True):
+        if prewarmer is not None and isinstance(payload.get("cache_prewarm"), bool):
             prewarmer.enabled = bool(result.get("cache_prewarm", True))
         return result
 
@@ -1839,6 +1941,9 @@ def create_app(
             if not authorized and valid_cookie(websocket.cookies.get(cookie_name)):
                 authorized = same_origin(websocket.headers.get("origin"), scheme, host_header)
             if not authorized:
+                # 必须先 accept 再 close：握手前 close 会变成 HTTP 403，
+                # 浏览器只能看到 1006 而拿不到 4401 认证失效码。
+                await websocket.accept()
                 await websocket.close(code=4401)
                 return
         else:
@@ -1854,6 +1959,8 @@ def create_app(
         store: EventStore = app.state.store
         runtime: Runtime = app.state.runtime
         if store.get_session(session_id) is None:
+            # 同上：accept 后以 4404 关闭，浏览器才能区分会话不存在并停止重连。
+            await websocket.accept()
             await websocket.close(code=4404)
             return
 

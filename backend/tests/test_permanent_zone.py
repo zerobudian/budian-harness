@@ -28,9 +28,9 @@ def test_messages_are_permanent_and_stay_verbatim():
     assert result.triggered is True
     permanent = set(result.permanent_event_ids)
     assert {"u1", "a1"} <= permanent
-    # 新上下文机制：原消息不再作为消息重放，但用户需求逐字进摘要、结论进经验区，
-    # 原始事件也永不删除（permanent_event_ids 仍完整）。
-    assert result.messages == []
+    # 新上下文机制：旧消息折进摘要，当前用户轮原样保留；原始事件永不删除
+    # （permanent_event_ids 仍完整）。
+    assert [message["content"] for message in result.messages] == ["追问 5", "回 5"]
     assert "第一问" in result.summary
     assert "第一答" in result.summary
 

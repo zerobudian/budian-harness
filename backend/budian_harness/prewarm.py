@@ -123,7 +123,22 @@ class CachePrewarmer:
     # -- 选择可预热的会话 -------------------------------------------------
     def _busy(self, session_id: str) -> bool:
         lock = getattr(self._runtime, "_session_locks", {}).get(session_id)
-        return bool(lock is not None and lock.locked())
+        if lock is not None and lock.locked():
+            return True
+        # The session lock only covers the short start_run window; a live run
+        # is tracked in the store for its whole lifetime.  Check both so a
+        # shadow request never races an active run.
+        store = getattr(self._runtime, "store", None)
+        active_run = getattr(store, "active_run", None)
+        if callable(active_run):
+            try:
+                if active_run(session_id) is not None:
+                    return True
+            except Exception:
+                # If run state cannot be determined, skip conservatively
+                # instead of risking a concurrent request.
+                return True
+        return False
 
     def _provider_for(self, model: str) -> Any | None:
         router = getattr(self._runtime, "provider_router", None)

@@ -53,6 +53,9 @@ class BackgroundJob:
     task: asyncio.Task[None] | None = None
     # leader 退出后 os.getpgid(pid) 会失败；停止时要靠开跑时记下的进程组。
     pgid: int | None = None
+    # 后台任务 leader 退出后 reader 超时取消：输出尾部可能缺失，必须如实标注（M28）。
+    incomplete: bool = False
+    reader_timed_out: bool = False
 
 
 async def _drain_capped(
@@ -108,6 +111,8 @@ class ShellManager:
         # that session, so the OS process (and its children) would leak forever.
         # Track them here so cancellation and shutdown can kill the process group.
         self._foreground: dict[int, asyncio.subprocess.Process] = {}
+        # leader 可能先退出（`sleep 30 &`），之后 getpgid 会失败；保存开跑时的 pgid。
+        self._foreground_pgids: dict[int, int] = {}
         # create_subprocess_shell() 返回前，子进程可能已经跑起来了（测试里
         # `echo $$ > pid` 甚至早于父任务恢复执行）。shutdown() 若在这个窗口里
         # 发生，就会看不到任何待杀进程而漏杀。计数器让 shutdown 先等登记完成。
@@ -228,12 +233,14 @@ class ShellManager:
             # is lost or read twice while ownership moves to the job.
             output=buffer,
             started_at=started_at,
+            pgid=pgid,
         )
         job.dropped_bytes = int(reader_stats.get("dropped", 0) or 0)
         self.jobs[job.id] = job
         self._foreground_calls.pop(tool_call_id, None)
         self._detach_requests.discard(tool_call_id)
         self._foreground.pop(process.pid, None)
+        self._foreground_pgids.pop(process.pid, None)
         self._detached_shells[tool_call_id] = job.id
         while len(self._detached_shells) > 50:
             self._detached_shells.pop(next(iter(self._detached_shells)))
@@ -280,6 +287,10 @@ class ShellManager:
             try:
                 dropped = await asyncio.wait_for(asyncio.shield(reader_task), timeout=reader_timeout)
             except asyncio.TimeoutError:
+                # leader 已退出但后代仍占着 stdout：2s 后尾部可能缺失，不能
+                # 伪装成完整输出（审计 M28）。
+                job.reader_timed_out = True
+                job.incomplete = True
                 reader_task.cancel()
                 await asyncio.gather(reader_task, return_exceptions=True)
                 dropped = int(reader_stats.get("dropped", 0) or 0)
@@ -312,6 +323,10 @@ class ShellManager:
                 "exit_code": job.exit_code,
                 "started_at": job.started_at,
                 "ended_at": job.ended_at,
+                "incomplete": job.incomplete,
+                "reader_timed_out": job.reader_timed_out,
+                "truncated": bool(job.incomplete or job.dropped_bytes > 0),
+                "dropped_bytes": job.dropped_bytes,
             })
 
     async def run_foreground(
@@ -328,6 +343,7 @@ class ShellManager:
     ) -> dict[str, Any]:
         started = time.monotonic()
         started_at = _now()
+        pgid = 0
         self._spawning += 1
         try:
             process = await asyncio.create_subprocess_shell(
@@ -339,7 +355,12 @@ class ShellManager:
                 start_new_session=True,
             )
             # 先登记再让出：shutdown() 依赖 _foreground 才能杀掉进程组。
+            try:
+                pgid = os.getpgid(process.pid)
+            except OSError:
+                pgid = process.pid
             self._foreground[process.pid] = process
+            self._foreground_pgids[process.pid] = pgid
         except OSError as exc:
             return {
                 "command": command,
@@ -384,7 +405,7 @@ class ShellManager:
                     await asyncio.wait_for(_wait_process_exit(process, poll=0.002), timeout=timeout)
                 except asyncio.TimeoutError:
                     timed_out = True
-                    await self._kill(process)
+                    await self._kill(process, pgid)
                     try:
                         await asyncio.wait_for(_wait_process_exit(process), timeout=2)
                     except (asyncio.TimeoutError, ProcessLookupError):
@@ -403,7 +424,7 @@ class ShellManager:
                         )
                     except asyncio.TimeoutError:
                         timed_out = True
-                        await self._kill(process)
+                        await self._kill(process, pgid)
                         try:
                             await asyncio.wait_for(_wait_process_exit(process), timeout=2)
                         except (asyncio.TimeoutError, ProcessLookupError):
@@ -477,7 +498,7 @@ class ShellManager:
                 if reader_task is not None and not reader_task.done():
                     reader_task.cancel()
                     await asyncio.gather(reader_task, return_exceptions=True)
-                await self._terminate_foreground(process)
+                await self._terminate_foreground(process, pgid)
             raise
         except BaseException:
             # Any other escape (including KeyboardInterrupt) must not leak the child.
@@ -485,24 +506,34 @@ class ShellManager:
                 if reader_task is not None and not reader_task.done():
                     reader_task.cancel()
                     await asyncio.gather(reader_task, return_exceptions=True)
-                await self._terminate_foreground(process)
+                await self._terminate_foreground(process, pgid)
             raise
         finally:
             self._foreground.pop(process.pid, None)
+            self._foreground_pgids.pop(process.pid, None)
             if detach_key:
                 if self._foreground_calls.get(detach_key) is call:
                     self._foreground_calls.pop(detach_key, None)
                 self._detach_requests.discard(detach_key)
 
-    def _kill_group(self, process: asyncio.subprocess.Process) -> None:
-        """SIGKILL the whole process group, falling back to the direct child."""
-        if process.returncode is not None:
-            return
-        try:
-            os.killpg(os.getpgid(process.pid), signal.SIGKILL)
-            return
-        except OSError:
-            pass
+    def _kill_group(
+        self, process: asyncio.subprocess.Process, pgid: int | None = None,
+    ) -> None:
+        """SIGKILL the whole process group, falling back to the direct child.
+
+        The leader may already be reaped while descendants still live in the
+        group (`sleep 30 &` then cancel): use the saved pgid instead of
+        returning early on ``process.returncode is not None`` (audit M26).
+        """
+        target = int(pgid or process.pid or 0)
+        if target > 1 and target != os.getpgrp():
+            try:
+                os.killpg(target, signal.SIGKILL)
+                return
+            except ProcessLookupError:
+                pass
+            except (PermissionError, OSError):
+                pass
         try:
             process.kill()
         except (ProcessLookupError, OSError):
@@ -617,19 +648,35 @@ class ShellManager:
         except Exception:
             pass
 
-    async def _terminate_foreground(self, process: asyncio.subprocess.Process) -> None:
+    async def _terminate_foreground(
+        self, process: asyncio.subprocess.Process, pgid: int | None = None,
+    ) -> None:
         """Kill a foreground process group and await the reap (bounded)."""
-        self._kill_group(process)
+        target = int(pgid or process.pid or 0)
+        self._kill_group(process, target)
         try:
             await asyncio.wait_for(asyncio.shield(process.wait()), timeout=2)
         except (asyncio.TimeoutError, ProcessLookupError, asyncio.CancelledError):
             pass
+        # leader 退出后同组后代仍可能活着：SIGKILL 后短暂确认整个组消失。
+        deadline = time.monotonic() + 0.5
+        while (
+            target > 1
+            and target != os.getpgrp()
+            and self._group_alive(target)
+            and time.monotonic() < deadline
+        ):
+            self._kill_group(process, target)
+            await asyncio.sleep(0.01)
 
 
-    async def _kill(self, process: asyncio.subprocess.Process) -> None:
-        if process.returncode is not None:
-            return
-        await self._terminate_group_id(process.pid, process, grace=2.0)
+    async def _kill(
+        self, process: asyncio.subprocess.Process, pgid: int | None = None,
+    ) -> None:
+        """Kill a shell's process group; works even after the leader exited."""
+        await self._terminate_group_id(
+            int(pgid or process.pid or 0), process, grace=2.0,
+        )
 
     async def start_background(
         self,
@@ -639,39 +686,47 @@ class ShellManager:
         label: str = "",
         session_id: str = "",
     ) -> BackgroundJob:
-        process = await asyncio.create_subprocess_shell(
-            command,
-            cwd=str(cwd),
-            env=_shell_env(),
-            stdout=asyncio.subprocess.PIPE,
-            stderr=asyncio.subprocess.STDOUT,
-            start_new_session=True,
-        )
+        # 与前台一样计入 spawn 窗口，shutdown 等登记完成后再清理（审计 M27）。
+        self._spawning += 1
         try:
-            pgid = os.getpgid(process.pid)
-        except OSError:
-            pgid = process.pid
-        job = BackgroundJob(
-            id=self._new_id(),
-            command=command,
-            cwd=str(cwd),
-            process=process,
-            label=label,
-            session_id=session_id,
-            pgid=pgid,
-        )
-        self.jobs[job.id] = job
-        job.task = asyncio.create_task(self._drain(job), name=f"shell:{job.id}")
-        self._emit("shell.background.started", {
-            "shell_id": job.id,
-            "session_id": session_id,
-            "command": command,
-            "label": label,
-            "cwd": str(cwd),
-            "started_at": job.started_at,
-        })
-        self._prune()
-        return job
+            process = await asyncio.create_subprocess_shell(
+                command,
+                cwd=str(cwd),
+                env=_shell_env(),
+                stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.STDOUT,
+                start_new_session=True,
+            )
+            try:
+                pgid = os.getpgid(process.pid)
+            except OSError:
+                pgid = process.pid
+            job = BackgroundJob(
+                id=self._new_id(),
+                command=command,
+                cwd=str(cwd),
+                process=process,
+                label=label,
+                session_id=session_id,
+                pgid=pgid,
+            )
+            self.jobs[job.id] = job
+            job.task = asyncio.create_task(self._drain(job), name=f"shell:{job.id}")
+            self._prune()
+            # 注：不再在这里 emit shell.background.started —— ShellStartTool 会
+            # 通过 ToolResult.shell_event 由 runtime 写一次带 run_id/tool_call_id
+            # 的事件，避免同一次启动出现两条（审计 L9）。
+            return job
+        except BaseException:
+            # 启动中被取消/失败：如果子进程已经创建，不能把它孤儿化。
+            process = locals().get("process")
+            if process is not None:
+                await self._terminate_foreground(
+                    process, locals().get("pgid") or process.pid,
+                )
+            raise
+        finally:
+            self._spawning -= 1
 
     async def _pump_output(self, job: BackgroundJob) -> None:
         assert job.process.stdout is not None
@@ -698,9 +753,13 @@ class ShellManager:
             job.exit_code = exit_code
             job.ended_at = _now()
             # leader 已退出：给输出最后 2 秒收尾（后代可能还握着管道）。
+            # 2 秒后仍未 EOF 说明尾部可能缺失：取消 reader 并如实标记不完整（M28）。
             try:
                 await asyncio.wait_for(asyncio.shield(reader), timeout=2)
-            except (asyncio.TimeoutError, asyncio.CancelledError):
+            except asyncio.TimeoutError:
+                job.reader_timed_out = True
+                job.incomplete = True
+            except asyncio.CancelledError:
                 pass
         finally:
             if not reader.done():
@@ -708,6 +767,10 @@ class ShellManager:
             await asyncio.gather(reader, return_exceptions=True)
             if job.ended_at is None:
                 job.ended_at = _now()
+            if len(job.output) > self.MAX_BUFFER:
+                excess = len(job.output) - self.MAX_BUFFER
+                del job.output[:excess]
+                job.dropped_bytes += excess
             self._emit("shell.background.completed", {
                 "shell_id": job.id,
                 "session_id": job.session_id,
@@ -717,6 +780,10 @@ class ShellManager:
                 "exit_code": job.exit_code,
                 "started_at": job.started_at,
                 "ended_at": job.ended_at,
+                "incomplete": job.incomplete,
+                "reader_timed_out": job.reader_timed_out,
+                "truncated": bool(job.incomplete or job.dropped_bytes > 0),
+                "dropped_bytes": job.dropped_bytes,
             })
 
     def _allowed_sessions(self, session_id: str) -> set[str] | None:
@@ -772,6 +839,9 @@ class ShellManager:
             "next_offset": offset + len(sliced),
             "total_chars": len(text),
             "dropped_bytes": job.dropped_bytes,
+            "incomplete": job.incomplete,
+            "reader_timed_out": job.reader_timed_out,
+            "truncated": bool(job.incomplete or job.dropped_bytes > 0),
         }
 
     async def stop(self, shell_id: str, *, session_id: str | None = None) -> dict[str, Any] | None:
@@ -845,12 +915,20 @@ class ShellManager:
             if not self._spawning:
                 break
             await asyncio.sleep(0.01)
-        for process in list(self._foreground.values()):
-            await self._terminate_foreground(process)
+        for pid, process in list(self._foreground.items()):
+            await self._terminate_foreground(
+                process, self._foreground_pgids.get(pid, pid),
+            )
         for job in list(self.jobs.values()):
+            pgid = int(job.pgid or job.process.pid or 0)
             if job.status == "running":
                 job.status = "stopped"
-                await self._kill(job.process)
+                await self._kill(job.process, pgid)
+            elif job.process.returncode is None or (
+                pgid > 1 and pgid != os.getpgrp() and self._group_alive(pgid)
+            ):
+                # 已完成任务的 leader 虽已退出，后代仍可能占着进程组（审计 M27）。
+                await self._terminate_group_id(pgid, job.process, grace=0.3)
             if job.task is not None:
                 job.task.cancel()
         tasks = [job.task for job in self.jobs.values() if job.task is not None]

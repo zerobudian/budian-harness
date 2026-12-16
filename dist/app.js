@@ -338,11 +338,11 @@ function syncAgentClock(){
 // UI starter set transcribed from IMG_9800 in the uploaded PRD ZIP and matched
 // to the current OpenCode Go catalog. Runtime integrations must refresh metadata.
 const opencodeGoModelMetadata={
-  'deepseek-v4.1-flash':{context:1000000,image:true,search:false,efforts:['low','high','max'],protocol:'OpenAI Chat',enabled:true},
-  'glm-5.3':{context:1000000,image:false,search:false,efforts:['low','high','max'],protocol:'OpenAI Chat',enabled:true},
-  'kimi-k3.1-pro':{context:1048576,image:true,search:false,efforts:['low','high','max'],protocol:'OpenAI Chat',enabled:true},
-  'minimax-m4':{context:1000000,output:524288,image:true,search:false,efforts:['low','medium','high','xhigh','max'],protocol:'OpenAI Chat',enabled:true},
-  'glm-5.4':{context:1048576,output:131072,image:true,search:false,efforts:['low','high','max'],protocol:'OpenAI Chat',enabled:false},
+  'deepseek-v4.1-flash':{context:1000000,image:true,search:false,efforts:['low','high','max'],protocol:'OpenAI Chat',effort_field:'reasoning_effort',enabled:true},
+  'glm-5.3':{context:1000000,image:true,search:false,efforts:['low','high','max'],protocol:'OpenAI Chat',effort_field:'reasoning_effort',enabled:true},
+  'kimi-k3.1-pro':{context:1048576,image:true,search:false,efforts:['low','high','max'],protocol:'OpenAI Chat',effort_field:'reasoning_effort',enabled:true},
+  'minimax-m4':{context:1000000,output:524288,image:true,search:false,efforts:['low','medium','high','xhigh','max'],protocol:'OpenAI Chat',effort_field:'reasoning_effort',enabled:true},
+  'glm-5.4':{context:1048576,output:131072,image:true,search:false,efforts:['low','high','max'],protocol:'OpenAI Chat',effort_field:'reasoning_effort',enabled:false},
   'claude-haiku-5-5':{context:1000000,image:true,search:false,efforts:['low','medium','high','xhigh','max'],protocol:'Anthropic Messages',enabled:false},
   'gpt-6-luna':{context:1050000,image:true,search:true,efforts:['none','low','medium','high','xhigh','max'],protocol:'OpenAI Responses',enabled:false}
 };
@@ -354,7 +354,9 @@ function configFor(name) {
   const key=String(provider.id)+'/'+name;
   if (!modelConfigs[key]) {
     const catalog=provider.id==='opencode'||provider.preset==='opencode-go'?opencodeGoModelMetadata[name]:null;
-    modelConfigs[key]=catalog?JSON.parse(JSON.stringify(catalog)):{context:1000000,image:name!=='glm-5.3',search:true,efforts:openCodeGoEffortModels.has(name)||name==='deepseek-flash'?['low','high','max']:['low','medium','high','max']};
+    const preset=provider.preset||(provider.id==='deepseek'?'deepseek':provider.id==='opencode'?'opencode-go':null);
+    const verifiedEffortField=['deepseek','glm','minimax'].includes(preset)?'reasoning_effort':undefined;
+    modelConfigs[key]=catalog?JSON.parse(JSON.stringify(catalog)):{context:1000000,image:name!=='glm-5.3',search:true,efforts:openCodeGoEffortModels.has(name)||name==='deepseek-flash'?['low','high','max']:['low','medium','high','max'],...(verifiedEffortField?{effort_field:verifiedEffortField}:{})};
   }
   return modelConfigs[key];
 }
@@ -363,6 +365,7 @@ function newSession(preserveReferences=false) {
   const attachments=preserveReferences?[...refs]:[];
   sessions.push(session);
   active=session.id;
+  notifyActiveSession();
   refs=attachments;
   renderReferences();
   queue=[];
@@ -639,8 +642,19 @@ async function backgroundShell(stepId) {
 const isFileChange=step=>step.type==='tool'&&step.diff&&typeof (step.file||step.diff.path)==='string';
 const lineCount=value=>Number.isFinite(value)?value:0;
 const deltaMarkup=diff=>'<span class="add">+'+lineCount(diff.plus)+'</span><span class="del">−'+lineCount(diff.minus)+'</span>';
+function diffHasContent(diff){
+  return Boolean(diff&&typeof diff==='object'&&((typeof diff.patch==='string'&&diff.patch.length>0)||(Array.isArray(diff.lines)&&diff.lines.length>0)));
+}
+// file.changed 写入的 step.diff 只有 path/plus/minus，完整 lines/patch 在 files[path]。
+// 统计、内联详情和右栏统一走这里取同一份完整差异。
+function resolveStepDiff(step){
+  if(!step||!step.diff||typeof (step.file||step.diff.path)!=='string')return null;
+  if(diffHasContent(step.diff))return step.diff;
+  const fallback=diffForStepFile(step.file||step.diff.path);
+  return fallback&&diffHasContent(fallback)?fallback:step.diff;
+}
 function traceStats(steps) {
-  const changes=steps.filter(isFileChange);
+  const changes=steps.filter(isFileChange).map(step=>({step,diff:resolveStepDiff(step)||step.diff}));
   return {
     count:new Set(changes.map(step=>step.file||step.diff.path)).size,
     added:changes.reduce((sum,step)=>sum+lineCount(step.diff.plus),0),
@@ -699,9 +713,21 @@ window.zdReasoningExpanded=function(stepId){
   return Boolean(found&&resolveCotOpen(found.step,reasonStepLive(found)));
 };
 window.zdConversationRunStarted=function(){
-  resetConversationOverrides();
+  // 展开选择已按 run/消息隔离，run.started 不再全局清空旧过程的选择。
 };
 window.zdConversationResetOverrides=resetConversationOverrides;
+// 给 api-bridge 提供可见会话判断，避免把事件/消息送到旧会话。
+window.zdVisibleSession=function(){ return isHome?null:(typeof active==='string'&&active?active:null); };
+window.zdSessionIsVisible=function(sid){ return Boolean(sid&&!isHome&&sid===active); };
+let lastActiveSessionNotice='';
+function notifyActiveSession(){
+  const id=typeof active==='string'&&active?active:null;
+  const detail={id,isHome:Boolean(isHome)};
+  const sig=String(id||'')+'|'+(detail.isHome?1:0);
+  if(sig===lastActiveSessionNotice)return;
+  lastActiveSessionNotice=sig;
+  try{document.dispatchEvent(new CustomEvent('budian:active-session',{detail}));}catch(e){}
+}
 function isNearScrollEnd(node,threshold=32) {
   return node.scrollHeight-node.clientHeight-node.scrollTop<=threshold;
 }
@@ -733,7 +759,8 @@ function renderRunTrace(message,key,extraLive=false) {
     const rawLabel=String(step.label||step.name||t('工具'));
     // 路径在末段目录处拆分：窄屏时只压缩前段，文件名始终可见（中段省略）。
     const label='<span class="trace-tool-label" title="'+escapeHTML(rawLabel)+'">'+toolLabelParts(rawLabel)+'</span>';
-    const count=isFileChange(step)?'<span class="diff-count">'+deltaMarkup(step.diff)+'</span>':'';
+    const stepDiff=isFileChange(step)?(resolveStepDiff(step)||step.diff):null;
+    const count=stepDiff?'<span class="diff-count">'+deltaMarkup(stepDiff)+'</span>':'';
     const duration=Number.isFinite(step.durationMs)?'<span class="trace-duration">'+formatToolDuration(step.durationMs)+'</span>':'';
     // 失败与停止是两种语义：失败用危险色，停止保持中性弱化，不再共用一种棕色。
     const statusClass=running&&live?'tool-running':failed?'tool-failed':stopped?'tool-stopped':'';
@@ -814,7 +841,7 @@ function traceCode(text,label) {
 }
 function renderToolDetails(step,status,demo,shellAction) {
   const change=isFileChange(step);
-  const diff=change?renderFileDiff(step.file||step.diff.path,'conversation',step.diff,demo?'':step.id):'';
+  const diff=change?renderFileDiff(step.file||step.diff.path,'conversation',resolveStepDiff(step)||step.diff,demo?'':step.id):'';
   const commandText=shellCommand(step);
   const command=commandText?'<div class="trace-field"><span>'+t('命令')+'</span>'+traceCode(commandText,t('命令'))+'</div>':'';
   const output=typeof step.shellOutput==='string'?step.shellOutput:step.output;
@@ -1322,9 +1349,11 @@ function assistantTracePayload(turn){
 }
 function answerSlotHtml(entry){
   const message=entry.message,text=String(message.text??'');
-  if(!text&&!message.streaming)return '';
+  const note=finishReasonNote(message.finishReason);
+  if(!text&&!message.streaming&&!note)return '';
   const id=String(message.id||('msg'+entry.index));
-  return '<div class="answer-slot" data-answer-id="'+escapeHTML(id)+'">'+answerMarkup(text,message.streaming,id)+'<div class="answer-note-slot">'+finishReasonNote(message.finishReason)+'</div></div>';
+  const answer=text||message.streaming?answerMarkup(text,message.streaming,id):'';
+  return '<div class="answer-slot" data-answer-id="'+escapeHTML(id)+'">'+answer+'<div class="answer-note-slot">'+note+'</div></div>';
 }
 // 一个回合的过程分段：连续的思考/工具步骤是一段「过程」，模型开始说话
 // （assistant 正文）即结束该段；之后的新步骤另起一段。正文与过程按事件
@@ -1358,6 +1387,14 @@ function assistantFlowState(turn){
     const steps=(Array.isArray(message.tools)?message.tools:[])
       .filter(step=>!(step&&step.type==='thinking'&&!hasPublicReasoning(step)));
     const hasText=Boolean(String(message.text??''));
+    const hasNote=Boolean(finishReasonNote(message.finishReason));
+    if(!hasText&&hasNote){
+      pushSteps(steps,entry);
+      current=null;
+      const id=String(message.id||('msg'+entry.index));
+      blocks.push({kind:'answer',key:'answer:'+id,id,entry});
+      continue;
+    }
     if(!hasText){pushSteps(steps,entry);continue;}
     const pre=[],post=[];
     for(const step of steps){
@@ -1538,7 +1575,7 @@ function syncAnswersSlot(node,turn){
   const byId=new Map(existing.map(child=>[child.dataset.answerBlock,child]));
   for(const entry of turn.assistants){
     const message=entry.message,text=String(message.text??'');
-    if(!text&&!message.streaming)continue;
+    if(!text&&!message.streaming&&!finishReasonNote(message.finishReason))continue;
     const id=String(message.id||('msg'+entry.index));
     let block=byId.get(id)||null;
     let answerSlot=block?block.querySelector('.answer-slot'):null;
@@ -1755,7 +1792,7 @@ function renderFeed() {
   const replaying=!!(window.__budianApiBridgeDebug?.state?.replaying);
   const follow=!sameView||(!replaying&&isNearScrollEnd(feed,48));
   const scrollTop=feed.scrollTop;
-  if(!sameView){resetConversationOverrides();selectedTraceDiff=null;agentOverview={agents:[],background:[],at:0};}
+  if(!sameView){resetConversationOverrides();selectedTraceDiff=null;textPreview=null;agentOverview={agents:[],background:[],at:0};}
   renderedTraceState=sameView&&!replaying?readTraceView(conversation):new Map();
   const focusKey=sameView?traceFocusKey(document.activeElement):'';
   renderedConversation=viewId;
@@ -1879,7 +1916,6 @@ function finishMockRun(message,text,token){
 }
 function runMockToolSequence(session,text){
   const token=++runToken;
-  resetConversationOverrides();
   activeRunMessage={role:'assistant',text:'',tools:[],streaming:true,demo:true,id:'mock-'+token};
   session.messages.push(activeRunMessage);
   const message=activeRunMessage;
@@ -2086,9 +2122,10 @@ function changedFileStats(latestRun=false){
       if(!step||step.type!=='tool')continue;
       // 真实会话的 modify 步骤不带 diff，差异由 bridge 从 file.changed 写入 files[path]；按需合并。
       const ownDiff=step.diff&&typeof (step.file||step.diff.path)==='string'?step.diff:null;
-      const joinedDiff=ownDiff?null:diffForStepFile(step.file);
-      if(!ownDiff&&!joinedDiff)continue;
-      steps.push({type:'tool',file:String(ownDiff?(step.file||step.diff.path):step.file),diff:ownDiff||joinedDiff});
+      const path=String(ownDiff?(step.file||step.diff.path):step.file);
+      const diff=ownDiff?resolveStepDiff(step):diffForStepFile(path);
+      if(!diff)continue;
+      steps.push({type:'tool',file:path,diff});
     }
   }
   for(const step of steps){
@@ -2557,11 +2594,31 @@ function syncSessionStats(forceRefresh=false){
   }
   startSessionStatsPolling();
 }
-function refreshSessionStats(){if(tab==='stats')syncSessionStats(true);}
+function refreshSessionStats(){
+  if(tab==='stats')syncSessionStats(true);
+  const id=String(current()?.id||'');
+  if(statsFloat&&statsFloatSession===id&&statsFloat.element&&statsFloat.element.isConnected&&document.visibilityState!=='hidden'){
+    try{statsFloat.refresh();}catch(e){}
+  }
+}
 
 // 统计浮窗：不占右栏、不切 tab，点检查器里的「统计」或 /context 即出现。
-let statsFloat=null,statsFloatSession=null;
+let statsFloat=null,statsFloatSession=null,statsFloatTimer=null;
+function statsFloatVisible(){
+  return document.visibilityState!=='hidden'&&Boolean(statsFloat&&statsFloat.element&&statsFloat.element.isConnected);
+}
+function stopStatsFloatPolling(){
+  if(statsFloatTimer){clearInterval(statsFloatTimer);statsFloatTimer=null;}
+}
+function startStatsFloatPolling(){
+  if(statsFloatTimer)return;
+  statsFloatTimer=setInterval(()=>{
+    if(!statsFloatVisible()){stopStatsFloatPolling();return;}
+    try{statsFloat.refresh();}catch(e){}
+  },3000);
+}
 function closeStatsFloat(){
+  stopStatsFloatPolling();
   if(statsFloat&&typeof statsFloat.destroy==='function')statsFloat.destroy();
   statsFloat=null;statsFloatSession=null;
   document.querySelector('.stats-float-host')?.remove();
@@ -2571,13 +2628,21 @@ function openStatsFloat(){
   if(!session||!session.id||session.demo){toast(t('暂时只能查看真实会话的统计'));return;}
   try{if(typeof closeStatusPreview==='function')closeStatusPreview();}catch(e){}
   const id=String(session.id);
-  if(statsFloat&&statsFloatSession===id){closeStatsFloat();return;}
+  // 浮窗自身 X 关闭后可能只剩残留引用：先清理，保证首次再点「统计」能重新挂载。
+  if(statsFloat&&(!statsFloat.element||!statsFloat.element.isConnected))closeStatsFloat();
+  if(statsFloat&&statsFloatSession===id){
+    positionStatsFloat();
+    startStatsFloatPolling();
+    try{statsFloat.refresh();}catch(e){}
+    return;
+  }
   closeStatsFloat();
   const host=document.createElement('div');host.className='stats-float-host';
   document.body.appendChild(host);
   statsFloat=window.BudianSessionStats.mount(host,id,undefined,{variant:'floating'});
   statsFloatSession=id;
   positionStatsFloat();
+  startStatsFloatPolling();
 }
 function positionStatsFloat(){
   if(!statsFloat||!statsFloat.element)return;
@@ -2885,7 +2950,7 @@ function send(queuedText) {
   if(isHome) newSession(true);
   if(current().name===t('新建对话'))current().name=text.slice(0,18);
   current().messages.push({role:'user',text:text+(refs.length?'\n'+refs.map(r=>'@'+r).join(' '):''),ts:Date.now()});refs=[];$('references').hidden=true;
-  isHome=false;busy=true;startRunClock();if(queuedText===undefined)$('prompt').value='';renderFeed();$('feed').scrollTop=$('feed').scrollHeight;
+  isHome=false;notifyActiveSession();busy=true;startRunClock();if(queuedText===undefined)$('prompt').value='';renderFeed();$('feed').scrollTop=$('feed').scrollHeight;
   const session=current();
   pendingRun=()=>runMockToolSequence(session,text);
   if(permission==='ask')document.dispatchEvent(new CustomEvent('approval-demo'));
@@ -3068,15 +3133,29 @@ document.addEventListener('click', event=>{
     }
     case 'question-custom-save': submitCustomAnswer();break;
     case 'edit-queue': if($('prompt').value.trim()){toast(t('请先处理输入框中的草稿'));break;}$('prompt').value=queue.splice(Number(value),1)[0];renderQueue();updateSendControl();$('prompt').focus();break;
+    case 'queue-send': {
+      const index=Number(value);
+      if(!Number.isInteger(index)||index<0||index>=queue.length)break;
+      const text=queue.splice(index,1)[0];
+      renderQueue();
+      if(!text)break;
+      if(busy){
+        stopMockRun();
+        $('interaction').innerHTML='';
+        renderFeed();
+      }
+      send(text);
+      break;
+    }
     case 'remove-queue': queue.splice(Number(value),1);renderQueue();break;
-    case 'home': switchReferenceDraft('home');isHome=true;$('app').classList.add('hide-right');if(innerWidth<=650)$('app').classList.add('hide-left');renderFeed();updateDrawers();break;
+    case 'home': switchReferenceDraft('home');isHome=true;notifyActiveSession();$('app').classList.add('hide-right');if(innerWidth<=650)$('app').classList.add('hide-left');renderFeed();updateDrawers();break;
     case 'new': {
       if(busy){toast(t('请先停止当前运行，再新建会话'));break;}
-      switchReferenceDraft('home');isHome=true;refs=[];queue=[];renderReferences();renderQueue();$('interaction').innerHTML='';$('prompt').value='';$('app').classList.add('hide-right');if(innerWidth<=650)$('app').classList.add('hide-left');renderFeed();updateDrawers();$('prompt').focus();break;
+      switchReferenceDraft('home');isHome=true;notifyActiveSession();refs=[];queue=[];renderReferences();renderQueue();$('interaction').innerHTML='';$('prompt').value='';$('app').classList.add('hide-right');if(innerWidth<=650)$('app').classList.add('hide-left');renderFeed();updateDrawers();$('prompt').focus();break;
     }
     // 运行中禁止切到「别的」会话，但必须允许切回正在运行的那个 —— 否则从首页
     // （home 不拦）出去以后就回不来了，只能按发送键把运行取消掉。
-    case 'session': if(busy&&value!==active){toast(t('请先停止当前运行，再切换会话'));break;}switchReferenceDraft(value);active=value;isHome=false;$('app').classList.add('hide-right');if(innerWidth<=650)$('app').classList.add('hide-left');renderFeed();updateDrawers();break;
+    case 'session': if(busy&&value!==active){toast(t('请先停止当前运行，再切换会话'));break;}switchReferenceDraft(value);active=value;isHome=false;notifyActiveSession();$('app').classList.add('hide-right');if(innerWidth<=650)$('app').classList.add('hide-left');renderFeed();updateDrawers();break;
     case 'sidebar': $('app').classList.toggle('hide-left');updateDrawers();break;
         case 'close-inspector': $('app').classList.add('hide-right');stopSessionStatsPolling();syncAgentOverviewPolling();updateDrawers();break;
     case 'close-drawers': $('app').classList.add('hide-right');if(innerWidth<=650)$('app').classList.add('hide-left');stopSessionStatsPolling();syncAgentOverviewPolling();updateDrawers();break;
@@ -3118,7 +3197,10 @@ document.addEventListener('click', event=>{
         }
         if(found)break;
       }
-      if(found&&found.diff)openSideDiff(found.file||found.diff.path,{file:found.file||found.diff.path,diff:found.diff});
+      if(found&&found.diff){
+        const path=String(found.file||found.diff.path);
+        openSideDiff(path,{file:path,diff:resolveStepDiff(found)||found.diff});
+      }
       else openSideDiff(stepId);
       break;
     }
@@ -3173,13 +3255,13 @@ document.addEventListener('click', event=>{
       const rows=workspaceNames.map(name=>'<button type="button" class="workspace-option" data-do="pick-workspace" data-value="'+escapeHTML(name)+'" title="'+escapeHTML(name)+'">'+icon('folder')+'<span>'+escapeHTML(workspaceLabel(name))+'</span>'+(name===homeWorkspace?icon('check'):'')+'</button>').join('');
       menu(el,'<div class="workspace-menu"><div class="workspace-menu-title">'+t('工作区')+'</div>'+rows+button('choose-folder',icon('plus')+'<span>'+t('添加工作区')+'</span>',undefined,'workspace-add')+button('create-folder',icon('folder')+'<span>'+t('新建文件夹')+'</span>',undefined,'workspace-add')+'</div>');break;
     }
-    case 'pick-workspace': homeWorkspace=value;window.budianWorkspacePath=String(value).startsWith('/')?value:'';renderStrip();renderSessions();break;
+    case 'pick-workspace': homeWorkspace=value;window.budianWorkspacePath=String(value).startsWith('/')?value:'';textPreview=null;notifyActiveSession();renderStrip();renderSessions();if(tab==='files')renderInspector();break;
     case 'choose-folder': chooseWorkspaceFolder();break;
     case 'create-folder': dialog(t('新建工作区文件夹'),'<form id="workspaceCreateForm" class="dialog-content"><label class="field">'+t('目录绝对路径')+'<input name="path" required placeholder="/root/workspace/new-project" value=""></label><p class="quiet" style="margin:6px 2px 10px">'+t('目录不存在时会自动创建（含父目录）；已存在则直接使用。')+'</p><div class="actions">'+button('close-dialog',t('取消'),undefined,'secondary')+'<button class="primary">'+t('创建并使用')+'</button></div></form>');$('workspaceCreateForm')?.elements.path.focus();break;
     case 'session-menu': menu(el,'<div class="popup-title">'+t('会话操作')+'</div>'+button('rename-session',t('重命名'),value)+button('pin-session',t('置顶 / 取消置顶'),value)+button('archive-session',t('归档'),value));break;
     case 'rename-session': dialog(t('重命名会话'),'<form id="renameForm" class="dialog-content" data-id="'+value+'"><label class="field">'+t('会话名称')+'<input name="name" required value="'+escapeHTML(sessions.find(s=>s.id===value).name)+'"></label><div class="actions"><button class="primary">'+t('保存')+'</button></div></form>');break;
     case 'pin-session': {const target=sessions.find(s=>s.id===value);target.pin=!target.pin;renderSessions();if(!current()?.demo)patchSession(value,{pinned:Boolean(target.pin)});break;}
-    case 'archive-session': {const target=sessions.find(s=>s.id===value);target.archived=true;if(value===active){isHome=true;renderFeed();}renderSessions();if(!current()?.demo)patchSession(value,{archived:true});toast(t('会话已归档'));break;}
+    case 'archive-session': {const target=sessions.find(s=>s.id===value);target.archived=true;if(value===active){isHome=true;notifyActiveSession();renderFeed();}renderSessions();if(!current()?.demo)patchSession(value,{archived:true});toast(t('会话已归档'));break;}
     case 'settings': renderSettings();break;
     case 'settings-tab': settingsTab=value;renderSettings();break;
     case 'provider': providerIndex=Number(value);renderSettings();break;
@@ -3229,6 +3311,8 @@ function addWorkspaceName(name) {
   if(!name)return;
   if(!workspaceNames.includes(name))workspaceNames.push(name);
   homeWorkspace=name;
+  textPreview=null;
+  notifyActiveSession();
   try{localStorage.setItem('budian-workspaces',JSON.stringify(workspaceNames));}catch{}
   renderFeed();toast(t('工作区已添加'));
 }
@@ -3309,10 +3393,12 @@ document.addEventListener('submit',event=>{
       if(!workspaceNames.includes(raw))workspaceNames.push(raw);
       homeWorkspace=raw;
       window.budianWorkspacePath=raw;
+      textPreview=null;
+      notifyActiveSession();
       try{localStorage.setItem('budian-workspaces',JSON.stringify(workspaceNames));}catch{}
       closeDialog();renderStrip();renderSessions();renderFeed();toast(t('工作区已切换'));break;
     }
-    case 'workspaceForm': current().workspace=data.get('name');$('workspaceStatus').textContent=data.get('name');closeDialog();renderFeed();break;
+    case 'workspaceForm': current().workspace=data.get('name');$('workspaceStatus').textContent=data.get('name');textPreview=null;notifyActiveSession();closeDialog();renderFeed();break;
     case 'workspaceCreateForm': {
       const rawPath=String(data.get('path')||'').trim();
       if(!rawPath)break;
@@ -3597,12 +3683,23 @@ window.addEventListener('resize',positionQuestionOverlay);
 // 统计轮询只在页面与右栏都可见时进行；切回前台立即补一次。
 document.addEventListener('visibilitychange',()=>{
   syncAgentOverviewPolling();
-  if(tab!=='stats')return;
-  if(document.visibilityState==='visible'){syncSessionStats(true);}
-  else stopSessionStatsPolling();
+  if(document.visibilityState==='visible'){
+    if(tab==='stats')syncSessionStats(true);
+    if(statsFloat&&statsFloat.element&&statsFloat.element.isConnected){
+      startStatsFloatPolling();
+      try{statsFloat.refresh();}catch(e){}
+    }
+  }else{
+    stopSessionStatsPolling();
+    stopStatsFloatPolling();
+  }
 });
 // 卡片自带的关闭按钮：收起统计并回到 To Do，避免整栏重绘又把它挂回来。
-document.addEventListener('budian:session-stats-close',()=>{
+document.addEventListener('budian:session-stats-close',event=>{
+  const variant=event.detail&&event.detail.variant;
+  const target=event.target;
+  const fromFloat=variant==='floating'||Boolean(target&&(target.classList?.contains('stats-float-host')||target.closest?.('.stats-float-host')));
+  if(fromFloat){closeStatsFloat();return;}
   destroySessionStats();
   if(tab==='stats'){tab='task';renderInspector();}
 });

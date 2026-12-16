@@ -27,6 +27,8 @@
     "发送失败：网络错误": "Send failed: network error",
     "已撤回排队消息": "Queued message withdrawn",
     "消息已开始执行或已被撤回": "The message already started or was withdrawn",
+    "撤回失败：网络错误": "Withdraw failed: network error",
+    "撤回失败：{detail}": "Withdraw failed: {detail}",
     "连接后端出错": "Failed to reach the backend",
     "网络中断，运行仍在继续": "Connection lost; the run is still going",
     "运行中，已加入队列": "A run is in progress; message queued",
@@ -231,7 +233,10 @@
     providerIds: new Set(),
     providerProtocols: new Map(),
     modelMeta: new Map(),
-    usageInstalled: false
+    usageInstalled: false,
+    creatingSession: false,
+    reconnectBlockedSession: null,
+    withdrawContext: null
   };
 
   /* ------------------------------------------------------------------ *
@@ -289,6 +294,22 @@
     return list.find(item => item && item.id === id) || null;
   }
 
+  // 当前界面实际可见的会话：以 app.js 的 A.active 为准，首页时没有可见会话。
+  function visibleSession() {
+    if (A.isHome) return null;
+    const id = A.active;
+    return typeof id === "string" && localSession(id) ? id : null;
+  }
+
+  // 切换会话后 app.js 只改 A.active；每次操作前把 bridge 会话立即对齐，
+  // 避免发送/压缩或 WS 事件仍落在旧会话（H19）。
+  function syncVisibleSession() {
+    const id = visibleSession();
+    if (!id) return null;
+    if (bridge.sessionId !== id) switchTo(id);
+    return id;
+  }
+
   function currentLocal() {
     const fn = A.current;
     if (!fn) return null;
@@ -296,7 +317,7 @@
   }
 
   function isVisibleSession(sid) {
-    return Boolean(sid && sid === bridge.sessionId && sid === A.active && !A.isHome);
+    return Boolean(sid && sid === bridge.sessionId && sid === visibleSession());
   }
 
   function api(path, options) {
@@ -560,10 +581,8 @@
       if (!bridge.watcher) {
         bridge.watcher = setInterval(() => {
           if (!bridge.ready) return;
-          const next = A.active;
-          if (typeof next === "string" && next && next !== bridge.sessionId && localSession(next)) {
-            switchTo(next);
-          }
+          const next = visibleSession();
+          if (next && next !== bridge.sessionId) switchTo(next);
           const sid = visibleInteractionSession();
           if (sid !== bridge.interactionSessionId) {
             bridge.interactionSessionId = sid;
@@ -583,6 +602,7 @@
 
   function switchTo(id) {
     if (!localSession(id)) return;
+    if (bridge.reconnectBlockedSession === id) bridge.reconnectBlockedSession = null;
     bridge.sessionId = id;
     A.active = id;
     if (A.isHome !== false) A.isHome = false;
@@ -613,6 +633,7 @@
   }
 
   function scheduleReconnect(id) {
+    if (bridge.reconnectBlockedSession === id) return;
     clearTimeout(bridge.reconnectTimer);
     const delay = bridge.reconnectDelay;
     bridge.reconnectTimer = setTimeout(() => {
@@ -620,6 +641,33 @@
       if (bridge.sessionId === id) connectWS(id);
     }, delay);
     bridge.reconnectDelay = Math.min(10000, Math.round(delay * 1.6));
+  }
+
+  function blockReconnect(id, message) {
+    clearTimeout(bridge.reconnectTimer);
+    bridge.reconnectTimer = null;
+    bridge.reconnectBlockedSession = id;
+    if (message) say(message);
+  }
+
+  // 浏览器对握手阶段 HTTP 401/403 只报告 1006，拿不到状态码；异常断线时用
+  // REST 探测一次：认证失效/会话归档就停止无限重连，否则按原退避重连（M23）。
+  function probeSocketAccess(id) {
+    if (bridge.reconnectBlockedSession === id || bridge.sessionId !== id) return;
+    api("/api/sessions/" + encodeURIComponent(id)).then(result => {
+      if (bridge.sessionId !== id) return;
+      if (result.status === 401 || result.status === 403) {
+        blockReconnect(id, t("后端要求 API Token，实时事件不可用"));
+        return;
+      }
+      if (result.status === 404 || (result.ok && result.data && result.data.archived)) {
+        blockReconnect(id, t("会话不存在或已归档"));
+        return;
+      }
+      scheduleReconnect(id);
+    }).catch(() => {
+      if (bridge.sessionId === id) scheduleReconnect(id);
+    });
   }
 
   function connectWS(id) {
@@ -653,6 +701,7 @@
         // 服务端只在回填超过一页时发这帧；收到即回填结束，补一次完整渲染。
         bridge.replaying = false;
         clearTimeout(bridge.replayIdleTimer);
+        try { if (typeof window.xiaolanHostReplayEnd === "function") window.xiaolanHostReplayEnd(); } catch (_) { /* 桌宠同步失败不影响主界面 */ }
         scheduleRender(0);
         return;
       }
@@ -661,6 +710,7 @@
         clearTimeout(bridge.replayIdleTimer);
         bridge.replayIdleTimer = setTimeout(function () {
           bridge.replaying = false;
+          try { if (typeof window.xiaolanHostReplayEnd === "function") window.xiaolanHostReplayEnd(); } catch (_) { /* 桌宠同步失败不影响主界面 */ }
           scheduleRender(0);
         }, 500);
       }
@@ -670,11 +720,15 @@
       if (bridge.ws !== ws) return;
       bridge.ws = null;
       bridge.wsSessionId = null;
-      if (event && (event.code === 4401 || event.code === 4404)) {
-        say(event.code === 4401 ? t("后端要求 API Token，实时事件不可用") : t("会话不存在或已归档"));
+      const code = event && event.code;
+      if (code === 4401 || code === 4404) {
+        // 认证过期/会话归档：后端 accept 后以应用层关闭码告知；停止重连并提示（M23）。
+        blockReconnect(id, code === 4401 ? t("后端要求 API Token，实时事件不可用") : t("会话不存在或已归档"));
         return;
       }
-      if (bridge.sessionId === id) scheduleReconnect(id);
+      if (bridge.sessionId !== id) return;
+      if (code === 1006) probeSocketAccess(id);
+      else scheduleReconnect(id);
     };
     ws.onerror = function () { /* onclose 会处理重连 */ };
   }
@@ -739,8 +793,8 @@
     if (!bridge.ready) return;
     const target = event.target && event.target.closest ? event.target.closest('[data-do="remove-queue"], [data-do="edit-queue"], [data-do="queue-send"]') : null;
     if (!target) return;
-    const sid = bridge.sessionId;
-    if (!isVisibleSession(sid)) {
+    const sid = syncVisibleSession();
+    if (!sid || !isVisibleSession(sid)) {
       event.preventDefault();
       event.stopPropagation();
       return;
@@ -764,28 +818,86 @@
     const index = Number(target.dataset.value);
     const text = queue[index];
     if (!text) return;
+    const queueBefore = queue.slice();
     // 队列的权威 id 在 bridge.queueIds；app.js 只按索引 splice 本地文本数组，
     // 所以这里同一个索引也 splice 掉 id，后续索引才不会错位。
     const queueId = Array.isArray(bridge.queueIds) ? bridge.queueIds[index] : null;
     if (Array.isArray(bridge.queueIds) && index >= 0 && index < bridge.queueIds.length) bridge.queueIds.splice(index, 1);
-    setTimeout(() => { withdrawQueued(sid, queueId, text).catch(() => {}); }, 0);
+    setTimeout(() => {
+      // app.js 的委托处理器在事件冒泡阶段移除本地项；记录它是否真的移除了，
+      // 以便 DELETE 失败时按需恢复本地队列项（M24）。
+      const removed = { index: index, queueId: queueId, text: text, localRemoved: queue.length === queueBefore.length - 1 };
+      bridge.withdrawContext = removed;
+      withdrawQueued(sid, queueId, text).catch(e => {
+        warn("withdraw queue", e);
+        say(t("撤回失败：{detail}", { detail: e && e.message ? e.message : t("网络错误") }));
+        restoreLocalQueue(sid, removed);
+      });
+    }, 0);
   }, true);
+
+  // c-app 在所有 active/isHome 变化处派发；切换后立即同步 bridge 会话，不等 400ms watcher。
+  document.addEventListener("budian:active-session", () => {
+    if (!bridge.ready) return;
+    syncVisibleSession();
+  });
+
+  function restoreLocalQueue(sid, removed) {
+    if (!removed || !removed.localRemoved || !isVisibleSession(sid)) return;
+    const queue = A.queue;
+    if (!Array.isArray(queue)) return;
+    const index = Number(removed.index);
+    const at = Number.isFinite(index) && index >= 0 && index <= queue.length ? index : queue.length;
+    queue.splice(at, 0, removed.text);
+    if (Array.isArray(bridge.queueIds) && removed.queueId) {
+      const idAt = Math.min(at, bridge.queueIds.length);
+      bridge.queueIds.splice(idAt, 0, removed.queueId);
+    }
+    try { if (typeof window.renderQueue === "function") window.renderQueue(); } catch (e) { warn("renderQueue", e); }
+    try { if (typeof window.updateSendControl === "function") window.updateSendControl(); } catch (_) { /* noop */ }
+    renderConversation();
+  }
 
   async function withdrawQueued(sid, queueId, text) {
     if (!sid) return;
-    let id = queueId;
-    if (!id) {
-      // 没有 id（比如队列是本地乐观插入的）才退回文本匹配。
-      const list = await api("/api/sessions/" + encodeURIComponent(sid) + "/queue?status=queued");
-      if (!list.ok || !list.data) { renderConversation(); return; }
-      const item = (list.data.messages || []).find(message => message && String(message.text) === text);
-      if (!item) { renderConversation(); return; }
-      id = item.id;
+    const removed = bridge.withdrawContext;
+    bridge.withdrawContext = null;
+    try {
+      let id = queueId;
+      if (!id) {
+        // 没有 id（比如队列是本地乐观插入的）才退回文本匹配。
+        const list = await api("/api/sessions/" + encodeURIComponent(sid) + "/queue?status=queued");
+        if (!list.ok || !list.data) {
+          say(t("撤回失败：{detail}", { detail: errText(list) }));
+          restoreLocalQueue(sid, removed);
+          await refreshQueue(sid);
+          renderConversation();
+          return;
+        }
+        const item = (list.data.messages || []).find(message => message && String(message.text) === text);
+        if (!item) {
+          await refreshQueue(sid);
+          renderConversation();
+          return;
+        }
+        id = item.id;
+      }
+      const result = await api("/api/sessions/" + encodeURIComponent(sid) + "/queue/" + encodeURIComponent(id), { method: "DELETE" });
+      if (result.ok) say(t("已撤回排队消息"));
+      else if (result.status === 404) say(t("消息已开始执行或已被撤回"));
+      else {
+        say(t("撤回失败：{detail}", { detail: errText(result) }));
+        restoreLocalQueue(sid, removed);
+      }
+      await refreshQueue(sid);
+      renderConversation();
+    } catch (e) {
+      say(t("撤回失败：网络错误"));
+      restoreLocalQueue(sid, removed);
+      await refreshQueue(sid);
+      renderConversation();
+      warn("withdraw queue", e);
     }
-    const result = await api("/api/sessions/" + encodeURIComponent(sid) + "/queue/" + encodeURIComponent(id), { method: "DELETE" });
-    if (result.ok) say(t("已撤回排队消息"));
-    else if (result.status === 404) say(t("消息已开始执行或已被撤回"));
-    refreshQueue(sid);
   }
 
   /* ------------------------------------------------------------------ *
@@ -805,12 +917,12 @@
       }
     };
     window.newSession = async function bridgeNewSession(preserveReferences) {
-      const origin = draftContext();
       try {
         return await newSessionImpl(preserveReferences);
       } catch (e) {
         warn("newSession failed", e);
-        return sameDraftContext(origin) && bridge.originalNewSession ? bridge.originalNewSession(preserveReferences) : undefined;
+        // 后端拒绝/失败时不回退本地 demo 会话（M25）：demo 会话发送必 404。
+        return undefined;
       }
     };
   }
@@ -825,15 +937,20 @@
   }
 
   async function newSessionImpl(preserveReferences) {
+    if (bridge.creatingSession) return undefined;
     const origin = draftContext();
-    const created = await createSession({ title: "" });
+    bridge.creatingSession = true;
+    let created;
+    try {
+      created = await createSession({ title: "" });
+    } finally {
+      bridge.creatingSession = false;
+    }
     if (!sameDraftContext(origin)) {
       if (created) renderNow();
       return undefined;
     }
-    if (!created) {
-      return bridge.originalNewSession ? bridge.originalNewSession(preserveReferences) : undefined;
-    }
+    if (!created) return undefined;
     bridge.sessionId = created.id;
     A.active = created.id;
     A.isHome = false;
@@ -875,6 +992,8 @@
     const promptEl = document.getElementById("prompt");
     const originalDraft = promptEl ? promptEl.value : "";
     const draft = originalDraft.trim();
+    // 发送前以可见 A.active 为准同步 bridge 会话，避免消息落进旧会话（H19）。
+    syncVisibleSession();
     const isBusy = Boolean(A.busy);
     const refs = A.refs;
     const selected = Array.isArray(refs) ? refs.slice() : [];
@@ -882,10 +1001,10 @@
     if (files.length) {
       if (bridge.waitingUploads) return;
       bridge.waitingUploads = true;
-      const origin = A.isHome ? null : bridge.sessionId;
+      const origin = A.isHome ? null : visibleSession();
       await Promise.all(files.map(item => item.promise));
       bridge.waitingUploads = false;
-      if ((A.isHome ? null : bridge.sessionId) !== origin || A.refs !== refs) return;
+      if ((A.isHome ? null : visibleSession()) !== origin || A.refs !== refs) return;
       for (let i = selected.length - 1; i >= 1; i--) { if (!refs.includes(selected[i])) selected.splice(i, 1); }
       if (selected[0] && !refs.includes(selected[0])) selected.splice(0, 1);
       if (selected.filter(item => item && item.attachment).some(item => item.error || !item.path)) { say("Attachment upload failed; remove it and retry."); return; }
@@ -901,8 +1020,8 @@
     const messageDraft = draft || (selected.some(item => item && item.attachment) ? "Please review the attached files." : "");
     if (isBusy) {
       if (messageDraft) {
-        const sid = bridge.sessionId;
-        if (!isVisibleSession(sid)) return;
+        const sid = syncVisibleSession();
+        if (!sid || !isVisibleSession(sid)) return;
         if (promptEl && promptEl.value === originalDraft) promptEl.value = "";
         const accepted = await enqueueMessage(sid, withRefs(messageDraft), selected);
         if (accepted) clearSelected();
@@ -938,23 +1057,33 @@
       return;
     }
 
-    let sid = bridge.sessionId;
+    let sid = syncVisibleSession();
     let session = localSession(sid);
     let backgroundCreation = false;
-    if (!sid || !session || A.isHome === true) {
-      const origin = draftContext();
-      const created = await createSession({ title: text.replace(/^\/(plan|goal)\s+/, "").slice(0, 18) });
-      if (!created) return;
-      session = created;
-      sid = created.id;
-      backgroundCreation = !sameDraftContext(origin);
-      if (!backgroundCreation) {
-        bridge.sessionId = sid;
-        A.active = sid;
-        A.isHome = false;
-        if (typeof adoptReferenceDraft === "function") adoptReferenceDraft(sid);
-        connectWS(sid);
+    if (A.isHome === true) {
+      if (bridge.creatingSession) return;
+      bridge.creatingSession = true;
+      try {
+        const origin = draftContext();
+        const created = await createSession({ title: text.replace(/^\/(plan|goal)\s+/, "").slice(0, 18) });
+        if (!created) return;
+        session = created;
+        sid = created.id;
+        backgroundCreation = !sameDraftContext(origin);
+        if (!backgroundCreation) {
+          bridge.sessionId = sid;
+          A.active = sid;
+          A.isHome = false;
+          if (typeof adoptReferenceDraft === "function") adoptReferenceDraft(sid);
+          connectWS(sid);
+        }
+      } finally {
+        bridge.creatingSession = false;
       }
+    } else if (!sid || !session) {
+      // 可见会话不存在/未同步时中止，不把消息发往旧 bridge.sessionId。
+      say(t("请先选择会话"));
+      return;
     }
 
     const bodyText = withRefs(text);
@@ -1008,7 +1137,9 @@
     }
 
     if (result.status === 202) {
-      dropMessage(session, msg);
+      // WS user.message 可能先于 202 回执到达并把本地气泡对账为正式消息；
+      // 已被确认的消息不能在这里删除，否则刷新前都不显示（M21）。
+      if (!msg.id) dropMessage(session, msg);
       removePendingByMsg(msg);
       clearSelected();
       refreshQueue(sid);
@@ -1074,7 +1205,7 @@
   }
 
   async function compactSession() {
-    const sid = bridge.sessionId;
+    const sid = syncVisibleSession();
     if (!sid) {
       say(t("请先选择会话"));
       return;
@@ -1094,16 +1225,18 @@
     }
     const data = result.data || {};
     const after = Number(data.after_tokens) || 0;
-    A.contextTokens = after;
     const session = localSession(sid);
     if (session) session.contextTokens = after;
+    if (isVisibleSession(sid)) A.contextTokens = after;
     if (data.triggered) {
       say(t("上下文已压缩：{a} → {b} tokens", { a: Number(data.before_tokens) || 0, b: after }));
     } else {
       say(t("当前上下文未达到压缩阈值"));
     }
-    renderStripSafe();
-    scheduleRender(0);
+    if (isVisibleSession(sid)) {
+      renderStripSafe();
+      scheduleRender(0);
+    }
   }
 
   async function cancelRun() {
@@ -1408,9 +1541,7 @@
 
   function paintStreamNow(message) {
     try {
-      if (!message || bridge.sessionId === null) return;
-      // 用户已经切到别的会话/首页时不要往当前 DOM 里写旧消息
-      if (A.active !== bridge.sessionId) return;
+      if (!message || !isVisibleSession(bridge.sessionId)) return;
       const session = localSession(bridge.sessionId);
       if (!session) return;
       const index = session.messages.indexOf(message);
@@ -1444,7 +1575,7 @@
     clearTimeout(meta.finishTimer);
     meta.finishTimer = setTimeout(() => {
       meta.finishTimer = null;
-      if (sid !== bridge.sessionId) return;
+      if (!isVisibleSession(sid)) return;
       renderNow();
       maybeScroll();
       refreshQueue(sid);
@@ -1504,7 +1635,13 @@
       // 标出发布时已落库的最大序号；重连回放时，回放期间排队的旧 transient 可能
       // 在 run.completed 之后才补发，若落后于已处理序号就丢弃，避免重新点亮 busy/streaming。
       if (event.transient && typeof event.anchor_seq === "number" && event.anchor_seq < meta.lastSeq) return;
-      const isCurrent = sid === bridge.sessionId;
+      // 只有 WS 会话与当前可见会话一致时才更新界面，避免切换窗口内应用到错误界面（H19）。
+      const isCurrent = sid === bridge.sessionId && sid === visibleSession();
+      try {
+        if (typeof window.xiaolanHostEvent === "function") {
+          window.xiaolanHostEvent(sid, event, { replaying: !!bridge.replaying });
+        }
+      } catch (_) { /* 桌宠同步失败不影响主界面 */ }
 
       switch (type) {
         case "session.created": {
@@ -1576,6 +1713,8 @@
           // /model 切换在 run.started 里回传实际采用的模型；普通运行同步一次也无副作用。
           if (isCurrent && data.model) applyRunModel(data.model, data.effort);
           if (isCurrent) {
+            // M16：把 run_id 交给 app.js；由 app.js 按 runId/消息隔离，不再全局清空
+            // traceOpenChoice/cotOpenChoice。
             if (typeof window.zdConversationRunStarted === "function") window.zdConversationRunStarted(data.run_id || "");
             setBusy(true);
             startClock();
@@ -1798,14 +1937,29 @@
         case "file.changed": {
           const path = data.path || data.absolute_path;
           if (!path) break;
-          const files = A.files;
-          if (files && typeof files === "object") {
-            files[path] = {
+          const hasPatch = typeof data.patch === "string";
+          const diffPatch = hasPatch ? data.patch : "";
+          const diffLines = Array.isArray(data.lines) ? data.lines.slice() : linesFromPatch(diffPatch);
+          const makeDiff = () => {
+            const diff = {
               path: data.absolute_path || path,
               plus: Number(data.plus) || 0,
               minus: Number(data.minus) || 0,
-              lines: linesFromPatch(data.patch)
+              lines: diffLines
             };
+            if (hasPatch) diff.patch = diffPatch;
+            return diff;
+          };
+          const files = A.files;
+          if (files && typeof files === "object") {
+            const entry = {
+              path: data.absolute_path || path,
+              plus: Number(data.plus) || 0,
+              minus: Number(data.minus) || 0,
+              lines: diffLines
+            };
+            if (hasPatch) entry.patch = diffPatch;
+            files[path] = entry;
           }
           const record = data.tool_call_id ? meta.stepIndex.get(data.tool_call_id) : null;
           if (record) {
@@ -1813,11 +1967,8 @@
             record.step.label = t("修改 {path}", { path: path });
             record.step.file = path;
             // isFileChange 需要 step.diff；右栏文件列表/上下文条 chip/轨迹统计全靠它
-            record.step.diff = {
-              path: data.absolute_path || path,
-              plus: Number(data.plus) || 0,
-              minus: Number(data.minus) || 0
-            };
+            // H18：一并写入完整 lines/patch，app.js 内联/右栏差异才有内容可渲染。
+            record.step.diff = makeDiff();
           } else {
             const session = localSession(sid);
             if (session) {
@@ -1833,11 +1984,7 @@
                   file: path,
                   status: "done",
                   afterText: Boolean(message.text),
-                  diff: {
-                    path: data.absolute_path || path,
-                    plus: Number(data.plus) || 0,
-                    minus: Number(data.minus) || 0
-                  }
+                  diff: makeDiff()
                 });
               }
             }

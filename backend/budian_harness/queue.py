@@ -129,6 +129,21 @@ class SessionQueue:
             message.error = error
             return True
 
+    def requeue(self, message_id: str) -> bool:
+        """Put a popped-but-not-delivered (``sent``) message back in the queue.
+
+        Used when starting a run after ``pop_next`` is cancelled/fails: the
+        delivery never happened, so the message must not stay stuck in
+        ``sent``.  Order is preserved because the entry stays in ``_messages``.
+        """
+        with self._lock:
+            message = self._find(message_id)
+            if message is None or message.status != "sent":
+                return False
+            message.status = "queued"
+            message.error = None
+            return True
+
     def list(self, status: QueueStatus | None = None) -> list[QueuedMessage]:
         """Return snapshots in submission order, optionally filtered by status."""
         if status is not None and status not in QUEUE_STATUSES:
@@ -235,6 +250,10 @@ class SQLiteSessionQueue:
 
     def revert_promotion(self, message_id: str) -> bool:
         """把抢占失败的行放回 queued（只允许 sent→queued）。"""
+        return self.requeue(message_id)
+
+    def requeue(self, message_id: str) -> bool:
+        """把已 pop 但尚未真正起跑的 sent 行放回 queued（只允许 sent→queued）。"""
         return bool(self._update(
             "UPDATE queue_messages SET status='queued', error=NULL WHERE session_id=? AND id=? AND status='sent'",
             (self.session_id, message_id),

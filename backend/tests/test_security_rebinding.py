@@ -130,9 +130,10 @@ def test_websocket_token_mode_still_works(tmp_path):
             socket.send_json({"type": "ping"})
             while socket.receive_json().get("type") != "pong":
                 pass
-        with pytest.raises(WebSocketDisconnect):
-            with client.websocket_connect(f"/ws/sessions/{sid}"):
-                pass
+        with client.websocket_connect(f"/ws/sessions/{sid}") as socket:
+            with pytest.raises(WebSocketDisconnect) as excinfo:
+                socket.receive_json()
+            assert excinfo.value.code == 4401
 
 
 # ---------------------------------------------------------------- F-04 events 边界

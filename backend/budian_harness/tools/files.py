@@ -17,7 +17,15 @@ def _resolve(ctx: ToolContext, raw: str) -> Path:
     return path.resolve()
 
 
-def _read_text(path: Path) -> str:
+def _read_text(path: Path, *, strict: bool = False) -> str:
+    """读取文本；默认容错解码仅供 write_file 生成差异，edit_file 用严格 UTF-8。
+
+    审计（2026-12-16）H8：edit_file 曾以 ``errors="replace"`` 读入非 UTF-8 文件，
+    再把替换字符写回，永久破坏原字节。编辑路径必须严格解码并在失败时拒绝。
+    """
+
+    if strict:
+        return path.read_text(encoding="utf-8", errors="strict")
     return path.read_text(encoding="utf-8", errors="replace")
 
 
@@ -204,7 +212,15 @@ class EditFileTool:
             return ToolResult(denied, is_error=True)
         if not path.exists() or not path.is_file():
             return ToolResult(f"文件不存在：{path}", is_error=True)
-        old = _read_text(path)
+        try:
+            old = _read_text(path, strict=True)
+        except UnicodeDecodeError as exc:
+            return ToolResult(
+                f"文件为非 UTF-8 文本（不是有效的 UTF-8），已拒绝编辑：{path}（字节位置 {exc.start}）；原文件字节保持不变。",
+                is_error=True,
+            )
+        except OSError as exc:
+            return ToolResult(f"无法读取文件：{path}（{exc}）", is_error=True)
         needle = str(args["old_string"])
         replacement = str(args["new_string"])
         count = old.count(needle)

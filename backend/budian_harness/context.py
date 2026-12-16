@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import copy
 import json
+from pathlib import Path
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -65,6 +66,7 @@ class CompactionResult:
     after_tokens: int
     threshold: float
     permanent_event_ids: list[str] = field(default_factory=list)
+    boundary_seq: int | None = None
 
 
 import re as _re
@@ -127,6 +129,20 @@ def _is_command_result(event: dict[str, Any]) -> bool:
     """Slash-command feedback is a system note, not a model-visible user turn."""
 
     return bool(_data(event).get("command_result"))
+
+
+def _is_visible_user_message(event: dict[str, Any]) -> bool:
+    """True when a user.message event actually becomes a model user message.
+
+    ``_build_messages`` skips command results and empty texts, so the compaction
+    boundary must skip them too; otherwise the real current instruction could
+    still fall before the boundary and only survive inside a truncated summary.
+    """
+
+    if event.get("type") != "user.message" or _is_command_result(event):
+        return False
+    text = _data(event).get("text")
+    return isinstance(text, str) and bool(text)
 
 
 def _as_text(value: Any) -> str:
@@ -335,7 +351,8 @@ def _build_messages(
             text = data.get("text")
             content = text if isinstance(text, str) else ""
             calls = _normalize_tool_calls(data.get("tool_calls"), event_id)
-            if not content and not calls:
+            provider_state = data.get("provider_state")
+            if not content and not calls and not provider_state:
                 continue
             message: dict[str, Any] = {"role": "assistant", "content": content}
             # DeepSeek 要求：带 tools 的请求必须完整回传历史 reasoning_content，
@@ -346,6 +363,8 @@ def _build_messages(
             if calls:
                 message["tool_calls"] = calls
                 declared.update(call["id"] for call in calls)
+            if isinstance(provider_state, (dict, list)) and provider_state:
+                message["provider_state"] = provider_state
             messages.append(message)
             continue
 
@@ -382,8 +401,35 @@ def _build_messages(
                 declared.add(call_id)
 
             content = _tool_result_content(data)
-            if old and len(content) > max_tool_chars:
-                content = content[:max_tool_chars] + "\n\n" + _trace(event_id)
+            images = data.get("images")
+            paths = (
+                [p for p in images if isinstance(p, str) and p]
+                if isinstance(images, list)
+                else []
+            )
+            if old:
+                # Old tool results keep only a textual reference to their
+                # images; embedding base64 screenshots after compaction would
+                # pin large payloads in every subsequent request.  Truncate the
+                # text before appending the references.
+                if isinstance(content, str) and len(content) > max_tool_chars:
+                    content = content[:max_tool_chars] + "\n\n" + _trace(event_id)
+                if paths:
+                    content += "".join(
+                        "\n[Image reference] " + json.dumps(p, ensure_ascii=True)
+                        for p in paths
+                    )
+            elif paths:
+                from .media import build_content
+
+                try:
+                    content = build_content(
+                        content if isinstance(content, str) else "",
+                        [Path(path) for path in paths],
+                    )
+                except Exception:
+                    # A stale/missing image must not remove the tool text.
+                    pass
             messages.append({
                 "role": "tool",
                 "tool_call_id": call_id,
@@ -535,10 +581,20 @@ def _describe_truncated_results(
 def _boundary_index(events: list[dict[str, Any]], rebuild_after_seq: int | None) -> int:
     """Index of the first event that belongs to the new trajectory.
 
-    The handoff summary covers everything before this point; only events after it
-    are replayed as messages. ``None`` means "summarize everything" (a fresh
-    rebuild), which is what the first compaction does.
+    The handoff summary covers everything before this point; only events at or
+    after it are replayed as messages.  The boundary is always anchored at the
+    last model-visible ``user.message`` so the current instruction (including
+    its tail) is replayed verbatim instead of living only in the bounded
+    summary.  This also covers mid-run recompaction, where the previous
+    compaction point can precede the active user message.
+
+    ``rebuild_after_seq`` remains a fallback for histories that contain no
+    model-visible user message at all.
     """
+
+    for index in range(len(events) - 1, -1, -1):
+        if _is_visible_user_message(events[index]):
+            return index
 
     if rebuild_after_seq is None:
         return len(events)
@@ -741,19 +797,32 @@ def compact_events(
     triggered = before_tokens >= threshold * context_limit
 
     if triggered:
-        # 新上下文机制：原轨迹不保留。摘要覆盖全部事件，消息只保留重建点之后
-        # 的新轨迹；重建点之前的用户/助手/工具消息不再进入模型上下文。
+        # 新上下文机制：摘要只覆盖边界之前的旧历史；边界固定在最后一条
+        # 模型可见 user.message，该消息及之后的事件原文进入模型上下文，
+        # 避免当前长指令只存在于被截断的摘要里。
         boundary = _boundary_index(events, rebuild_after_seq)
+        # goal/plan/file 状态事件不进入消息投影；若它们发生在边界之后，
+        # 仍须纳入摘要，否则会在投影里完全消失。
+        summary_events = events[:boundary] + [
+            event
+            for event in events[boundary:]
+            if event.get("type") in PINNED_IN_SUMMARY_TYPES
+        ]
         messages = _build_messages(
             events[boundary:],
             triggered=False,
             cutoff=len(events) - boundary,
             max_tool_chars=max_tool_chars,
         )
+        boundary_seq = None
+        if boundary < len(events):
+            raw_seq = events[boundary].get("seq")
+            if isinstance(raw_seq, int):
+                boundary_seq = raw_seq
         summary = _build_summary(
-            events,
+            summary_events,
             triggered=True,
-            cutoff=cutoff,
+            cutoff=len(summary_events),
             before_tokens=before_tokens,
             max_tool_chars=max_tool_chars,
         )
@@ -777,6 +846,7 @@ def compact_events(
             _event_id(event, index) for index, event in enumerate(events)
         ]
         compacted_event_ids = []
+        boundary_seq = None
 
     # 未触发压缩时 after_tokens 只有压缩事件会用到；调用方给出 measure_after=False
     # 时跳过整段文本重扫（237k 字符在本机约 50ms）。
@@ -798,6 +868,7 @@ def compact_events(
         before_tokens=before_tokens,
         after_tokens=after_tokens,
         threshold=threshold,
+        boundary_seq=boundary_seq,
     )
 
 

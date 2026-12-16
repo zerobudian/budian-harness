@@ -63,11 +63,16 @@ def test_compaction_reduces_long_trajectory_without_mutating_history():
     assert result.after_tokens < result.before_tokens
     assert events == original
 
-    # 新上下文机制：原轨迹不重放，最新需求与结论进交接摘要。
-    assert result.messages == []
+    # 新上下文机制：旧轨迹折进交接摘要，当前用户轮及后续原样保留。
+    assert result.messages
+    assert result.messages[0]["role"] == "user"
+    assert str(result.messages[0]["content"]).startswith("USER-29-")
+    assert any(
+        message["role"] == "assistant"
+        and str(message.get("content", "")).startswith("ASSISTANT-29-")
+        for message in result.messages
+    )
     summary = result.summary
-    assert "USER-29-" in summary
-    assert "ASSISTANT-29-" in summary
     assert "[trace:" in summary
     assert "最终目标：完成交付" in summary
     assert "压缩长跑" in summary
@@ -82,7 +87,13 @@ def test_repeated_compaction_is_stable_and_keeps_new_turns():
     events.extend(copy.deepcopy(_trajectory(turns=3)))
     second = compact_events(events, context_limit=60_000)
     assert second.triggered
-    assert second.messages == []
+    assert second.messages
+    assert str(second.messages[0]["content"]).startswith("USER-2-")
+    assert any(
+        message["role"] == "assistant"
+        and str(message.get("content", "")).startswith("ASSISTANT-2-")
+        for message in second.messages
+    )
     assert "USER-19-" in second.summary
     assert "ASSISTANT-19-" in second.summary
     assert second.after_tokens < second.before_tokens
@@ -115,7 +126,14 @@ async def test_runtime_auto_compacts_at_threshold(tmp_path):
     )
     try:
         messages = runtime._history_messages(session["id"], "tiny")
-        assert messages == []  # 原轨迹折叠进摘要，新轨迹从重建点之后开始
+        # 旧轨迹折叠进摘要，当前用户轮及之后的事件原样保留。
+        assert messages
+        assert messages[0].role == "user"
+        assert messages[0].content.startswith("u9")
+        assert any(
+            message.role == "assistant" and message.content.startswith("a9")
+            for message in messages
+        )
         events = store.all_events(session["id"])
         assert len(events) == before + 1
         assert events[-1]["type"] == "context.compacted"

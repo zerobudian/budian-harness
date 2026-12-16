@@ -14,6 +14,7 @@ from urllib.parse import urlsplit
 from ..settings_store import ProviderConfig, SecretStore, SettingsStore
 from .anthropic_messages import AnthropicMessagesProvider
 from .base import Provider
+from .effort import effective_effort_field, is_opencode_go_base_url
 from .openai_chat import OpenAIChatProvider
 from .openai_responses import OpenAIResponsesProvider
 from .opencode_go import OpenCodeGoProvider
@@ -109,7 +110,7 @@ class ProviderRouter:
         provider, model = self._find_route(model_id)
         api_key = self._api_key(provider)
         protocol = model.protocol or provider.protocol
-        adapter = self._build_adapter(provider, protocol, api_key)
+        adapter = self._build_adapter(provider, protocol, api_key, model)
         return Route(
             model_id=model_id,
             provider_id=provider.id,
@@ -151,17 +152,27 @@ class ProviderRouter:
         return key
 
     def _build_adapter(
-        self, provider: ProviderConfig, protocol: str, api_key: str
+        self,
+        provider: ProviderConfig,
+        protocol: str,
+        api_key: str,
+        model: Any = None,
     ) -> Provider:
         parsed = urlsplit(provider.base_url)
         base_path = parsed.path.rstrip("/")
         client = self._shared_client()
         # 没有事件循环时（同步调用/测试）不注入 client，保持适配器自建。
         extra = {"client": client} if client is not None else {}
-        if parsed.hostname == "opencode.ai" and parsed.path.rstrip("/") == "/inference/go":
-            return OpenCodeGoProvider(api_key=api_key, base_url=provider.base_url, user_agent=self.user_agent, timeout=self.timeout, **extra)
+        if is_opencode_go_base_url(provider.base_url):
+            declared = getattr(model, "effort_field", None)
+            go_effort = effective_effort_field(
+                provider.base_url, protocol, declared
+            ) or "reasoning_effort"
+            return OpenCodeGoProvider(api_key=api_key, base_url=provider.base_url, user_agent=self.user_agent, timeout=self.timeout, effort_field=go_effort, **extra)
         if protocol == "openai-chat":
-            return self._build_openai_chat(provider, api_key, client, base_path)
+            return self._build_openai_chat(
+                provider, api_key, client, base_path, model
+            )
 
         if protocol == "anthropic-messages":
             # 通用 Anthropic 兼容端点（如 MiniMax M Plan 的 /anthropic）按官方 Base URL
@@ -199,8 +210,14 @@ class ProviderRouter:
         api_key: str,
         client: Any = None,
         base_path: str = "",
+        model: Any = None,
     ) -> OpenAIChatProvider:
         extra = {"client": client} if client is not None else {}
+        declared = getattr(model, "effort_field", None)
+        protocol = getattr(model, "protocol", None) or provider.protocol
+        effort_field = effective_effort_field(
+            provider.base_url, protocol, declared
+        )
         if _is_deepseek(provider):
             return OpenAIChatProvider(
                 api_key=api_key,
@@ -208,7 +225,7 @@ class ProviderRouter:
                 user_agent=self.user_agent,
                 timeout=self.timeout,
                 chat_path="/chat/completions",
-                effort_field="reasoning_effort",
+                effort_field=effort_field,
                 extra_body={"thinking": {"type": "enabled"}},
                 reasoning_passthrough=True,
                 **extra,
@@ -223,5 +240,6 @@ class ProviderRouter:
             user_agent=self.user_agent,
             timeout=self.timeout,
             chat_path=chat_path,
+            effort_field=effort_field,
             **extra,
         )

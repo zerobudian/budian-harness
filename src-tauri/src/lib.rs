@@ -15,9 +15,12 @@ use std::net::{SocketAddr, TcpStream};
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
+use tauri::{AppHandle, LogicalSize, Manager, PhysicalPosition, WebviewUrl, WebviewWindowBuilder};
 
 const BACKEND_ADDR: &str = "127.0.0.1:8787";
 const SIDECAR_NAME: &str = "budian-harness-sidecar";
+const PET_LABEL: &str = "xiaolan";
+const PET_MARGIN: i32 = 24;
 
 fn port_is_open(addr: &str) -> bool {
     match addr.parse::<SocketAddr>() {
@@ -79,6 +82,168 @@ fn ensure_backend() {
         .spawn();
 }
 
+fn primary_bounds(app: &AppHandle) -> (i32, i32, i32, i32) {
+    match app.primary_monitor() {
+        Ok(Some(monitor)) => {
+            let position = monitor.position();
+            let size = monitor.size();
+            (position.x, position.y, size.width as i32, size.height as i32)
+        }
+        _ => (0, 0, 1920, 1080),
+    }
+}
+
+fn clamp_point(app: &AppHandle, x: i32, y: i32, width: i32, height: i32) -> (i32, i32) {
+    let (mx, my, mw, mh) = primary_bounds(app);
+    let min_x = mx + PET_MARGIN;
+    let max_x = (mx + mw - width - PET_MARGIN).max(min_x);
+    let min_y = my + PET_MARGIN;
+    let max_y = (my + mh - height - PET_MARGIN).max(min_y);
+    (x.clamp(min_x, max_x), y.clamp(min_y, max_y))
+}
+
+fn bottom_right_point(app: &AppHandle, width: i32, height: i32) -> (i32, i32) {
+    let (mx, my, mw, mh) = primary_bounds(app);
+    let x = mx + mw - width - PET_MARGIN;
+    let y = my + mh - height - PET_MARGIN;
+    clamp_point(app, x, y, width, height)
+}
+
+fn outer_size_of(window: &tauri::WebviewWindow) -> (i32, i32) {
+    match window.outer_size() {
+        Ok(size) if size.width > 0 && size.height > 0 => (size.width as i32, size.height as i32),
+        _ => (300, 260),
+    }
+}
+
+fn clamp_current_position(app: &AppHandle, window: &tauri::WebviewWindow) {
+    let (width, height) = outer_size_of(window);
+    let current = window
+        .outer_position()
+        .unwrap_or(PhysicalPosition::new(0, 0));
+    let point = clamp_point(app, current.x, current.y, width, height);
+    let _ = window.set_position(PhysicalPosition::new(point.0, point.1));
+}
+
+fn desk_url(size: f64) -> Result<tauri::Url, String> {
+    format!(
+        "http://127.0.0.1:8787/xiaolan/index.html?shell=1&size={}",
+        size.round() as i32
+    )
+    .parse::<tauri::Url>()
+    .map_err(|error| error.to_string())
+}
+
+/// Create (or show) the single transparent, borderless desktop pet window.
+/// The page's own settings live in shared localStorage; the main window calls
+/// this command only while the user-facing switch is on.
+#[tauri::command]
+fn xiaolan_open(
+    app: AppHandle,
+    size: f64,
+    x: Option<f64>,
+    y: Option<f64>,
+) -> Result<(), String> {
+    let size = size.clamp(64.0, 144.0);
+    let width = (size * 2.5).round();
+    let height = (size * 2.3).round();
+
+    if let Some(window) = app.get_webview_window(PET_LABEL) {
+        window
+            .set_size(LogicalSize::new(width, height))
+            .map_err(|error| error.to_string())?;
+        let (outer_width, outer_height) = outer_size_of(&window);
+        let point = match (x, y) {
+            (Some(x), Some(y)) => {
+                clamp_point(&app, x.round() as i32, y.round() as i32, outer_width, outer_height)
+            }
+            _ => bottom_right_point(&app, outer_width, outer_height),
+        };
+        window
+            .set_position(PhysicalPosition::new(point.0, point.1))
+            .map_err(|error| error.to_string())?;
+        window.show().map_err(|error| error.to_string())?;
+        return Ok(());
+    }
+
+    let builder = WebviewWindowBuilder::new(
+        &app,
+        PET_LABEL,
+        WebviewUrl::External(desk_url(size)?),
+    )
+    .title("小蓝桌宠")
+    .inner_size(width, height)
+    .decorations(false)
+    .transparent(true)
+    .always_on_top(true)
+    .skip_taskbar(true)
+    .resizable(false)
+    .shadow(false)
+    .focused(false)
+    .visible(false);
+    let window = builder.build().map_err(|error| error.to_string())?;
+    let (outer_width, outer_height) = outer_size_of(&window);
+    let point = match (x, y) {
+        (Some(x), Some(y)) => {
+            clamp_point(&app, x.round() as i32, y.round() as i32, outer_width, outer_height)
+        }
+        _ => bottom_right_point(&app, outer_width, outer_height),
+    };
+    window
+        .set_position(PhysicalPosition::new(point.0, point.1))
+        .map_err(|error| error.to_string())?;
+    window.show().map_err(|error| error.to_string())?;
+    Ok(())
+}
+
+#[tauri::command]
+fn xiaolan_close(app: AppHandle) -> Result<(), String> {
+    if let Some(window) = app.get_webview_window(PET_LABEL) {
+        window.close().map_err(|error| error.to_string())?;
+    }
+    Ok(())
+}
+
+#[tauri::command]
+fn xiaolan_set_size(app: AppHandle, size: f64) -> Result<(), String> {
+    let window = app
+        .get_webview_window(PET_LABEL)
+        .ok_or_else(|| "pet window is not open".to_string())?;
+    let size = size.clamp(64.0, 144.0);
+    window
+        .set_size(LogicalSize::new((size * 2.5).round(), (size * 2.3).round()))
+        .map_err(|error| error.to_string())?;
+    clamp_current_position(&app, &window);
+    Ok(())
+}
+
+#[tauri::command]
+fn xiaolan_reset_position(app: AppHandle) -> Result<[i32; 2], String> {
+    let window = app
+        .get_webview_window(PET_LABEL)
+        .ok_or_else(|| "pet window is not open".to_string())?;
+    let (width, height) = outer_size_of(&window);
+    let point = bottom_right_point(&app, width, height);
+    window
+        .set_position(PhysicalPosition::new(point.0, point.1))
+        .map_err(|error| error.to_string())?;
+    Ok([point.0, point.1])
+}
+
+#[tauri::command]
+fn xiaolan_position(app: AppHandle) -> Result<[i32; 2], String> {
+    let window = app
+        .get_webview_window(PET_LABEL)
+        .ok_or_else(|| "pet window is not open".to_string())?;
+    let position = window.outer_position().map_err(|error| error.to_string())?;
+    Ok([position.x, position.y])
+}
+
+#[tauri::command]
+fn xiaolan_drag_start(window: tauri::WebviewWindow) -> Result<(), String> {
+    window.start_dragging().map_err(|error| error.to_string())
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     std::thread::spawn(|| {
@@ -94,6 +259,14 @@ pub fn run() {
     });
 
     tauri::Builder::default()
+        .invoke_handler(tauri::generate_handler![
+            xiaolan_open,
+            xiaolan_close,
+            xiaolan_set_size,
+            xiaolan_reset_position,
+            xiaolan_position,
+            xiaolan_drag_start
+        ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
 }

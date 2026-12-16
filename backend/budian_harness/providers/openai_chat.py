@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import copy
 import json
 from typing import TYPE_CHECKING, Any, AsyncIterator
 
@@ -23,6 +24,24 @@ def _content_text(value: Any) -> str:
                     parts.append(text)
         return "".join(parts)
     return ""
+
+
+def _image_parts(value: Any) -> list[dict[str, Any]]:
+    """Return Chat-compatible image parts found in a content list."""
+
+    if not isinstance(value, list):
+        return []
+    images: list[dict[str, Any]] = []
+    for part in value:
+        if not isinstance(part, dict) or part.get("type") != "image_url":
+            continue
+        image = part.get("image_url")
+        if isinstance(image, str):
+            image = {"url": image}
+        if not isinstance(image, dict) or not image.get("url"):
+            continue
+        images.append({"type": "image_url", "image_url": copy.deepcopy(image)})
+    return images
 
 
 class OpenAIChatProvider:
@@ -76,8 +95,37 @@ class OpenAIChatProvider:
 
     def _body(self, request: ChatRequest) -> dict[str, Any]:
         messages: list[dict[str, Any]] = []
+        pending_tool_images: list[dict[str, Any]] = []
+
+        def flush_tool_images() -> None:
+            if not pending_tool_images:
+                return
+            messages.append({
+                "role": "user",
+                "content": [
+                    {
+                        "type": "text",
+                        "text": "Images returned by the tool result:",
+                    },
+                    *pending_tool_images,
+                ],
+            })
+            pending_tool_images.clear()
+
         for message in request.messages:
-            item: dict[str, Any] = {"role": message.role, "content": message.content}
+            if message.role != "tool":
+                # Chat Completions requires all tool results to stay adjacent
+                # to the assistant tool_calls message.  Flush collected images
+                # only after the whole contiguous tool-result block.
+                flush_tool_images()
+            content = message.content
+            if message.role == "tool":
+                # Chat Completions rejects image blocks inside role=tool on
+                # strict providers.  Keep the tool message text-only and carry
+                # the screenshots in a synthetic user message after the block.
+                pending_tool_images.extend(_image_parts(content))
+                content = _content_text(content)
+            item: dict[str, Any] = {"role": message.role, "content": content}
             if message.name:
                 item["name"] = message.name
             if message.tool_call_id:
@@ -87,6 +135,7 @@ class OpenAIChatProvider:
             if self.reasoning_passthrough and message.reasoning_content:
                 item["reasoning_content"] = message.reasoning_content
             messages.append(item)
+        flush_tool_images()
         body: dict[str, Any] = {
             "model": request.model,
             "messages": messages,

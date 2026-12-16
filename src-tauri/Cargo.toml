@@ -4,10 +4,10 @@ version = "0.1.0"
 description = "budian harness desktop client (loads the local backend at http://127.0.0.1:8787)"
 edition = "2021"
 
-# The desktop client is a thin shell around the existing web UI.
-# It deliberately has no Tauri plugins and no custom commands: the window
-# simply loads the backend URL. See docs/desktop.md for build paths and
-# the "backend must be started first" contract.
+# The desktop client is a thin shell around the existing web UI and exposes a
+# small set of commands for the optional Xiaolan desktop-pet window. No Tauri
+# plugins are used. See docs/desktop.md for build paths and the "backend must
+# be started first" contract.
 
 [lib]
 name = "budian_harness_lib"

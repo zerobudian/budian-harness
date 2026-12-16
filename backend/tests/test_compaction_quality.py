@@ -47,9 +47,11 @@ def test_compaction_keeps_image_paths_in_the_handoff():
     ]
     result = compact_events(events, context_limit=1, threshold=0.0)
     assert result.triggered
-    assert result.messages == []
-    # 旧图不再作为图片消息重放，但路径留在需求里，模型需要时可以 read_image。
-    assert '[Image reference] "/tmp/image-7.png"' in result.summary
+    # 当前用户消息及其图片原样保留；更旧的图片只留路径，模型需要时可以 read_image。
+    assert result.messages == [
+        {"role": "user", "content": "turn 7", "images": ["/tmp/image-7.png"]}
+    ]
+    assert '[Image reference] "/tmp/image-7.png"' not in result.summary
     assert '[Image reference] "/tmp/image-0.png"' in result.summary
 
 
@@ -62,12 +64,20 @@ def test_compaction_ratio_and_recovery_accuracy():
     print(f"before={result.before_tokens} after={result.after_tokens} ratio={ratio:.3f}")
     assert ratio < 0.6, f"压缩率不足：ratio={ratio:.3f}"
 
-    # --- 2) 恢复准确率：需求逐字保留，结论保留最近一轮 ---
+    # --- 2) 恢复准确率：旧需求逐字保留，当前轮原文保留在 messages ---
     projected = result.summary
-    for index in range(TURNS):
+    for index in range(TURNS - 1):
         assert f"MARK-U-{index:02d}" in projected, f"用户第 {index} 轮句子丢失"
-    for index in range(TURNS - 12, TURNS):
+    for index in range(TURNS - 12, TURNS - 1):
         assert f"MARK-A-{index:02d}" in projected, f"助手第 {index} 轮结论丢失"
+    assert f"MARK-U-{TURNS - 1:02d}" not in projected
+    contents = [str(message.get("content", "")) for message in result.messages]
+    assert any(
+        f"MARK-U-{TURNS - 1:02d}" in content for content in contents
+    ), "当前用户轮未原样保留"
+    assert any(
+        f"MARK-A-{TURNS - 1:02d}" in content for content in contents
+    ), "当前助手轮未原样保留"
 
     # --- 3) 摘要可回读关键事实 ---
     summary = result.summary
@@ -85,7 +95,9 @@ def test_compaction_summarizes_large_tool_results_with_trace():
     events = _history()
     result = compact_events(events, context_limit=40_000, threshold=0.85)
 
-    assert result.messages == []
+    assert [message["role"] for message in result.messages] == ["user", "assistant"]
+    assert str(result.messages[0]["content"]).startswith("MARK-U-29")
+    assert str(result.messages[1]["content"]).startswith("MARK-A-29")
     # 只保留片段，不整段重放 30KB。
     assert "X" * 1000 not in result.summary
     assert len(result.summary) < 20_000

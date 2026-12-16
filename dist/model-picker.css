@@ -113,7 +113,7 @@
 .provider-key-actions a:hover { color:var(--accent);border-color:var(--accent);background:var(--accent-bg); }
 .settings-page .model-settings-row { min-height:44px;gap:8px; }
 .settings-page .model-settings-row strong { flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:13px;font-weight:500;min-width:0; }
-.settings-page .model-enabled-state { flex:none;padding:2px 6px;border-radius:6px;border:1px solid var(--line);font-size:10px;line-height:1.4;color:var(--accent);background:var(--accent-bg);white-space:nowrap; }
+.settings-page .model-enabled-state { flex:none;padding:2px 6px;border-radius:6px;border:1px solid var(--line);font-size:var(--fs-11);line-height:1.4;color:var(--accent-text,var(--accent));background:var(--accent-bg);white-space:nowrap; }
 .settings-page .model-enabled-state.off { color:var(--hint);background:var(--soft); }
 .settings-page .secondary,.settings-page .primary { min-height:32px;padding:6px 12px;font-size:13px; }
 .settings-page .primary { background:#3479e3;color:white; }
@@ -560,6 +560,33 @@ body:has(.app.chat-mode) {
 /* Basic settings: a custom language menu and three visual theme choices. */
 .basic-section { margin-bottom:28px; }
 .basic-label { color:var(--muted);font-size:14px;font-weight:500;margin-bottom:10px; }
+.xiaolan-row { display:flex;align-items:center;justify-content:space-between;gap:16px;flex-wrap:wrap;padding:12px 14px;border:1px solid var(--line);border-radius:12px;background:var(--panel); }
+.xiaolan-copy { display:flex;flex-direction:column;gap:4px;min-width:0;flex:1 1 220px; }
+.xiaolan-copy strong { font-size:14px;font-weight:600;color:var(--ink); }
+.xiaolan-actions { display:flex;align-items:center;gap:10px;flex-wrap:wrap; }
+.xiaolan-switch { position:relative;flex:0 0 auto;width:42px;height:24px;padding:0;border-radius:999px;border:1px solid var(--line);background:var(--soft);cursor:pointer;transition:background .15s,border-color .15s; }
+.xiaolan-switch > span { position:absolute;left:2px;top:50%;width:18px;height:18px;margin-top:-9px;border-radius:50%;background:#fff;box-shadow:0 1px 2px rgba(0,0,0,.22);transition:transform .15s; }
+.xiaolan-switch[aria-checked="true"] { background:var(--accent);border-color:var(--accent); }
+.xiaolan-switch[aria-checked="true"] > span { transform:translateX(18px); }
+.xiaolan-switch:disabled { opacity:.5;cursor:not-allowed; }
+.xiaolan-switch:focus-visible { outline:2px solid var(--accent);outline-offset:2px; }
+.xiaolan-settings-form { display:flex;flex-direction:column;gap:16px;min-width:min(420px,78vw); }
+.xiaolan-field { display:flex;flex-direction:column;gap:7px;font-size:14px; }
+.xiaolan-field-head { display:flex;align-items:center;justify-content:space-between;gap:12px;font-weight:600; }
+.xiaolan-field-head output { color:var(--muted);font-variant-numeric:tabular-nums; }
+.xiaolan-field input[type="range"] { width:100%;accent-color:var(--accent); }
+.xiaolan-field select { max-width:180px;min-height:34px;padding:5px 8px;border:1px solid var(--line);border-radius:8px;background:var(--panel);color:var(--ink);font:inherit; }
+.xiaolan-field-row { display:flex;align-items:center;justify-content:space-between;gap:14px;flex-wrap:wrap; }
+.xiaolan-field-row > div:first-child { display:flex;flex-direction:column;gap:3px;min-width:0;flex:1 1 220px; }
+.xiaolan-field-row strong { font-size:14px;font-weight:600; }
+.xiaolan-dialog-actions { justify-content:space-between;flex-wrap:wrap;gap:8px; }
+@media (max-width:560px) {
+  .xiaolan-row { align-items:flex-start; }
+  .xiaolan-actions { width:100%;justify-content:space-between; }
+  .xiaolan-settings-form { min-width:0; }
+  .xiaolan-dialog-actions .secondary { flex:1 1 auto; }
+  .xiaolan-dialog-actions .primary { flex:1 1 100%; }
+}
 .language-trigger { display:flex;align-items:center;justify-content:space-between;width:100%;min-height:44px;padding:10px 12px;border:1px solid var(--line);border-radius:9px;background:var(--panel);font-size:15px;text-align:left; }
 .language-trigger svg { width:16px;height:16px;color:var(--muted); }
 .language-menu { width:210px;padding:5px; }
@@ -1835,7 +1862,7 @@ body { font:14px/1.6 var(--font); letter-spacing:normal; }
 /* 节约模式：模型行内的开关；窄屏时说明换行，避免挤压模型名和操作按钮。 */
 .settings-page .model-settings-row { flex-wrap:wrap; }
 .settings-page .model-economy-toggle { white-space:nowrap;font-size:var(--fs-11);padding:4px 7px; }
-.settings-page .model-economy-toggle[aria-pressed="true"] { color:var(--accent);border-color:var(--accent);background:var(--accent-bg); }
+.settings-page .model-economy-toggle[aria-pressed="true"] { color:var(--accent-text,var(--accent));border-color:var(--accent);background:var(--accent-bg); }
 .settings-page .model-economy-note { flex-basis:100%;font-size:var(--fs-11);color:var(--muted); }
 @media (max-width:640px) {
   .settings-page .model-settings-row strong { flex:1 0 100%; }

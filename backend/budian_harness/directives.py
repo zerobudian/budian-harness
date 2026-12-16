@@ -159,6 +159,39 @@ def system_prompt_section(directives: Directives) -> str:
 AGENTS_HEADING = "## 会话规则（持久化）"
 
 
+def _rule_paragraphs(text: str) -> list[str]:
+    """Split into blank-line paragraphs with each line stripped."""
+    paragraphs: list[str] = []
+    current: list[str] = []
+    for raw in text.splitlines():
+        line = raw.strip()
+        if not line:
+            if current:
+                paragraphs.append("\n".join(current))
+                current = []
+        else:
+            current.append(line)
+    if current:
+        paragraphs.append("\n".join(current))
+    return paragraphs
+
+
+def _rule_already_present(body: str, block: str) -> bool:
+    """Check dedupe on complete lines/paragraphs, never on arbitrary substrings."""
+    block_paragraphs = _rule_paragraphs(block)
+    if not block_paragraphs:
+        return True
+    body_lines = [line.strip() for line in body.splitlines() if line.strip()]
+    for paragraph in block_paragraphs:
+        needle = paragraph.splitlines()
+        if not any(
+            body_lines[index:index + len(needle)] == needle
+            for index in range(len(body_lines) - len(needle) + 1)
+        ):
+            return False
+    return True
+
+
 def append_rules_to_agents_md(workspace: Path, rules: str) -> Path | None:
     """Promote session rules into the workspace ``AGENTS.md``.
 
@@ -202,7 +235,7 @@ def append_rules_to_agents_md(workspace: Path, rules: str) -> Path | None:
         with os.fdopen(fd, "r", encoding="utf-8") as stream:
             body = stream.read()
     block = text if text.startswith("- ") else f"- {text}"
-    if body.strip() == block.strip() or block.strip() in body:
+    if _rule_already_present(body, block):
         return None
     prefix = "" if not body else ("\n" if body.endswith("\n") else "\n\n")
     heading = "" if AGENTS_HEADING in body else f"{AGENTS_HEADING}\n"

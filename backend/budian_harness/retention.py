@@ -18,6 +18,13 @@ from typing import Any
 from .db import connect
 
 
+def _is_upload_path(path: str) -> bool:
+    """Recognize uploads below either POSIX or Windows separators."""
+
+    normalized = path.replace("\\", "/")
+    return "/uploads/" in normalized or normalized.startswith("uploads/")
+
+
 def queued_upload_paths(db_path: Path) -> set[str]:
     """排队消息（含排队中的图片/附件）引用到的绝对路径集合。"""
     referenced: set[str] = set()
@@ -30,14 +37,13 @@ def queued_upload_paths(db_path: Path) -> set[str]:
         ).fetchall()
     finally:
         conn.close()
-    uploads_marker = "/uploads/"
     for row in rows:
         try:
             images = json.loads(row["images"] or "[]")
         except (TypeError, ValueError):
             images = []
         for path in images if isinstance(images, list) else []:
-            if isinstance(path, str) and uploads_marker in path:
+            if isinstance(path, str) and _is_upload_path(path):
                 referenced.add(str(Path(path).expanduser().resolve()))
         referenced.update(_file_references(row["text"] or ""))
     return referenced

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+from itertools import combinations
 from typing import TYPE_CHECKING, Any, AsyncIterator
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
@@ -21,6 +22,17 @@ def _normalize_usage(usage: dict[str, Any]) -> dict[str, Any]:
         normalized["completion_tokens"] = output_tokens
     if "total_tokens" not in normalized and isinstance(input_tokens, int) and isinstance(output_tokens, int):
         normalized["total_tokens"] = input_tokens + output_tokens
+    input_details = usage.get("input_tokens_details")
+    if isinstance(input_details, dict):
+        cached = input_details.get("cached_tokens")
+        prompt_details = normalized.get("prompt_tokens_details")
+        prompt_details = (
+            dict(prompt_details) if isinstance(prompt_details, dict) else {}
+        )
+        if isinstance(cached, (int, float)) and "cached_tokens" not in prompt_details:
+            prompt_details["cached_tokens"] = cached
+        if prompt_details:
+            normalized["prompt_tokens_details"] = prompt_details
     # Responses 把推理计数放在 output_tokens_details 下；runtime 的
     # _merge_usage/_publish_context 统一读 completion_tokens_details，这里对齐。
     output_details = usage.get("output_tokens_details")
@@ -33,6 +45,122 @@ def _normalize_usage(usage: dict[str, Any]) -> dict[str, Any]:
         if completion_details:
             normalized["completion_tokens_details"] = completion_details
     return normalized
+
+
+_RETRYABLE_RESPONSES_ERRORS = (
+    "rate_limit",
+    "overloaded",
+    "server_error",
+    "internal_error",
+    "api_error",
+    "timeout",
+    "temporar",
+    "unavailable",
+)
+
+
+def _responses_error_details(
+    event: dict[str, Any],
+) -> tuple[Any, Any, Any, bool]:
+    """Extract code/message/status and classify retryability.
+
+    Some compatible gateways put the useful fields at the event top level while
+    others nest them under ``response.error``.  Keep both.
+    """
+
+    raw = event.get("response")
+    raw = raw if isinstance(raw, dict) else {}
+    raw_error = raw.get("error")
+    nested = raw_error
+    nested = nested if isinstance(nested, dict) else {}
+    nested_text = (
+        raw_error.strip() if isinstance(raw_error, str) and raw_error.strip() else ""
+    )
+    top_error = event.get("error")
+    top = top_error
+    top = top if isinstance(top, dict) else {}
+    top_text = (
+        top_error.strip() if isinstance(top_error, str) and top_error.strip() else ""
+    )
+
+    code = (
+        nested.get("code")
+        or top.get("code")
+        or event.get("code")
+        or nested_text
+        or top_text
+    )
+    error_type = (
+        nested.get("type")
+        or top.get("type")
+        or event.get("error_type")
+    )
+    if code is None and error_type is None:
+        code = event.get("type")
+    message = (
+        nested.get("message")
+        or top.get("message")
+        or event.get("message")
+        or event.get("detail")
+    )
+    status = (
+        nested.get("status")
+        or top.get("status")
+        or raw.get("status")
+        or event.get("status")
+    )
+    explicit = nested.get("retryable")
+    if explicit is None:
+        explicit = top.get("retryable")
+    if explicit is None:
+        explicit = event.get("retryable")
+    if isinstance(explicit, bool):
+        retryable = explicit
+    elif isinstance(status, int) and (status == 429 or status >= 500):
+        retryable = True
+    else:
+        marker_text = f"{code or ''} {error_type or ''}".lower()
+        retryable = any(marker in marker_text for marker in _RETRYABLE_RESPONSES_ERRORS)
+    return code, message, status, retryable
+
+
+def _responses_error_message(
+    event: dict[str, Any],
+    *,
+    code: Any,
+    message: Any,
+) -> str:
+    if message:
+        return str(message)
+    if code:
+        return str(code)
+    return json.dumps(event or {}, ensure_ascii=False)
+
+
+def _text_event_keys(event: dict[str, Any]) -> list[str]:
+    """Candidate keys for matching output-text deltas with their terminal event.
+
+    The terminal ``response.output_text.done`` event is not required to carry
+    exactly the same addressing fields as its deltas.  Build all combinations
+    from ``item_id``, ``output_index`` and ``content_index``, most specific
+    first, and index deltas under every alias.
+    """
+
+    item_id = event.get("item_id")
+    output_index = event.get("output_index")
+    content_index = event.get("content_index")
+    pairs: list[tuple[str, str]] = []
+    if isinstance(item_id, str) and item_id:
+        pairs.append(("item", item_id))
+    if isinstance(output_index, int):
+        pairs.append(("index", str(output_index)))
+    if isinstance(content_index, int):
+        pairs.append(("content", str(content_index)))
+    keys: list[str] = []
+    for size in range(len(pairs), 0, -1):
+        for combo in combinations(pairs, size):
+            keys.append("|".join(f"{name}:{value}" for name, value in combo))
+    return keys or ["default"]
 
 
 def _reasoning_keys(event: dict[str, Any]) -> list[str]:
@@ -220,6 +348,7 @@ class OpenAIResponsesProvider:
                 completed = False
                 # 推理去重：summary 与 reasoning_text 是两条独立文本流，分别记账。
                 reasoning_seen: dict[str, set[str]] = {"summary": set(), "text": set()}
+                output_text_streamed: dict[str, str] = {}
 
                 def emit_reasoning(kind: str, text: Any, keys: list[str], *, terminal: bool = False) -> Chunk | None:
                     if not isinstance(text, str) or not text:
@@ -294,7 +423,35 @@ class OpenAIResponsesProvider:
                         if not isinstance(text, str):
                             text = event.get("text")
                         if isinstance(text, str) and text:
+                            for key in _text_event_keys(event):
+                                output_text_streamed[key] = (
+                                    output_text_streamed.get(key, "") + text
+                                )
                             yield Chunk(type="text", text=text)
+                    elif event_type == "response.output_text.done":
+                        text = event.get("text")
+                        if not isinstance(text, str):
+                            text = event.get("delta")
+                        if isinstance(text, str) and text:
+                            keys = _text_event_keys(event)
+                            previous = next(
+                                (
+                                    output_text_streamed.get(key, "")
+                                    for key in keys
+                                    if output_text_streamed.get(key)
+                                ),
+                                "",
+                            )
+                            if not previous:
+                                for key in keys:
+                                    output_text_streamed[key] = text
+                                yield Chunk(type="text", text=text)
+                            elif text.startswith(previous):
+                                remainder = text[len(previous):]
+                                if remainder:
+                                    for key in keys:
+                                        output_text_streamed[key] = text
+                                    yield Chunk(type="text", text=remainder)
                     elif event_type == "response.output_item.done":
                         item = event.get("item") or {}
                         if item.get("type") == "reasoning":
@@ -318,28 +475,31 @@ class OpenAIResponsesProvider:
                         completed = True
                         yield Chunk(type="done")
                     elif event_type == "response.failed":
-                        raw = event.get("response")
-                        error = raw.get("error") if isinstance(raw, dict) else None
-                        if not isinstance(error, dict):
-                            error = {}
-                        message = error.get("message") or json.dumps(
-                            error or raw or event, ensure_ascii=False
+                        code, message, _status, retryable = _responses_error_details(event)
+                        raise ProviderError(
+                            "provider error: "
+                            + _responses_error_message(
+                                event, code=code, message=message
+                            ),
+                            retryable=retryable,
                         )
-                        raise ProviderError(f"provider error: {message}", retryable=False)
                     elif event_type == "response.incomplete":
                         raw = event.get("response")
                         details = raw.get("incomplete_details") if isinstance(raw, dict) else None
+                        raw_usage = raw.get("usage") if isinstance(raw, dict) else None
+                        if isinstance(raw_usage, dict):
+                            yield Chunk(type="usage", usage=_normalize_usage(raw_usage))
                         finish_reason = details.get("reason") if isinstance(details, dict) else None
                         completed = True
                         yield Chunk(type="done", finish_reason=finish_reason)
                     elif event_type == "error":
-                        error = event.get("error")
-                        if not isinstance(error, dict):
-                            error = {}
-                        message = error.get("message") or json.dumps(error, ensure_ascii=False)
+                        code, message, _status, retryable = _responses_error_details(event)
                         raise ProviderError(
-                            f"provider error: {message}",
-                            retryable=bool(error.get("retryable")),
+                            "provider error: "
+                            + _responses_error_message(
+                                event, code=code, message=message
+                            ),
+                            retryable=retryable,
                         )
 
                 if not completed:

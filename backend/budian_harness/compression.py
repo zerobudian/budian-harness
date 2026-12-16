@@ -68,10 +68,13 @@ def _content_type(headers: Headers) -> str:
 
 
 def _accepts_gzip(value: str) -> bool:
-    """Honour ``gzip;q=0`` instead of a naive substring check."""
+    """Honour explicit ``gzip;q=0`` even when a wildcard accepts gzip."""
+    gzip_quality: float | None = None
+    wildcard_quality: float | None = None
     for item in value.split(","):
         encoding, _, params = item.strip().partition(";")
-        if encoding.strip().lower() not in {"gzip", "*"}:
+        encoding = encoding.strip().lower()
+        if encoding not in {"gzip", "*"}:
             continue
         quality = 1.0
         for param in params.split(";"):
@@ -81,9 +84,13 @@ def _accepts_gzip(value: str) -> bool:
                     quality = float(raw.strip())
                 except ValueError:
                     quality = 1.0
-        if quality > 0:
-            return True
-    return False
+        if encoding == "gzip":
+            if gzip_quality is None:
+                gzip_quality = quality
+        elif wildcard_quality is None:
+            wildcard_quality = quality
+    quality = gzip_quality if gzip_quality is not None else wildcard_quality
+    return quality is not None and quality > 0
 
 
 class TextGZipMiddleware:

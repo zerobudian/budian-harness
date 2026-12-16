@@ -15,6 +15,20 @@
 (function (global) {
   'use strict';
 
+  // i18n：面板文案走全局 t()；i18n.js 先于本文件加载，词典与其他脚本共享。
+  // 注意：'输出'/'思考' 等基础词条由后续 app.js 注册，此处不重复占用先到键。
+  if (typeof global.i18nRegister === 'function') global.i18nRegister({
+    '统计':'Stats','关闭统计':'Close stats','用时':'Duration','步骤':'Steps','改动文件':'Files changed',
+    '总':'Total','输入':'Input','缓存':'Cached','上下文':'Context','上下文用量':'Context usage',
+    'tokens/秒':'tokens/s','命中':'Cache hit','轮次':'Runs','压缩':'Compactions',
+    '对话统计':'Conversation stats','统计读取失败':'Failed to load stats',
+    '统计读取失败：{detail}':'Failed to load stats: {detail}','读取统计中…':'Loading stats…'
+  });
+
+  function tr(text, params) {
+    return typeof global.t === 'function' ? global.t(text, params) : text;
+  }
+
   var API_PREFIX = '/api/sessions/';
 
   function resolveElement(container) {
@@ -113,34 +127,34 @@
   function shellMarkup() {
     return [
       '<header class="session-stats-head">',
-      '  <span class="session-stats-title">统计</span>',
+      '  <span class="session-stats-title">' + tr('统计') + '</span>',
       '  <span class="session-stats-model" data-stat="model"></span>',
-      '  <button type="button" class="session-stats-close" aria-label="关闭统计" title="关闭统计">×</button>',
+      '  <button type="button" class="session-stats-close" aria-label="' + tr('关闭统计') + '" title="' + tr('关闭统计') + '">×</button>',
       '</header>',
       '<div class="session-stats-main">',
-      '  <div class="session-stats-cell"><span class="session-stats-value" data-stat="duration">—</span><span class="session-stats-label">用时</span></div>',
-      '  <div class="session-stats-cell"><span class="session-stats-value" data-stat="steps">—</span><span class="session-stats-label">步骤</span></div>',
-      '  <div class="session-stats-cell"><span class="session-stats-value" data-stat="files">—</span><span class="session-stats-label">改动文件</span></div>',
+      '  <div class="session-stats-cell"><span class="session-stats-value" data-stat="duration">—</span><span class="session-stats-label">' + tr('用时') + '</span></div>',
+      '  <div class="session-stats-cell"><span class="session-stats-value" data-stat="steps">—</span><span class="session-stats-label">' + tr('步骤') + '</span></div>',
+      '  <div class="session-stats-cell"><span class="session-stats-value" data-stat="files">—</span><span class="session-stats-label">' + tr('改动文件') + '</span></div>',
       '</div>',
       '<div class="session-stats-detail">',
-      '  <span>总 <strong data-stat="total">—</strong></span>',
-      '  <span>输入 <strong data-stat="input">—</strong></span>',
-      '  <span>输出 <strong data-stat="output">—</strong></span>',
-      '  <span>思考 <strong data-stat="reasoning">—</strong></span>',
-      '  <span>缓存 <strong data-stat="cached">—</strong></span>',
+      '  <span>' + tr('总') + ' <strong data-stat="total">—</strong></span>',
+      '  <span>' + tr('输入') + ' <strong data-stat="input">—</strong></span>',
+      '  <span>' + tr('输出') + ' <strong data-stat="output">—</strong></span>',
+      '  <span>' + tr('思考') + ' <strong data-stat="reasoning">—</strong></span>',
+      '  <span>' + tr('缓存') + ' <strong data-stat="cached">—</strong></span>',
       '</div>',
       '<div class="session-stats-context">',
       '  <div class="session-stats-context-head">',
-      '    <span class="session-stats-context-label">上下文</span>',
+      '    <span class="session-stats-context-label">' + tr('上下文') + '</span>',
       '    <span class="session-stats-context-numbers"><strong data-stat="percent">0%</strong><span data-stat="context">0 / —</span></span>',
       '  </div>',
-      '  <div class="session-stats-bar" role="progressbar" aria-label="上下文用量" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0"><span data-stat="bar"></span></div>',
+      '  <div class="session-stats-bar" role="progressbar" aria-label="' + tr('上下文用量') + '" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0"><span data-stat="bar"></span></div>',
       '</div>',
       '<footer class="session-stats-foot">',
-      '  <span>tokens/秒 <strong data-stat="rate">—</strong></span>',
-      '  <span>命中 <strong data-stat="hit">0%</strong></span>',
-      '  <span>轮次 <strong data-stat="runs">0</strong></span>',
-      '  <span>压缩 <strong data-stat="compactions">0</strong></span>',
+      '  <span>' + tr('tokens/秒') + ' <strong data-stat="rate">—</strong></span>',
+      '  <span>' + tr('命中') + ' <strong data-stat="hit">0%</strong></span>',
+      '  <span>' + tr('轮次') + ' <strong data-stat="runs">0</strong></span>',
+      '  <span>' + tr('压缩') + ' <strong data-stat="compactions">0</strong></span>',
       '</footer>',
       '<div class="session-stats-status" data-stat="status" hidden></div>'
     ].join('');
@@ -159,9 +173,11 @@
 
     var request = typeof fetchJson === 'function' ? fetchJson : defaultFetchJson;
     var opts = options && typeof options === 'object' ? options : {};
-    var card = el('section', 'session-stats-card' + (opts.variant === 'floating' ? ' is-floating' : ''));
+    var variant = opts.variant === 'floating' ? 'floating' : 'panel';
+    var card = el('section', 'session-stats-card' + (variant === 'floating' ? ' is-floating' : ''));
     card.setAttribute('role', 'region');
-    card.setAttribute('aria-label', '对话统计');
+    card.setAttribute('data-variant', variant);
+    card.setAttribute('aria-label', tr('对话统计'));
     card.setAttribute('aria-busy', 'true');
     card.innerHTML = shellMarkup();
 
@@ -231,13 +247,14 @@
     function renderError(error) {
       if (closed || disposed) return;
       card.setAttribute('aria-busy', 'false');
-      setStatus('统计读取失败' + (error && error.message ? '：' + error.message : ''));
+      var detail = error && error.message ? String(error.message) : '';
+      setStatus(detail ? tr('统计读取失败：{detail}', { detail: detail }) : tr('统计读取失败'));
     }
 
     function load() {
       if (closed || disposed) return Promise.resolve(null);
       card.setAttribute('aria-busy', 'true');
-      setStatus('读取统计中…');
+      setStatus(tr('读取统计中…'));
       return Promise.resolve()
         .then(function () { return request(statsUrl(sessionId)); })
         .then(normalizePayload)
@@ -252,17 +269,22 @@
     }
 
     function close() {
-      if (closed) return;
+      if (closed || disposed) return;
       closed = true;
       if (card.parentNode) card.parentNode.removeChild(card);
+      // 先派发关闭事件再清理浮窗宿主，事件才能在仍挂载的节点上冒泡到 document；
+      // app.js 侧据此清空 statsFloat/statsFloatSession，避免下一次点击被旧句柄吞掉。
       host.dispatchEvent(new CustomEvent('budian:session-stats-close', {
         bubbles: true,
-        detail: { sessionId: sessionId }
+        detail: { sessionId: sessionId, variant: variant }
       }));
+      if (variant === 'floating' && host.childNodes.length === 0 && host.parentNode) host.parentNode.removeChild(host);
     }
 
     function destroy() {
+      if (disposed) return;
       disposed = true;
+      closed = true;
       if (card.parentNode) card.parentNode.removeChild(card);
     }
 

@@ -1,8 +1,8 @@
 # 桌面客户端（Tauri 2）
 
 budian harness 的桌面客户端是一个 **薄壳**：单一主窗口加载本机后端
-`http://127.0.0.1:8787`，UI 仍然是仓库里那套零依赖静态 Web UI，不引入任何
-Tauri 插件或自定义命令。脚手架位于 [`src-tauri/`](../src-tauri/)，
+`http://127.0.0.1:8787`，UI 仍然是仓库里那套零依赖静态 Web UI。除主窗口外，
+Tauri 壳只提供小蓝桌宠所需的少量自定义命令（不引入 Tauri 插件）。脚手架位于 [`src-tauri/`](../src-tauri/)，
 构建产物为三平台安装包（Linux deb/AppImage、Windows msi/nsis、macOS dmg）。
 
 ## 现状与诚实边界
@@ -39,6 +39,32 @@ cd backend
 后续项（不做任何承诺）：连接等待页 / 自动重试、tray 菜单。sidecar 打包脚本
 已存在，但 `tauri.conf.json` 还没有把 sidecar 声明成 `externalBin`、也没把
 `dist/` 打进可执行文件（见 `docs/code-index/04-shell-and-tests.md` 的待办）。
+
+## 小蓝桌宠（设置 → 基础 → 外观）
+
+- 设置入口在“基础设置”里的“外观”小节；**小蓝桌宠开关默认关闭**，关闭时“设置”
+  按钮仍可调整大小、气泡、减少动态、自动休息并即时保存。
+- 偏好存在 `localStorage` 的 `budian.xiaolanPet.v1`，包含 `enabled / size / bubble /
+  reduceMotion / sleepAfter / x / y`；主窗口、桌宠窗口共享同一份值。`reduceMotion`
+  为 `null` 表示跟随系统，手动切换后保存布尔覆盖。
+- 仅桌面版启用开关。桌面版打开开关后，主页面通过 Tauri 命令创建独立
+  `WebviewWindow`（label `xiaolan`，透明、无边框、置顶、跳过任务栏、不可缩放、
+  无阴影），尺寸为 `2.5S × 2.3S`（S 64–144，步进 4），全局最多一个；关闭即销毁窗口。
+  重启时若 `enabled=true` 会自动重建，并等待主页面发送当前聚合状态快照。
+- 纯浏览器中开关明确禁用并提示“需要桌面版”，只允许预存外观参数，不会用 iframe
+  或页面内组件伪装桌面置顶窗口。桌宠页面本身是 `dist/xiaolan/index.html`
+  （`?shell=1`），去掉 demo 控制台/桌面背景/事件按钮。
+- 事件由 `dist/api-bridge.js` 的 `handleEvent` 转发给 `dist/xiaolan.js`：活跃 run、
+  工具/编码、子代理（dispatch/message/finishMini）、待确认问题/审批（`ask` 保持到
+  回答）、完成/失败瞬时态。`replay.completed` 后才发静态快照，回放不重复撒花。
+  初始状态通过新增的只读接口 `GET /api/sessions/{id}/pet-state` 聚合（活跃 run、
+  待确认数量、子代理/后台任务）。
+- 桌宠窗口支持拖拽、点击/键盘互动、自动休息、减少动态；右键原生菜单与托盘
+  不在本轮范围（Tauri 中右键无操作，设置统一在主窗口）。
+
+已在本机验证的只有：`test_xiaolan_pet.py`（快照接口、静态契约、Node VM 宿主设置/
+事件/回放行为）以及后端全量测试；**Tauri 窗口的真实透明/置顶/拖拽/多平台表现必须
+在有 Rust 与桌面环境的机器上编译并实测**。
 
 ## 构建路径 A：GitHub Actions 一键（推荐）
 
@@ -93,6 +119,9 @@ Windows `msi/`+`nsis/`，macOS `dmg/`）。
 | 5 | **10MB 上传** | 拖入/粘贴一个 ≥10MB 文件，确认上传进度与图片理解正常 | ❌ |
 | 6 | **三平台 webview UI 检查** | WebView2（Win）/ WebKitGTK（Linux）/ WKWebView（macOS）下过一遍样式：中英切换、暗色主题、滚动条、右键菜单、窗口缩放 | ❌ |
 | 7 | 未签名提示 | Windows SmartScreen「仍要运行」；macOS 右键打开或 `xattr -d com.apple.quarantine` | ❌ |
+| 8 | **小蓝桌宠窗口属性** | 开关打开/关闭各一次；确认透明、无边框、置顶、任务栏无图标、不可缩放、尺寸 `2.5S×2.3S`，重启恢复且不闪出空窗口 | ❌ 必须真桌面机（本机无 Rust/GUI） |
+| 9 | **小蓝桌宠拖动/位置** | 拖到屏外再重启/重置位置，确认拉回主屏右下（24px 边距）；关闭后无幽灵窗口 | ❌ |
+| 10 | **小蓝桌宠事件与设置** | 发消息/子代理/工具/审批/问题各跑一次；回放与重连不重复 `done` 撒花；关闭开关后设置仍可即时改；纯浏览器开关禁用并说明需要桌面版 | 部分：设置/事件映射有 Node VM 测试；真实窗口状态必须桌面机验证 |
 
 ## CI 上线后需要你做的
 

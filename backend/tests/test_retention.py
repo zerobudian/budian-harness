@@ -60,6 +60,31 @@ def test_uploads_referenced_by_queued_messages_survive(tmp_path):
     assert result["deleted"] == 0 and kept.exists()
 
 
+def test_queued_uploads_recognize_windows_separators(tmp_path):
+    settings = _settings(tmp_path)
+    store = EventStore(settings.db_path)
+    sid = store.create_session(title="windows-queue")["id"]
+    windows_path = r"C:\Users\demo\AppData\Local\budian\uploads\photo.png"
+    from budian_harness.db import connect
+    conn = connect(settings.db_path)
+    with conn:
+        conn.execute(
+            "INSERT INTO queue_messages (id, session_id, text, images, status, created_at) "
+            "VALUES (?,?,?,?,?,?)",
+            (
+                "msg_win",
+                sid,
+                "queued",
+                json.dumps([windows_path]),
+                "queued",
+                "2026-01-01T00:00:00Z",
+            ),
+        )
+    conn.close()
+
+    assert queued_upload_paths(settings.db_path)
+
+
 def test_session_and_queued_file_references_survive_gc(tmp_path):
     settings = _settings(tmp_path)
     store = EventStore(settings.db_path)

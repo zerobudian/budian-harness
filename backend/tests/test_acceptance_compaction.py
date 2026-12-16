@@ -171,13 +171,20 @@ def test_handoff_summary_replaces_the_old_trajectory():
     result = compact_events(events, context_limit=limit)
 
     assert result.triggered is True
-    # 新上下文机制：原轨迹不进入模型消息，只保留交接摘要 + 之后的新轨迹。
-    assert result.messages == []
+    # 新上下文机制：交接摘要覆盖旧历史，当前用户消息及其后的新轨迹原样保留。
+    assert [message["role"] for message in result.messages] == [
+        "user",
+        "assistant",
+        "tool",
+    ]
+    assert result.messages[0]["content"] == "第六问：大结果"
+    assert "Y" * 100 in result.messages[2]["content"]
 
     summary = result.summary
-    # 用户需求逐字保留（含旧问），并带 trace 可回读。
-    for text in ("第一问：读大日志", "第二问：小结果", "第3问", "第4问", "第5问", "第六问：大结果"):
+    # 旧用户需求逐字保留，并带 trace 可回读；当前用户消息在 messages 中不重复。
+    for text in ("第一问：读大日志", "第二问：小结果", "第3问", "第4问", "第5问"):
         assert text in summary, text
+    assert "第六问：大结果" not in summary
     # 经验区保留工具产出片段与 trace，而不是整段结果。
     assert "[trace:evt_old_big]" in summary
     assert "日志行" in summary
@@ -189,7 +196,12 @@ def test_handoff_summary_replaces_the_old_trajectory():
 
     assert "evt_old_big" in result.compacted_event_ids
     assert "evt_old_file" in result.compacted_event_ids
-    assert result.kept_event_ids == []
+    assert result.kept_event_ids == [
+        "evt_recent_user",
+        "evt_recent_assistant",
+        "evt_recent_call",
+        "evt_recent_big",
+    ]
 
 
 async def test_compaction_trace_ids_read_back_original_events(tmp_path):
@@ -232,8 +244,8 @@ async def test_compaction_trace_ids_read_back_original_events(tmp_path):
     result = compact_events(events, context_limit=limit)
     assert result.triggered is True
 
-    # 原轨迹不重放；摘要里的 [trace:id] 必须能回读到完整原始事件。
-    assert result.messages == []
+    # 旧轨迹折进摘要；当前最后一轮原样保留，摘要里的 [trace:id] 可回读原始事件。
+    assert [message["content"] for message in result.messages] == ["第5问", "第5答"]
     assert f"[trace:{tool_event['id']}]" in result.summary
     assert f"[trace:{file_event['id']}]" in result.summary
     marker = re.search(r"\[trace:" + re.escape(tool_event["id"]) + r"\]", result.summary)

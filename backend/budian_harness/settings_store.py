@@ -10,13 +10,17 @@ from __future__ import annotations
 import copy
 import json
 import os
+import re
 import subprocess
 import tempfile
+import threading
+import time
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Literal, Protocol
 from urllib.parse import urlsplit
+from uuid import uuid4
 
 ProtocolName = Literal["openai-chat", "openai-responses", "anthropic-messages"]
 
@@ -24,7 +28,7 @@ PROTOCOLS: frozenset[str] = frozenset(
     {"openai-chat", "openai-responses", "anthropic-messages"}
 )
 KEYCHAIN_SERVICE = "budian-harness"
-SETTINGS_VERSION = 2
+SETTINGS_VERSION = 3
 
 
 class SettingsError(Exception):
@@ -42,6 +46,10 @@ class ModelConfig:
     efforts: list[str] = field(default_factory=lambda: ["high"])
     default_effort: str = "high"
     protocol: str | None = None
+    # Top-level Chat request field that carries the thinking effort.  Only set
+    # for known providers or explicitly declared by the user; None means the
+    # generic Chat adapter must not send an effort field at all.
+    effort_field: str | None = None
     # 节约模式：仅在模型原本 context > 384K 时把上下文上限压到 384K。
     economy_context: bool = False
     # 模型级开关：预设可以保留全部模型，但只让用户选择的模型出现在模型选择器。
@@ -339,6 +347,19 @@ def _validate_model(model: ModelConfig, index: int) -> ModelConfig:
             raise SettingsError(
                 f"models[{index}].protocol must be one of {sorted(PROTOCOLS)}"
             )
+    effort_field = model.effort_field
+    if effort_field is not None:
+        if not isinstance(effort_field, str):
+            raise SettingsError(
+                f"models[{index}].effort_field must be a string or null"
+            )
+        effort_field = effort_field.strip() or None
+        if effort_field is not None and not re.fullmatch(
+            r"[A-Za-z_][A-Za-z0-9_.-]{0,63}", effort_field
+        ):
+            raise SettingsError(
+                f"models[{index}].effort_field is not a valid field name"
+            )
 
     return ModelConfig(
         id=model_id,
@@ -350,6 +371,7 @@ def _validate_model(model: ModelConfig, index: int) -> ModelConfig:
         efforts=efforts,
         default_effort=default_effort,
         protocol=protocol,
+        effort_field=effort_field,
         economy_context=economy_context,
         enabled=enabled,
     )
@@ -415,6 +437,7 @@ def _model_to_dict(model: ModelConfig) -> dict[str, Any]:
         "efforts": list(model.efforts),
         "default_effort": model.default_effort,
         "protocol": model.protocol,
+        "effort_field": model.effort_field,
         "economy_context": model.economy_context,
         "enabled": model.enabled,
     }
@@ -434,6 +457,7 @@ def _model_from_dict(data: Mapping[str, Any]) -> ModelConfig:
         efforts=data.get("efforts", []),
         default_effort=data.get("default_effort", ""),
         protocol=data.get("protocol"),
+        effort_field=data.get("effort_field"),
         economy_context=data.get("economy_context", False),
         enabled=data.get("enabled", True),
     )
@@ -493,6 +517,7 @@ def _opencode_go_default_models() -> list[ModelConfig]:
             efforts=["low", "high", "max"],
             default_effort="high",
             protocol="openai-chat",
+            effort_field="reasoning_effort",
             enabled=True,
         ),
         ModelConfig(
@@ -500,11 +525,12 @@ def _opencode_go_default_models() -> list[ModelConfig]:
             name="GLM 5.3",
             context=1_000_000,
             output=131_072,
-            image=False,
+            image=True,
             native_search=False,
             efforts=["low", "high", "max"],
             default_effort="high",
             protocol="openai-chat",
+            effort_field="reasoning_effort",
             enabled=True,
         ),
         ModelConfig(
@@ -517,6 +543,7 @@ def _opencode_go_default_models() -> list[ModelConfig]:
             efforts=["low", "high", "max"],
             default_effort="high",
             protocol="openai-chat",
+            effort_field="reasoning_effort",
             enabled=True,
         ),
         ModelConfig(
@@ -529,6 +556,7 @@ def _opencode_go_default_models() -> list[ModelConfig]:
             efforts=["low", "medium", "high", "xhigh", "max"],
             default_effort="high",
             protocol="openai-chat",
+            effort_field="reasoning_effort",
             enabled=True,
         ),
         ModelConfig(
@@ -541,6 +569,7 @@ def _opencode_go_default_models() -> list[ModelConfig]:
             efforts=["low", "high", "max"],
             default_effort="high",
             protocol="openai-chat",
+            effort_field="reasoning_effort",
             enabled=False,
         ),
         ModelConfig(
@@ -590,6 +619,7 @@ def default_settings() -> list[ProviderConfig]:
                 efforts=["low", "high", "max"],
                 default_effort="high",
                 protocol="openai-chat",
+                effort_field="reasoning_effort",
             )
         ],
     )
@@ -625,6 +655,11 @@ class SettingsStore:
         self.secrets = secrets
         self.max_models = max_models
         self._providers: dict[str, ProviderConfig] | None = None
+        # 保护读写与持久化，避免并发保存相互覆盖 / 临时文件冲突。
+        self._lock = threading.RLock()
+        # 损坏文件恢复后保留可见警告；原文件已被备份到 recovery_backup。
+        self.recovery_warning: str | None = None
+        self.recovery_backup: Path | None = None
 
     def _ensure_loaded(self) -> None:
         if self._providers is None:
@@ -633,58 +668,116 @@ class SettingsStore:
     def load(self) -> list[ProviderConfig]:
         """Read providers from disk; a missing file means an empty config."""
 
-        if not self.path.exists():
-            self._providers = {}
-            return []
+        with self._lock:
+            if not self.path.exists():
+                self._providers = {}
+                return []
 
-        try:
-            raw = self.path.read_text(encoding="utf-8")
-        except OSError as exc:
-            raise SettingsError(
-                f"Could not read settings file: {self.path}"
-            ) from exc
-
-        try:
-            data = json.loads(raw)
-        except json.JSONDecodeError as exc:
-            raise SettingsError(
-                f"Settings file is not valid JSON: {self.path}"
-            ) from exc
-
-        if isinstance(data, Mapping):
-            entries = data.get("providers", [])
-        elif isinstance(data, list):
-            entries = data
-        else:
-            raise SettingsError("Settings file must contain a providers list")
-
-        if not isinstance(entries, list):
-            raise SettingsError("settings.providers must be a list")
-
-        providers: dict[str, ProviderConfig] = {}
-        for index, entry in enumerate(entries):
             try:
-                provider = _validate_provider(
-                    _provider_from_dict(entry), self.max_models
+                raw = self.path.read_text(encoding="utf-8")
+            except OSError as exc:
+                return self._recover_corrupt_settings(
+                    "无法读取设置文件", exc
                 )
-            except SettingsError as exc:
-                raise SettingsError(
-                    f"Invalid provider at index {index}: {exc}"
-                ) from exc
-            if provider.id in providers:
-                raise SettingsError(f"Duplicate provider id: {provider.id}")
-            providers[provider.id] = provider
 
-        self._providers = providers
-        self._restrict_permissions(self.path)
-        return [copy.deepcopy(provider) for provider in providers.values()]
+            try:
+                data = json.loads(raw)
+                if isinstance(data, Mapping):
+                    entries = data.get("providers", [])
+                elif isinstance(data, list):
+                    entries = data
+                else:
+                    raise SettingsError(
+                        "Settings file must contain a providers list"
+                    )
+
+                if not isinstance(entries, list):
+                    raise SettingsError("settings.providers must be a list")
+
+                providers: dict[str, ProviderConfig] = {}
+                for index, entry in enumerate(entries):
+                    try:
+                        provider = _validate_provider(
+                            _provider_from_dict(entry), self.max_models
+                        )
+                    except SettingsError as exc:
+                        raise SettingsError(
+                            f"Invalid provider at index {index}: {exc}"
+                        ) from exc
+                    if provider.id in providers:
+                        raise SettingsError(
+                            f"Duplicate provider id: {provider.id}"
+                        )
+                    providers[provider.id] = provider
+            except Exception as exc:  # noqa: BLE001 - 畸形配置不能中断启动
+                # 任意畸形结构（含非字符串 id/protocol 等）都按损坏文件隔离，
+                # 不能把异常留给启动流程或后续懒加载。
+                return self._recover_corrupt_settings(
+                    "设置文件内容无效", exc
+                )
+
+            self._providers = providers
+            self._restrict_permissions(self.path)
+            return [copy.deepcopy(provider) for provider in providers.values()]
+
+    def _recover_corrupt_settings(
+        self, reason: str, error: Exception | None = None
+    ) -> list[ProviderConfig]:
+        """Preserve a damaged settings file, then continue with empty settings.
+
+        The original bytes are moved aside (never deleted or overwritten) so
+        the user or support can inspect them.  ``recovery_warning`` is exposed
+        through ``app.state``/``/api/health`` for a visible UI/CLI warning, and
+        ``_providers`` becomes an empty mapping so later lazy loads cannot make
+        the running server fail the same way again.
+        """
+
+        self._providers = {}
+        backup: Path | None = None
+        if self.path.exists():
+            stamp = time.strftime("%Y%m%dT%H%M%SZ", time.gmtime())
+            candidate = self.path.with_name(
+                f"{self.path.name}.corrupt-{stamp}-{uuid4().hex[:8]}"
+            )
+            try:
+                os.replace(self.path, candidate)
+                backup = candidate
+            except OSError:
+                backup = None
+        self.recovery_backup = backup
+        if backup is not None:
+            self.recovery_warning = (
+                f"设置文件无法读取或已损坏（{reason}），原文件已备份为 "
+                f"{backup}。已用默认配置启动，请检查原文件后重新配置供应商。"
+            )
+        else:
+            self.recovery_warning = (
+                f"设置文件无法读取或已损坏（{reason}），原文件保留在 "
+                f"{self.path}。已用默认配置启动，请检查后重新配置供应商。"
+            )
+        return []
+
+    def fallback_to_empty(self, message: str) -> None:
+        """Startup safety net after an unexpected load/persist failure.
+
+        Leaves the store in a usable empty state so later lazy loads cannot
+        re-raise and take down API endpoints.
+        """
+
+        with self._lock:
+            if self._providers is None:
+                self._providers = {}
+            if self.recovery_warning is None:
+                self.recovery_warning = message
 
     def migrate_presets(self) -> bool:
-        """Upgrade pre-v2 settings to the expanded OpenCode Go preset.
+        """Apply one-time preset/capability upgrades without touching user choices.
 
         Version 1 had no model-level switch, so every saved model was implicitly
         enabled.  Apply the new default enable set once, append missing preset
-        models, and persist version 2; later user choices are left untouched.
+        models.  Version 3 syncs capabilities for already-known models (GLM 5.3
+        gained image input, known Chat providers gained their verified effort
+        field) while preserving enable/disable and custom-model choices.
         """
 
         if not self.path.exists():
@@ -696,29 +789,47 @@ class SettingsStore:
             return False
         if not isinstance(data, Mapping):
             return False
-        if data.get("version", 1) >= SETTINGS_VERSION:
+        version = data.get("version", 1)
+        if version >= SETTINGS_VERSION:
             return False
         try:
             providers = self.load()
         except SettingsError:
             return False
 
-        defaults = {model.id: model for model in _opencode_go_default_models()}
+        if version < 2:
+            defaults = {model.id: model for model in _opencode_go_default_models()}
+            for provider in providers:
+                if provider.id != "opencode-go":
+                    continue
+                existing = {model.id: model for model in provider.models}
+                ordered: list[ModelConfig] = []
+                for preset in defaults.values():
+                    existing_model = existing.pop(preset.id, None)
+                    if existing_model is not None:
+                        existing_model.enabled = preset.enabled
+                        ordered.append(existing_model)
+                    else:
+                        ordered.append(copy.deepcopy(preset))
+                # Preserve user-added custom models after the known preset entries.
+                ordered.extend(existing.values())
+                provider.models = ordered
+
+        from .providers.effort import (
+            default_chat_effort_field,
+            is_opencode_go_base_url,
+        )
+
         for provider in providers:
-            if provider.id != "opencode-go":
-                continue
-            existing = {model.id: model for model in provider.models}
-            ordered: list[ModelConfig] = []
-            for preset in defaults.values():
-                existing_model = existing.pop(preset.id, None)
-                if existing_model is not None:
-                    existing_model.enabled = preset.enabled
-                    ordered.append(existing_model)
-                else:
-                    ordered.append(copy.deepcopy(preset))
-            # Preserve user-added custom models after the known preset entries.
-            ordered.extend(existing.values())
-            provider.models = ordered
+            go_provider = is_opencode_go_base_url(provider.base_url)
+            for model in provider.models:
+                if go_provider and model.id == "glm-5.3":
+                    model.image = True
+                protocol = model.protocol or provider.protocol
+                if protocol == "openai-chat" and not model.effort_field:
+                    model.effort_field = default_chat_effort_field(
+                        provider.base_url
+                    )
         try:
             self.save(providers)
         except SettingsError:
@@ -730,39 +841,81 @@ class SettingsStore:
     ) -> None:
         """Write current or supplied providers atomically with mode 0600."""
 
-        new_providers: dict[str, ProviderConfig] | None = None
-        if providers is not None:
-            if isinstance(providers, (str, bytes)) or not isinstance(
-                providers, Sequence
-            ):
-                raise SettingsError("providers must be a sequence")
-            new_providers = {}
-            for entry in providers:
-                if isinstance(entry, Mapping):
-                    candidate = _provider_from_dict(entry)
-                elif isinstance(entry, ProviderConfig):
-                    candidate = copy.deepcopy(entry)
+        with self._lock:
+            new_providers: dict[str, ProviderConfig] | None = None
+            if providers is not None:
+                if isinstance(providers, (str, bytes)) or not isinstance(
+                    providers, Sequence
+                ):
+                    raise SettingsError("providers must be a sequence")
+                new_providers = {}
+                for entry in providers:
+                    if isinstance(entry, Mapping):
+                        candidate = _provider_from_dict(entry)
+                    elif isinstance(entry, ProviderConfig):
+                        candidate = copy.deepcopy(entry)
+                    else:
+                        raise SettingsError(
+                            "providers must contain ProviderConfig objects"
+                        )
+                    validated = _validate_provider(candidate, self.max_models)
+                    if validated.id in new_providers:
+                        raise SettingsError(
+                            f"Duplicate provider id: {validated.id}"
+                        )
+                    new_providers[validated.id] = validated
+
+            if new_providers is None:
+                self._ensure_loaded()
+                assert self._providers is not None
+                snapshot = list(self._providers.values())
+            else:
+                snapshot = list(new_providers.values())
+
+            self._write(snapshot)
+            if new_providers is not None:
+                self._providers = new_providers
+
+    def _restore_secrets(self, previous: Mapping[str, str | None]) -> None:
+        for ref, value in previous.items():
+            try:
+                if value is None:
+                    self.secrets.delete(ref)
                 else:
-                    raise SettingsError(
-                        "providers must contain ProviderConfig objects"
-                    )
-                validated = _validate_provider(candidate, self.max_models)
-                if validated.id in new_providers:
-                    raise SettingsError(
-                        f"Duplicate provider id: {validated.id}"
-                    )
-                new_providers[validated.id] = validated
+                    self.secrets.set(ref, value)
+            except Exception:  # noqa: BLE001, S110 - 回滚尽力而为
+                # 回滚本身失败时只能尽力而为；调用方仍会收到原始错误。
+                pass
 
-        if new_providers is None:
-            self._ensure_loaded()
-            assert self._providers is not None
-            snapshot = list(self._providers.values())
-        else:
-            snapshot = list(new_providers.values())
+    def _apply_secret_changes(
+        self, changes: Sequence[tuple[str, str | None]]
+    ) -> Callable[[], None]:
+        """Apply secret set/delete operations with a rollback callback.
 
-        self._write(snapshot)
-        if new_providers is not None:
-            self._providers = new_providers
+        A ``None`` value deletes the ref.  No caller mutates ``_providers`` or
+        replaces the settings file until this succeeds, and a failed settings
+        write calls the returned rollback so a key update cannot leave the
+        Keychain and settings.json pointing at different providers.
+        """
+
+        previous: dict[str, str | None] = {}
+        for ref, _ in changes:
+            if ref not in previous:
+                previous[ref] = self.secrets.get(ref)
+        try:
+            for ref, value in changes:
+                if value is None:
+                    self.secrets.delete(ref)
+                else:
+                    self.secrets.set(ref, value)
+        except BaseException:
+            self._restore_secrets(previous)
+            raise
+
+        def rollback() -> None:
+            self._restore_secrets(previous)
+
+        return rollback
 
     def _write(self, providers: Sequence[ProviderConfig]) -> None:
         self.path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
@@ -823,80 +976,96 @@ class SettingsStore:
         config: ProviderConfig,
         api_key: str | None = None,
     ) -> ProviderConfig:
-        self._ensure_loaded()
-        assert self._providers is not None
+        with self._lock:
+            self._ensure_loaded()
+            assert self._providers is not None
 
-        if isinstance(config, Mapping):
-            raw = dict(config)
-            embedded_key = raw.pop("api_key", None)
-            candidate = _provider_from_dict(raw)
-            if api_key is None:
-                api_key = embedded_key
-        elif isinstance(config, ProviderConfig):
-            candidate = copy.deepcopy(config)
-        else:
-            raise SettingsError("config must be a ProviderConfig")
+            if isinstance(config, Mapping):
+                raw = dict(config)
+                embedded_key = raw.pop("api_key", None)
+                candidate = _provider_from_dict(raw)
+                if api_key is None:
+                    api_key = embedded_key
+            elif isinstance(config, ProviderConfig):
+                candidate = copy.deepcopy(config)
+            else:
+                raise SettingsError("config must be a ProviderConfig")
 
-        # ultra 是行为档（挂载 agents 团队提示词；API 侧固定发 high），不落进供应商配置。
-        for model in candidate.models:
-            if "ultra" in model.efforts:
-                kept = [level for level in model.efforts if level != "ultra"]
-                if not kept:
-                    raise SettingsError(
-                        f"model {model.id!r} 只配置了 ultra；ultra 不能持久化，请至少保留一个原生档位"
-                    )
-                if model.default_effort == "ultra":
-                    model.default_effort = kept[-1]
-                model.efforts = kept
-        validated = _validate_provider(candidate, self.max_models)
-        existing = self._providers.get(validated.id)
+            # ultra 是行为档（挂载 agents 团队提示词；API 侧固定发 high），不落进供应商配置。
+            for model in candidate.models:
+                if "ultra" in model.efforts:
+                    kept = [level for level in model.efforts if level != "ultra"]
+                    if not kept:
+                        raise SettingsError(
+                            f"model {model.id!r} 只配置了 ultra；ultra 不能持久化，请至少保留一个原生档位"
+                        )
+                    if model.default_effort == "ultra":
+                        model.default_effort = kept[-1]
+                    model.efforts = kept
+            validated = _validate_provider(candidate, self.max_models)
+            existing = self._providers.get(validated.id)
 
-        if api_key is not None:
-            if not isinstance(api_key, str) or not api_key.strip():
-                raise SettingsError("api_key must be a non-empty string")
-            self.secrets.set(validated.id, api_key)
-            validated.api_key_ref = validated.id
-            if (
-                existing is not None
-                and existing.api_key_ref
-                and existing.api_key_ref != validated.id
-            ):
-                self.secrets.delete(existing.api_key_ref)
-        elif validated.api_key_ref is None and existing is not None:
-            validated.api_key_ref = existing.api_key_ref
+            secret_changes: list[tuple[str, str | None]] = []
+            if api_key is not None:
+                if not isinstance(api_key, str) or not api_key.strip():
+                    raise SettingsError("api_key must be a non-empty string")
+                secret_changes.append((validated.id, api_key))
+                validated.api_key_ref = validated.id
+                if (
+                    existing is not None
+                    and existing.api_key_ref
+                    and existing.api_key_ref != validated.id
+                ):
+                    secret_changes.append((existing.api_key_ref, None))
+            elif validated.api_key_ref is None and existing is not None:
+                validated.api_key_ref = existing.api_key_ref
 
-        self._providers[validated.id] = validated
-        self.save()
-        return copy.deepcopy(validated)
+            new_providers = dict(self._providers)
+            new_providers[validated.id] = validated
+            rollback = self._apply_secret_changes(secret_changes)
+            try:
+                self.save(list(new_providers.values()))
+            except BaseException:
+                rollback()
+                raise
+            return copy.deepcopy(validated)
 
     def delete_provider(self, provider_id: str) -> bool:
-        self._ensure_loaded()
-        assert self._providers is not None
-        provider = self._providers.get(provider_id)
-        if provider is None:
-            return False
+        with self._lock:
+            self._ensure_loaded()
+            assert self._providers is not None
+            provider = self._providers.get(provider_id)
+            if provider is None:
+                return False
 
-        del self._providers[provider_id]
-        self.save()
-
-        refs = {provider.api_key_ref, provider_id}
-        for ref in refs:
-            if ref:
-                self.secrets.delete(ref)
-        return True
+            new_providers = dict(self._providers)
+            del new_providers[provider_id]
+            refs = {provider.api_key_ref, provider_id}
+            changes = [(ref, None) for ref in refs if ref]
+            rollback = self._apply_secret_changes(changes)
+            try:
+                self.save(list(new_providers.values()))
+            except BaseException:
+                rollback()
+                raise
+            return True
 
     def set_enabled(self, provider_id: str, enabled: bool) -> ProviderConfig:
         if not isinstance(enabled, bool):
             raise SettingsError("enabled must be a boolean")
-        self._ensure_loaded()
-        assert self._providers is not None
-        provider = self._providers.get(provider_id)
-        if provider is None:
-            raise SettingsError(f"Unknown provider: {provider_id}")
+        with self._lock:
+            self._ensure_loaded()
+            assert self._providers is not None
+            provider = self._providers.get(provider_id)
+            if provider is None:
+                raise SettingsError(f"Unknown provider: {provider_id}")
 
-        provider.enabled = enabled
-        self.save()
-        return copy.deepcopy(provider)
+            updated = copy.deepcopy(provider)
+            updated.enabled = enabled
+            new_providers = dict(self._providers)
+            new_providers[provider_id] = updated
+            self.save(list(new_providers.values()))
+            return copy.deepcopy(updated)
 
 
 # -- 基础设置（自定义指令）：PRD §8 -------------------------------------------------
@@ -915,6 +1084,9 @@ def basic_settings_path(data_dir: Path) -> Path:
 # 1–2 秒粒度的 mtime（FAT/FUSE，或两次写入恰好落在同一 ns），同一进程里
 # 保存后也一定读到新值；外部进程改动仍由 (mtime_ns, size, ino) 兜底。
 _basic_settings_generations: dict[str, int] = {}
+# basic.json 的读-改-写必须串行：并发部分更新否则会互相覆盖，且固定
+# `.json.tmp` 路径在同时替换时会互相删掉对方的临时文件。
+_basic_settings_lock = threading.RLock()
 
 
 def _basic_settings_generation_key(path: Path) -> str:
@@ -923,14 +1095,16 @@ def _basic_settings_generation_key(path: Path) -> str:
 
 def basic_settings_generation(data_dir: Path) -> int:
     """返回该 data_dir 下 basic.json 的进程内保存代次（只增不减）。"""
-    return _basic_settings_generations.get(
-        _basic_settings_generation_key(basic_settings_path(data_dir)), 0
-    )
+    with _basic_settings_lock:
+        return _basic_settings_generations.get(
+            _basic_settings_generation_key(basic_settings_path(data_dir)), 0
+        )
 
 
 def _invalidate_basic_settings(data_dir: Path) -> None:
-    key = _basic_settings_generation_key(basic_settings_path(data_dir))
-    _basic_settings_generations[key] = _basic_settings_generations.get(key, 0) + 1
+    with _basic_settings_lock:
+        key = _basic_settings_generation_key(basic_settings_path(data_dir))
+        _basic_settings_generations[key] = _basic_settings_generations.get(key, 0) + 1
 
 
 def _basic_defaults() -> dict[str, Any]:
@@ -953,26 +1127,27 @@ def _clean_max_subagents(value: Any) -> int | None:
 
 def load_basic_settings(data_dir: Path) -> dict[str, Any]:
     path = basic_settings_path(data_dir)
-    try:
-        raw = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return _basic_defaults()
-    if not isinstance(raw, dict):
-        return _basic_defaults()
-    instructions = raw.get("custom_instructions")
-    enabled = raw.get("agents_enabled")
-    limit = _clean_max_subagents(raw.get("max_subagents"))
-    auditor = raw.get("approval_auditor")
-    prewarm = raw.get("cache_prewarm")
-    return {
-        "custom_instructions": (
-            instructions[:BASIC_SETTINGS_MAX] if isinstance(instructions, str) else ""
-        ),
-        "agents_enabled": enabled if isinstance(enabled, bool) else True,
-        "max_subagents": limit if limit is not None else 8,
-        "approval_auditor": auditor if isinstance(auditor, bool) else False,
-        "cache_prewarm": prewarm if isinstance(prewarm, bool) else True,
-    }
+    with _basic_settings_lock:
+        try:
+            raw = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return _basic_defaults()
+        if not isinstance(raw, dict):
+            return _basic_defaults()
+        instructions = raw.get("custom_instructions")
+        enabled = raw.get("agents_enabled")
+        limit = _clean_max_subagents(raw.get("max_subagents"))
+        auditor = raw.get("approval_auditor")
+        prewarm = raw.get("cache_prewarm")
+        return {
+            "custom_instructions": (
+                instructions[:BASIC_SETTINGS_MAX] if isinstance(instructions, str) else ""
+            ),
+            "agents_enabled": enabled if isinstance(enabled, bool) else True,
+            "max_subagents": limit if limit is not None else 8,
+            "approval_auditor": auditor if isinstance(auditor, bool) else False,
+            "cache_prewarm": prewarm if isinstance(prewarm, bool) else True,
+        }
 
 
 def save_basic_settings(data_dir: Path, values: dict[str, Any]) -> dict[str, Any]:
@@ -991,27 +1166,53 @@ def save_basic_settings(data_dir: Path, values: dict[str, Any]) -> dict[str, Any
     prewarm = values.get("cache_prewarm")
     if prewarm is not None and not isinstance(prewarm, bool):
         raise SettingsError("cache_prewarm must be a boolean")
-    merged = load_basic_settings(data_dir)
-    if isinstance(instructions, str):
-        # 保存层先剔除控制/格式字符（渲染层 runtime 还会再剔一次，纵深防御）。
-        from .runtime import sanitize_custom_instructions
-        merged["custom_instructions"] = sanitize_custom_instructions(
-            instructions
-        )[:BASIC_SETTINGS_MAX]
-    if isinstance(enabled, bool):
-        merged["agents_enabled"] = enabled
-    if limit is not None:
-        merged["max_subagents"] = limit
-    if isinstance(auditor, bool):
-        merged["approval_auditor"] = auditor
-    if isinstance(prewarm, bool):
-        merged["cache_prewarm"] = prewarm
-    path = basic_settings_path(data_dir)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_suffix(".json.tmp")
-    tmp.write_text(json.dumps(merged, ensure_ascii=False, indent=2), encoding="utf-8")
-    os.chmod(tmp, 0o600)
-    tmp.replace(path)
-    # 主动失效：runtime 下次读取会因代次变化绕过同 mtime 的旧缓存。
-    _invalidate_basic_settings(data_dir)
-    return merged
+    with _basic_settings_lock:
+        merged = load_basic_settings(data_dir)
+        if isinstance(instructions, str):
+            # 保存层先剔除控制/格式字符（渲染层 runtime 还会再剔一次，纵深防御）。
+            from .runtime import sanitize_custom_instructions
+            merged["custom_instructions"] = sanitize_custom_instructions(
+                instructions
+            )[:BASIC_SETTINGS_MAX]
+        if isinstance(enabled, bool):
+            merged["agents_enabled"] = enabled
+        if limit is not None:
+            merged["max_subagents"] = limit
+        if isinstance(auditor, bool):
+            merged["approval_auditor"] = auditor
+        if isinstance(prewarm, bool):
+            merged["cache_prewarm"] = prewarm
+        path = basic_settings_path(data_dir)
+        try:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            fd, temp_name = tempfile.mkstemp(
+                prefix=f".{path.name}.",
+                suffix=".tmp",
+                dir=str(path.parent),
+            )
+        except OSError as exc:
+            raise SettingsError(
+                f"Could not write basic settings file: {path}"
+            ) from exc
+        temp_path = Path(temp_name)
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as handle:
+                handle.write(
+                    json.dumps(merged, ensure_ascii=False, indent=2) + "\n"
+                )
+                handle.flush()
+                os.fsync(handle.fileno())
+            os.chmod(temp_path, 0o600)
+            os.replace(temp_path, path)
+            os.chmod(path, 0o600)
+        except OSError as exc:
+            try:
+                temp_path.unlink(missing_ok=True)
+            except OSError:
+                pass
+            raise SettingsError(
+                f"Could not write basic settings file: {path}"
+            ) from exc
+        # 主动失效：runtime 下次读取会因代次变化绕过同 mtime 的旧缓存。
+        _invalidate_basic_settings(data_dir)
+        return merged

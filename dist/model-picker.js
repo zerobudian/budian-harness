@@ -158,6 +158,15 @@ function modelEffortLevels(config) {
   return levels;
 }
 
+// Anthropic / Responses carry effort through protocol-defined fields.  A
+// generic Chat endpoint must declare its exact field first, otherwise the
+// backend intentionally sends no effort at all.
+function modelSupportsEffort(config) {
+  const protocol=config?.protocol;
+  if(protocol==='anthropic-messages'||protocol==='openai-responses'||protocol==='messages'||protocol==='responses')return true;
+  return typeof config?.effort_field==='string'&&config.effort_field.trim()!=='';
+}
+
 function pickerProviders() {
   if(providerData.mode==='router'){
     const claimed=new Set();
@@ -165,7 +174,7 @@ function pickerProviders() {
       id:p.id,name:p.name,url:p.base_url,models:(p.models||[]).filter(m=>{
         if(m.enabled===false||!m.id||claimed.has(m.id))return false;
         claimed.add(m.id);return true;
-      })
+      }).map(m=>({...m,protocol:m.protocol||p.protocol}))
     })).filter(p=>p.models.length);
   }
   if(providerData.mode==='preview'){
@@ -186,17 +195,17 @@ function pickerProviders() {
 // GLM / MiniMax 的预设能力：上下文与输出按官方文档（2026-12），两家都支持图片输入、
 // reasoning_effort 调档；MiniMax 另提供第三方 DeepSeek-Flash（V4.1 Flash 1214）。
 const glmPresetMetadata={
-  'glm-5.4':{context:1048576,output:131072,image:true,search:false,efforts:['low','high','max'],protocol:'OpenAI Chat'},
-  'glm-5.3-flash':{context:1048576,output:131072,image:true,search:false,efforts:['low','high','max'],protocol:'OpenAI Chat'}
+  'glm-5.4':{context:1048576,output:131072,image:true,search:false,efforts:['low','high','max'],protocol:'OpenAI Chat',effort_field:'reasoning_effort'},
+  'glm-5.3-flash':{context:1048576,output:131072,image:true,search:false,efforts:['low','high','max'],protocol:'OpenAI Chat',effort_field:'reasoning_effort'}
 };
 const minimaxPresetMetadata={
-  'MiniMax-M4':{context:1000000,output:524288,image:true,search:false,efforts:['low','medium','high','xhigh','max'],protocol:'OpenAI Chat'},
-  'DeepSeek-Flash':{context:1000000,output:null,image:true,search:false,efforts:['low','high','max'],protocol:'OpenAI Chat'}
+  'MiniMax-M4':{context:1000000,output:524288,image:true,search:false,efforts:['low','medium','high','xhigh','max'],protocol:'OpenAI Chat',effort_field:'reasoning_effort'},
+  'DeepSeek-Flash':{context:1000000,output:null,image:true,search:false,efforts:['low','high','max'],protocol:'OpenAI Chat',effort_field:'reasoning_effort'}
 };
 
 function presetModelCapability(preset,id) {
   if(preset==='deepseek'&&id==='deepseek-flash'){
-    return {context:1048576,output:null,image:true,native_search:true,efforts:['low','high','max'],default_effort:'high',protocol:'openai-chat'};
+    return {context:1048576,output:null,image:true,native_search:true,efforts:['low','high','max'],default_effort:'high',protocol:'openai-chat',effort_field:'reasoning_effort'};
   }
   const presetTable=preset==='glm'?glmPresetMetadata:(preset==='minimax'||preset==='minimax-mplan')?minimaxPresetMetadata:
     preset==='opencode-go'?opencodeGoModelMetadata:null;
@@ -206,6 +215,7 @@ function presetModelCapability(preset,id) {
   return {
     context:config.context,output:config.output??null,image:config.image,native_search:false,efforts:[...config.efforts],default_effort:'high',
     protocol:{'OpenAI Chat':'openai-chat','OpenAI Responses':'openai-responses','Anthropic Messages':'anthropic-messages'}[protocol],
+    ...(preset==='minimax-mplan'?{}:{effort_field:config.effort_field||undefined}),
     enabled:config.enabled!==false
   };
 }
@@ -216,7 +226,7 @@ function pickerModel() {
     choices.find(p=>p.models.some(m=>m.id===model))||choices.find(p=>p.id===pickerProviderId)||choices[0];
   const selected=provider?.models.find(m=>m.id===model)||provider?.models[0];
   model=selected?.id||'';
-  efforts=modelEffortLevels(selected);
+  efforts=modelSupportsEffort(selected)?modelEffortLevels(selected):[];
   if(!efforts.includes(effort))effort=efforts.includes(selected?.default_effort)?selected.default_effort:efforts[0]||'';
   pickerProviderId=provider?.id||null;
   const legacyIndex=providers.findIndex(p=>p.id===pickerProviderId);
@@ -243,7 +253,7 @@ renderStrip=function(){
 };
 
 function providerMark(provider,hideInitial) {
-  if(provider.id==='deepseek'||provider.preset==='deepseek')return '<img class="provider-mark official-dsh" src="assets/dsh.svg" alt="">';
+  if(provider.id==='deepseek'||provider.preset==='deepseek'||providerHostname(provider.url||provider.base_url)==='api.deepseek.com')return '<img class="provider-mark official-dsh" src="assets/dsh.svg" alt="">';
   if(isGoProvider(provider))return '<img class="provider-mark official-opencode" src="assets/opencode.svg" alt="">';
   if(provider.preset==='glm'||isGlmProvider(provider))return '<img class="provider-mark official-glm" src="assets/glm.svg" alt="">';
   if(provider.preset==='minimax'||provider.preset==='minimax-mplan'||isMiniMaxProvider(provider))return '<img class="provider-mark official-minimax" src="assets/minimax.svg" alt="">';

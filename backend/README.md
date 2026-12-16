@@ -2,7 +2,7 @@
 
 Python 本地运行时。前端 `dist/` 保持冻结，本目录通过 REST + WebSocket 对接现有 UI；启动时可直接把 `../dist` 挂到 `/`。
 
-当前状态：核心运行时和前端桥接已实现。2026-12-14 本环境全量测试 **903 passed**（343s，12-15 凌晨实测）；浏览器使用脚本化供应商验证了带令牌的附件、审批、提问、子代理及文件预览。Go 三种协议和工具回环已离线测试；本轮未使用真实供应商密钥。
+当前状态：核心运行时和前端桥接已实现；测试数量随改动变化，以实际运行的 `pytest` 输出为准。浏览器使用脚本化供应商验证了带令牌的附件、审批、提问、子代理及文件预览。Go 三种协议和工具回环已离线测试；本轮未使用真实供应商密钥。
 
 逐页实现情况与缺口见 [`docs/prd-coverage.md`](docs/prd-coverage.md)；前端接入契约见 [`docs/frontend-integration.md`](docs/frontend-integration.md)。
 
@@ -68,9 +68,9 @@ sh scripts/test.sh -k goal       # 追加参数透传给 pytest
 | `BUDIAN_APPROVAL_TIMEOUT` | `600` | 审批等待秒数 |
 | `BUDIAN_QUESTION_TIMEOUT` | `600` | 问用户等待秒数 |
 | `BUDIAN_TOOL_OUTPUT_LIMIT` | `50000` | 回传模型的工具结果上限 |
-| `BUDIAN_COMPACT_THRESHOLD` | `0.80` | 手写 PRD 的 80% 触发线 |
+| `BUDIAN_COMPACT_THRESHOLD` | `0.85` | 上下文压缩阈值（代码默认 85%） |
 | `BUDIAN_GOAL_AUTO_CONTINUE` | `true` | active 目标自动续跑 |
-| `BUDIAN_MAX_GOAL_CONTINUATIONS` | `20` | 续跑上限，防止失控 |
+| `BUDIAN_MAX_GOAL_CONTINUATIONS` | `100` | 续跑上限，防止失控 |
 | `BUDIAN_OPENCODE_EFFORT_FIELD` | 无 | 确认 Go 协议字段后再填；不猜 |
 | `BUDIAN_SERVE_UI` | `true` | 是否挂载 `../dist` |
 
@@ -83,7 +83,7 @@ sh scripts/test.sh -k goal       # 追加参数透传给 pytest
 - 稳定 ID、原始顺序、`search_history` / `read_history` 回读。
 - 运行中追加消息进入 FIFO 队列，本轮结束后自动发出；支持撤回。
 - 会话改名、置顶、归档、权限模式切换。
-- 隐藏 CoT 不落库、不推送；仅保留 usage 里的 reasoning token 计数。
+- 推理内容（CoT）：供应商返回的 reasoning 文本随 `assistant.message` 事件的 `reasoning` 字段落库，并以瞬态 `assistant.reasoning.delta` 推送给 UI；usage 保留 `reasoning_tokens` 计数，回传历史时重建 `reasoning_content`。
 
 ### 工具
 
@@ -117,7 +117,7 @@ sh scripts/test.sh -k goal       # 追加参数透传给 pytest
 
 ### 上下文
 
-- 80% 阈值（手写 PRD 原图，不采用文字版 85%）。
+- 默认 85% 阈值（`BUDIAN_COMPACT_THRESHOLD` 可覆盖；`config.py` / `session_stats.py` 默认 `0.85`）。
 - 确定性轨迹压缩：用户消息与模型回答原文保留；旧工具结果截断并附 `[trace:<id>]`；文件变更保留 path/±行数；最新 Goal/Plan 固定进摘要。
 - 原始事件永不删除；`read_history` 可按 trace ID 回读。
 - 每次请求前检查历史占用；也支持 `POST /api/sessions/{id}/compact` 手动压缩。
@@ -126,7 +126,7 @@ sh scripts/test.sh -k goal       # 追加参数透传给 pytest
 
 - DeepSeek：`deepseek-flash`，`thinking` + `reasoning_effort`，SSE、usage、图片。
 - OpenCode Go：五个预设与实时 `/v1/models`；模型级协议（Chat/Responses/Anthropic）。
-- 自定义供应商：设置页 CRUD；每供应商最多 5 模型；模型级协议、上下文、图片、原生搜索、思考档位。
+- 自定义供应商：设置页 CRUD；每供应商最多 20 模型；模型级协议、上下文、图片、原生搜索、思考档位。
 - Key 存储：`router` 模式用 macOS Keychain；`settings.json` 只存 `api_key_ref`。
 - 网络重试：最多 5 次 × 5 秒，只在首个 chunk 前；401/403 不重试。
 - Ultra code mode：记录 `ultra`，实际 API 传 `max`，系统提示注入 Ultra 指令。
@@ -188,23 +188,23 @@ sh scripts/test.sh -k goal       # 追加参数透传给 pytest
 
 事件类型：`session.created`、`user.message`、`run.started`、`assistant.message`、`tool.call`、`tool.result`、`file.changed`、`shell.completed`、`shell.background.*`、`approval.*`、`question.*`、`plan.updated`、`goal.updated`、`goal.continued`、`context.updated`、`context.compacted`、`agent.spawned`、`agent.message`、`agent.completed`、`agent.failed`、`agent.killed`、`deliverables.presented`、`schedule.fired`、`run.completed`、`run.failed`、`run.cancelled`。
 
-流式 `assistant.delta`、`run.status` 是瞬态事件，不落库。
+流式 `assistant.delta`、`assistant.reasoning.delta`、`run.status` 是瞬态事件，不落库；轮结束时 `assistant.message` 中的最终 `reasoning` 会落库。
 
 ## 测试
 
 ```sh
 sh scripts/test.sh
-# 200 passed（2026-11-29 撰写时实测；代码变化后以实际输出为准）
+# 测试数量与结果以实际执行为准
 ```
 
 覆盖：事件顺序/回放、SSE 契约、DeepSeek 请求字段、工具回环、权限允许/拒绝、取消、队列、Goal 自动续跑与上限、Goal 暂停/恢复/删除、压缩、Skill、`@` 引用解析、设置/Key 隔离、供应商路由、图片、子代理只读限制与 8 并发、快捷命令、远程控制 501 占位。
 
 ## 已知边界
 
-- 前端仍是静态原型，尚未接 REST/WS；接入契约见 `docs/frontend-integration.md`。
+- 前端通过 `dist/api-bridge.js` 接 REST/WS（后端不可用时回退静态原型）；接入契约见 `docs/frontend-integration.md`。
 - DeepSeek 直连支持服务端原生搜索；OpenCode Go 文档未提供搜索能力，实测 Go 的搜索参数被忽略，因此 Go 模型不启用原生搜索，需要搜索时请配置 DeepSeek Key 使用 `web_search` / `web_fetch` 客户端工具。设置页的 `native_search` 勾选也只对 `api.deepseek.com` 主机模型生效。
 - 远程控制（实验性）未实现；后端 `GET /api/remote` 固定返回 `501 {"detail":"此功能开发中"}`，不返回伪造设备列表；UI 桥接层同样提示“此功能开发中”。
-- 流式 CoT 不推送、不落库：后端只收集 reasoning 用于同轮工具调用透传，并保留 `reasoning_tokens` 计数。因此 P9/P10 的“思考灰字流式展示”目前没有数据源，需产品确认是否开放。
+- 流式 CoT：后端消费供应商返回的 reasoning chunk，实时以瞬态 `assistant.reasoning.delta` 推送给 UI（不落库）；轮结束时完整 reasoning 写入 `assistant.message` 事件的 `reasoning` 字段落库，并保留 `reasoning_tokens` 计数，后续历史重建时回传 `reasoning_content`。
 - `@` 文件/Skill 的解析器（`tools/mentions.py`）已实现并通过测试，但尚未接入 runtime 提示构建；当前需前端解析或后续接线。
 - 模型只有 `read_skill` 可读取已安装 Skill，不能自行安装/卸载；安装走 `POST /api/skills`。子代理列表与描述也需通过 `list_agents` 主动查询，未常驻系统提示。
 - agent shell 内远程 `git fetch` / `git ls-remote` 不可用（本机实测为 DNS 不可达；XPC/trustd/keychain 路径亦未成功），需在宿主终端执行 fetch/push。

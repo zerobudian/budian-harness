@@ -105,15 +105,20 @@ def test_large_tool_result_triggers_compaction_and_preserves_messages() -> None:
     assert result.after_tokens < result.before_tokens
     assert result.before_tokens >= 0.80 * 1_000
 
-    # 新上下文机制：原轨迹不保留，全部折进交接摘要。
-    assert result.messages == []
-    assert result.kept_event_ids == []
+    # 新上下文机制：摘要只覆盖最后一条模型可见 user.message 之前的历史；
+    # 该消息及之后事件原文进入模型上下文。
+    assert result.messages == [
+        {"role": "user", "content": "第5问"},
+        {"role": "assistant", "content": "第5答"},
+    ]
+    assert result.kept_event_ids == ["evt_013", "evt_014"]
 
     # 用户需求逐字保留在摘要里，带 trace 以便 read_history 回读。
     assert "# Session handoff" in result.summary
     assert "## User requirements" in result.summary
-    for text in ("第一问：读取大日志", "第2问", "第5问"):
+    for text in ("第一问：读取大日志", "第2问", "第4问"):
         assert text in result.summary
+    assert "第5问" not in result.summary
     assert "[trace:evt_001]" in result.summary
 
     # 经验区记录工具产出，方便模型知道"已经做过什么、结果如何"。
@@ -189,11 +194,8 @@ def test_tool_calls_stay_paired_with_tool_results() -> None:
     add("tool.call", {"tool_call_id": "call_b", "name": "read_file", "arguments": {"path": "b.py"}})
     add("tool.result", {"tool_call_id": "call_a", "content": "A" * 9_000})
     add("tool.result", {"tool_call_id": "call_b", "content": "small file"})
-    for turn in range(2, 6):
-        add("user.message", {"text": f"第{turn}问"})
-        add("assistant.message", {"text": f"第{turn}答"})
 
-    # rebuild_after_seq=0 表示整段都当作"新轨迹"重放，用来验证配对不变量。
+    # 唯一条可见用户消息就是边界，整段工具轨迹重放，用来验证配对不变量。
     result = compact_events(
         events, context_limit=1_000, threshold=0.80, rebuild_after_seq=0,
     )

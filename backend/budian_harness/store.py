@@ -133,7 +133,8 @@ def _map_provider_event(event_type: str, data: dict[str, Any]) -> dict[str, Any]
     if event_type == "assistant.message":
         text = data.get("text") or ""
         tool_calls = data.get("tool_calls")
-        if not text and not tool_calls:
+        provider_state = data.get("provider_state")
+        if not text and not tool_calls and not provider_state:
             return None
         item = {"role": "assistant", "content": text}
         reasoning = data.get("reasoning")
@@ -141,6 +142,8 @@ def _map_provider_event(event_type: str, data: dict[str, Any]) -> dict[str, Any]
             item["reasoning_content"] = reasoning
         if tool_calls:
             item["tool_calls"] = tool_calls
+        if isinstance(provider_state, (dict, list)) and provider_state:
+            item["provider_state"] = provider_state
         return item
 
     if event_type == "tool.result":

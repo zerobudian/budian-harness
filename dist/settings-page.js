@@ -11,10 +11,25 @@ if (typeof i18nRegister === 'function') i18nRegister({
   '离开输入框后自动保存到本机，并注入系统提示。':'Saved to this device when you leave the field, then injected into the system prompt.',
   '自定义指令已保存':'Custom instructions saved','自定义指令保存失败':'Failed to save custom instructions',
   '重新查看首次引导':'Replay first-run guide',
+  // 小蓝桌宠
+  '外观':'Appearance','小蓝桌宠':'Xiaolan desktop pet','小蓝桌宠设置':'Xiaolan desktop pet settings',
+  '在桌面上显示小蓝；关闭后不创建桌宠窗口。':'Shows Xiaolan on your desktop; when off, no pet window is created.',
+  '小蓝桌宠需要桌面版；纯浏览器中开关不可用，但可先调整外观参数。':'Xiaolan desktop pet needs the desktop app; the switch is unavailable in a browser, but you can preset its appearance here.',
+  '小蓝桌宠需要桌面版':'Xiaolan desktop pet needs the desktop app',
+  '小蓝桌宠需要桌面版；当前浏览器中只保存外观参数。':'Xiaolan desktop pet needs the desktop app; this browser only saves appearance settings.',
+  '大小':'Size','气泡':'Speech bubble','减少动态':'Reduce motion',
+  '桌宠说话时显示文字气泡。':'Shows text bubbles when the pet speaks.',
+  '默认跟随系统；手动调整后以你的选择为准。':'Follows the system by default; once adjusted, your choice is used.',
+  '已手动设置；可点“跟随系统”恢复。':'Manually set; use Follow system to restore.',
+  '自动休息':'Auto rest','1 分钟':'1 minute','3 分钟':'3 minutes','5 分钟':'5 minutes',
+  '重置位置':'Reset position','恢复默认值':'Restore defaults','完成':'Done',
+  '恢复默认值只重置大小、气泡、动态与自动休息，不会改变桌宠开关。':'Restoring defaults only resets size, bubble, motion and auto rest; it never changes the pet switch.',
+  '已恢复默认值':'Defaults restored','位置已重置':'Position reset',
   // 全局缓存预热
   '全局缓存预热':'Global cache prewarm',
   '部分供应商会很快丢弃 KV 缓存；开启后每 5 分钟发送一个很小的 OK 请求，让最近用过的对话缓存保持活跃；会消耗少量 token。':'Some providers drop the KV cache quickly. When on, a tiny OK request is sent every 5 minutes to keep recently used chats warm; uses a small amount of tokens.',
   '已开启全局缓存预热':'Global cache prewarm enabled','已关闭全局缓存预热':'Global cache prewarm disabled',
+  '无法读取缓存预热状态。':'Cannot read cache prewarm status.','保存失败：{detail}':'Save failed: {detail}',
   // 供应商与模型
   '供应商与模型':'Providers & models','共消耗 Tokens':'Total tokens used','查看用量统计':'View usage statistics',
   '仅统计本地保留、具备用量数据的模型步骤；不含模拟运行，也不是供应商额度。':'Counts only locally kept model steps with usage data; excludes mock runs and is not your provider quota.',
@@ -112,7 +127,7 @@ if (typeof i18nRegister === 'function') i18nRegister({
   '后端已配置凭据；不需要在此输入。':'Backend credentials configured; nothing to enter here.',
   '后端尚未配置凭据，请在后端启动环境中配置。':'Backend has no credentials yet; configure them in the backend launch environment.',
   '无法确认后端运行模式，请检查后端后再配置供应商。':'Cannot confirm backend mode; check the backend before configuring providers.',
-  '开始使用 · 1 / 1':'Get started · 1 / 1','配置供应商与模型':'Configure providers & models','开始使用 Budian':'Get started with Budian',
+  '开始使用 · 1 / 1':'Get started · 1 / 1','配置供应商与模型':'Configure providers & models','开始使用 Budian':'Get started with Budian','添加一个 API 以使用':'Add an API to get started','跳过':'Skip',
   '打开供应商设置':'Open provider settings','先逛逛，稍后设置':'Look around first','进入工作区':'Enter the workspace',
   '已配置供应商：{names}。保存配置不代表已验证连接。':'Configured providers: {names}. Configuration does not verify connectivity.',
   '选择供应商':'Choose a provider','返回':'Back','继续使用':'Continue','添加其他供应商':'Add another provider'
@@ -127,6 +142,7 @@ if (typeof budianLang === 'function' && typeof basicSettings !== 'undefined') ba
 
 let settingsDraft=null;
 let settingsSelectedProviderId=null;
+const providerDraftCache=new Map();
 let settingsReturnFocus=null;
 let settingsBusy=false;
 let providerRebindResolver=null;
@@ -200,11 +216,33 @@ function beginProviderPreset(kind,anchor){
   startProviderPresetDraft(kind,null);
 }
 
+function randomUUID(){
+  const c=typeof globalThis!=='undefined'?globalThis.crypto:null;
+  if(c&&typeof c.randomUUID==='function'){
+    try{const value=c.randomUUID();if(typeof value==='string'&&value)return value;}catch{}
+  }
+  if(c&&typeof c.getRandomValues==='function'){
+    try{
+      const bytes=new Uint8Array(16);
+      c.getRandomValues(bytes);
+      bytes[6]=(bytes[6]&0x0f)|0x40;
+      bytes[8]=(bytes[8]&0x3f)|0x80;
+      const hex=Array.from(bytes,b=>b.toString(16).padStart(2,'0')).join('');
+      if(/^[0-9a-f]{32}$/.test(hex))return hex.slice(0,8)+'-'+hex.slice(8,12)+'-'+hex.slice(12,16)+'-'+hex.slice(16,20)+'-'+hex.slice(20);
+    }catch{}
+  }
+  return 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g,ch=>{
+    const r=Math.random()*16|0;
+    return (ch==='x'?r:(r&0x3)|0x8).toString(16);
+  });
+}
+
 function startProviderPresetDraft(kind,siteId){
   const preset=providerPresetDefinitions[kind];
   if(!preset)return;
+  stashProviderForm();
   const site=(preset.sites||[]).find(item=>item.id===siteId)||null;
-  const id='provider-'+crypto.randomUUID();
+  const id='provider-'+randomUUID();
   settingsSelectedProviderId=id;
   settingsDraft={id,preset:kind,name:preset.name,base_url:site?site.base_url:preset.base_url,protocol:preset.protocol||'openai-chat',enabled:true,
     models:preset.models.map(model=>({id:model,name:model,economy_context:false,...presetModelCapability(kind,model)}))};
@@ -215,17 +253,21 @@ function startProviderPresetDraft(kind,siteId){
 function selectSettingsProvider(id){
   const provider=providerData.configured?.find(p=>p.id===id);
   settingsSelectedProviderId=provider?.id||null;
-  settingsDraft=provider?{
-    id:provider.id,name:provider.name,base_url:provider.base_url,protocol:provider.protocol,
+  if(!provider){settingsDraft=null;return;}
+  const memo=providerDraftCache.get(provider.id)||{};
+  settingsDraft={
+    id:provider.id,name:memo.name??provider.name,base_url:memo.base_url??provider.base_url,protocol:memo.protocol??provider.protocol,
     enabled:provider.enabled!==false,api_key_configured:provider.api_key_configured===true,
     models:provider.models.map(m=>({...m,efforts:modelEffortLevels(m)}))
-  }:null;
+  };
 }
 
 function stashProviderForm() {
   const form=$('providerForm');
   if(!form||!settingsDraft)return;
+  if(form.dataset.providerId!==String(settingsDraft.id))return;
   for(const name of ['name','base_url','protocol'])settingsDraft[name]=form.elements[name].value;
+  providerDraftCache.set(settingsDraft.id,{name:settingsDraft.name,base_url:settingsDraft.base_url,protocol:settingsDraft.protocol});
 }
 
 function formatContextWindow(value) {
@@ -256,16 +298,25 @@ async function refreshTokenUsage() {
   if($('settingsTokenUsage'))$('settingsTokenUsage').textContent=tokenUsageText();
 }
 
-const cachePrewarm={enabled:null};
-async function loadCachePrewarm(){
-  try{
-    const result=await providerApi('/api/cache-prewarm');
-    if(result.ok&&result.data)cachePrewarm.enabled=result.data.enabled===true;
-  }catch{}
+const cachePrewarm={enabled:null,loading:false,error:false};
+let cachePrewarmInFlight=null;
+function loadCachePrewarm(force=false){
+  if(cachePrewarmInFlight)return cachePrewarmInFlight;
+  if(!force&&(cachePrewarm.loading||cachePrewarm.enabled!==null||cachePrewarm.error))return Promise.resolve(false);
+  cachePrewarm.loading=true;cachePrewarm.error=false;
+  cachePrewarmInFlight=providerApi('/api/cache-prewarm').then(result=>{
+    if(result&&result.ok&&result.data&&typeof result.data.enabled==='boolean'){cachePrewarm.enabled=result.data.enabled===true;return true;}
+    cachePrewarm.error=true;return false;
+  }).catch(()=>{cachePrewarm.error=true;return false;}).finally(()=>{cachePrewarm.loading=false;cachePrewarmInFlight=null;});
+  return cachePrewarmInFlight;
+}
+async function loadAndRenderCachePrewarm(force=false){
+  if(cachePrewarm.loading||cachePrewarmInFlight||(!force&&(cachePrewarm.enabled!==null||cachePrewarm.error)))return;
+  await loadCachePrewarm(force);
   if(!$('settingsPage').hidden&&settingsTab==='模型')renderSettings();
 }
 async function toggleCachePrewarm(){
-  if(cachePrewarm.enabled===null)return;
+  if(cachePrewarm.enabled===null||cachePrewarm.loading)return;
   const next=!cachePrewarm.enabled;
   try{
     const result=await providerApi('/api/settings/basic',{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify({cache_prewarm:next})});
@@ -276,9 +327,10 @@ async function toggleCachePrewarm(){
   }catch(error){toast(t('保存失败：{detail}',{detail:error.message}));}
 }
 function cachePrewarmMarkup(){
-  if(cachePrewarm.enabled===null)loadCachePrewarm();
-  const on=cachePrewarm.enabled===true;
-  return '<section class="cache-prewarm-card" aria-labelledby="cachePrewarmTitle"><div class="cache-prewarm-copy"><strong id="cachePrewarmTitle">'+t('全局缓存预热')+'</strong><small>'+t('部分供应商会很快丢弃 KV 缓存；开启后每 5 分钟发送一个很小的 OK 请求，让最近用过的对话缓存保持活跃；会消耗少量 token。')+'</small></div><button type="button" role="switch" aria-checked="'+(on?'true':'false')+'" aria-labelledby="cachePrewarmTitle" class="cache-switch'+(on?' on':'')+'" data-do="toggle-cache-prewarm" '+(cachePrewarm.enabled===null?'disabled':'')+'><span aria-hidden="true"></span></button></section>';
+  if(cachePrewarm.enabled===null&&!cachePrewarm.loading&&!cachePrewarm.error)loadAndRenderCachePrewarm();
+  const on=cachePrewarm.enabled===true,unavailable=cachePrewarm.enabled===null;
+  const error=cachePrewarm.error?'<small class="quiet cache-prewarm-error" role="status">'+t('无法读取缓存预热状态。')+'</small>':'';
+  return '<section class="cache-prewarm-card" aria-labelledby="cachePrewarmTitle"><div class="cache-prewarm-copy"><strong id="cachePrewarmTitle">'+t('全局缓存预热')+'</strong><small>'+t('部分供应商会很快丢弃 KV 缓存；开启后每 5 分钟发送一个很小的 OK 请求，让最近用过的对话缓存保持活跃；会消耗少量 token。')+'</small>'+error+'</div><button type="button" role="switch" aria-checked="'+(on?'true':'false')+'" aria-labelledby="cachePrewarmTitle" class="cache-switch'+(on?' on':'')+'" data-do="toggle-cache-prewarm" '+(unavailable?'disabled':'')+'><span aria-hidden="true"></span></button>'+(cachePrewarm.error?button('retry-cache-prewarm',t('重新读取'),undefined,'secondary'):'')+'</section>';
 }
 function renderModelSettings(){
   const intro='<h3>'+t('供应商与模型')+'</h3>'+cachePrewarmMarkup()+'<button type="button" class="settings-usage usage-entry" data-do="open-usage" title="'+t('查看用量统计')+'"><span>'+t('共消耗 Tokens')+'</span><strong id="settingsTokenUsage" aria-live="polite">'+tokenUsageText()+'</strong><small>'+t('仅统计本地保留、具备用量数据的模型步骤；不含模拟运行，也不是供应商额度。')+'</small></button>';
@@ -320,6 +372,7 @@ function providerFormMarkup(p){
 
 function renderSettings() {
   if(onboardingStep==='provider'&&setupProviderEditing){renderSetupProvider();return;}
+  stashProviderForm();
   const renderers={基础:renderBasicSettings,模型:renderModelSettings,Agents:renderAgentSettings,关于:renderAboutSettings};
   if(settingsTab==='模型'&&!$('settingsTokenUsage'))refreshTokenUsage();
   mountSettingsPage('<div class="settings-layout"><nav class="settings-nav" aria-label="'+t('设置分类')+'">'+Object.keys(renderers).map(tab=>button('settings-tab',t(tab),tab,tab===settingsTab?'selected':'')).join('')+'</nav><div class="settings-content">'+renderers[settingsTab]()+'</div></div>');
@@ -358,6 +411,7 @@ function closeSettingsPage() {
   if(onboardingStep==='provider')$('onboarding').hidden=false;
   settingsDraft=null;
   settingsSelectedProviderId=null;
+  providerDraftCache.clear();
   if(location.hash==='#settings')history.replaceState({},'',location.pathname+location.search);
   renderStrip();
   settingsReturnFocus?.focus?.();
@@ -373,9 +427,128 @@ function applyThemePreference(value){
 function themePreview(kind,label,active){
   return '<button type="button" class="theme-choice '+(active?'selected':'')+'" data-do="choose-theme" data-value="'+kind+'" aria-pressed="'+active+'"><span class="theme-thumbnail theme-'+kind+'"><span class="theme-mini-nav"><i></i><i></i><i></i></span><span class="theme-mini-main"><span class="theme-mini-title"></span><span class="theme-mini-composer"><i></i></span></span></span><span class="theme-choice-label">'+label+(active?icon('check'):'')+'</span></button>';
 }
+const XIAOLAN_STORE_KEY='budian.xiaolanPet.v1';
+let xiaolanDialogOpen=false;
+function xiaolanReduceEffective(settings){
+  if(settings.reduceMotion!==null)return !!settings.reduceMotion;
+  try{return typeof matchMedia==='function'&&matchMedia('(prefers-reduced-motion: reduce)').matches;}catch(_){return false;}
+}
+function xiaolanSettingsState(){
+  try{
+    const host=window.xiaolanPetHost;
+    if(host&&typeof host.getSettings==='function')return host.getSettings();
+    const raw=JSON.parse(localStorage.getItem(XIAOLAN_STORE_KEY)||'null')||{};
+    const sleep=Number(raw.sleepAfter);
+    return {
+      enabled:raw.enabled===true,
+      size:[64,68,72,76,80,84,88,92,96,100,104,108,112,116,120,124,128,132,136,140,144].includes(Number(raw.size))?Number(raw.size):96,
+      bubble:raw.bubble!==false,
+      reduceMotion:raw.reduceMotion===null||raw.reduceMotion===undefined?null:!!raw.reduceMotion,
+      sleepAfter:[0,60000,180000,300000].includes(sleep)?sleep:180000
+    };
+  }catch(_){
+    return {enabled:false,size:96,bubble:true,reduceMotion:null,sleepAfter:180000};
+  }
+}
+function xiaolanAppearanceMarkup(){
+  const desktop=!!(window.xiaolanPetHost&&window.xiaolanPetHost.isDesktop());
+  const settings=xiaolanSettingsState();
+  const on=desktop&&settings.enabled;
+  const note=desktop?t('在桌面上显示小蓝；关闭后不创建桌宠窗口。'):t('小蓝桌宠需要桌面版；纯浏览器中开关不可用，但可先调整外观参数。');
+  return '<div class="basic-section xiaolan-appearance"><div class="basic-label">'+t('外观')+'</div>'+
+    '<div class="xiaolan-row"><div class="xiaolan-copy"><strong id="xiaolanPetLabel">'+t('小蓝桌宠')+'</strong>'+
+    '<small class="settings-note" id="xiaolanPetNote">'+note+'</small></div>'+
+    '<div class="xiaolan-actions">'+
+    '<button type="button" id="xiaolanEnabled" class="xiaolan-switch'+(on?' on':'')+'" role="switch" aria-checked="'+(on?'true':'false')+'" aria-labelledby="xiaolanPetLabel" data-do="toggle-xiaolan"'+(desktop?'':' disabled')+'><span aria-hidden="true"></span></button>'+
+    button('xiaolan-settings',t('设置'),undefined,'secondary')+
+    '</div></div></div>';
+}
+function xiaolanSyncBasic(settings){
+  const sw=$('xiaolanEnabled');
+  if(!sw)return;
+  const desktop=!!(window.xiaolanPetHost&&window.xiaolanPetHost.isDesktop());
+  const on=desktop&&settings.enabled;
+  sw.setAttribute('aria-checked',on?'true':'false');
+  sw.classList.toggle('on',on);
+}
+function xiaolanSyncDialog(settings){
+  const sizeInput=$('xiaolanSize');
+  if(sizeInput)sizeInput.value=String(settings.size);
+  const sizeOut=$('xiaolanSizeOut');
+  if(sizeOut)sizeOut.textContent=String(settings.size);
+  const bubble=$('xiaolanBubble');
+  if(bubble){bubble.setAttribute('aria-checked',settings.bubble?'true':'false');bubble.classList.toggle('on',settings.bubble);}
+  const reduceOn=xiaolanReduceEffective(settings);
+  const reduce=$('xiaolanReduce');
+  if(reduce){reduce.setAttribute('aria-checked',reduceOn?'true':'false');reduce.classList.toggle('on',reduceOn);}
+  const reduceNote=$('xiaolanReduceNote');
+  if(reduceNote)reduceNote.textContent=settings.reduceMotion===null?t('默认跟随系统；手动调整后以你的选择为准。'):t('已手动设置；可点“跟随系统”恢复。');
+  const sleep=$('xiaolanSleepAfter');
+  if(sleep)sleep.value=String(settings.sleepAfter);
+  const resetPos=$('xiaolanResetPos');
+  if(resetPos)resetPos.disabled=!(window.xiaolanPetHost&&window.xiaolanPetHost.isDesktop());
+}
+function xiaolanSyncAll(settings){xiaolanSyncBasic(settings);xiaolanSyncDialog(settings);}
+function xiaolanApplySettings(patch){
+  let state;
+  const host=window.xiaolanPetHost;
+  if(host&&typeof host.setSettings==='function')state=host.setSettings(patch);
+  else{
+    const next=Object.assign(xiaolanSettingsState(),patch);
+    try{localStorage.setItem(XIAOLAN_STORE_KEY,JSON.stringify(next));}catch(_){}
+    state=next;
+  }
+  xiaolanSyncAll(state);
+  return state;
+}
+function bindXiaolanDialog(){
+  const dlg=$('dialog');
+  if(!dlg||dlg.dataset.xiaolanBound)return;
+  dlg.dataset.xiaolanBound='1';
+  dlg.addEventListener('close',()=>{
+    if(!xiaolanDialogOpen)return;
+    xiaolanDialogOpen=false;
+    const page=$('settingsPage');
+    const trigger=page&&!page.hidden?document.querySelector('#settingsPage [data-do="xiaolan-settings"]'):null;
+    if(trigger&&typeof trigger.focus==='function')trigger.focus();
+  });
+  dlg.addEventListener('click',(event)=>{
+    if(event.target===dlg)closeDialog();
+  });
+}
+function openXiaolanSettingsDialog(){
+  const desktop=!!(window.xiaolanPetHost&&window.xiaolanPetHost.isDesktop());
+  const settings=xiaolanSettingsState();
+  const reduceOn=xiaolanReduceEffective(settings);
+  const sleepLabel=(value)=>value===0?((typeof budianLang==='function'&&budianLang()==='en')?'Off':'关闭'):t(value===60000?'1 分钟':value===180000?'3 分钟':'5 分钟');
+  const sleepOptions=[[0,sleepLabel(0)],[60000,sleepLabel(60000)],[180000,sleepLabel(180000)],[300000,sleepLabel(300000)]];
+  const content='<div class="dialog-content xiaolan-settings-form">'+
+    '<div class="xiaolan-field"><div class="xiaolan-field-head"><label for="xiaolanSize">'+t('大小')+'</label><output id="xiaolanSizeOut" for="xiaolanSize">'+settings.size+'</output></div>'+
+    '<input id="xiaolanSize" type="range" min="64" max="144" step="4" value="'+settings.size+'" aria-label="'+t('大小')+'"></div>'+
+    '<div class="xiaolan-field-row"><div><strong id="xiaolanBubbleLabel">'+t('气泡')+'</strong><small class="settings-note">'+t('桌宠说话时显示文字气泡。')+'</small></div>'+
+    '<button type="button" id="xiaolanBubble" class="xiaolan-switch'+(settings.bubble?' on':'')+'" role="switch" aria-checked="'+(settings.bubble?'true':'false')+'" aria-labelledby="xiaolanBubbleLabel" data-do="toggle-xiaolan-bubble"><span aria-hidden="true"></span></button></div>'+
+    '<div class="xiaolan-field-row"><div><strong id="xiaolanReduceLabel">'+t('减少动态')+'</strong><small class="settings-note" id="xiaolanReduceNote">'+(settings.reduceMotion===null?t('默认跟随系统；手动调整后以你的选择为准。'):t('已手动设置；可点“跟随系统”恢复。'))+'</small></div>'+
+    '<div class="xiaolan-actions">'+
+    '<button type="button" id="xiaolanReduce" class="xiaolan-switch'+(reduceOn?' on':'')+'" role="switch" aria-checked="'+(reduceOn?'true':'false')+'" aria-labelledby="xiaolanReduceLabel" data-do="toggle-xiaolan-reduce"><span aria-hidden="true"></span></button>'+
+    button('xiaolan-reduce-system',t('跟随系统'),undefined,'text-btn')+'</div></div>'+
+    '<div class="xiaolan-field"><label for="xiaolanSleepAfter">'+t('自动休息')+'</label>'+
+    '<select id="xiaolanSleepAfter">'+sleepOptions.map(([value,label])=>'<option value="'+value+'"'+(value===settings.sleepAfter?' selected':'')+'>'+label+'</option>').join('')+'</select></div>'+
+    (desktop?'':'<p class="settings-note">'+t('小蓝桌宠需要桌面版；当前浏览器中只保存外观参数。')+'</p>')+
+    '<p class="settings-note">'+t('恢复默认值只重置大小、气泡、动态与自动休息，不会改变桌宠开关。')+'</p>'+
+    '<div class="actions xiaolan-dialog-actions">'+
+    '<button type="button" class="secondary" id="xiaolanResetPos" data-do="xiaolan-reset-position"'+(desktop?'':' disabled')+'>'+t('重置位置')+'</button>'+
+    '<button type="button" class="secondary" data-do="xiaolan-reset-defaults">'+t('恢复默认值')+'</button>'+
+    '<button type="button" class="primary" data-do="close-dialog">'+t('完成')+'</button>'+
+    '</div></div>';
+  bindXiaolanDialog();
+  dialog(t('小蓝桌宠设置'),content);
+  xiaolanDialogOpen=true;
+  const target=$('xiaolanSize')||(document.querySelector('#dialog button'));
+  window.setTimeout(()=>{try{target&&target.focus();}catch(_){}},0);
+}
 function renderBasicSettings(){
   const chosen=selectedThemePreference();
-  return '<h3>'+t('基础设置')+'</h3><div class="basic-section"><div class="basic-label">'+t('界面语言')+'</div>'+button('language-menu','<span>'+escapeHTML(basicSettings.language)+'</span>'+icon('down'),undefined,'language-trigger')+'<small class="settings-note">'+t('切换语言后会刷新页面，全部界面文案随之切换。')+'</small></div><div class="basic-section"><div class="basic-label">'+t('主题')+'</div><div class="theme-choices" role="group" aria-label="'+t('选择主题')+'">'+[['system',t('跟随系统')],['light',t('浅色')],['dark',t('深色')]].map(([value,label])=>themePreview(value,label,value===chosen)).join('')+'</div></div><label class="field">'+t('自定义指令')+'<textarea id="instruction" rows="4" aria-describedby="instructionNote" placeholder="'+t('记录你的工作偏好…')+'">'+escapeHTML(basicSettings.instruction)+'</textarea><small id="instructionNote" class="settings-note">'+t('离开输入框后自动保存到本机，并注入系统提示。')+'</small></label>'+button('onboarding',t('重新查看首次引导'),undefined,'secondary')+'<p class="quiet settings-version">'+releaseVersionText()+'</p>';
+  return '<h3>'+t('基础设置')+'</h3><div class="basic-section"><div class="basic-label">'+t('界面语言')+'</div>'+button('language-menu','<span>'+escapeHTML(basicSettings.language)+'</span>'+icon('down'),undefined,'language-trigger')+'<small class="settings-note">'+t('切换语言后会刷新页面，全部界面文案随之切换。')+'</small></div><div class="basic-section"><div class="basic-label">'+t('主题')+'</div><div class="theme-choices" role="group" aria-label="'+t('选择主题')+'">'+[['system',t('跟随系统')],['light',t('浅色')],['dark',t('深色')]].map(([value,label])=>themePreview(value,label,value===chosen)).join('')+'</div></div>'+xiaolanAppearanceMarkup()+'<label class="field">'+t('自定义指令')+'<textarea id="instruction" rows="4" aria-describedby="instructionNote" placeholder="'+t('记录你的工作偏好…')+'">'+escapeHTML(basicSettings.instruction)+'</textarea><small id="instructionNote" class="settings-note">'+t('离开输入框后自动保存到本机，并注入系统提示。')+'</small></label>'+button('onboarding',t('重新查看首次引导'),undefined,'secondary')+'<p class="quiet settings-version">'+releaseVersionText()+'</p>';
 }
 async function uploadSkillFile(input){
   const file=input.files&&input.files[0];
@@ -472,6 +645,8 @@ function modelDialog(index){
     '<p class="quiet">'+t('开启后把上下文上限压到 384K；关闭后恢复原上限。')+'</p>'+
     (config&&Number(config.context)>0&&Number(config.context)<ECONOMY_CONTEXT_LIMIT?'<p class="quiet">'+t('该模型上限低于 384K，保持原值')+'</p>':'')+
     '<details '+(!modelEditLevels.length?'open':'')+'><summary>'+t('高级配置')+'</summary><p class="quiet">'+t('按供应商支持的顺序填写思考档位，至少保留一档。可拖动或用箭头调整顺序。')+'</p><div id="efforts" class="efforts"></div>'+
+    '<label class="field">'+t('思考档位字段')+'<input name="effort_field" value="'+escapeHTML(config?.effort_field||'')+'" placeholder="reasoning_effort" autocomplete="off" spellcheck="false"></label>'+
+    '<p class="quiet">'+t('仅 OpenAI Chat 使用；留空则不发送思考档位。Anthropic / Responses 使用协议自带字段。')+'</p>'+
     '<div class="effort-row"><input class="field-control" id="newEffort" aria-label="'+t('思考档位')+'" placeholder="'+t('填写供应商支持的档位')+'">'+button('add-effort',t('添加'),undefined,'secondary')+'</div></details>'+
     '<div class="actions">'+button('close-dialog',t('取消'),undefined,'secondary')+'<button class="primary">'+t('保存模型')+'</button></div></form>');
   renderModelEditLevels();
@@ -513,6 +688,7 @@ async function changeConfiguredProvider(action){
   if(settingsBusy||!settingsDraft)return;
   const p=providerData.configured?.find(provider=>provider.id===settingsDraft.id);
   if(!p)return;
+  stashProviderForm();
   closeMenu();
   settingsBusy=true;
   const path='/api/providers/'+encodeURIComponent(p.id);
@@ -523,6 +699,7 @@ async function changeConfiguredProvider(action){
     if(!result.ok)throw new Error();
     if(remove){
       providerData.configured=providerData.configured.filter(provider=>provider.id!==p.id);
+      providerDraftCache.delete(p.id);
       renderStrip();
     }else if(result.data?.id===p.id)updateConfiguredProvider(result.data);
     else throw new Error();
@@ -587,6 +764,7 @@ async function saveSettingsProvider(form){
       return;
     }
     updateConfiguredProvider(result.data);
+    providerDraftCache.delete(p.id);
     if(settingsDraft===p)selectSettingsProvider(p.id);
     if(onboardingStep==='provider'&&setupProviderEditing){finishApiSetup();}
     else if(!$('settingsPage').hidden&&settingsTab==='模型')renderSettings();
@@ -604,14 +782,15 @@ function handleSettingsPageAction(action,value,element) {
   if(action==='close-usage'){if(typeof closeUsagePage==='function')closeUsagePage();return true;}
   if(action==='usage-retry'){if(typeof retryUsagePage==='function')retryUsagePage();return true;}
   if(action==='toggle-cache-prewarm'){toggleCachePrewarm();return true;}
+  if(action==='retry-cache-prewarm'){loadAndRenderCachePrewarm(true);return true;}
   if(action==='about-website'){openAboutWebsite();return true;}
   if(action==='install-skill'){const input=$('skillFile');if(input)input.click();return true;}
   if(action==='choose-preset'){beginProviderPreset(value,document.querySelector('[data-do="add-provider"]'));return true;}
   if(action==='choose-preset-site'){const [kind,site]=String(value||'').split(':');startProviderPresetDraft(kind,site);return true;}
-  if(action==='settings-provider'){if(!settingsBusy&&settingsSelectedProviderId!==value){selectSettingsProvider(value);renderSettings();}return true;}
+  if(action==='settings-provider'){if(!settingsBusy&&settingsSelectedProviderId!==value){stashProviderForm();selectSettingsProvider(value);renderSettings();}return true;}
   if(action==='provider-row-menu'){
     if(settingsBusy)return true;
-    if(settingsSelectedProviderId!==value){selectSettingsProvider(value);renderSettings();}
+    if(settingsSelectedProviderId!==value){stashProviderForm();selectSettingsProvider(value);renderSettings();}
     if(!settingsDraft)return true;
     const target=Array.from(document.querySelectorAll('.provider-more')).find(el=>el.dataset.value===value);
     if(target)menu(target,button('settings-toggle-provider',t(settingsDraft.enabled?'关闭供应商':'启用供应商'))+button('settings-delete-provider',t('删除供应商')));
@@ -650,6 +829,37 @@ function handleSettingsPageAction(action,value,element) {
     const resolve=providerRebindResolver;providerRebindResolver=null;
     closeDialog();
     if(resolve)resolve(action==='confirm-provider-rebind');
+    return true;
+  }
+  if(action==='toggle-xiaolan'){
+    if(!(window.xiaolanPetHost&&window.xiaolanPetHost.isDesktop())){toast(t('小蓝桌宠需要桌面版'));return true;}
+    const settings=xiaolanSettingsState();
+    xiaolanApplySettings({enabled:!settings.enabled});
+    return true;
+  }
+  if(action==='xiaolan-settings'){openXiaolanSettingsDialog();return true;}
+  if(action==='toggle-xiaolan-bubble'){
+    const settings=xiaolanSettingsState();
+    xiaolanApplySettings({bubble:!settings.bubble});
+    return true;
+  }
+  if(action==='toggle-xiaolan-reduce'){
+    const settings=xiaolanSettingsState();
+    xiaolanApplySettings({reduceMotion:!xiaolanReduceEffective(settings)});
+    return true;
+  }
+  if(action==='xiaolan-reduce-system'){xiaolanApplySettings({reduceMotion:null});return true;}
+  if(action==='xiaolan-reset-defaults'){
+    const host=window.xiaolanPetHost;
+    if(host&&typeof host.resetDefaults==='function')xiaolanSyncAll(host.resetDefaults());
+    else xiaolanApplySettings({size:96,bubble:true,reduceMotion:null,sleepAfter:180000});
+    toast(t('已恢复默认值'));
+    return true;
+  }
+  if(action==='xiaolan-reset-position'){
+    const host=window.xiaolanPetHost;
+    if(!host||typeof host.isDesktop!=='function'||!host.isDesktop()){toast(t('小蓝桌宠需要桌面版'));return true;}
+    host.resetPosition().then((pos)=>{if(pos)toast(t('位置已重置'));});
     return true;
   }
   if(action==='language-menu'){menu(element,'<div class="language-menu">'+['简体中文','English'].map(name=>button('choose-language','<span>'+escapeHTML(name)+'</span>'+(name===basicSettings.language?icon('check'):''),name,'language-option')).join('')+'</div>');return true;}
@@ -693,7 +903,7 @@ function handleSettingsPageSubmit(form,data) {
       image:data.has('image'),native_search:nativeSearchAllowed(settingsDraft)&&data.has('search'),
       // ultra 是行为档（API 侧固定发 high），不能写进供应商配置。
       efforts:[...modelEditLevels].filter(level=>level!=='ultra'),default_effort:(()=>{const kept=modelEditLevels.filter(level=>level!=='ultra');return kept.includes(previous?.default_effort)?previous.default_effort:kept[0]||'high';})(),
-      protocol:data.get('protocol')||null,economy_context:data.has('economy'),enabled:data.has('enabled')};
+      protocol:data.get('protocol')||null,effort_field:String(data.get('effort_field')||'').trim()||null,economy_context:data.has('economy'),enabled:data.has('enabled')};
     if(index===-1)settingsDraft.models.push(config);else settingsDraft.models[index]=config;
     renderSettings();toast(t('模型已加入草稿，保存供应商后生效'));return true;
   }
@@ -787,7 +997,7 @@ function showApiSetup(){
 }
 
 function finishApiSetup(skipped){
-  setupProviderEditing=false;settingsDraft=null;settingsSelectedProviderId=null;
+  setupProviderEditing=false;settingsDraft=null;settingsSelectedProviderId=null;providerDraftCache.clear();
   onboardingStep='';$('onboarding').hidden=true;$('onboardingContent').classList.remove('api-setup-content');
   try{
     localStorage.setItem('budian-onboarded','true');
@@ -831,6 +1041,15 @@ async function saveBasicSettingsToBackend() {
 document.addEventListener("change", (event) => {
   const target = event.target;
   if (target && target.id === "instruction") saveBasicSettingsToBackend();
+  if (target && target.id === "xiaolanSleepAfter") xiaolanApplySettings({sleepAfter:Number(target.value)});
+});
+document.addEventListener("input", (event) => {
+  const target = event.target;
+  if (!target || target.id !== "xiaolanSize") return;
+  const size=Number(target.value);
+  const out=$("xiaolanSizeOut");
+  if(out)out.textContent=String(size);
+  xiaolanApplySettings({size});
 });
 document.addEventListener("DOMContentLoaded", () => { loadBasicSettingsFromBackend(); });
 if (document.readyState !== "loading") loadBasicSettingsFromBackend();

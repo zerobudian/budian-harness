@@ -12,6 +12,9 @@ class Message:
     tool_call_id: str | None = None
     tool_calls: list[dict[str, Any]] | None = None
     reasoning_content: str | None = None
+    # Opaque provider-native state (for example Anthropic thinking signatures)
+    # that must be replayed verbatim on the next request.  Never render it.
+    provider_state: dict[str, Any] | None = None
 
 
 @dataclass(slots=True)
@@ -31,10 +34,13 @@ class ChatRequest:
 
 @dataclass(slots=True)
 class Chunk:
-    type: Literal["text", "reasoning", "tool_call", "usage", "done"]
+    type: Literal[
+        "text", "reasoning", "tool_call", "usage", "provider_state", "done"
+    ]
     text: str | None = None
     usage: dict[str, Any] | None = None
     tool_call: dict[str, Any] | None = None
+    provider_state: dict[str, Any] | None = None
     finish_reason: str | None = None
     raw: dict[str, Any] | None = None
 

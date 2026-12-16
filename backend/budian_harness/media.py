@@ -27,6 +27,15 @@ DEFAULT_MAX_IMAGES = 8
 MAX_IMAGE_PIXELS = 40_000_000
 Image.MAX_IMAGE_PIXELS = MAX_IMAGE_PIXELS
 
+# Animated images can hide many frames in a tiny compressed file; decoding each
+# frame into an RGBA canvas is what grows memory, not the compressed size.
+# Bound frame count, cumulative decoded pixels, per-frame dimensions and total
+# playback duration so a small GIF/WebP cannot allocate an unbounded buffer.
+MAX_ANIMATION_FRAMES = 120
+MAX_ANIMATION_PIXELS = 10_000_000
+MAX_ANIMATION_DURATION_MS = 120_000
+MAX_ANIMATION_DIMENSION = 8192
+
 _EXTENSION_MIME = {
     ".png": "image/png",
     ".jpg": "image/jpeg",
@@ -134,7 +143,77 @@ def guess_mime(path: Path) -> str:
     return actual
 
 
-def _decode_image(data: bytes, *, max_pixels: int) -> tuple[Image.Image, str]:
+def _frame_duration_ms(image: Image.Image) -> int:
+    try:
+        duration = int(image.info.get("duration", 0) or 0)
+    except (TypeError, ValueError):
+        return 0
+    return max(0, duration)
+
+
+def _check_animation_limits(
+    image: Image.Image,
+    *,
+    max_pixels: int,
+    max_frames: int,
+    max_animation_pixels: int,
+    max_duration_ms: int,
+    max_dimension: int,
+) -> None:
+    """Walk every frame without retaining decoded frames, enforcing bounds."""
+    try:
+        n_frames = int(getattr(image, "n_frames", 1) or 1)
+    except (OSError, ValueError, SyntaxError, EOFError) as exc:
+        raise MediaError("图片数据损坏，无法读取动画帧") from exc
+    if n_frames <= 1:
+        return
+    if n_frames > max_frames:
+        raise MediaError(f"动画帧数超过上限: {n_frames}，最多 {max_frames} 帧")
+    total_pixels = 0
+    total_duration = 0
+    try:
+        for index in range(n_frames):
+            image.seek(index)
+            width, height = image.size
+            if width <= 0 or height <= 0:
+                raise MediaError("图片尺寸无效")
+            if width > max_dimension or height > max_dimension:
+                raise MediaError(
+                    f"动画单帧尺寸超过上限: {width}x{height}，单边最多 {max_dimension} 像素"
+                )
+            pixels = width * height
+            if pixels > max_pixels:
+                raise MediaError(
+                    f"图片像素数超过上限: {width}x{height}，最多 {max_pixels} 像素"
+                )
+            total_pixels += pixels
+            if total_pixels > max_animation_pixels:
+                raise MediaError(
+                    f"动画累计像素超过上限: 超过 {max_animation_pixels} 像素"
+                    f"（当前第 {index + 1} 帧），已拒绝"
+                )
+            total_duration += _frame_duration_ms(image)
+            if total_duration > max_duration_ms:
+                raise MediaError(
+                    f"动画总时长超过上限: 超过 {max_duration_ms} 毫秒"
+                    f"（当前第 {index + 1} 帧），已拒绝"
+                )
+        image.seek(0)
+    except MediaError:
+        raise
+    except (OSError, ValueError, SyntaxError, EOFError) as exc:
+        raise MediaError("图片数据损坏，无法解码动画帧") from exc
+
+
+def _decode_image(
+    data: bytes,
+    *,
+    max_pixels: int,
+    max_frames: int = MAX_ANIMATION_FRAMES,
+    max_animation_pixels: int = MAX_ANIMATION_PIXELS,
+    max_duration_ms: int = MAX_ANIMATION_DURATION_MS,
+    max_dimension: int = MAX_ANIMATION_DIMENSION,
+) -> tuple[Image.Image, str]:
     """Decode ``data`` with Pillow, guarding against bombs and corrupt input."""
     try:
         with warnings.catch_warnings():
@@ -177,6 +256,18 @@ def _decode_image(data: bytes, *, max_pixels: int) -> tuple[Image.Image, str]:
     except (OSError, ValueError, SyntaxError) as exc:
         image.close()
         raise MediaError("图片数据损坏，无法解码") from exc
+    try:
+        _check_animation_limits(
+            image,
+            max_pixels=max_pixels,
+            max_frames=max_frames,
+            max_animation_pixels=max_animation_pixels,
+            max_duration_ms=max_duration_ms,
+            max_dimension=max_dimension,
+        )
+    except MediaError:
+        image.close()
+        raise
     return image, mime
 
 
@@ -189,30 +280,92 @@ def _transpose(image: Image.Image) -> Image.Image:
     return oriented if oriented is not None else image
 
 
-def _encode_animated(image: Image.Image, mime: str) -> bytes:
+def _encode_animated(
+    image: Image.Image,
+    mime: str,
+    *,
+    max_pixels: int = MAX_IMAGE_PIXELS,
+    max_frames: int = MAX_ANIMATION_FRAMES,
+    max_animation_pixels: int = MAX_ANIMATION_PIXELS,
+    max_duration_ms: int = MAX_ANIMATION_DURATION_MS,
+    max_dimension: int = MAX_ANIMATION_DIMENSION,
+) -> bytes:
     frames: list[Image.Image] = []
     durations: list[int] = []
-    for index in range(getattr(image, "n_frames", 1)):
-        image.seek(index)
-        frames.append(image.convert("RGBA"))
-        durations.append(int(image.info.get("duration", 100) or 100))
-    image.seek(0)
-    buffer = io.BytesIO()
-    frames[0].save(
-        buffer,
-        format="GIF" if mime == "image/gif" else "WEBP",
-        save_all=True,
-        append_images=frames[1:],
-        duration=durations,
-        loop=int(image.info.get("loop", 0) or 0),
-    )
-    return buffer.getvalue()
+    n_frames = int(getattr(image, "n_frames", 1) or 1)
+    if n_frames > max_frames:
+        raise MediaError(f"动画帧数超过上限: {n_frames}，最多 {max_frames} 帧")
+    total_pixels = 0
+    total_duration = 0
+    try:
+        for index in range(n_frames):
+            image.seek(index)
+            width, height = image.size
+            if width <= 0 or height <= 0:
+                raise MediaError("图片尺寸无效")
+            if width > max_dimension or height > max_dimension:
+                raise MediaError(
+                    f"动画单帧尺寸超过上限: {width}x{height}，单边最多 {max_dimension} 像素"
+                )
+            pixels = width * height
+            if pixels > max_pixels:
+                raise MediaError(
+                    f"图片像素数超过上限: {width}x{height}，最多 {max_pixels} 像素"
+                )
+            total_pixels += pixels
+            if total_pixels > max_animation_pixels:
+                raise MediaError(
+                    f"动画累计像素超过上限: 超过 {max_animation_pixels} 像素"
+                    f"（当前第 {index + 1} 帧），已拒绝"
+                )
+            duration = _frame_duration_ms(image)
+            total_duration += duration
+            if total_duration > max_duration_ms:
+                raise MediaError(
+                    f"动画总时长超过上限: 超过 {max_duration_ms} 毫秒"
+                    f"（当前第 {index + 1} 帧），已拒绝"
+                )
+            durations.append(duration or 100)
+            frames.append(image.convert("RGBA"))
+        if not frames:
+            raise MediaError("动画没有可编码的帧")
+        image.seek(0)
+        buffer = io.BytesIO()
+        frames[0].save(
+            buffer,
+            format="GIF" if mime == "image/gif" else "WEBP",
+            save_all=True,
+            append_images=frames[1:],
+            duration=durations,
+            loop=int(image.info.get("loop", 0) or 0),
+        )
+        return buffer.getvalue()
+    finally:
+        for frame in frames:
+            frame.close()
 
 
-def _encode_image(image: Image.Image, mime: str) -> bytes:
+def _encode_image(
+    image: Image.Image,
+    mime: str,
+    *,
+    max_pixels: int = MAX_IMAGE_PIXELS,
+    max_frames: int = MAX_ANIMATION_FRAMES,
+    max_animation_pixels: int = MAX_ANIMATION_PIXELS,
+    max_duration_ms: int = MAX_ANIMATION_DURATION_MS,
+    max_dimension: int = MAX_ANIMATION_DIMENSION,
+) -> bytes:
     """Re-encode a decoded image into its true, canonical format."""
     if mime in {"image/gif", "image/webp"} and getattr(image, "is_animated", False):
-        return _encode_animated(image, mime)
+        return _encode_animated(
+            image,
+            mime,
+            max_pixels=max_pixels,
+            max_frames=max_frames,
+            max_animation_pixels=max_animation_pixels,
+            max_duration_ms=max_duration_ms,
+            max_dimension=max_dimension,
+        )
 
     frame = _transpose(image)
     buffer = io.BytesIO()
@@ -241,6 +394,10 @@ def normalize_image(
     stem: str | None = None,
     max_bytes: int = DEFAULT_MAX_IMAGE_BYTES,
     max_pixels: int = MAX_IMAGE_PIXELS,
+    max_frames: int = MAX_ANIMATION_FRAMES,
+    max_animation_pixels: int = MAX_ANIMATION_PIXELS,
+    max_duration_ms: int = MAX_ANIMATION_DURATION_MS,
+    max_dimension: int = MAX_ANIMATION_DIMENSION,
 ) -> NormalizedImage:
     """Validate image bytes and store them with a suffix that matches the bytes.
 
@@ -259,7 +416,14 @@ def normalize_image(
         if hint is not None:
             raise MediaError(f"不支持的图片格式: {hint}，仅支持 PNG/JPEG/GIF/WebP")
 
-    image, mime = _decode_image(data, max_pixels=max_pixels)
+    image, mime = _decode_image(
+        data,
+        max_pixels=max_pixels,
+        max_frames=max_frames,
+        max_animation_pixels=max_animation_pixels,
+        max_duration_ms=max_duration_ms,
+        max_dimension=max_dimension,
+    )
     try:
         if sniffed is not None and sniffed != mime:
             raise MediaError(
@@ -268,7 +432,19 @@ def normalize_image(
         declared = _declared_mime(declared_name)
         reencoded = declared != mime
         try:
-            payload = _encode_image(image, mime) if reencoded else data
+            payload = (
+                _encode_image(
+                    image,
+                    mime,
+                    max_pixels=max_pixels,
+                    max_frames=max_frames,
+                    max_animation_pixels=max_animation_pixels,
+                    max_duration_ms=max_duration_ms,
+                    max_dimension=max_dimension,
+                )
+                if reencoded
+                else data
+            )
         except (OSError, ValueError) as exc:
             raise MediaError(f"图片重新编码失败: {exc}") from exc
     finally:

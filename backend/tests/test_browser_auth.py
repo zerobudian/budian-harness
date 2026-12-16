@@ -35,9 +35,10 @@ def test_browser_session_authenticates_rest_upload_files_and_websocket(tmp_path)
             socket.send_json({'type': 'ping'})
             while socket.receive_json().get('type') != 'pong':
                 pass
-        with pytest.raises(WebSocketDisconnect):
-            with client.websocket_connect(f'/ws/sessions/{sid}', headers={'Origin': 'http://evil.test'}):
-                pass
+        with client.websocket_connect(f'/ws/sessions/{sid}', headers={'Origin': 'http://evil.test'}) as socket:
+            with pytest.raises(WebSocketDisconnect) as excinfo:
+                socket.receive_json()
+            assert excinfo.value.code == 4401
 
 
 def test_bearer_still_works_and_query_token_is_rejected(tmp_path):
@@ -45,9 +46,10 @@ def test_bearer_still_works_and_query_token_is_rejected(tmp_path):
     with TestClient(create_app(settings, provider=MockProvider())) as client:
         headers = {'Authorization': 'Bearer test-secret'}
         sid = client.post('/api/sessions', json={}, headers=headers).json()['id']
-        with pytest.raises(WebSocketDisconnect):
-            with client.websocket_connect(f'/ws/sessions/{sid}?token=test-secret'):
-                pass
+        with client.websocket_connect(f'/ws/sessions/{sid}?token=test-secret') as socket:
+            with pytest.raises(WebSocketDisconnect) as excinfo:
+                socket.receive_json()
+            assert excinfo.value.code == 4401
         with client.websocket_connect(f'/ws/sessions/{sid}', headers=headers) as socket:
             socket.send_json({'type': 'ping'})
             while socket.receive_json().get('type') != 'pong':

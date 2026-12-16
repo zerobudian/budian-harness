@@ -8,7 +8,7 @@ from .base import ChatRequest, Chunk, Provider, ProviderError
 
 
 class RetryingProvider:
-    """Retry only before the first chunk, so a partial answer is never duplicated.
+    """Retry until visible content is emitted, so a partial answer is not duplicated.
 
     Handwritten PRD P12: network-caused API failures retry at most 5 times,
     five seconds apart. The initial HTTP request is included in that budget.
@@ -26,7 +26,11 @@ class RetryingProvider:
             emitted = False
             try:
                 async for chunk in self.inner.stream(request):
-                    emitted = True
+                    # Usage snapshots and opaque provider state are not visible to
+                    # the user; a stream that dies after message_start/usage-only
+                    # can still be retried safely.
+                    if chunk.type in {"text", "reasoning", "tool_call", "done"}:
+                        emitted = True
                     yield chunk
                 return
             except ProviderError as exc:
