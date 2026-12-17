@@ -2,20 +2,20 @@
   "schema": 1,
   "product": "budian-harness",
   "channel": "stable",
-  "version": "1.1.4-1217",
-  "released_at": "2026-12-17T16:58:57+08:00",
-  "commit": "a7aa528110c85d784dace9b0711510bfb10d16d6",
+  "version": "1.1.4-1218",
+  "released_at": "2026-12-17T17:03:53+08:00",
+  "commit": "0bbb2236d3e3ecb1a6c50c2e6acd14f467690d7f",
   "source": {
     "type": "github-archive",
     "repo": "https://github.com/zerobudian/budian-harness",
-    "url": "https://github.com/zerobudian/budian-harness/archive/a7aa528110c85d784dace9b0711510bfb10d16d6.tar.gz",
+    "url": "https://github.com/zerobudian/budian-harness/archive/0bbb2236d3e3ecb1a6c50c2e6acd14f467690d7f.tar.gz",
     "branch": "main",
-    "commit": "a7aa528110c85d784dace9b0711510bfb10d16d6",
-    "sha256": "96cc05e1ebb4d8af7f8f6cb1d035a67cd7622573d8db2d9ca1bf4dc91d9a3f85"
+    "commit": "0bbb2236d3e3ecb1a6c50c2e6acd14f467690d7f",
+    "sha256": "9df954874cbf4679b6d4821e6c8b86c08d390499769a4253922e03be78d115a5"
   },
   "changelog": [
     {
-      "version": "1.1.4-1217",
+      "version": "1.1.4-1218",
       "date": "2026-12-17",
       "changes": [
         "新增 Persistent 持续档位（位于 Ultra 之上）：前端和 ACP 声明 persistent；后端使用 max（无 max 时使用最高支持档）传输并注入持续工作流提示词与 24 小时时间预算（每 12 小时刷新）",
