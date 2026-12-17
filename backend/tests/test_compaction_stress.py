@@ -63,10 +63,10 @@ def test_compaction_reduces_long_trajectory_without_mutating_history():
     assert result.after_tokens < result.before_tokens
     assert events == original
 
-    # 新上下文机制：旧轨迹折进交接摘要，当前用户轮及后续原样保留。
+    # 新上下文机制：旧轨迹折进交接摘要，最近 3 轮原样保留。
     assert result.messages
     assert result.messages[0]["role"] == "user"
-    assert str(result.messages[0]["content"]).startswith("USER-29-")
+    assert str(result.messages[0]["content"]).startswith("USER-27-")
     assert any(
         message["role"] == "assistant"
         and str(message.get("content", "")).startswith("ASSISTANT-29-")
@@ -88,14 +88,21 @@ def test_repeated_compaction_is_stable_and_keeps_new_turns():
     second = compact_events(events, context_limit=60_000)
     assert second.triggered
     assert second.messages
-    assert str(second.messages[0]["content"]).startswith("USER-2-")
+    # 保留最近 4 轮：原轨迹最后一轮 + 新增轨迹的 3 轮。
+    assert str(second.messages[0]["content"]).startswith("USER-19-")
+    assert any(
+        message["role"] == "assistant"
+        and str(message.get("content", "")).startswith("ASSISTANT-19-")
+        for message in second.messages
+    )
     assert any(
         message["role"] == "assistant"
         and str(message.get("content", "")).startswith("ASSISTANT-2-")
         for message in second.messages
     )
-    assert "USER-19-" in second.summary
-    assert "ASSISTANT-19-" in second.summary
+    assert "USER-18-" in second.summary
+    assert "ASSISTANT-18-" in second.summary
+    assert "USER-19-" not in second.summary
     assert second.after_tokens < second.before_tokens
 
 
@@ -126,12 +133,16 @@ async def test_runtime_auto_compacts_at_threshold(tmp_path):
     )
     try:
         messages = runtime._history_messages(session["id"], "tiny")
-        # 旧轨迹折叠进摘要，当前用户轮及之后的事件原样保留。
+        # 旧轨迹折叠进摘要，最近 4 轮原文保留。
         assert messages
         assert messages[0].role == "user"
-        assert messages[0].content.startswith("u9")
+        assert messages[0].content.startswith("u6")
         assert any(
-            message.role == "assistant" and message.content.startswith("a9")
+            message.role == "assistant" and message.content.startswith("a6")
+            for message in messages
+        )
+        assert any(
+            message.role == "user" and message.content.startswith("u9")
             for message in messages
         )
         events = store.all_events(session["id"])

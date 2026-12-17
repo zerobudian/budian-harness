@@ -14,6 +14,7 @@ from budian_harness.prompt_guidance import (
     PERSISTENT_MODE_TUNING,
     PERSISTENT_REFRESH_SECONDS,
     ULTRA_MODE_TUNING,
+    WORKING_STYLE_CONTRACT,
     build_guidance,
     persistent_budget_reminder,
 )
@@ -374,6 +375,25 @@ def test_persistent_does_not_stack_tier_tuning():
     assert "Persistent Mode" in prompt
     assert "Effort tier expectations" not in prompt
     assert "Effort tiers and quality" not in prompt
+
+
+@pytest.mark.parametrize(
+    "kwargs",
+    [
+        {"model": "m", "effort": "high"},
+        {"model": "m", "effort": "ultra"},
+        {"model": "m", "effort": "persistent"},
+        {"is_child": True, "model": "m", "effort": "high"},
+    ],
+)
+def test_working_style_contract_is_injected_in_english_for_every_role(kwargs):
+    prompt = build_guidance(**kwargs)
+    assert WORKING_STYLE_CONTRACT in prompt
+    assert "# Working Style Contract" in prompt
+    assert "Be brief and direct. Lead with the conclusion." in prompt
+    assert "Unless the user explicitly asks, do not commit or push." in prompt
+    assert "inspect git status, git diff, and git log." in prompt
+    assert not _CJK.search(WORKING_STYLE_CONTRACT)
 
 
 def test_children_do_not_get_tier_tuning():

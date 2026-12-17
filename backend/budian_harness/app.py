@@ -70,6 +70,12 @@ from .directives import (
     from_event as directives_from_event,
     merge_update as merge_directives,
 )
+from .experience import (
+    EVENT_TYPE as EXPERIENCE_EVENT,
+    ExperienceError,
+    from_event as experience_from_event,
+    replace as replace_experience,
+)
 from .model_capabilities import effort_capabilities
 from .questions import QuestionError
 from .session_stats import StatsAccumulator, collect_session_stats
@@ -341,6 +347,10 @@ class DirectivesBody(BaseModel):
     user_instruction: str | None = None
     session_rules: str | None = None
     persist_rules: bool = False
+
+
+class ExperienceBody(BaseModel):
+    entries: list[str]
 
 
 class GoalActionBody(BaseModel):
@@ -1617,6 +1627,28 @@ def create_app(
                 append_rules_to_agents_md(Path(session["workspace"]), updated.session_rules)
             except OSError as exc:
                 raise HTTPException(status_code=400, detail=f"写入 AGENTS.md 失败：{exc}") from None
+        return updated.as_event_data()
+
+    @app.get("/api/sessions/{session_id}/experience", dependencies=[Depends(auth)])
+    async def get_experience(session_id: str) -> dict[str, Any]:
+        store: EventStore = app.state.store
+        if store.get_session(session_id) is None:
+            raise HTTPException(status_code=404, detail="session not found")
+        current = experience_from_event(store.latest_event(session_id, EXPERIENCE_EVENT))
+        return current.as_event_data()
+
+    @app.put("/api/sessions/{session_id}/experience", dependencies=[Depends(auth)])
+    async def put_experience(session_id: str, body: ExperienceBody) -> dict[str, Any]:
+        store: EventStore = app.state.store
+        if store.get_session(session_id) is None:
+            raise HTTPException(status_code=404, detail="session not found")
+        current = experience_from_event(store.latest_event(session_id, EXPERIENCE_EVENT))
+        try:
+            updated = replace_experience(current, body.entries, updated_at=utc_now())
+        except ExperienceError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from None
+        if updated.entries != current.entries:
+            store.append_event(session_id, EXPERIENCE_EVENT, updated.as_event_data())
         return updated.as_event_data()
 
     @app.patch("/api/sessions/{session_id}", dependencies=[Depends(auth)])

@@ -33,6 +33,9 @@ let pickerProviderId = null;
 const MODEL_PREF_KEY='budian-model-preference';
 let modelPreferenceRestored=false;
 function readModelPreference(){
+  if(window.BudianClientStore&&window.BudianClientStore.preferences&&typeof window.BudianClientStore.preferences.readModel==='function'){
+    return window.BudianClientStore.preferences.readModel();
+  }
   try{
     const saved=JSON.parse(localStorage.getItem(MODEL_PREF_KEY)||'null');
     if(!saved||typeof saved!=='object')return null;
@@ -47,7 +50,11 @@ function readModelPreference(){
 }
 function saveModelPreference(){
   if(!model)return;
-  try{localStorage.setItem(MODEL_PREF_KEY,JSON.stringify({model,effort,providerId:pickerProviderId||''}));}catch{}
+  if(window.BudianClientStore&&window.BudianClientStore.preferences&&typeof window.BudianClientStore.preferences.writeModel==='function'){
+    window.BudianClientStore.preferences.writeModel({model,effort,providerId:pickerProviderId||''});
+  }else{
+    try{localStorage.setItem(MODEL_PREF_KEY,JSON.stringify({model,effort,providerId:pickerProviderId||''}));}catch{}
+  }
   modelPreferenceRestored=true;
 }
 window.saveModelPreference=saveModelPreference;

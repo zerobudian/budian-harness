@@ -259,7 +259,14 @@ class RecordingProvider:
             in str(message.content)
             for message in request.messages
         )
-        yield Chunk(type="text", text="COMPACTED-SUMMARY" if is_summary else "ok")
+        text = (
+            "## Decisions\n- COMPACTED-SUMMARY\n"
+            "## Files changed\n- (none)\n"
+            "## Current task and remaining work\n- (none)\n"
+            "## Constraints and pitfalls\n- (none)\n"
+            "## Key commands\n- (none)"
+        ) if is_summary else "ok"
+        yield Chunk(type="text", text=text)
         yield Chunk(type="usage", usage={"prompt_tokens": 10, "completion_tokens": 1})
         yield Chunk(type="done")
 

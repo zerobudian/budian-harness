@@ -24,6 +24,16 @@ from budian_harness.tools.base import ToolContext
 from budian_harness.tools.history import ReadHistoryTool, SearchHistoryTool
 
 
+def _templated_summary(marker: str) -> str:
+    return (
+        f"## Decisions\n- {marker}\n"
+        "## Files changed\n- (none)\n"
+        "## Current task and remaining work\n- (none)\n"
+        "## Constraints and pitfalls\n- (none)\n"
+        "## Key commands\n- (none)"
+    )
+
+
 class ScriptedProvider:
     name = "scripted"
 
@@ -172,20 +182,20 @@ def test_handoff_summary_replaces_the_old_trajectory():
     result = compact_events(events, context_limit=limit)
 
     assert result.triggered is True
-    # 新上下文机制：交接摘要覆盖旧历史，当前用户消息及其后的新轨迹原样保留。
+    # 新上下文机制：交接摘要覆盖旧历史，最近 4 轮原文保留。
     assert [message["role"] for message in result.messages] == [
-        "user",
-        "assistant",
-        "tool",
+        "user", "assistant", "user", "assistant",
+        "user", "assistant", "user", "assistant", "tool",
     ]
-    assert result.messages[0]["content"] == "第六问：大结果"
-    assert "Y" * 100 in result.messages[2]["content"]
+    assert result.messages[0]["content"] == "第3问"
+    assert result.messages[-1]["content"].startswith("Y" * 100)
 
     summary = result.summary
-    # 旧用户需求逐字保留，并带 trace 可回读；当前用户消息在 messages 中不重复。
-    for text in ("第一问：读大日志", "第二问：小结果", "第3问", "第4问", "第5问"):
+    # 旧用户需求逐字保留，并带 trace 可回读；最近 4 轮在 messages 中不重复。
+    for text in ("第一问：读大日志", "第二问：小结果"):
         assert text in summary, text
-    assert "第六问：大结果" not in summary
+    for text in ("第3问", "第4问", "第5问", "第六问：大结果"):
+        assert text not in summary
     # 经验区保留工具产出片段与 trace，而不是整段结果。
     assert "[trace:evt_old_big]" in summary
     assert "日志行" in summary
@@ -198,10 +208,8 @@ def test_handoff_summary_replaces_the_old_trajectory():
     assert "evt_old_big" in result.compacted_event_ids
     assert "evt_old_file" in result.compacted_event_ids
     assert result.kept_event_ids == [
-        "evt_recent_user",
-        "evt_recent_assistant",
-        "evt_recent_call",
-        "evt_recent_big",
+        "evt_u3", "evt_a3", "evt_u4", "evt_a4", "evt_u5", "evt_a5",
+        "evt_recent_user", "evt_recent_assistant", "evt_recent_call", "evt_recent_big",
     ]
 
 
@@ -245,8 +253,10 @@ async def test_compaction_trace_ids_read_back_original_events(tmp_path):
     result = compact_events(events, context_limit=limit)
     assert result.triggered is True
 
-    # 旧轨迹折进摘要；当前最后一轮原样保留，摘要里的 [trace:id] 可回读原始事件。
-    assert [message["content"] for message in result.messages] == ["第5问", "第5答"]
+    # 旧轨迹折进摘要；最近 4 轮原样保留，摘要里的 [trace:id] 可回读原始事件。
+    assert [message["content"] for message in result.messages] == [
+        "第2问", "第2答", "第3问", "第3答", "第4问", "第4答", "第5问", "第5答",
+    ]
     assert f"[trace:{tool_event['id']}]" in result.summary
     assert f"[trace:{file_event['id']}]" in result.summary
     marker = re.search(r"\[trace:" + re.escape(tool_event["id"]) + r"\]", result.summary)
@@ -287,7 +297,7 @@ async def test_runtime_auto_compaction_fires_at_85_percent(tmp_path):
 
     event_limit, before = _triggering_limit(store.all_events(session_id))
     provider = ScriptedProvider([
-        [("text", "MODEL-SUMMARY-1")],
+        [("text", _templated_summary("MODEL-SUMMARY-1"))],
         [("text", "完成"), (
             "usage", {"prompt_tokens": 10, "completion_tokens": 2},
         )],
@@ -325,7 +335,7 @@ async def test_runtime_auto_compaction_fires_at_85_percent(tmp_path):
     assert payload["threshold"] == 0.85
     assert payload["before_tokens"] >= 0.85 * event_limit
     assert payload["after_tokens"] < payload["before_tokens"]
-    assert refined["data"]["summary"] == "MODEL-SUMMARY-1"
+    assert "MODEL-SUMMARY-1" in refined["data"]["summary"]
     assert refined["data"]["summary_mode"] == "model"
     assert refined["data"]["refined_from"] == deterministic["id"]
 
@@ -341,8 +351,10 @@ async def test_runtime_auto_compaction_fires_at_85_percent(tmp_path):
         str(message.content) for message in main_requests[-1].messages
     )
     assert "MODEL-SUMMARY-1" in joined
-    assert "u7" + "u" * 500 not in joined
-    assert "a7" + "a" * 800 not in joined
+    assert "u4" + "u" * 500 not in joined
+    assert "a4" + "a" * 800 not in joined
+    assert "u7" + "u" * 500 in joined
+    assert "a7" + "a" * 800 in joined
 
 
 async def test_runtime_feeds_compaction_summary_back_to_the_model(tmp_path):
@@ -363,7 +375,7 @@ async def test_runtime_feeds_compaction_summary_back_to_the_model(tmp_path):
 
     event_limit, _ = _triggering_limit(store.all_events(session_id))
     provider = ScriptedProvider([
-        [("text", "MODEL-SUMMARY-WITH-GOAL")],
+        [("text", _templated_summary("MODEL-SUMMARY-WITH-GOAL"))],
         [("text", "完成")],
     ])
     settings = Settings(

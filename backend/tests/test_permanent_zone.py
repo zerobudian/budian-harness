@@ -28,9 +28,14 @@ def test_messages_are_permanent_and_stay_verbatim():
     assert result.triggered is True
     permanent = set(result.permanent_event_ids)
     assert {"u1", "a1"} <= permanent
-    # 新上下文机制：旧消息折进摘要，当前用户轮原样保留；原始事件永不删除
+    # 新上下文机制：旧消息折进摘要，最近 4 轮原文保留；原始事件永不删除
     # （permanent_event_ids 仍完整）。
-    assert [message["content"] for message in result.messages] == ["追问 5", "回 5"]
+    assert [
+        message["content"] for message in result.messages
+        if message["role"] in {"user", "assistant"} and message["content"]
+    ] == [
+        "追问 2", "回 2", "追问 3", "回 3", "追问 4", "回 4", "追问 5", "回 5",
+    ]
     assert "第一问" in result.summary
     assert "第一答" in result.summary
 
@@ -40,8 +45,10 @@ def test_summary_declares_zone_sizes():
     assert "permanent_zone=" in result.summary
     assert "pinned_in_summary=" in result.summary
     # goal/plan/file 的关键字段仍在摘要里
-    assert "## Current goal" in result.summary
-    assert "## File changes" in result.summary
+    assert "## Current task and remaining work" in result.summary
+    assert "目标" in result.summary
+    assert "步骤" in result.summary
+    assert "## Files changed" in result.summary
     assert "app.py" in result.summary
 
 

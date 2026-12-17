@@ -320,6 +320,68 @@ function createHarness() {
     assign() {},
   };
 
+  const historyEntries = [{ state: null, hash: "" }];
+  let historyIndex = 0;
+  function hashFromUrl(url) {
+    const text = String(url || "");
+    const at = text.indexOf("#");
+    return at >= 0 ? text.slice(at) : "";
+  }
+  function cloneState(state) {
+    return state === undefined ? null : JSON.parse(JSON.stringify(state));
+  }
+  function syncLocationFromHistory() {
+    const entry = historyEntries[historyIndex] || { hash: "" };
+    locationStub.hash = entry.hash;
+    locationStub.href = "http://127.0.0.1:8787/" + entry.hash;
+  }
+  function dispatchPopState() {
+    const evt = {
+      type: "popstate",
+      state: historyStub.state,
+      preventDefault() {},
+      stopPropagation() {},
+    };
+    for (const fn of (windowListeners.get("popstate") || []).slice()) {
+      try { fn.call(context, evt); } catch (e) { vmConsole.error(e); }
+    }
+  }
+  const historyStub = {
+    get length() { return historyEntries.length; },
+    get state() { const entry = historyEntries[historyIndex]; return entry ? entry.state : null; },
+    pushState(state, _title, url) {
+      const hash = hashFromUrl(url);
+      historyEntries.splice(historyIndex + 1);
+      historyEntries.push({ state: cloneState(state), hash });
+      historyIndex = historyEntries.length - 1;
+      syncLocationFromHistory();
+    },
+    replaceState(state, _title, url) {
+      const hash = hashFromUrl(url);
+      historyEntries[historyIndex] = { state: cloneState(state), hash };
+      syncLocationFromHistory();
+    },
+    back() {
+      if (historyIndex <= 0) return;
+      historyIndex -= 1;
+      syncLocationFromHistory();
+      queueMicrotask(dispatchPopState);
+    },
+    forward() {
+      if (historyIndex >= historyEntries.length - 1) return;
+      historyIndex += 1;
+      syncLocationFromHistory();
+      queueMicrotask(dispatchPopState);
+    },
+    go(delta) {
+      const next = historyIndex + Number(delta || 0);
+      if (next < 0 || next >= historyEntries.length || next === historyIndex) return;
+      historyIndex = next;
+      syncLocationFromHistory();
+      queueMicrotask(dispatchPopState);
+    },
+  };
+
   class FakeWebSocket {
     constructor(url) {
       this.url = String(url);
@@ -385,6 +447,7 @@ function createHarness() {
     console: vmConsole,
     document: documentStub,
     location: locationStub,
+    history: historyStub,
     localStorage,
     navigator: { userAgent: "node-phase3-harness", language: "zh-CN" },
     innerWidth: 1280,
@@ -453,7 +516,14 @@ function createHarness() {
     return getElementById(id);
   }
 
+  const loadedScripts = new Set();
   function loadScript(name) {
+    if (name === "app.js") {
+      for (const dependency of ["client-store.js", "client-router.js"]) {
+        if (!loadedScripts.has(dependency)) loadScript(dependency);
+      }
+    }
+    loadedScripts.add(name);
     const source = readDist(name);
     vm.runInContext(source, vmContext, { filename: path.join(DIST, name) });
   }
@@ -468,6 +538,8 @@ function createHarness() {
     fetchCalls,
     wsInstances,
     localStorage,
+    location: locationStub,
+    history: historyStub,
     FakeElement,
     FakeWebSocket,
     getElementById,

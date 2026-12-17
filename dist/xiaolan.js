@@ -141,7 +141,9 @@
 
   function readSettings() {
     try {
-      return sanitize(JSON.parse(localStorage.getItem(STORE_KEY) || 'null'));
+      const prefs = window.BudianClientStore && window.BudianClientStore.preferences;
+      const raw = prefs && typeof prefs.readJson === 'function' ? prefs.readJson(STORE_KEY, null) : JSON.parse(localStorage.getItem(STORE_KEY) || 'null');
+      return sanitize(raw);
     } catch (_) {
       return sanitize(null);
     }
@@ -261,7 +263,9 @@
     const prev = readSettings();
     const incoming = Object.assign({}, prev, patch || {});
     const next = sanitize(incoming);
-    try { localStorage.setItem(STORE_KEY, JSON.stringify(next)); } catch (_) {}
+    const prefs = window.BudianClientStore && window.BudianClientStore.preferences;
+    if (prefs && typeof prefs.writeJson === 'function') prefs.writeJson(STORE_KEY, next);
+    else try { localStorage.setItem(STORE_KEY, JSON.stringify(next)); } catch (_) {}
     if (!opts.positionOnly) applyChange(prev, next);
     if (!opts.silent) emit();
     if (opts.broadcast !== false && !opts.positionOnly) postCommand({ type: 'settings', value: next });
@@ -270,7 +274,9 @@
   function writePosition(x, y) {
     const prev = readSettings();
     const next = sanitize(Object.assign({}, prev, { x, y }));
-    try { localStorage.setItem(STORE_KEY, JSON.stringify(next)); } catch (_) {}
+    const prefs = window.BudianClientStore && window.BudianClientStore.preferences;
+    if (prefs && typeof prefs.writeJson === 'function') prefs.writeJson(STORE_KEY, next);
+    else try { localStorage.setItem(STORE_KEY, JSON.stringify(next)); } catch (_) {}
     emit();
   }
 

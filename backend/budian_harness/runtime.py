@@ -885,12 +885,14 @@ class Runtime:
         events: list[dict[str, Any]],
         prior_digest: str,
         active_event: dict[str, Any] | None,
+        boundary_seq: int | None = None,
     ) -> str:
-        """Combine the pre-boundary handoff with current-turn trailing events.
+        """Combine the pre-boundary handoff with compacted trailing events.
 
-        The deterministic handoff deliberately stops at the latest user
-        message.  Its assistant/tool work after that message would otherwise
-        never reach the summary rewrite.
+        The deterministic handoff stops at the first kept recent turn.  Any
+        assistant/tool work after the active user message that still sits
+        before that boundary must reach the summary rewrite; events at or
+        after the boundary are replayed verbatim and stay out of the summary.
         """
 
         digest = str(prior_digest or "")
@@ -899,10 +901,16 @@ class Runtime:
         active_seq = active_event.get("seq")
         if not isinstance(active_seq, int):
             return digest
+        upper: int | None = None
+        if isinstance(boundary_seq, int) and boundary_seq > 0:
+            upper = boundary_seq - 1
+            if active_seq >= upper:
+                return digest
         trailing = [
             event for event in events
             if isinstance(event.get("seq"), int)
             and event["seq"] > active_seq
+            and (upper is None or event["seq"] <= upper)
             and event.get("type") != "context.compacted"
         ]
         if trailing:
@@ -964,7 +972,11 @@ class Runtime:
                     parts.append(chunk.text)
         except Exception:
             return None
-        return clean_summary("".join(parts), limit=self.COMPACTION_SUMMARY_CHARS)
+        return clean_summary(
+            "".join(parts),
+            limit=self.COMPACTION_SUMMARY_CHARS,
+            require_template=True,
+        )
 
     def _append_model_compaction(
         self,
@@ -978,33 +990,49 @@ class Runtime:
         manual: bool,
         previous_event_id: str | None = None,
         truncation_fallback: bool = False,
+        replay_after_seq: int | None = None,
+        kept_events: int | None = None,
+        compacted_events: int | None = None,
+        kept_messages: list[dict[str, Any]] | None = None,
     ) -> dict[str, Any]:
         """Persist a model-maintained summary and drop the old trajectory.
 
-        The event's ``replay_after_seq`` is the last event before this marker,
-        so later requests replay only events that arrive after compaction.  The
-        active user message is kept separately under ``active_user_event_id``
-        and reinserted verbatim; every other old event (including the current
-        turn's assistant/tool loop) lives only in the summary.
+        The event's ``replay_after_seq`` normally points at the last event
+        before the kept recent turns, so later requests replay those turns
+        verbatim.  ``active_user_event_id`` remains for older markers whose
+        replay starts at the marker itself; every older event lives only in
+        the summary.
         """
 
         active_event = self._latest_visible_user_event(session_id)
         active_item = self._provider_user_item(active_event)
-        after_tokens = self._compaction_after_tokens(
-            [active_item] if active_item is not None else [], summary,
+        if replay_after_seq is None:
+            replay_after_seq = self.store.last_event_seq(session_id)
+        if kept_messages is None:
+            kept_messages = [active_item] if active_item is not None else []
+        kept_count = (
+            int(kept_events)
+            if kept_events is not None
+            else (1 if active_item is not None else 0)
         )
+        compacted_count = (
+            int(compacted_events)
+            if compacted_events is not None
+            else max(0, total_events - kept_count)
+        )
+        after_tokens = self._compaction_after_tokens(kept_messages, summary)
         event = self._append(session_id, "context.compacted", {
             "model": model,
             "manual": manual,
             "before_tokens": before_tokens,
             "after_tokens": after_tokens,
             "threshold": threshold,
-            "kept_events": 1 if active_item is not None else 0,
-            "compacted_events": max(0, total_events - (1 if active_item is not None else 0)),
+            "kept_events": kept_count,
+            "compacted_events": compacted_count,
             "summary": summary,
             "summary_mode": "model",
             "summary_source": "deterministic" if truncation_fallback else "model",
-            "replay_after_seq": self.store.last_event_seq(session_id),
+            "replay_after_seq": int(replay_after_seq),
             "active_user_event_id": (active_event or {}).get("id"),
             **({"refined_from": previous_event_id} if previous_event_id else {}),
         })
@@ -1028,7 +1056,18 @@ class Runtime:
             if item.get("type") != "context.compacted"
         ]
         active_event = self._latest_visible_user_event(session_id)
-        digest = self._compaction_digest(events, deterministic_digest, active_event)
+        replay_after_seq = data.get("replay_after_seq")
+        if isinstance(replay_after_seq, int):
+            boundary_seq = replay_after_seq + 1
+        else:
+            boundary_seq = None
+            replay_after_seq = self.store.last_event_seq(session_id)
+        digest = self._compaction_digest(
+            events, deterministic_digest, active_event, boundary_seq,
+        )
+        kept_items, _ = self.store.provider_messages_since(
+            session_id, replay_after_seq, include_reminders=True,
+        )
         active_data = (active_event or {}).get("data") if isinstance((active_event or {}).get("data"), dict) else {}
         previous_id = None
         previous_summary = ""
@@ -1095,6 +1134,10 @@ class Runtime:
                 threshold=float(data.get("threshold") or self.settings.compact_threshold),
                 manual=bool(data.get("manual")),
                 previous_event_id=event_id,
+                replay_after_seq=replay_after_seq,
+                kept_events=data.get("kept_events"),
+                compacted_events=data.get("compacted_events"),
+                kept_messages=kept_items,
             )
         except Exception as exc:  # noqa: BLE001 - deterministic compaction is still valid
             self._publish_compaction_event(session_id, "context.compaction_finished", {
@@ -1359,7 +1402,9 @@ class Runtime:
         active_data = (
             active_event.get("data") if isinstance((active_event or {}).get("data"), dict) else {}
         )
-        digest = self._compaction_digest(events, result.summary, active_event)
+        digest = self._compaction_digest(
+            events, result.summary, active_event, result.boundary_seq,
+        )
         deterministic = digest[: self.COMPACTION_SUMMARY_CHARS]
         self._publish_compaction_event(session_id, "context.compacting", {
             "manual": True,
@@ -1390,10 +1435,16 @@ class Runtime:
             })
             raise
         summary = generated or deterministic
-        active_item = self._provider_user_item(active_event)
-        after_tokens = self._compaction_after_tokens(
-            [active_item] if active_item is not None else [], summary,
+        replay_after_seq = self._replay_after_seq(
+            events,
+            result.kept_event_ids,
+            self.store.last_event_seq(session_id),
+            result.boundary_seq,
         )
+        kept_items, _ = self.store.provider_messages_since(
+            session_id, replay_after_seq, include_reminders=True,
+        )
+        after_tokens = self._compaction_after_tokens(kept_items, summary)
         # 压缩不能反而变大：若投影后 token 更多（大结果、CJK 低估、摘要过长），
         # 就不注入这份摘要，如实标记未压缩，避免"压缩成功"却把上下文顶爆。
         if after_tokens >= result.before_tokens:
@@ -1423,6 +1474,10 @@ class Runtime:
                 threshold=result.threshold,
                 manual=True,
                 truncation_fallback=generated is None,
+                replay_after_seq=replay_after_seq,
+                kept_events=len(result.kept_event_ids),
+                compacted_events=len(result.compacted_event_ids),
+                kept_messages=kept_items,
             )
         except Exception as exc:  # noqa: BLE001 - report failure instead of a stuck UI
             self._publish_compaction_event(session_id, "context.compaction_finished", {

@@ -152,11 +152,13 @@ def test_multiple_compaction_runs_preserve_each_current_instruction_tail() -> No
         rebuild_after_seq=compaction_seq,
     )
     assert second_result.triggered is True
-    assert second_result.messages[0] == {"role": "user", "content": second}
-    assert "TAILMARK-RUN2" in second_result.messages[0]["content"]
-    # Older run's instruction is summarized, not leaked into the current messages.
-    assert all("TAILMARK-RUN1" not in str(m.get("content")) for m in second_result.messages)
-    assert "STARTMARK-RUN1" in second_result.summary
+    # 最近两轮（RUN1、RUN2）都原文保留；更早的旧历史进摘要。
+    assert second_result.messages[0] == {"role": "user", "content": first}
+    assert second_result.messages[2] == {"role": "user", "content": second}
+    assert "TAILMARK-RUN2" in second_result.messages[2]["content"]
+    assert "TAILMARK-RUN1" in str(second_result.messages[0]["content"])
+    assert "STARTMARK-RUN1" not in second_result.summary
+    assert "旧需求：查看大日志" in second_result.summary
     assert "TAILMARK-RUN2" not in second_result.summary
 
     # Repeating the projection with the same inputs is deterministic.
@@ -213,17 +215,20 @@ def test_incremental_projection_replays_from_last_user_message() -> None:
     )
 
     assert result.triggered is True
-    assert result.messages == [
+    assert result.messages[0] == {"role": "user", "content": "旧一轮追问"}
+    assert result.messages[-2:] == [
         {"role": "user", "content": current},
         {"role": "assistant", "content": "处理当前指令"},
     ]
-    assert result.kept_event_ids == [current_id, "evt_a_incr"]
-    # Events between the old compaction point and the last user message are
-    # summarized, not replayed as messages.
-    assert "evt_u_after" in result.compacted_event_ids
-    assert "evt_a_after" in result.compacted_event_ids
+    assert result.kept_event_ids == [
+        "evt_u_after", "evt_a_after2", "evt_r_after", current_id, "evt_a_incr",
+    ]
+    # Events before the first kept recent turn are summarized.
+    assert "evt_u_old" in result.compacted_event_ids
+    assert "evt_a_old" in result.compacted_event_ids
     assert "TAILMARK-INCR" not in result.summary
-    assert "旧一轮追问" in result.summary
+    assert "旧一轮追问" not in result.summary
+    assert "旧需求：查看大日志" in result.summary
 
 
 def test_long_instruction_tail_never_lives_only_in_truncated_summary() -> None:
@@ -241,8 +246,11 @@ def test_long_instruction_tail_never_lives_only_in_truncated_summary() -> None:
     result = compact_events(history.events, context_limit=2_000, threshold=0.85)
 
     assert result.triggered is True
-    assert result.kept_event_ids[0] == user_id
-    user_message = result.messages[0]
+    assert user_id in result.kept_event_ids
+    user_message = next(
+        message for message in result.messages
+        if message["role"] == "user" and message["content"] == instruction
+    )
     assert user_message["role"] == "user"
     assert user_message["content"] == instruction
     assert "STARTMARK-LONGTASK" in user_message["content"]

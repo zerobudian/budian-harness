@@ -1,14 +1,14 @@
-"""前端竞态路径的源码契约（2026-12-14 审查后固化的四处行为）。
+"""前端竞态与渲染契约中仍需锁定的内部不变量。
 
-这些行为发生在「运行中导航」「队列撤回 / 插话」「弱网重发」这类难以在
-测试里稳定复现的时序上，所以锁住源码里的关键判定，防止回归：
+运行中切回会话、按 id 撤回队列、队列索引同步、弱网保留 pending、旧 transient
+与迟到回执、停止回执、思考回放重建都已改为真实行为测试，见
+test_phase3_node.py 的 Node VM 场景。这里只保留难以稳定复现或属于渲染性能、
+可访问性、局部补丁签名的源码契约：
 
-1. 运行中切会话：只拦「别的」会话，必须放行正在运行的那个；
-   否则从首页（home 不拦）出去就再也回不来，只能按发送键取消运行。
-2. 队列撤回 / 插话按队列 id 定位，不再按文本匹配（重复文本会撤错）。
-3. 本地 splice 队列时同步 splice 权威 id 数组，索引才不会错位。
-4. 弱网错误分支若判断请求可能已到后端，必须保留 pending 记录，
-   否则 user.message 回执找不到对账对象，同一条用户消息会被再 push 一次。
+- 事件处理异常时回滚 lastSeq，避免事件永久丢失；
+- live region 的可访问性标记与“只播报新事件”的新鲜度判断；
+- 回填期间渲染合批的定时策略（性能约束）；
+- 过程/思考展开选择进入槽位签名，局部补丁不能复用旧节点。
 """
 
 from pathlib import Path
@@ -18,33 +18,6 @@ DIST = Path(__file__).resolve().parents[2] / "dist"
 
 def _read(name: str) -> str:
     return (DIST / name).read_text(encoding="utf-8")
-
-
-def test_switching_back_to_running_session_is_allowed():
-    app = _read("app.js")
-    assert "case 'session': if(busy&&value!==active){toast(t('请先停止当前运行，再切换会话'));break;}" in app
-
-
-def test_queue_withdraw_targets_queue_id_not_text():
-    bridge = _read("api-bridge.js")
-    # 撤回入口把 id 传下去
-    assert "withdrawQueued(sid, queueId, text)" in bridge
-    # 有 id 就直接按 id 删；只有拿不到 id 时才退回文本匹配
-    assert "let id = queueId;" in bridge
-    assert "if (!id) {" in bridge
-
-
-def test_local_queue_splice_keeps_authoritative_ids_in_sync():
-    bridge = _read("api-bridge.js")
-    assert "bridge.queueIds.splice(index, 1)" in bridge
-
-
-def test_network_error_keeps_pending_when_run_may_be_alive():
-    bridge = _read("api-bridge.js")
-    # pending 清理必须落在「没有活跃 run」的分支里
-    alive = bridge.index('say(t("网络中断，运行仍在继续"));')
-    cleanup = bridge.index("removePendingByMsg(msg);", bridge.index("} catch (e) {", bridge.index("let result;")))
-    assert cleanup > alive, "网络错误分支提前删了 pending，会造成用户消息重复"
 
 
 def test_read_screen_announcement_skips_replayed_history():
@@ -74,18 +47,6 @@ def test_replay_backfill_render_batching():
     assert "Math.max(wait, 140)" in bridge, "回填期间必须放大渲染间隔"
     assert 'payload.type === "replay.completed"' in bridge, "收到回填结束要立即补渲染"
     assert "replayIdleTimer" in bridge, "小会话没有 replay.completed，需要静默判定"
-
-
-def test_reasoning_replay_rebuilds_thinking_step():
-    """刷新后历史只有 assistant.message.reasoning，没有 reasoning.delta。
-
-    若只在已存在 think- 步骤时才挂正文，思考行会永远消失、无法展开；
-    回放必须按 message_id + step 重建步骤。
-    """
-    bridge = _read("api-bridge.js")
-    assert "let thought = message.tools.find(item => item && item.id === stepId);" in bridge
-    assert 'thought = { type: "thinking", id: stepId, seconds: null, active: false };' in bridge
-    assert "thought.reasoning = thought.reasoning || data.reasoning;" in bridge
 
 
 def test_completed_trace_defaults_closed_and_choices_survive_slot_signatures():
@@ -128,41 +89,3 @@ def test_completed_trace_defaults_closed_and_choices_survive_slot_signatures():
 
     assert "traceOpenChoice.set(trace.dataset.traceKey,{open:!trace.open,runId:trace.dataset.runId||''});" in app
     assert "cotOpenChoice.set(value,!open);" in app
-
-
-def test_stale_transient_after_replayed_terminal_cannot_resurrect_busy():
-    """P0：终端事件之后补发的旧 transient（assistant.delta / run.status）不能把 busy 点亮。
-
-    WS 重连回放时，回放期间排队的 transient 没有 seq，旧实现会在已回放的
-    run.completed 之后把它转发给前端；前端 assistant.delta 又 setBusy(true)，
-    而不会再有第二个终态事件，页面就永久卡在“运行中”。
-    """
-    bridge = _read("api-bridge.js")
-    assert (
-        'if (event.transient && typeof event.anchor_seq === "number" && event.anchor_seq < meta.lastSeq) return;'
-        in bridge
-    ), "前端必须丢弃落后于已处理序号（anchor_seq）的旧 transient"
-    assert "terminalEpoch: 0," in bridge
-    assert bridge.count("meta.terminalEpoch += 1;") >= 3, "四个终态路径都应推进终态代次"
-
-
-def test_late_202_409_receipts_cannot_rearm_busy_after_terminal():
-    """发送请求在途期间 run 已终态时，迟到的 202/409 不能再次 setBusy(true)。"""
-    bridge = _read("api-bridge.js")
-    assert "const requestTerminalEpoch = meta.terminalEpoch;" in bridge
-    guard = "if (isVisibleSession(sid) && meta.terminalEpoch === requestTerminalEpoch) setBusy(true);"
-    assert bridge.count(guard) == 2, "202 与 409 两个分支都必须比对终态代次"
-
-
-def test_cancel_ack_for_terminal_run_clears_stuck_busy():
-    """取消请求返回“run 已终态”时，若终态事件丢失，必须按回执清 busy。
-
-    反馈 P0 里用户正是按停止键也无法退出运行中（旧实现只提示“已请求停止运行”）。
-    """
-    bridge = _read("api-bridge.js")
-    assert "const finishEnded = () => {" in bridge
-    assert "if (meta.activeRunId !== runId) return;" in bridge, "期间已有新 run 时不能误清"
-    assert (
-        'payload.cancelled === false && ["completed", "failed", "cancelled", "interrupted"].includes(status)'
-        in bridge
-    )

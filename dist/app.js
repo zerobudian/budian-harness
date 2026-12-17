@@ -10,6 +10,17 @@ const escapeHTML = value => String(value).replace(/[&<>"']/g, char => ({"&":"&am
 // i18n.js 是首个 defer 脚本，先于本文件执行，这里可直接调用注册。
 if (typeof i18nRegister === 'function') i18nRegister({
   '新建对话':'New chat','设置':'Settings','工作区':'Workspace','置顶':'Pinned','正在压缩上下文':'Compacting context','已压缩上下文':'Context compacted',
+  '记忆':'Memory','当前会话记忆':'Current session memory','仅当前会话':'This session only','重新读取':'Reload','统计浮窗':'Stats panel',
+  '会话记忆仅对真实会话可用':'Session memory is available for real sessions only','打开一个真实会话后，可在这里查看和编辑当前会话的指令与经验。':'Open a real session to view and edit its instructions and experience here.',
+  '正在读取会话记忆…':'Loading session memory…','读取会话记忆失败':'Failed to load session memory',
+  '当前指令':'Current instructions','对当前会话生效':'Applies to this session','用户指令':'User instruction','当前想完成什么、最新要求…':'What to accomplish now, latest requirements…',
+  '会话规则':'Session rules','只适用于当前会话的规则…':'Rules for this session only…','保存指令':'Save instructions','保存中…':'Saving…','清空指令':'Clear instructions',
+  '会话经验':'Session experience','可复用结论，每行一条':'Reusable conclusions, one per line','经验列表':'Experience list','一行一条经验…':'One experience per line…',
+  '最多 12 条，单条 300 字，总计 1200 字；保存时按完整列表替换。':'Up to 12 entries, 300 chars each, 1200 chars total; saving replaces the full list.',
+  '保存经验':'Save experience','清空经验':'Clear experience','已清空当前会话指令':"Cleared this session's instructions",'已保存当前会话指令':"Saved this session's instructions",
+  '已清空当前会话经验':"Cleared this session's experience",'已保存当前会话经验':"Saved this session's experience",'保存失败':'Save failed',
+  '经验超出限制：最多 12 条，单条 300 字，总计 1200 字':'Experience exceeds limits: up to 12 entries, 300 chars each, 1200 chars total',
+  '指令超出长度限制':'Instructions exceed the length limit',
   '收起会话栏':'Hide sessions','关闭会话栏':'Close sessions',
   '运行中':'Running','已完成':'Completed','已结束':'Stopped','已失败':'Failed','已终止':'Killed','工作中':'Working','运行失败':'Run failed',
   '子智能体':'Sub-agent','子代理':'Sub-agents','本轮子代理':'Sub-agents this round','全部子代理':'All sub-agents','向子代理发送消息':'Message the sub-agent','发送给子代理':'Send to sub-agent',
@@ -133,13 +144,13 @@ function icon(name) { return '<svg viewBox="0 0 24 24" fill="none" stroke="curre
 function icons() { document.querySelectorAll('[data-icon]').forEach(el => { el.innerHTML=icon(el.dataset.icon); }); }
 // label 只用于图标按钮：没有它读屏软件只会念「按钮」（会话行「⋯」曾实测无名称）。
 const button = (action, text, value, cls, label) => '<button type="button" class="'+(cls || 'menu-row')+'" data-do="'+action+'"'+(value === undefined ? '' : ' data-value="'+escapeHTML(value)+'"')+(label ? ' aria-label="'+escapeHTML(label)+'" title="'+escapeHTML(label)+'"' : '')+'>'+text+'</button>';
-const files = {
+files = {
   'App.py': { path:'src/App.py', plus:29, minus:3, lines:['from harness import Workspace','', 'workspace = Workspace("harness-web")', '-workspace.layout = "single"', '+workspace.layout = "three-column"', '+workspace.sidebar.collapsible = True', '+workspace.inspector.tabs = ["task", "files", "agents"]', '', '+workspace.composer.permissions = "full"', '+workspace.composer.slash_commands = True', '+workspace.render()'] },
   'ui.css': {path:'web/ui.css',plus:18,minus:2,lines:[':root {','  --background: #ffffff;','+  --foreground: #202020;','+  --sidebar-width: 216px;','}', '.workspace {','-  display: block;','+  display: grid;','+  grid-template-columns: 216px 1fr 310px;','}']},
   'plan.md': {path:'plan.md',plus:12,minus:0,lines:['# 工作区首页实施计划','','- [x] 阅读手写 PRD 与工作区约定','- [x] 搭建三栏布局与输入框','- [ ] 完成任务与文件预览','- [ ] 检查窄屏交互和键盘操作']},
   'AGENTS.md': {path:'AGENTS.md',plus:0,minus:0,lines:['# Workspace instructions','','- 使用中文与用户交流','- 保持组件简单、清晰','- 工具结果默认折叠','- 展开后最多显示五行，支持滚动'] }
 };
-let sessions = [
+sessions = [
   {id:'demo',name:'项目开发',workspace:'不点 AI',pin:true,messages:[],demo:true,agents:[
     {id:'agent-a1',name:'梳理项目结构',status:'completed',messages:[]},
     {id:'agent-a2',name:'实现输入区',status:'running',messages:[]},
@@ -149,11 +160,11 @@ let sessions = [
   {id:'notes',name:'Runtime 开发',workspace:'不点 AI',messages:[]},
   {id:'audit',name:'代码审计',workspace:'不点 AI',messages:[]}
 ];
-let workspaceNames=[...new Set(sessions.map(session=>session.workspace))];
+workspaceNames=[...new Set(sessions.map(session=>session.workspace))];
 try{const saved=JSON.parse(localStorage.getItem('budian-workspaces')||'[]');if(Array.isArray(saved))workspaceNames=[...new Set([...workspaceNames,...saved.filter(name=>typeof name==='string'&&name.trim())])];}catch{}
-let homeWorkspace=workspaceNames[0];
-let active='demo', isHome=true, tab='task', selectedFile='App.py', openFiles=['App.py'], busy=false, timer, queue=[], refs=[], statusPreviewOpen=false, statusHoverTimer;
-let permission='full', model='deepseek-flash', effort='max', goalPaused=false;
+homeWorkspace=workspaceNames[0];
+active='demo';isHome=true;tab='task';selectedFile='App.py';openFiles=['App.py'];busy=false;queue=[];refs=[];let timer,statusPreviewOpen=false,statusHoverTimer;
+permission='full';model='deepseek-flash';effort='max';goalPaused=false;
 // 斜杠命令清单：优先读 slash-commands.js 暴露的 window.BudianSlashCommands，
 // 脚本缺失时用同一份 5 条兜底，保证建议面板不空。
 const FALLBACK_SLASH_COMMANDS=[
@@ -167,7 +178,7 @@ function slashCommandEntries(){
   const catalog=Array.isArray(window.BudianSlashCommands)&&window.BudianSlashCommands.length?window.BudianSlashCommands:FALLBACK_SLASH_COMMANDS;
   return catalog.filter(item=>item&&item.name).map(item=>[String(item.name),t(String(item.hint||item.hintEn||''))]);
 }
-let runStartedAt=null,runClock=null,thinkingTimer=null,toolTimer=null,streamTimer=null,activeRunMessage=null,runToken=0;
+runStartedAt=null;activeRunMessage=null;let runClock=null,thinkingTimer=null,toolTimer=null,streamTimer=null,runToken=0;
 // 自动开合只由运行状态推导；这里只保存用户显式选择。
 // trace key -> {open, runId}，Cot step id -> boolean。
 const traceOpenChoice=new Map();
@@ -176,6 +187,9 @@ let renderedConversation=null,renderedTraceState=new Map(),selectedTraceDiff=nul
 // P16-1/P11：子代理卡片计时器、子代理详情缓存、文件文本预览缓存。
 let agentClock=null,agentDetail=null,agentOverviewTimer=null;
 let agentOverview={agents:[],background:[],at:0};
+// 右栏「记忆」：只加载当前会话的 directives / experience，草稿按会话隔离。
+let memoryRequestGeneration=0;
+let sessionMemory={sessionId:null,status:'idle',data:null,error:'',saving:'',notice:'',drafts:null,generation:0};
 // 右栏「统计」：卡片由 session-stats.js 挂载；整栏重绘时复用它，避免轮询/滚动被打断。
 let sessionStatsView=null,sessionStatsSession=null,sessionStatsTimer=null;
 const filePreviews=new Map();
@@ -210,10 +224,10 @@ window.fetch=function(input,init){
   }catch{}
   return request;
 };
-let tasks=[true,true,false,false];
-let goalText='完成工作区首页原型';
-let goalActive=true;
-let contextTokens=0;
+tasks=[true,true,false,false];
+goalText='完成工作区首页原型';
+goalActive=true;
+contextTokens=0;
 let questionIndex=0;
 let selectedAgent=null;
 let onboardingStep='';
@@ -372,25 +386,26 @@ function newSession(preserveReferences=false) {
   queue=[];
   renderQueue();
 }
-const referenceDrafts=new Map();
-const promptDrafts=new Map();
-let referenceDraftKey='home', referenceDraftRevision=0;
+let referenceDraftRevision=0;
 function switchReferenceDraft(key) {
   referenceDraftRevision++;
   if(key===referenceDraftKey)return;
   referenceDrafts.set(referenceDraftKey,refs);
-  promptDrafts.set(referenceDraftKey,$('prompt').value);
+  if(typeof window.BudianClientStore?.setDraft==='function')window.BudianClientStore.setDraft(referenceDraftKey,$('prompt').value);
+  else promptDrafts.set(referenceDraftKey,$('prompt').value);
   referenceDraftKey=key;
   refs=referenceDrafts.get(key)||[];
-  $('prompt').value=promptDrafts.get(key)||'';
+  $('prompt').value=typeof window.BudianClientStore?.getDraft==='function'?window.BudianClientStore.getDraft(key):(promptDrafts.get(key)||'');
   renderReferences();
 }
 function adoptReferenceDraft(key) {
   referenceDraftRevision++;
   referenceDrafts.delete(referenceDraftKey);
-  promptDrafts.delete(referenceDraftKey);
+  if(typeof window.BudianClientStore?.setDraft==='function')window.BudianClientStore.setDraft(referenceDraftKey,'');
+  else promptDrafts.delete(referenceDraftKey);
   referenceDraftKey=key;
   referenceDrafts.set(key,refs);
+  if(typeof window.BudianClientStore?.setDraft==='function')window.BudianClientStore.setDraft(key,$('prompt').value);
 }
 function renderQueue() {
   const box=$('queue');
@@ -413,8 +428,8 @@ function compressContext() {
   renderStrip();
 }
 
-let providers=[{id:'deepseek',name:'DeepSeek',url:'https://api.deepseek.com',protocol:'OpenAI Chat',models:['deepseek-flash'],context:1000000,image:true,search:true},{id:'opencode',name:'OpenCode Go',preset:'opencode-go',url:'https://opencode.ai/inference/go',protocol:'按模型自动',models:[...openCodeGoPresetModels],context:1000000,image:true,search:true},{id:'glm',name:'GLM',preset:'glm',url:'https://open.bigmodel.cn/api/paas/v4',protocol:'OpenAI Chat',models:['glm-5.4','glm-5.3-flash'],context:1000000,image:true,search:false},{id:'minimax',name:'MiniMax',preset:'minimax',url:'https://api.minimax.cn/v1',protocol:'OpenAI Chat',models:['MiniMax-M4','DeepSeek-Flash'],context:1000000,image:true,search:false},{id:'minimax-mplan',name:'MiniMax M Plan',preset:'minimax-mplan',url:'https://api.minimax.cn/anthropic',protocol:'Anthropic Messages',models:['MiniMax-M4','DeepSeek-Flash'],context:1000000,image:true,search:false}];
-let providerIndex=0, settingsTab='基础', efforts=['low','high','max'];
+providers=[{id:'deepseek',name:'DeepSeek',url:'https://api.deepseek.com',protocol:'OpenAI Chat',models:['deepseek-flash'],context:1000000,image:true,search:true},{id:'opencode',name:'OpenCode Go',preset:'opencode-go',url:'https://opencode.ai/inference/go',protocol:'按模型自动',models:[...openCodeGoPresetModels],context:1000000,image:true,search:true},{id:'glm',name:'GLM',preset:'glm',url:'https://open.bigmodel.cn/api/paas/v4',protocol:'OpenAI Chat',models:['glm-5.4','glm-5.3-flash'],context:1000000,image:true,search:false},{id:'minimax',name:'MiniMax',preset:'minimax',url:'https://api.minimax.cn/v1',protocol:'OpenAI Chat',models:['MiniMax-M4','DeepSeek-Flash'],context:1000000,image:true,search:false},{id:'minimax-mplan',name:'MiniMax M Plan',preset:'minimax-mplan',url:'https://api.minimax.cn/anthropic',protocol:'Anthropic Messages',models:['MiniMax-M4','DeepSeek-Flash'],context:1000000,image:true,search:false}];
+providerIndex=0;settingsTab='基础';efforts=['low','high','max'];
 const current=()=>sessions.find(s=>s.id===active);
 const toastItems=new Map();
 let toastSeq=0;
@@ -1924,7 +1939,7 @@ function renderFeed() {
   const replaying=!!(window.__budianApiBridgeDebug?.state?.replaying);
   const follow=!sameView||(!replaying&&isNearScrollEnd(feed,48));
   const scrollTop=feed.scrollTop;
-  if(!sameView){resetConversationOverrides();selectedTraceDiff=null;textPreview=null;agentOverview={agents:[],background:[],at:0};}
+  if(!sameView){resetSessionMemory();resetConversationOverrides();selectedTraceDiff=null;textPreview=null;agentOverview={agents:[],background:[],at:0};}
   renderedTraceState=sameView&&!replaying?readTraceView(conversation):new Map();
   const focusKey=sameView?traceFocusKey(document.activeElement):'';
   renderedConversation=viewId;
@@ -2503,11 +2518,11 @@ function renderInspector() {
   const agent=selectedAgentRecord();
   if(tab==='agent'&&!agent)tab='agents';
   $('rightTitle').textContent=t('工作区');
-  // 4 个真 tab + 「统计」按钮：统计打开的是浮窗（用户裁定），不是面板视图，
-  // 所以它不能是 role="tab"（否则读屏会认为它选中但面板没换）。tablist 只包 4 个 tab。
-  const tabNames=[['task','list','To Do'],['goal','target',t('目标')],['agents','robot',t('子代理')],['files','file',t('文件')]];
+  // 5 个真 tab + 「统计」按钮：统计打开的是浮窗（用户裁定），不是面板视图，
+  // 所以它不能是 role="tab"（否则读屏会认为它选中但面板没换）。tablist 只包真 tab。
+  const tabNames=[['task','list','To Do'],['goal','target',t('目标')],['agents','robot',t('子代理')],['files','file',t('文件')],['memory','brain',t('记忆')]];
   const tabsHTML=tabNames.map(([id,symbol,label])=>'<button type="button" class="inspector-tab" role="tab" id="panel-tab-'+id+'" data-do="inspector-tab" data-value="'+id+'" aria-controls="inspectorBody" aria-selected="'+(statusTab===id)+'" tabindex="'+(statusTab===id?'0':'-1')+'">'+icon(symbol)+'<span>'+label+'</span>'+(id==='agents'&&runningAgentCount()?'<small>'+runningAgentCount()+'</small>':'')+'</button>').join('');
-  const statsButton='<button type="button" class="inspector-tab inspector-tab-action" data-do="stats-open" aria-haspopup="dialog" title="'+t('统计浮窗')+'">'+icon('chart')+'<span>'+t('统计')+'</span></button>';
+  const statsButton='<button type="button" class="inspector-tab inspector-tab-action" data-do="stats-open" aria-haspopup="dialog" aria-label="'+t('统计浮窗')+'" title="'+t('统计浮窗')+'">'+icon('chart')+'<span>'+t('统计')+'</span></button>';
   $('inspectorTabs').hidden=false;
   $('inspectorTabs').removeAttribute('role');
   $('inspectorTabs').setAttribute('aria-label',t('工作区面板'));
@@ -2539,6 +2554,7 @@ function renderInspector() {
     if(!html)html='<div class="panel-empty">'+icon('file')+'<strong>'+t('还没有文件改动')+'</strong><span>'+t('文件差异会在任务执行后出现在这里。')+'</span></div>';
   }
   if(tab==='goal') html=goalContents();
+  if(tab==='memory') html=memoryContents();
   if(tab==='agents') html=agentsContents();
   if(tab==='stats') {
     const usable=Boolean(session&&!session.demo&&session.id);
@@ -2593,6 +2609,159 @@ function taskContents() {
   if(!items.length)return '<div class="panel-empty">'+icon('list')+'<strong>'+t('当前没有 To Do 计划')+'</strong><span>'+t('输入 /plan 描述步骤，即可建立本轮任务清单。')+'</span>'+button('revise-plan',t('创建计划'),undefined,'panel-empty-action')+'</div>';
   const completed=items.filter(item=>item.status==='completed').length,total=items.length;
   return '<section class="todo-panel"><div class="todo-summary"><div><span>'+t('本轮计划')+'</span><strong>To Do</strong></div><span class="todo-count">'+completed+' / '+total+'</span></div><div class="todo-progress" role="progressbar" aria-label="'+t('计划完成度')+'" aria-valuemin="0" aria-valuemax="'+total+'" aria-valuenow="'+completed+'"><span style="width:'+Math.round(completed/total*100)+'%"></span></div><div class="checklist">'+items.map((item,index)=>'<label><input type="checkbox" data-task="'+index+'" '+(item.status==='completed'?'checked':'')+'><span>'+escapeHTML(item.text||t('未命名计划项'))+'</span></label>').join('')+'</div><div class="todo-plan-link">'+button('file',icon('file')+'<span>'+t('打开 plan.md')+'</span>'+icon('chevron'),'plan.md','panel-row')+'</div></section>';
+}
+
+const SESSION_MEMORY_LIMITS={user_instruction:750,session_rules:500,experience_items:12,experience_item:300,experience_total:1200};
+function resetSessionMemory(){memoryRequestGeneration++;sessionMemory={sessionId:null,status:'idle',data:null,error:'',saving:'',notice:'',drafts:null,generation:memoryRequestGeneration};}
+function sessionMemorySid(){
+  const session=current();
+  return session&&!session.demo&&session.id?String(session.id):null;
+}
+function sessionMemoryDrafts(data){
+  const directives=data&&data.directives?data.directives:{};
+  const entries=data&&data.experience&&Array.isArray(data.experience.entries)?data.experience.entries:[];
+  return {
+    user_instruction:String(directives.user_instruction||''),
+    session_rules:String(directives.session_rules||''),
+    experience:entries.join('\n'),
+  };
+}
+function memoryExperienceStats(text){
+  const lines=String(text||'').split(/\r?\n/).map(line=>line.trim()).filter(Boolean);
+  const items=[...new Set(lines)];
+  return {
+    count:lines.length,
+    items,
+    total:items.reduce((sum,item)=>sum+item.length,0),
+    max:items.reduce((value,item)=>Math.max(value,item.length),0),
+  };
+}
+function ensureSessionMemory(sid,force=false){
+  if(!sid)return;
+  if(!force&&sessionMemory.sessionId===sid&&(sessionMemory.status==='loading'||sessionMemory.status==='ready'))return;
+  const same=sessionMemory.sessionId===sid;
+  const generation=++memoryRequestGeneration;
+  sessionMemory={
+    sessionId:sid,status:'loading',data:same?sessionMemory.data:null,error:'',saving:'',
+    notice:'',drafts:same?sessionMemory.drafts:null,generation,
+  };
+  if(tab==='memory'&&sessionMemorySid()===sid)setTimeout(()=>{if(tab==='memory'&&sessionMemorySid()===sid&&sessionMemory.generation===generation)renderInspector();},0);
+  (async()=>{
+    try{
+      const headers={Accept:'application/json'};
+      const [dres,eres]=await Promise.all([
+        fetch('/api/sessions/'+encodeURIComponent(sid)+'/directives',{headers}),
+        fetch('/api/sessions/'+encodeURIComponent(sid)+'/experience',{headers}),
+      ]);
+      const [dbody,ebody]=await Promise.all([dres.json().catch(()=>({})),eres.json().catch(()=>({}))]);
+      if(!dres.ok)throw new Error(dbody.detail||('HTTP '+dres.status));
+      if(!eres.ok)throw new Error(ebody.detail||('HTTP '+eres.status));
+      if(sessionMemory.sessionId!==sid||sessionMemory.generation!==generation||sessionMemorySid()!==sid)return;
+      const data={directives:dbody,experience:ebody};
+      sessionMemory={...sessionMemory,status:'ready',data,error:'',drafts:sessionMemoryDrafts(data)};
+    }catch(error){
+      if(sessionMemory.sessionId!==sid||sessionMemory.generation!==generation||sessionMemorySid()!==sid)return;
+      sessionMemory={...sessionMemory,status:'error',error:String((error&&error.message)||error||'')};
+    }
+    if(tab==='memory'&&sessionMemorySid()===sid)renderInspector();
+  })();
+}
+function updateMemoryCounter(id){
+  const drafts=sessionMemory.drafts;
+  if(!drafts)return;
+  const field=id==='memoryInstruction'?'user_instruction':id==='memoryRules'?'session_rules':id==='memoryExperience'?'experience':null;
+  if(!field)return;
+  const key=id==='memoryInstruction'?'instruction':id==='memoryRules'?'rules':'experience';
+  const node=document.querySelector('[data-memory-count="'+key+'"]');
+  if(!node)return;
+  if(key==='instruction')node.textContent=drafts.user_instruction.length+' / '+SESSION_MEMORY_LIMITS.user_instruction;
+  else if(key==='rules')node.textContent=drafts.session_rules.length+' / '+SESSION_MEMORY_LIMITS.session_rules;
+  else {
+    const stats=memoryExperienceStats(drafts.experience);
+    node.textContent=stats.items.length+' / '+SESSION_MEMORY_LIMITS.experience_items+' 条 · 总计 '+stats.total+' / '+SESSION_MEMORY_LIMITS.experience_total+' 字';
+  }
+}
+function updateMemoryDraft(target){
+  if(!target||!sessionMemory.drafts)return;
+  const field=target.id==='memoryInstruction'?'user_instruction':target.id==='memoryRules'?'session_rules':target.id==='memoryExperience'?'experience':null;
+  if(!field)return;
+  sessionMemory.drafts[field]=String(target.value==null?'':target.value);
+  sessionMemory.notice='';
+  sessionMemory.error='';
+  updateMemoryCounter(target.id);
+}
+async function saveSessionMemory(kind,clear){
+  const sid=sessionMemorySid();
+  if(!sid||!sessionMemory.drafts||sessionMemory.saving||sessionMemory.sessionId!==sid)return;
+  const drafts=sessionMemory.drafts;
+  const generation=Number(sessionMemory.generation||0);
+  let url,body,notice;
+  if(kind==='directives'){
+    if(!clear&&(drafts.user_instruction.length>SESSION_MEMORY_LIMITS.user_instruction||drafts.session_rules.length>SESSION_MEMORY_LIMITS.session_rules)){
+      sessionMemory.error=t('指令超出长度限制');
+      if(tab==='memory')renderInspector();
+      return;
+    }
+    body={user_instruction:clear?'':drafts.user_instruction,session_rules:clear?'':drafts.session_rules};
+    url='/api/sessions/'+encodeURIComponent(sid)+'/directives';
+    notice=clear?t('已清空当前会话指令'):t('已保存当前会话指令');
+  }else{
+    const stats=memoryExperienceStats(drafts.experience);
+    if(!clear&&(stats.items.length>SESSION_MEMORY_LIMITS.experience_items||stats.max>SESSION_MEMORY_LIMITS.experience_item||stats.total>SESSION_MEMORY_LIMITS.experience_total)){
+      sessionMemory.error=t('经验超出限制：最多 12 条，单条 300 字，总计 1200 字');
+      if(tab==='memory')renderInspector();
+      return;
+    }
+    body={entries:clear?[]:stats.items};
+    url='/api/sessions/'+encodeURIComponent(sid)+'/experience';
+    notice=clear?t('已清空当前会话经验'):t('已保存当前会话经验');
+  }
+  sessionMemory.saving=kind;sessionMemory.notice='';sessionMemory.error='';
+  if(tab==='memory')renderInspector();
+  try{
+    const res=await fetch(url,{method:'PUT',headers:{'Content-Type':'application/json',Accept:'application/json'},body:JSON.stringify(body)});
+    const payload=await res.json().catch(()=>({}));
+    if(!res.ok)throw new Error(payload.detail||('HTTP '+res.status));
+    if(sessionMemory.sessionId!==sid||sessionMemory.generation!==generation||sessionMemorySid()!==sid)return;
+    if(kind==='directives'){
+      sessionMemory.data={...sessionMemory.data,directives:payload};
+      sessionMemory.drafts={...sessionMemory.drafts,user_instruction:String(payload.user_instruction||''),session_rules:String(payload.session_rules||'')};
+    }else{
+      sessionMemory.data={...sessionMemory.data,experience:payload};
+      sessionMemory.drafts={...sessionMemory.drafts,experience:(Array.isArray(payload.entries)?payload.entries:[]).join('\n')};
+    }
+    sessionMemory.saving='';sessionMemory.notice=notice;
+    if(tab==='memory')renderInspector();
+    toast(notice);
+  }catch(error){
+    if(sessionMemory.sessionId!==sid||sessionMemory.generation!==generation||sessionMemorySid()!==sid)return;
+    sessionMemory.saving='';
+    sessionMemory.error=String((error&&error.message)||error||t('保存失败'));
+    if(tab==='memory')renderInspector();
+  }
+}
+function memoryContents(){
+  const sid=sessionMemorySid();
+  if(!sid)return '<div class="panel-empty">'+icon('brain')+'<strong>'+t('会话记忆仅对真实会话可用')+'</strong><span>'+t('打开一个真实会话后，可在这里查看和编辑当前会话的指令与经验。')+'</span></div>';
+  if(sessionMemory.sessionId!==sid)ensureSessionMemory(sid);
+  if(sessionMemory.sessionId!==sid||(sessionMemory.status==='loading'&&!sessionMemory.data))return '<div class="memory-panel"><p class="quiet">'+t('正在读取会话记忆…')+'</p></div>';
+  if(sessionMemory.status==='error'&&!sessionMemory.data)return '<div class="memory-panel"><div class="panel-empty">'+icon('alert')+'<strong>'+t('读取会话记忆失败')+'</strong><span>'+escapeHTML(sessionMemory.error||'')+'</span>'+button('memory-refresh',t('重新读取'),undefined,'panel-empty-action')+'</div></div>';
+  const drafts=sessionMemory.drafts||sessionMemoryDrafts(sessionMemory.data);
+  const saving=Boolean(sessionMemory.saving);
+  const notice=sessionMemory.notice?'<p class="memory-notice" role="status">'+escapeHTML(sessionMemory.notice)+'</p>':'';
+  const error=sessionMemory.error?'<p class="memory-error" role="alert">'+escapeHTML(sessionMemory.error)+'</p>':'';
+  const stats=memoryExperienceStats(drafts.experience);
+  return '<section class="memory-panel" aria-label="'+t('当前会话记忆')+'">'
+    +'<div class="memory-head"><span class="memory-scope">'+icon('brain')+'<span>'+t('仅当前会话')+'</span></span><button type="button" class="text-btn" data-do="memory-refresh">'+t('重新读取')+'</button></div>'
+    +notice+error
+    +'<section class="memory-section"><div class="memory-section-head"><strong>'+t('当前指令')+'</strong><small>'+t('对当前会话生效')+'</small></div>'
+    +'<label class="memory-field">'+t('用户指令')+'<textarea id="memoryInstruction" maxlength="'+SESSION_MEMORY_LIMITS.user_instruction+'" rows="3" placeholder="'+escapeHTML(t('当前想完成什么、最新要求…'))+'">'+escapeHTML(drafts.user_instruction)+'</textarea><span class="memory-counter" data-memory-count="instruction">'+drafts.user_instruction.length+' / '+SESSION_MEMORY_LIMITS.user_instruction+'</span></label>'
+    +'<label class="memory-field">'+t('会话规则')+'<textarea id="memoryRules" maxlength="'+SESSION_MEMORY_LIMITS.session_rules+'" rows="3" placeholder="'+escapeHTML(t('只适用于当前会话的规则…'))+'">'+escapeHTML(drafts.session_rules)+'</textarea><span class="memory-counter" data-memory-count="rules">'+drafts.session_rules.length+' / '+SESSION_MEMORY_LIMITS.session_rules+'</span></label>'
+    +'<div class="memory-actions"><button type="button" class="primary" data-do="memory-save-directives" '+(saving?'disabled':'')+'>'+t(saving==='directives'?'保存中…':'保存指令')+'</button><button type="button" class="secondary" data-do="memory-clear-directives" '+(saving?'disabled':'')+'>'+t('清空指令')+'</button></div></section>'
+    +'<section class="memory-section"><div class="memory-section-head"><strong>'+t('会话经验')+'</strong><small>'+t('可复用结论，每行一条')+'</small></div>'
+    +'<label class="memory-field">'+t('经验列表')+'<textarea id="memoryExperience" rows="6" placeholder="'+escapeHTML(t('一行一条经验…'))+'">'+escapeHTML(drafts.experience)+'</textarea><span class="memory-counter" data-memory-count="experience">'+stats.items.length+' / '+SESSION_MEMORY_LIMITS.experience_items+' 条 · 总计 '+stats.total+' / '+SESSION_MEMORY_LIMITS.experience_total+' 字</span></label>'
+    +'<p class="memory-hint">'+t('最多 12 条，单条 300 字，总计 1200 字；保存时按完整列表替换。')+'</p>'
+    +'<div class="memory-actions"><button type="button" class="primary" data-do="memory-save-experience" '+(saving?'disabled':'')+'>'+t(saving==='experience'?'保存中…':'保存经验')+'</button><button type="button" class="secondary" data-do="memory-clear-experience" '+(saving?'disabled':'')+'>'+t('清空经验')+'</button></div></section></section>';
 }
 
 function fileRow(name) { const f=files[name];return button('file',icon('file')+'<span class="panel-name">'+escapeHTML(name)+'</span><span class="diff-count"><span class="add">+'+f.plus+'</span><span class="del">−'+f.minus+'</span></span>',name,'panel-row'); }
@@ -3375,6 +3544,11 @@ document.addEventListener('click', event=>{
     case 'compress': compressContext();break;
     case 'goal': openInspector('goal');break;
     case 'edit-goal': goalDialog();$('goalForm')?.elements.goal.focus();break;
+    case 'memory-refresh': ensureSessionMemory(sessionMemorySid(),true);break;
+    case 'memory-save-directives': saveSessionMemory('directives',false);break;
+    case 'memory-clear-directives': saveSessionMemory('directives',true);break;
+    case 'memory-save-experience': saveSessionMemory('experience',false);break;
+    case 'memory-clear-experience': saveSessionMemory('experience',true);break;
     case 'pause-goal': {
       if(bridgeGoalSid()){
         const goal=currentGoalRecord(),action=goal&&goal.status==='paused'?'resume':'pause';
@@ -3612,6 +3786,10 @@ document.addEventListener('submit',event=>{
     }
   }
 });
+document.addEventListener('input',event=>{
+  const target=event.target;
+  if(target&&(target.id==='memoryInstruction'||target.id==='memoryRules'||target.id==='memoryExperience'))updateMemoryDraft(target);
+});
 document.addEventListener('change',event=>{
   const el=event.target;
   if(el.dataset.task!==undefined){
@@ -3848,5 +4026,20 @@ document.addEventListener('budian:session-stats-close',event=>{
 });
 icons();renderFeed();updateDrawers();
 document.documentElement.dataset.motionReady="true";
+
+try {
+  if ($('prompt') && referenceDraftKey === 'home') {
+    $('prompt').value = typeof window.BudianClientStore?.getDraft === 'function'
+      ? window.BudianClientStore.getDraft('home')
+      : ($('prompt').value || '');
+  }
+} catch (_) { /* drafts are best effort */ }
+window.addEventListener('pagehide', () => {
+  try {
+    if ($('prompt') && typeof window.BudianClientStore?.setDraft === 'function') {
+      window.BudianClientStore.setDraft(referenceDraftKey, $('prompt').value);
+    }
+  } catch (_) { /* drafts are best effort */ }
+});
 
 startApplication();

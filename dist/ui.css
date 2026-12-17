@@ -1610,6 +1610,24 @@ body { font-size:var(--fs-14); line-height:1.6; }
 .inspector .panel-title { font-size:var(--fs-13); font-weight:600; }
 .inspector .panel-row { min-height:40px; font-size:var(--fs-13); }
 
+/* 右栏「记忆」：只展示当前会话的指令与经验，表单在窄栏内纵向排布。 */
+.memory-panel { display:grid; gap:12px; }
+.memory-head { display:flex; align-items:center; justify-content:space-between; gap:8px; }
+.memory-scope { display:inline-flex; align-items:center; gap:6px; color:var(--muted); font-size:var(--fs-12); }
+.memory-scope svg { width:14px; height:14px; }
+.memory-section { display:grid; gap:10px; padding:12px; border:1px solid var(--line); border-radius:10px; background:var(--soft); }
+.memory-section-head { display:flex; align-items:baseline; justify-content:space-between; gap:8px; }
+.memory-section-head strong { font-size:var(--fs-13); font-weight:650; }
+.memory-section-head small,.memory-hint,.memory-counter { color:var(--muted); font-size:11px; line-height:1.45; }
+.memory-field { display:grid; gap:6px; min-width:0; color:var(--muted); font-size:var(--fs-12); }
+.memory-field textarea { box-sizing:border-box; width:100%; min-height:72px; padding:8px 10px; resize:vertical; border:1px solid var(--line); border-radius:8px; background:var(--panel); color:var(--ink); font:inherit; font-size:var(--fs-12); line-height:1.5; }
+.memory-field textarea:focus { outline:2px solid var(--accent); outline-offset:-1px; border-color:transparent; }
+.memory-counter { font-family:var(--mono); text-align:right; }
+.memory-actions { display:flex; flex-wrap:wrap; gap:8px; }
+.memory-notice,.memory-error { margin:0; padding:8px 10px; border-radius:8px; font-size:var(--fs-12); line-height:1.45; }
+.memory-notice { background:var(--accent-bg); color:var(--accent); }
+.memory-error { background:var(--red-bg); color:var(--red); }
+
 /* ---------- 7. 深色主题：去掉蓝灰混色，回到中性近黑 + 单一强调色 ---------- */
 :root[data-theme="dark"] .chat-mode .main,
 :root[data-theme="dark"] .home-mode .main { background:var(--panel); }

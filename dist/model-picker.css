@@ -2480,7 +2480,7 @@ button.agent-runtime-row:hover { background:var(--hover); }
   .agent-card-state { flex: 0 0 auto; width: 100%; margin-left: 24px; justify-content: flex-start; }
 }
 
-/* tab 条：4 个真 tab 放在 tablist 里，「统计」作为独立按钮留在同一行。 */
+/* tab 条：真 tab 放在 tablist 里，「统计」作为独立图标按钮留在同一行。 */
 .inspector .inspector-tabs { gap: 2px; }
 .inspector .inspector-tablist { display: flex; flex: 1 1 auto; min-width: 0; gap: 1px; }
 .inspector .inspector-tablist > .inspector-tab { flex: 1 1 0; }

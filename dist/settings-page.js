@@ -414,13 +414,15 @@ function mountSettingsPage(content) {
   if(previousKey){
     if(previousProvider===$('providerForm')?.dataset.providerId&&$('providerKey')){
       previousKey.type='password';
-      $('providerKey').replaceWith(previousKey);
+      if(typeof $('providerKey').replaceWith==='function')$('providerKey').replaceWith(previousKey);
     }else previousKey.value='';
   }
-  if(location.hash!=='#settings')history.pushState({page:'settings',returnHash:location.hash},'','#settings');
+  if(typeof window.BudianRouter?.push==='function'){
+    if(window.BudianRouter.current().page!=='settings')window.BudianRouter.push('#settings');
+  }else if(location.hash!=='#settings')history.pushState({page:'settings',returnHash:location.hash},'','#settings');
   $('settingsPage').scrollTop=0;
 }
-function closeSettingsPage() {
+function closeSettingsPage(options) {
   if(typeof hideUsagePage==='function')hideUsagePage();
   closeMenu();
   if($('dialog').open)closeDialog();
@@ -433,11 +435,23 @@ function closeSettingsPage() {
   settingsDraft=null;
   settingsSelectedProviderId=null;
   providerDraftCache.clear();
-  if(location.hash==='#settings'){
-    let returnHash=(history.state&&typeof history.state.returnHash==='string')?history.state.returnHash:'';
-    if(returnHash==='#settings'||returnHash==='#usage')returnHash='';
-    const state=returnHash.startsWith('#session/')?{page:'session'}:{page:'home'};
-    history.replaceState(state,'',location.pathname+location.search+returnHash);
+  if(!(options&&options.fromRoute)){
+    const router=window.BudianRouter;
+    const route=router?router.current():null;
+    const onSettings=route?route.page==='settings':location.hash==='#settings';
+    if(onSettings){
+      const historyState=router?router.state():(typeof history!=='undefined'&&history?history.state:null);
+      let returnHash=(historyState&&typeof historyState.returnHash==='string')?historyState.returnHash:'';
+      if(returnHash==='#settings'||returnHash==='#usage')returnHash='';
+      if(router&&historyState&&historyState.page==='settings'&&historyState.fromApp===true){
+        router.back();
+      }else if(router){
+        router.replace(returnHash);
+      }else if(location.hash==='#settings'){
+        const state=returnHash.startsWith('#session/')?{page:'session'}:{page:'home'};
+        history.replaceState(state,'',location.pathname+location.search+returnHash);
+      }
+    }
   }
   renderStrip();
   settingsReturnFocus?.focus?.();
@@ -463,7 +477,8 @@ function xiaolanSettingsState(){
   try{
     const host=window.xiaolanPetHost;
     if(host&&typeof host.getSettings==='function')return host.getSettings();
-    const raw=JSON.parse(localStorage.getItem(XIAOLAN_STORE_KEY)||'null')||{};
+    const prefs=window.BudianClientStore&&window.BudianClientStore.preferences;
+    const raw=(prefs&&typeof prefs.readJson==='function'?prefs.readJson(XIAOLAN_STORE_KEY,null):JSON.parse(localStorage.getItem(XIAOLAN_STORE_KEY)||'null'))||{};
     const sleep=Number(raw.sleepAfter);
     return {
       enabled:raw.enabled===true,
@@ -517,7 +532,9 @@ function xiaolanApplySettings(patch){
   if(host&&typeof host.setSettings==='function')state=host.setSettings(patch);
   else{
     const next=Object.assign(xiaolanSettingsState(),patch);
-    try{localStorage.setItem(XIAOLAN_STORE_KEY,JSON.stringify(next));}catch(_){}
+    const prefs=window.BudianClientStore&&window.BudianClientStore.preferences;
+    if(prefs&&typeof prefs.writeJson==='function')prefs.writeJson(XIAOLAN_STORE_KEY,next);
+    else try{localStorage.setItem(XIAOLAN_STORE_KEY,JSON.stringify(next));}catch(_){}
     state=next;
   }
   xiaolanSyncAll(state);
@@ -1089,15 +1106,23 @@ window.addEventListener('submit',event=>{
   handleSettingsPageSubmit(form,form.id==='modelForm'?new FormData(form):null);
 },true);
 
-window.addEventListener('popstate',()=>{
-  if(location.hash==='#usage'){
+function handleRouteChange(route){
+  if(route.page==='usage'){
     if(typeof openUsagePage==='function')openUsagePage({history:false});
     return;
   }
   const wasUsage=typeof hideUsagePage==='function'&&hideUsagePage();
-  if(location.hash==='#settings')renderSettings();
-  else if(!$('settingsPage').hidden||wasUsage)closeSettingsPage();
-});
+  if(route.page==='settings')renderSettings();
+  else if(!$('settingsPage').hidden||wasUsage)closeSettingsPage({fromRoute:true});
+}
+if(window.BudianRouter&&typeof window.BudianRouter.onRoute==='function'){
+  window.BudianRouter.onRoute(handleRouteChange);
+}else{
+  window.addEventListener('popstate',()=>{
+    const hash=location.hash;
+    handleRouteChange({page:hash==='#usage'?'usage':hash==='#settings'?'settings':'other'});
+  });
+}
 $('dialog').addEventListener('close',()=>{
   if($('dialog').open)return;
   clearRevealedKey();
@@ -1123,7 +1148,8 @@ document.addEventListener('change',event=>{
   if(event.target&&event.target.id==='skillFile')uploadSkillFile(event.target);
 });
 function restoreSettingsPageFromHash(attempt=0){
-  if(location.hash!=='#settings')return;
+  const page=window.BudianRouter?window.BudianRouter.current().page:(location.hash==='#settings'?'settings':'');
+  if(page!=='settings')return;
   let onboarded=false;
   try{onboarded=localStorage.getItem('budian-onboarded')==='true';}
   catch(_){onboarded=true;}

@@ -81,6 +81,249 @@ def test_persistent_survives_run_started_sync():
     assert json.loads(data["pref"])["effort"] == "persistent", data
 
 
+def test_route_flow_syncs_store_and_browser_history():
+    data = _run("route_flow")
+    initial = data["initial"]
+    assert initial["active"] == "s2" and initial["isHome"] is False
+    assert initial["hash"] == "#session/s2"
+    assert initial["route"] == {
+        "page": "session", "id": "s2", "hash": "#session/s2", "sessionId": "s2",
+    }
+    assert initial["storeActive"] == "s2"
+    assert initial["storeRoute"]["page"] == "session"
+    assert initial["storeRoute"]["sessionId"] == "s2"
+
+    settings = data["settings"]
+    assert settings["hash"] == "#settings"
+    assert settings["route"]["page"] == "settings"
+    assert settings["route"]["sessionId"] == "s2"
+    assert settings["history"] == {
+        "page": "settings",
+        "returnHash": "#session/s2",
+        "sessionId": "s2",
+        "fromApp": True,
+    }
+    assert settings["settingsHidden"] is False
+    assert settings["usageHidden"] is True
+    assert settings["appHidden"] is True
+    assert settings["active"] == "s2"
+
+    usage = data["usage"]
+    assert usage["hash"] == "#usage"
+    assert usage["route"]["page"] == "usage"
+    assert usage["route"]["sessionId"] == "s2"
+    assert usage["history"]["returnHash"] == "#settings"
+    assert usage["history"]["sessionId"] == "s2"
+    assert usage["usageHidden"] is False
+    assert usage["settingsHidden"] is True
+    assert usage["appHidden"] is True
+
+    for state in (data["backSettings"], data["forwardSettings"]):
+        assert state["hash"] == "#settings"
+        assert state["settingsHidden"] is False
+        assert state["usageHidden"] is True
+        assert state["appHidden"] is True
+        assert state["active"] == "s2"
+        assert state["storeRoute"]["page"] == "settings"
+    for state in (data["backSession"],):
+        assert state["hash"] == "#session/s2"
+        assert state["settingsHidden"] is True
+        assert state["usageHidden"] is True
+        assert state["appHidden"] is False
+        assert state["active"] == "s2"
+        assert state["storeRoute"] == {
+            "page": "session", "id": "s2", "hash": "#session/s2", "sessionId": "s2",
+        }
+    assert data["forwardUsage"]["hash"] == "#usage"
+    assert data["forwardUsage"]["usageHidden"] is False
+    assert data["forwardUsage"]["settingsHidden"] is True
+
+
+def test_refresh_restores_session_behind_settings_and_usage():
+    data = _run("route_refresh")
+    settings = data["settingsState"]
+    assert settings["active"] == "s2" and settings["isHome"] is False
+    assert settings["hash"] == "#settings"
+    assert settings["route"]["page"] == "settings"
+    assert settings["route"]["sessionId"] == "s2"
+    assert settings["history"]["sessionId"] == "s2"
+    assert settings["settingsHidden"] is False
+    assert settings["appHidden"] is True
+
+    settings_back = data["settingsBack"]
+    assert settings_back["hash"] == "#session/s2"
+    assert settings_back["active"] == "s2"
+    assert settings_back["settingsHidden"] is True
+    assert settings_back["appHidden"] is False
+
+    usage = data["usageState"]
+    assert usage["active"] == "s2" and usage["isHome"] is False
+    assert usage["hash"] == "#usage"
+    assert usage["route"]["page"] == "usage"
+    assert usage["route"]["sessionId"] == "s2"
+    assert usage["history"]["sessionId"] == "s2"
+    assert usage["usageHidden"] is False
+    assert usage["settingsHidden"] is True
+    assert usage["appHidden"] is True
+
+    usage_back_settings = data["usageBackSettings"]
+    assert usage_back_settings["hash"] == "#settings"
+    assert usage_back_settings["active"] == "s2"
+    assert usage_back_settings["settingsHidden"] is False
+    assert usage_back_settings["usageHidden"] is True
+    assert usage_back_settings["appHidden"] is True
+
+    usage_back_session = data["usageBackSession"]
+    assert usage_back_session["hash"] == "#session/s2"
+    assert usage_back_session["active"] == "s2"
+    assert usage_back_session["settingsHidden"] is True
+    assert usage_back_session["usageHidden"] is True
+    assert usage_back_session["appHidden"] is False
+
+
+def test_prompt_drafts_survive_session_switch_and_reload():
+    data = _run("draft_persistence")
+    assert data["s1Draft"] == ""
+    assert data["restored"] == "s2 draft"
+    assert data["saved"] == {"s2": "s2 draft"}
+    assert data["reloaded"] == "s2 draft"
+    assert data["reloadedState"]["active"] == "s2"
+    assert data["reloadedState"]["hash"] == "#session/s2"
+    assert data["reloadedState"]["route"]["id"] == "s2"
+    assert data["reloadedState"]["storeActive"] == "s2"
+    assert json.loads(data["shared"]) == {"active": "s2", "sessions": 2}
+
+
+def test_running_session_switch_allows_returning_to_running_session():
+    data = _run("running_session_switch")
+    assert data["running"] == {"busy": True, "active": "s1", "isHome": False}
+    assert data["home"] == {"busy": True, "active": "s1", "isHome": True}
+    assert data["blocked"]["active"] == "s1"
+    assert data["blocked"]["isHome"] is True
+    assert data["blocked"]["toast"] == "请先停止当前运行，再切换会话"
+    assert data["allowed"] == {"busy": True, "active": "s1", "isHome": False}
+
+
+def test_queue_withdraw_targets_ids_and_keeps_local_indexes_synced():
+    data = _run("queue_withdraw_by_id")
+    assert data["afterFirst"]["queue"] == ["same", "same"]
+    assert data["afterSecond"]["queue"] == ["same"]
+    assert data["afterSecond"]["toast"] == "已撤回排队消息"
+    assert data["deletes"] == ["q1", "q3"]
+    assert data["remaining"] == ["q2"]
+
+
+def test_network_error_keeps_pending_user_message_when_run_may_be_alive():
+    data = _run("network_error_keeps_pending")
+    assert data["afterError"]["userCount"] == 1
+    assert data["afterError"]["toast"] == "网络中断，运行仍在继续"
+    assert data["afterReceipt"] == {"userCount": 1, "ids": ["m1"]}
+
+
+def test_stale_transient_after_terminal_does_not_resurrect_busy():
+    data = _run("stale_transient_after_terminal")
+    assert data["busy"] is False
+    assert data["assistantText"] == ""
+
+
+def test_late_receipts_after_terminal_do_not_rearm_busy():
+    data = _run("late_receipt_after_terminal")
+    assert data["accepted"] == {"terminalBusy": False, "after": False}
+    assert data["conflict"] == {"terminalBusy": False, "after": False}
+
+
+def test_cancel_ack_clears_busy_only_for_the_same_run():
+    data = _run("cancel_ack_clears_busy")
+    assert data["ended"] == {"busy": False, "toast": "运行已结束"}
+    assert data["newRun"]["busy"] is True
+
+
+def test_reasoning_replay_rebuilds_thinking_step():
+    data = _run("reasoning_replay")
+    assert data["text"] == "answer"
+    assert data["reasoning"] == "thought body"
+    assert len(data["tools"]) == 1
+    tool = data["tools"][0]
+    assert tool["type"] == "thinking"
+    assert tool["id"] == "think-m1-1"
+    assert tool["reasoning"] == "thought body"
+    assert tool["seconds"] == 3
+    assert tool["active"] is False
+
+
+def test_picker_filters_disabled_preset_models():
+    data = _run("picker_filtering_and_presets")
+    enabled = ["deepseek-v4.1-flash", "glm-5.3", "kimi-k3.1-pro", "minimax-m4"]
+    assert data["routerIds"] == enabled
+    assert data["previewIds"] == enabled
+    assert data["routerQuota"] is True
+    assert data["previewQuota"] is False
+    assert data["presets"] == enabled + ["glm-5.4", "claude-haiku-5-5", "gpt-6-luna"]
+    assert data["metadata"] == {
+        "deepseek-v4.1-flash": True,
+        "glm-5.3": True,
+        "kimi-k3.1-pro": True,
+        "minimax-m4": True,
+        "glm-5.4": False,
+        "claude-haiku-5-5": False,
+        "gpt-6-luna": False,
+    }
+
+
+def test_session_memory_panel_loads_edits_clears_and_stays_isolated():
+    data = _run("session_memory_flow")
+    assert data["initialHasSections"] is True
+    assert data["initial"]["sessionId"] == "s1"
+    assert data["initial"]["status"] == "ready"
+    assert data["initial"]["drafts"] == {
+        "user_instruction": "", "session_rules": "", "experience": "",
+    }
+    assert data["saved"]["drafts"] == {
+        "user_instruction": "先完成记忆入口",
+        "session_rules": "只改当前会话",
+        "experience": "第一条\n第二条",
+    }
+    assert data["saved"]["notice"] == "已保存当前会话经验"
+    assert data["saved"]["error"] == ""
+    assert data["onS2"]["sessionId"] == "s2"
+    assert data["onS2"]["drafts"] == {
+        "user_instruction": "", "session_rules": "", "experience": "",
+    }
+    assert data["backOnS1"]["drafts"] == data["saved"]["drafts"]
+    assert data["cleared"]["drafts"] == {
+        "user_instruction": "", "session_rules": "", "experience": "",
+    }
+    assert data["cleared"]["notice"] == "已清空当前会话经验"
+    assert data["puts"] == [
+        {"sid": "s1", "kind": "directives", "body": {
+            "user_instruction": "先完成记忆入口", "session_rules": "只改当前会话",
+        }},
+        {"sid": "s1", "kind": "experience", "body": {"entries": ["第一条", "第二条"]}},
+        {"sid": "s1", "kind": "directives", "body": {
+            "user_instruction": "", "session_rules": "",
+        }},
+        {"sid": "s1", "kind": "experience", "body": {"entries": []}},
+    ]
+    assert all(put["sid"] == "s1" for put in data["puts"])
+    assert data["memory"]["s2"]["directives"]["updated_at"] == ""
+    assert data["memory"]["s2"]["experience"]["entries"] == []
+
+
+def test_session_memory_ignores_stale_save_after_session_round_trip():
+    data = _run("session_memory_stale_response")
+    assert data["saveStarted"] is True
+    assert data["before"]["sessionId"] == "s1"
+    assert data["before"]["drafts"] == {
+        "user_instruction": "", "session_rules": "", "experience": "",
+    }
+    assert data["after"] == {
+        "sessionId": "s1",
+        "drafts": {"user_instruction": "", "session_rules": "", "experience": ""},
+        "notice": "",
+        "saving": "",
+    }
+
+
 def test_compaction_markers_live_replay_and_recovery():
     data = _run("compaction_markers")
     pending = data["pending"]

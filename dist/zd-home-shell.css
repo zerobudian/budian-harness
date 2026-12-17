@@ -416,20 +416,23 @@
   align-items: center;
   min-width: 0;
   gap: 2px;
-  overflow: hidden;
+  overflow-x: auto;
+  overflow-y: hidden;
+  scrollbar-width: none;
 }
+#app #inspector .inspector-tablist::-webkit-scrollbar { display: none; }
 #app #inspector .inspector-tab {
   box-sizing: border-box;
   display: inline-flex;
-  flex: 0 1 auto;
+  flex: 0 0 auto;
   align-items: center;
   justify-content: flex-start;
   min-width: 0;
   max-width: 100%;
   height: 28px;
   min-height: 28px;
-  gap: 4px;
-  padding: 0 6px;
+  gap: 3px;
+  padding: 0 4px;
   overflow: hidden;
   border: 0;
   border-radius: var(--zd-radius-sm, 8px);
@@ -472,6 +475,7 @@
 #app #inspector .inspector-tab-action {
   flex: 0 0 auto;
 }
+#app #inspector .inspector-tab-action > span { display: none; }
 #app #inspector .inspector-body {
   padding: 12px 12px 16px;
   background: var(--zd-panel);

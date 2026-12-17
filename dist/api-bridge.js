@@ -183,7 +183,8 @@
    * app.js 状态访问（带存在性保护）
    * ------------------------------------------------------------------ */
 
-  const A = {
+  const clientStore = window.BudianClientStore || null;
+  const legacyA = {
     get sessions() { try { return typeof sessions === "undefined" ? null : sessions; } catch (_) { return null; } },
     get files() { try { return typeof files === "undefined" ? null : files; } catch (_) { return null; } },
     get tasks() { try { return typeof tasks === "undefined" ? null : tasks; } catch (_) { return null; } },
@@ -222,6 +223,21 @@
     set activeRunMessage(v) { try { activeRunMessage = v; } catch (e) { warn("assign activeRunMessage", e); } },
     get current() { try { return typeof current === "function" ? current : null; } catch (_) { return null; } }
   };
+  const A = clientStore ? new Proxy({}, {
+    get(_target, key) {
+      if (key === "configFor") {
+        try { return typeof configFor === "function" ? configFor : null; } catch (_) { return null; }
+      }
+      if (key === "current") {
+        try { return typeof current === "function" ? current : null; } catch (_) { return null; }
+      }
+      return clientStore.get(key);
+    },
+    set(_target, key, value) {
+      clientStore.set(key, value);
+      return true;
+    }
+  }) : legacyA;
 
   const bridge = {
     queueIds: [],
@@ -475,15 +491,21 @@
    * ------------------------------------------------------------------ */
 
   function routeHash() {
+    if (window.BudianRouter) {
+      const route = window.BudianRouter.current();
+      return route.page === "home" ? "" : route.hash;
+    }
     try { return typeof location !== "undefined" && location && typeof location.hash === "string" ? location.hash : ""; }
     catch (_) { return ""; }
   }
 
   function sessionRoute(id) {
+    if (window.BudianRouter) return window.BudianRouter.sessionHash(id);
     return "#session/" + encodeURIComponent(String(id || ""));
   }
 
   function sessionIdFromRoute(hash) {
+    if (window.BudianRouter) return window.BudianRouter.sessionIdFromHash(hash);
     if (typeof hash !== "string" || !hash.startsWith("#session/")) return null;
     try { return decodeURIComponent(hash.slice("#session/".length)); }
     catch (_) { return null; }
@@ -495,6 +517,7 @@
   }
 
   function writeRoute(hash, push) {
+    if (window.BudianRouter) return window.BudianRouter.navigate(hash || "", { push: Boolean(push) });
     try {
       if (typeof history === "undefined" || !history || typeof history.replaceState !== "function") return;
       const target = hash ? routeBase() + hash : routeBase();
@@ -508,8 +531,9 @@
 
   function syncSessionRoute() {
     const hash = routeHash();
+    const route = window.BudianRouter ? window.BudianRouter.current() : null;
     // 设置页、用量页拥有自己的 hash 与返回栈，不在这里覆盖。
-    if (hash === "#settings" || hash === "#usage") return;
+    if (route ? (route.page === "settings" || route.page === "usage") : (hash === "#settings" || hash === "#usage")) return;
     const id = visibleSession();
     const target = id ? sessionRoute(id) : "";
     if (hash === target) return;
@@ -517,7 +541,8 @@
   }
 
   function applySessionRoute(hash) {
-    const id = sessionIdFromRoute(hash);
+    const route = window.BudianRouter ? window.BudianRouter.parseHash(hash) : null;
+    const id = route ? (route.page === "session" ? route.id : null) : sessionIdFromRoute(hash);
     if (id && localSession(id)) {
       if (typeof switchReferenceDraft === "function") switchReferenceDraft(id);
       A.active = id;
@@ -538,21 +563,21 @@
     return false;
   }
 
-  function restorePageRoute(hash, attempt) {
-    if (hash !== "#settings" && hash !== "#usage") return;
+  function restorePageRoute(page, attempt) {
+    if (page !== "settings" && page !== "usage") return;
     let onboarded = false;
     try { onboarded = localStorage.getItem("budian-onboarded") === "true"; }
     catch (_) { onboarded = true; }
     if (!onboarded) return;
-    const ready = hash === "#settings"
+    const ready = page === "settings"
       ? typeof window.renderSettings === "function"
       : typeof window.openUsagePage === "function";
     if (!ready) {
-      if ((attempt || 0) < 40) setTimeout(() => restorePageRoute(hash, (attempt || 0) + 1), 50);
+      if ((attempt || 0) < 40) setTimeout(() => restorePageRoute(page, (attempt || 0) + 1), 50);
       return;
     }
     try {
-      if (hash === "#settings") window.renderSettings();
+      if (page === "settings") window.renderSettings();
       else window.openUsagePage({ history: false });
     } catch (e) { warn("restore page route", e); }
   }
@@ -715,9 +740,15 @@
 
       // 无路由 hash 时保持原行为（启动落在首页）；#session/<id> 则恢复该会话，
       // 刷新设置页/用量页时 history.state 里还记录着底层会话，返回时一并恢复。
-      const hash = routeHash();
-      let deepSession = sessionIdFromRoute(hash);
-      if (!deepSession && (hash === "#settings" || hash === "#usage")) {
+      const router = window.BudianRouter || null;
+      const rawHash = routeHash();
+      const route = router ? router.current() : {
+        page: rawHash === "#settings" ? "settings" : rawHash === "#usage" ? "usage" : (sessionIdFromRoute(rawHash) ? "session" : "home"),
+        id: sessionIdFromRoute(rawHash),
+        hash: rawHash
+      };
+      let deepSession = route.page === "session" ? route.id : (router ? router.underlyingSession(route.hash) : null);
+      if (!deepSession && !router && (rawHash === "#settings" || rawHash === "#usage")) {
         let historyState = null;
         try { historyState = typeof history !== "undefined" && history ? history.state : null; }
         catch (_) { historyState = null; }
@@ -727,14 +758,14 @@
         if (typeof switchReferenceDraft === "function") switchReferenceDraft(deepSession);
         switchTo(deepSession);
       } else {
-        if (sessionIdFromRoute(hash)) writeRoute("", false);
+        if (route.page === "session") writeRoute("", false);
         A.isHome = true;
         renderNow();
         connectWS(bridge.sessionId);
         refreshQueue(bridge.sessionId);
       }
       notifyActiveSessionChange();
-      restorePageRoute(hash);
+      restorePageRoute(route.page);
 
       if (!bridge.watcher) {
         bridge.watcher = setInterval(() => {
@@ -3546,13 +3577,21 @@
     }
   });
 
-  // 浏览器前进/后退：会话 hash 恢复会话；设置页/用量页交给各自脚本处理。
-  window.addEventListener("popstate", () => {
-    if (!bridge.ready) return;
-    const hash = routeHash();
-    if (hash === "#settings" || hash === "#usage") return;
-    applySessionRoute(hash);
-  });
+  // 浏览器前进/后退由统一 router 分发；这里只处理会话与首页。
+  if (window.BudianRouter && typeof window.BudianRouter.onRoute === "function") {
+    window.BudianRouter.onRoute((route) => {
+      if (!bridge.ready) return;
+      if (route.page !== "session" && route.page !== "home") return;
+      applySessionRoute(route.hash || "");
+    });
+  } else {
+    window.addEventListener("popstate", () => {
+      if (!bridge.ready) return;
+      const hash = routeHash();
+      if (hash === "#settings" || hash === "#usage") return;
+      applySessionRoute(hash);
+    });
+  }
 
   // model-picker.js 也是 defer，且在 api-bridge.js 之后执行。
   // defer 期间 readyState 已是 interactive，直接安装会被后加载的函数声明覆盖，

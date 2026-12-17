@@ -12,10 +12,21 @@ from budian_harness.providers.base import ChatRequest, Chunk
 from budian_harness.runtime import Runtime
 from budian_harness.store import EventStore
 from budian_harness.summary_memory import (
+    SUMMARY_SECTION_HEADINGS,
     SummaryDraft,
     build_rewrite_messages,
     clean_summary,
 )
+
+
+def _templated_summary(marker: str) -> str:
+    return (
+        f"## Decisions\n- {marker}\n"
+        "## Files changed\n- (none)\n"
+        "## Current task and remaining work\n- (none)\n"
+        "## Constraints and pitfalls\n- (none)\n"
+        "## Key commands\n- (none)"
+    )
 
 
 class RewritingProvider:
@@ -33,7 +44,7 @@ class RewritingProvider:
         )
         if is_summary:
             self.summary_calls += 1
-            text = f"REWRITTEN-SUMMARY-{self.summary_calls}"
+            text = _templated_summary(f"REWRITTEN-SUMMARY-{self.summary_calls}")
         else:
             text = "ok"
         yield Chunk(type="text", text=text)
@@ -72,6 +83,9 @@ def test_rewrite_messages_are_english_and_replace_not_append():
     assert messages[0]["role"] == "system" and messages[1]["role"] == "user"
     assert "Do not append" in system
     assert "Write in English" in system
+    for heading in SUMMARY_SECTION_HEADINGS:
+        assert f"## {heading}" in system
+    assert "Recent turns after the compaction boundary are preserved verbatim" in system
     assert "## Previous summary\nPREVIOUS" in user
     assert "## New trajectory digest" in user and "NEW DIGEST" in user
     assert "Output the complete rewritten handoff summary in English." in user
@@ -79,6 +93,10 @@ def test_rewrite_messages_are_english_and_replace_not_append():
     assert clean_summary("```\nREWRITTEN\n```") == "REWRITTEN"
     assert clean_summary("   ") is None
     assert len(clean_summary("x" * 50, limit=10) or "") == 10
+    assert clean_summary("plain unstructured summary", require_template=True) is None
+    assert clean_summary(
+        _templated_summary("OK"), require_template=True,
+    ) is not None
 
 
 @pytest.mark.asyncio
@@ -101,13 +119,17 @@ async def test_manual_compaction_rewrites_summary_and_drops_current_tool_traject
     latest = store.latest_event(sid, "context.compacted")
     assert latest is not None
     data = latest["data"]
-    assert data["summary"] == "REWRITTEN-SUMMARY-1"
+    assert "REWRITTEN-SUMMARY-1" in data["summary"]
     assert data["summary_mode"] == "model"
     assert data["active_user_event_id"]
-    # 压缩后只保留当轮用户原话；同一轮的工具/助手轨迹一起被丢弃。
+    # 最近 4 轮原文保留，最早一轮进摘要。
     only = runtime._history_messages(sid, "tiny")
-    assert [m.content for m in only] == ["CURRENT-INSTRUCTION"]
-    assert all("CURRENT-TOOL-RESULT" not in str(m.content) for m in only)
+    contents = [str(m.content) for m in only]
+    assert all("OLD-USER-0" not in content for content in contents)
+    assert any("OLD-USER-1" in content for content in contents)
+    assert any("CURRENT-INSTRUCTION" in content for content in contents)
+    assert any("CURRENT-WORK" in content for content in contents)
+    assert any("CURRENT-TOOL-RESULT" in content for content in contents)
 
     # 第二次压缩必须把上一份摘要交给模型重写，并完整替换而不是追加。
     store.append_event(sid, "user.message", {"text": "SECOND-INSTRUCTION"})
@@ -119,15 +141,19 @@ async def test_manual_compaction_rewrites_summary_and_drops_current_tool_traject
     assert second["summary_source"] == "model"
     latest = store.latest_event(sid, "context.compacted")
     assert latest is not None
-    assert latest["data"]["summary"] == "REWRITTEN-SUMMARY-2"
+    assert "REWRITTEN-SUMMARY-2" in latest["data"]["summary"]
     assert "REWRITTEN-SUMMARY-1" not in latest["data"]["summary"]
     second_prompt = "\n".join(
         str(m.content) for m in provider.requests[1].messages
     )
-    assert "## Previous summary\nREWRITTEN-SUMMARY-1" in second_prompt
-    assert "SECOND-TOOL-RESULT-" in second_prompt
+    assert "## Previous summary\n## Decisions\n- REWRITTEN-SUMMARY-1" in second_prompt
+    assert "OLD-USER-1" in second_prompt
+    assert "SECOND-TOOL-RESULT-" not in second_prompt
     only = runtime._history_messages(sid, "tiny")
-    assert [m.content for m in only] == ["SECOND-INSTRUCTION"]
+    contents = [str(m.content) for m in only]
+    assert all("OLD-USER-1" not in content for content in contents)
+    assert any("SECOND-INSTRUCTION" in content for content in contents)
+    assert any("SECOND-TOOL-RESULT-" in content for content in contents)
     await runtime.shutdown()
 
 
@@ -147,7 +173,7 @@ async def test_auto_compaction_uses_model_rewrite(tmp_path: Path):
     assert current is not None and current["status"] == "completed", current
     latest = store.latest_event(sid, "context.compacted")
     assert latest is not None
-    assert latest["data"]["summary"] == "REWRITTEN-SUMMARY-1"
+    assert "REWRITTEN-SUMMARY-1" in latest["data"]["summary"]
     assert latest["data"]["summary_mode"] == "model"
     assert provider.summary_calls >= 1
     # 主请求不应再带被压缩掉的旧轨迹，但当前用户消息必须原样保留。
@@ -159,6 +185,9 @@ async def test_auto_compaction_uses_model_rewrite(tmp_path: Path):
     run_request = run_requests[-1]
     contents = [str(m.content) for m in run_request.messages]
     assert all("OLD-TOOL-0-" not in content for content in contents)
+    assert all("OLD-TOOL-4-" not in content for content in contents)
+    assert any("OLD-TOOL-5-" in content for content in contents)
+    assert any("OLD-TOOL-7-" in content for content in contents)
     assert any("<context-reminder>" in content and "REWRITTEN-SUMMARY-1" in content
                for content in contents)
     await runtime.shutdown()

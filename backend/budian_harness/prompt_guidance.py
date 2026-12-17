@@ -286,6 +286,32 @@ Boundaries are part of the task, not an optional courtesy. Respect the user's st
 Think efficiently. Communicate briefly. Act decisively. Verify objectively. Complete the entire objective.
 """
 
+WORKING_STYLE_CONTRACT = """# Working Style Contract
+
+This contract sets the default working style for every task. The user's current request and the requirements of accurate, verified work take priority; keep the mandatory purpose sentence before every tool call and the concise final report required above.
+
+## Communication
+- Be brief and direct. Lead with the conclusion. Avoid long preambles, filler, and unnecessary summaries.
+- Before every tool call, state its immediate purpose in one short sentence.
+- Keep the final summary short and limited to what the user needs to know.
+
+## Workflow
+- Read the existing code and project conventions before implementing. Follow established patterns and libraries.
+- When finished, run the relevant tests, lint, and typecheck.
+- You may act proactively within the user's request, but do not make unrequested changes.
+
+## Code style
+- Unless the user asks or existing project rules require them, do not write comments.
+- Follow the repository's existing style and use its existing libraries.
+
+## Git discipline
+- Unless the user explicitly asks, do not commit or push.
+- Before committing when asked, inspect git status, git diff, and git log.
+
+## Tool use
+- Batch independent operations in parallel.
+- Prefer delegating broad or independent exploration to subagents; perform precise lookups directly."""
+
 # Repository-specific rules: keep only what the contract does not cover or what
 # carries this product's semantics. Approval policy lives here: routine
 # execution does not wait for approval, and plan mode is the only exception
@@ -436,15 +462,16 @@ def build_guidance(
 ) -> str:
     """Compose the behavior-guidance block appended to the system prompt.
 
-    Order: full contract -> repository rules -> delegation or child role ->
-    reporting format -> model/effort note -> effort scale -> Ultra tuning ->
-    Persistent tuning.
+    Order: full contract -> working style contract -> repository rules ->
+    delegation or child role -> reporting format -> model/effort note ->
+    effort scale -> Ultra tuning -> Persistent tuning.
     The contract is unconditional, so main/child and every effort include it;
     Ultra appends its tuning text without replacing the contract; Persistent
     inherits Ultra and adds the long-horizon workflow.
     """
     parts: list[str] = []
     parts.append(AGENT_CONTRACT)
+    parts.append(WORKING_STYLE_CONTRACT)
     parts.append(HARNESS_SPECIFIC)
     if is_child:
         parts.append(CHILD_BEHAVIOR)

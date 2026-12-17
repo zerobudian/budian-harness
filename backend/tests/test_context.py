@@ -105,28 +105,40 @@ def test_large_tool_result_triggers_compaction_and_preserves_messages() -> None:
     assert result.after_tokens < result.before_tokens
     assert result.before_tokens >= 0.80 * 1_000
 
-    # 新上下文机制：摘要只覆盖最后一条模型可见 user.message 之前的历史；
-    # 该消息及之后事件原文进入模型上下文。
+    # 新上下文机制：摘要只覆盖最早那轮之前的历史；最近 4 轮原文进入模型上下文。
     assert result.messages == [
+        {"role": "user", "content": "第2问"},
+        {"role": "assistant", "content": "第2答"},
+        {"role": "user", "content": "第3问"},
+        {"role": "assistant", "content": "第3答"},
+        {"role": "user", "content": "第4问"},
+        {"role": "assistant", "content": "第4答"},
         {"role": "user", "content": "第5问"},
         {"role": "assistant", "content": "第5答"},
     ]
-    assert result.kept_event_ids == ["evt_013", "evt_014"]
+    assert result.kept_event_ids == [f"evt_{index:03d}" for index in range(7, 15)]
 
     # 用户需求逐字保留在摘要里，带 trace 以便 read_history 回读。
     assert "# Session handoff" in result.summary
-    assert "## User requirements" in result.summary
-    for text in ("第一问：读取大日志", "第2问", "第4问"):
+    for heading in (
+        "## Decisions",
+        "## Files changed",
+        "## Current task and remaining work",
+        "## Constraints and pitfalls",
+        "## Key commands",
+    ):
+        assert heading in result.summary
+    for text in ("第一问：读取大日志",):
         assert text in result.summary
-    assert "第5问" not in result.summary
+    for text in ("第2问", "第3问", "第4问", "第5问"):
+        assert text not in result.summary
     assert "[trace:evt_001]" in result.summary
 
     # 经验区记录工具产出，方便模型知道"已经做过什么、结果如何"。
-    assert "## Experience (tool outcomes)" in result.summary
     assert "日志行" in result.summary
     assert "[trace:evt_004]" in result.summary
 
-    assert "## File changes" in result.summary
+    assert "## Files changed" in result.summary
     assert "src/app.py" in result.summary
     assert "+10 -2" in result.summary
     assert "[trace:evt_005]" in result.summary
@@ -153,10 +165,9 @@ def test_latest_goal_and_plan_are_pinned_into_summary() -> None:
     again = compact_events(events, context_limit=1_000, threshold=0.80)
 
     assert result.triggered is True
-    assert "## Current goal" in result.summary
+    assert "## Current task and remaining work" in result.summary
     assert "交付 context.py 与测试" in result.summary
     assert "[trace:evt_goal_new]" in result.summary
-    assert "## Current plan" in result.summary
     assert "补充确定性测试" in result.summary
     assert "运行 pytest" in result.summary
     assert "旧目标：不要出现" not in result.summary

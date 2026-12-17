@@ -12,19 +12,40 @@ This module is pure: no provider or store access.
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
 
 SUMMARY_MAX_CHARS = 6000
 SUMMARY_INPUT_MAX_CHARS = 48_000
 
+SUMMARY_SECTION_HEADINGS = (
+    "Decisions",
+    "Files changed",
+    "Current task and remaining work",
+    "Constraints and pitfalls",
+    "Key commands",
+)
+
 SUMMARY_SYSTEM_PROMPT = """You maintain the compaction summary for Budian Harness.
 
 Your only task: rewrite the PREVIOUS SUMMARY together with the NEW TRAJECTORY DIGEST into one new handoff summary that fully replaces the previous summary.
 - Do not append. Merge duplicates, rewrite conclusions that changed, and delete content that is stale, superseded, or no longer relevant.
-- Keep what still matters: active conclusions, key decisions and reasons, open risks and items awaiting verification, important files and operation outcomes.
+- Use this exact fixed template with these five level-2 headings in this order, and no other headings:
+  ## Decisions
+  What was decided and why; keep only decisions that still apply.
+  ## Files changed
+  Files created, modified, or deleted, with paths and what changed or remains unverified.
+  ## Current task and remaining work
+  The active objective, completed items, open items, next steps, and pending verification.
+  ## Constraints and pitfalls
+  User constraints, environment constraints, failed attempts, risks, and pitfalls discovered.
+  ## Key commands
+  Important commands or tests run and their outcomes; omit trivial reads.
+- Write "(none)" inside a section that has no content.
+- Recent turns after the compaction boundary are preserved verbatim separately. Do not repeat or summarize them in this summary.
 - Keep useful [trace:<event id>] pointers. Never invent event IDs, tool results, or file content.
 - Current user instructions and current experience are separate memory layers. Do not copy them into this summary; reference them when needed and say they are held in those layers.
-- Organize by importance and keep it concise and actionable. Write in English. Do not wrap the result in a Markdown code fence and do not explain what you are doing.
+- Keep the summary concise and actionable. Write in English. Do not wrap the result in a Markdown code fence and do not explain what you are doing.
 - Output only the rewritten summary body."""
 
 
@@ -80,15 +101,42 @@ def build_rewrite_messages(
         "## New trajectory digest (merge and rewrite with the previous summary)\n"
         + _clip_middle(draft.digest.strip(), max_digest_chars)
     )
-    sections.append("Output the complete rewritten handoff summary in English.")
+    sections.append(
+        "Output the complete rewritten handoff summary in English.\n"
+        "Use the fixed five-section template from the system prompt and keep the section headings in order."
+    )
     return [
         {"role": "system", "content": SUMMARY_SYSTEM_PROMPT},
         {"role": "user", "content": "\n\n".join(sections)},
     ]
 
 
-def clean_summary(text: str, *, limit: int = SUMMARY_MAX_CHARS) -> str | None:
-    """Normalize a model answer; ``None`` when unusable."""
+_HEADING_RE = re.compile(r"^##\s+(.+?)\s*$", re.MULTILINE)
+
+
+def _has_fixed_template(value: str) -> bool:
+    """True when all required headings appear once, in the fixed order."""
+
+    headings = [match.group(1).strip().casefold() for match in _HEADING_RE.finditer(value)]
+    expected = [heading.casefold() for heading in SUMMARY_SECTION_HEADINGS]
+    if any(headings.count(heading) != 1 for heading in expected):
+        return False
+    positions = [headings.index(heading) for heading in expected]
+    return positions == sorted(positions)
+
+
+def clean_summary(
+    text: str,
+    *,
+    limit: int = SUMMARY_MAX_CHARS,
+    require_template: bool = False,
+) -> str | None:
+    """Normalize a model answer; ``None`` when unusable.
+
+    With ``require_template=True`` the answer must use the fixed five-section
+    template; callers then keep the deterministic template summary instead of
+    persisting an unstructured model rewrite.
+    """
 
     value = str(text or "").strip()
     if value.startswith("```"):
@@ -96,6 +144,8 @@ def clean_summary(text: str, *, limit: int = SUMMARY_MAX_CHARS) -> str | None:
         if len(lines) >= 2 and lines[-1].strip() == "```":
             value = "\n".join(lines[1:-1]).strip()
     if not value:
+        return None
+    if require_template and not _has_fixed_template(value):
         return None
     if len(value) > limit:
         value = value[:limit].rstrip()
@@ -105,6 +155,7 @@ def clean_summary(text: str, *, limit: int = SUMMARY_MAX_CHARS) -> str | None:
 __all__ = [
     "SUMMARY_INPUT_MAX_CHARS",
     "SUMMARY_MAX_CHARS",
+    "SUMMARY_SECTION_HEADINGS",
     "SUMMARY_SYSTEM_PROMPT",
     "SummaryDraft",
     "build_rewrite_messages",

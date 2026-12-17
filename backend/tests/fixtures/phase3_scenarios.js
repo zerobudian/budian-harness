@@ -26,6 +26,7 @@ function actionTarget(action, value) {
 
 async function bootBridge(options = {}) {
   const h = createHarness();
+  if (typeof options.beforeLoad === "function") await options.beforeLoad(h);
   const sessions = options.sessions || [
     { id: "s1", title: "S1", workspace: "/w" },
     { id: "s2", title: "S2", workspace: "/w" },
@@ -62,6 +63,7 @@ async function bootBridge(options = {}) {
   });
 
   for (const name of ["i18n.js", "app.js", "api-bridge.js"]) h.loadScript(name);
+  for (const name of (options.extraScripts || [])) h.loadScript(name);
   h.bootDocument();
   await h.flushMicrotasks(20);
   return h;
@@ -328,6 +330,151 @@ async function scenarioPersistentAfterRunStarted() {
   })()`));
 }
 
+function pageState(h) {
+  return JSON.parse(h.evalInContext(`JSON.stringify({
+    active: active,
+    isHome: isHome,
+    hash: location.hash,
+    route: window.BudianRouter.current(),
+    history: history.state,
+    settingsHidden: document.getElementById('settingsPage').hidden,
+    usageHidden: document.getElementById('usagePage').hidden,
+    appHidden: document.getElementById('app').hidden,
+    storeActive: window.BudianClientStore.get('active'),
+    storeRoute: window.BudianClientStore.get('route')
+  })`));
+}
+
+async function bootRoutingBridge(options = {}) {
+  return bootBridge(Object.assign({}, options, {
+    extraScripts: ["model-picker.js", "settings-page.js", "usage-page.js"],
+    beforeLoad: async (h) => {
+      h.getElementById("settingsPage").hidden = true;
+      h.getElementById("usagePage").hidden = true;
+      h.localStorage.setItem("budian-onboarded", "true");
+      if (typeof options.beforeLoad === "function") await options.beforeLoad(h);
+    },
+  }));
+}
+
+async function scenarioRouteFlow() {
+  const h = await bootRoutingBridge({
+    sessions: [
+      { id: "s1", title: "S1", workspace: "/w" },
+      { id: "s2", title: "S2", workspace: "/w" },
+    ],
+  });
+  await switchToSessionViaClick(h, "s2");
+  await h.flushMicrotasks(6);
+  const initial = pageState(h);
+  h.fireDocument("click", { target: actionTarget("settings") });
+  await h.flushMicrotasks(6);
+  const settings = pageState(h);
+  h.evalInContext("openUsagePage()");
+  await h.flushMicrotasks(6);
+  const usage = pageState(h);
+  h.history.back();
+  await h.flushMicrotasks(8);
+  const backSettings = pageState(h);
+  h.history.back();
+  await h.flushMicrotasks(8);
+  const backSession = pageState(h);
+  h.history.forward();
+  await h.flushMicrotasks(8);
+  const forwardSettings = pageState(h);
+  h.history.forward();
+  await h.flushMicrotasks(8);
+  const forwardUsage = pageState(h);
+  return { initial, settings, usage, backSettings, backSession, forwardSettings, forwardUsage };
+}
+
+async function scenarioRouteRefresh() {
+  const sessions = [
+    { id: "s1", title: "S1", workspace: "/w" },
+    { id: "s2", title: "S2", workspace: "/w" },
+  ];
+  const settingsReload = await bootRoutingBridge({
+    sessions,
+    beforeLoad: (h) => {
+      h.history.pushState({ page: "session", id: "s2" }, "", "#session/s2");
+      h.history.pushState(
+        { page: "settings", returnHash: "#session/s2", sessionId: "s2", fromApp: true },
+        "",
+        "#settings"
+      );
+    },
+  });
+  await settingsReload.advance(220);
+  await settingsReload.flushMicrotasks(10);
+  const settingsState = pageState(settingsReload);
+  settingsReload.history.back();
+  await settingsReload.flushMicrotasks(8);
+  const settingsBack = pageState(settingsReload);
+
+  const usageReload = await bootRoutingBridge({
+    sessions,
+    beforeLoad: (h) => {
+      h.history.pushState({ page: "session", id: "s2" }, "", "#session/s2");
+      h.history.pushState(
+        { page: "settings", returnHash: "#session/s2", sessionId: "s2", fromApp: true },
+        "",
+        "#settings"
+      );
+      h.history.pushState(
+        { page: "usage", returnHash: "#settings", sessionId: "s2", fromApp: true },
+        "",
+        "#usage"
+      );
+    },
+  });
+  await usageReload.advance(220);
+  await usageReload.flushMicrotasks(10);
+  const usageState = pageState(usageReload);
+  usageReload.history.back();
+  await usageReload.flushMicrotasks(8);
+  const usageBackSettings = pageState(usageReload);
+  usageReload.history.back();
+  await usageReload.flushMicrotasks(8);
+  const usageBackSession = pageState(usageReload);
+  return { settingsState, settingsBack, usageState, usageBackSettings, usageBackSession };
+}
+
+async function scenarioDraftPersistence() {
+  const sessions = [
+    { id: "s1", title: "S1", workspace: "/w" },
+    { id: "s2", title: "S2", workspace: "/w" },
+  ];
+  const h = await bootBridge({ sessions });
+  await switchToSessionViaClick(h, "s2");
+  await h.flushMicrotasks(4);
+  h.getElementById("prompt").value = "s2 draft";
+  await switchToSessionViaClick(h, "s1");
+  await h.flushMicrotasks(4);
+  const s1Draft = h.getElementById("prompt").value;
+  await switchToSessionViaClick(h, "s2");
+  await h.flushMicrotasks(4);
+  const restored = h.getElementById("prompt").value;
+  h.fireWindow("pagehide");
+  const saved = h.localStorage.getItem("budian-prompt-drafts-v1");
+  const h2 = await bootBridge({
+    sessions,
+    beforeLoad: (hh) => {
+      hh.localStorage.setItem("budian-prompt-drafts-v1", saved);
+      hh.history.pushState({ page: "session", id: "s2" }, "", "#session/s2");
+    },
+  });
+  await h2.flushMicrotasks(10);
+  const reloaded = h2.getElementById("prompt").value;
+  return {
+    s1Draft,
+    restored,
+    saved: JSON.parse(saved || "{}"),
+    reloaded,
+    reloadedState: pageState(h2),
+    shared: h.evalInContext("JSON.stringify({active: window.BudianClientStore.get('active'), sessions: window.BudianClientStore.get('sessions').length})"),
+  };
+}
+
 async function scenario202Race() {
   let resolvePost = null;
   const h = await bootBridge({
@@ -549,6 +696,374 @@ async function scenarioReconnect() {
   return { transient, blocked4401, forbidden };
 }
 
+async function scenarioRunningSessionSwitch() {
+  const h = await bootBridge({
+    postHandler: () => new Promise(() => {}),
+  });
+  await switchToSessionViaClick(h, "s1");
+  await h.advance(420);
+  h.getElementById("prompt").value = "long running";
+  h.evalInContext("window.send().catch(()=>{})");
+  await h.flushMicrotasks(20);
+  const running = JSON.parse(h.evalInContext("JSON.stringify({busy, active, isHome})"));
+
+  h.fireDocument("click", { target: actionTarget("home", "") });
+  await h.flushMicrotasks(5);
+  const home = JSON.parse(h.evalInContext("JSON.stringify({busy, active, isHome})"));
+
+  await switchToSessionViaClick(h, "s2");
+  const blocked = JSON.parse(h.evalInContext("JSON.stringify({busy, active, isHome, toast: document.getElementById('toast').textContent})"));
+
+  await switchToSessionViaClick(h, "s1");
+  const allowed = JSON.parse(h.evalInContext("JSON.stringify({busy, active, isHome})"));
+  return { running, home, blocked, allowed };
+}
+
+async function scenarioQueueWithdrawById() {
+  let rows = [
+    { id: "q1", text: "same", status: "queued" },
+    { id: "q2", text: "same", status: "queued" },
+    { id: "q3", text: "same", status: "queued" },
+  ];
+  const h = await bootBridge({
+    sessions: [{ id: "s1", title: "S1", workspace: "/w" }],
+    beforeFetch: async (call, hh) => {
+      if (call.url.includes("/queue?status=queued")) return hh.respondJson({ messages: rows.map(r => ({ ...r })) });
+      return null;
+    },
+    deleteQueue: async (call, hh) => {
+      const id = decodeURIComponent(call.url.split("/queue/")[1]);
+      const at = rows.findIndex(r => r.id === id);
+      if (at >= 0) rows.splice(at, 1);
+      return hh.respondJson({ ok: true });
+    },
+  });
+  await switchToSessionViaClick(h, "s1");
+  await h.advance(420);
+  const ws = h.wsInstances[h.wsInstances.length - 1];
+  ws.message({ type: "user.message", seq: 1, data: { message_id: "seed-1", text: "seed", created_at: new Date().toISOString() } });
+  await h.advance(80);
+  await h.flushMicrotasks(20);
+
+  h.fireDocument("click", { target: actionTarget("remove-queue", 0) });
+  await h.flushMicrotasks(5);
+  await h.advance(50);
+  await h.flushMicrotasks(20);
+  const afterFirst = JSON.parse(h.evalInContext("JSON.stringify({queue: queue.slice()})"));
+
+  h.fireDocument("click", { target: actionTarget("remove-queue", 1) });
+  await h.flushMicrotasks(5);
+  await h.advance(50);
+  await h.flushMicrotasks(20);
+  const afterSecond = JSON.parse(h.evalInContext("JSON.stringify({queue: queue.slice(), toast: document.getElementById('toast').textContent})"));
+  const deletes = h.fetchCalls
+    .filter(c => c.method === "DELETE" && c.url.includes("/queue/"))
+    .map(c => c.url.split("/queue/")[1]);
+  return { afterFirst, afterSecond, deletes, remaining: rows.map(r => r.id) };
+}
+
+async function scenarioNetworkErrorKeepsPending() {
+  let rejectPost = null;
+  const h = await bootBridge({
+    sessions: [{ id: "s1", title: "S1", workspace: "/w" }],
+    postHandler: () => new Promise((resolve, reject) => { rejectPost = reject; }),
+  });
+  await switchToSessionViaClick(h, "s1");
+  await h.advance(420);
+  h.getElementById("prompt").value = "hello";
+  const sendPromise = h.evalInContext("window.send().catch(()=>{})");
+  await h.flushMicrotasks(20);
+  const ws = h.wsInstances[h.wsInstances.length - 1];
+  ws.message({ type: "run.started", seq: 1, data: { run_id: "r1" } });
+  await h.flushMicrotasks(10);
+  if (!rejectPost) throw new Error("send did not reach POST");
+  rejectPost(new Error("network down"));
+  await sendPromise;
+  await h.flushMicrotasks(20);
+  const afterError = JSON.parse(h.evalInContext(`JSON.stringify({
+    userCount: sessions.find(s=>s.id==="s1").messages.filter(m=>m.role==="user").length,
+    toast: document.getElementById("toast").textContent,
+  })`));
+  ws.message({ type: "user.message", seq: 2, data: { message_id: "m1", text: "hello", created_at: new Date().toISOString() } });
+  await h.flushMicrotasks(20);
+  const afterReceipt = JSON.parse(h.evalInContext(`JSON.stringify({
+    userCount: sessions.find(s=>s.id==="s1").messages.filter(m=>m.role==="user").length,
+    ids: sessions.find(s=>s.id==="s1").messages.filter(m=>m.role==="user").map(m=>m.id),
+  })`));
+  return { afterError, afterReceipt };
+}
+
+async function scenarioStaleTransientAfterTerminal() {
+  const h = await bootBridge({ sessions: [{ id: "s1", title: "S1", workspace: "/w" }] });
+  await switchToSessionViaClick(h, "s1");
+  await h.advance(420);
+  const ws = h.wsInstances[h.wsInstances.length - 1];
+  ws.message({ type: "run.started", seq: 1, data: { run_id: "r1" } });
+  ws.message({ type: "run.completed", seq: 2, data: { run_id: "r1" } });
+  await h.flushMicrotasks(10);
+  ws.message({ type: "assistant.delta", transient: true, anchor_seq: 1, data: { message_id: "m1", text: "late" } });
+  await h.flushMicrotasks(10);
+  return JSON.parse(h.evalInContext(`JSON.stringify({
+    busy,
+    assistantText: sessions.find(s=>s.id==="s1").messages.filter(m=>m.role==="assistant").map(m=>m.text).join(""),
+  })`));
+}
+
+async function scenarioLateReceiptAfterTerminal() {
+  const runCase = async status => {
+    let resolvePost = null;
+    const h = await bootBridge({
+      sessions: [{ id: "s1", title: "S1", workspace: "/w" }],
+      postHandler: () => new Promise(resolve => { resolvePost = resolve; }),
+    });
+    await switchToSessionViaClick(h, "s1");
+    await h.advance(420);
+    h.getElementById("prompt").value = "hello";
+    const sendPromise = h.evalInContext("window.send().catch(()=>{})");
+    await h.flushMicrotasks(20);
+    const ws = h.wsInstances[h.wsInstances.length - 1];
+    ws.message({ type: "run.started", seq: 1, data: { run_id: "r1" } });
+    ws.message({ type: "run.completed", seq: 2, data: { run_id: "r1" } });
+    await h.flushMicrotasks(10);
+    const terminalBusy = h.evalInContext("busy");
+    if (!resolvePost) throw new Error("send did not reach POST");
+    resolvePost(h.respondJson({ message_id: "m1", detail: "busy" }, status));
+    await sendPromise;
+    await h.flushMicrotasks(20);
+    const after = h.evalInContext("busy");
+    return { terminalBusy, after };
+  };
+  return { accepted: await runCase(202), conflict: await runCase(409) };
+}
+
+async function scenarioCancelAckClearsBusy() {
+  const runCase = async newRunStarts => {
+    let resolveCancel = null;
+    const h = await bootBridge({
+      sessions: [{ id: "s1", title: "S1", workspace: "/w" }],
+      beforeFetch: async (call, hh) => {
+        if (call.url === "/api/runs/r1/cancel" && call.method === "POST") {
+          return new Promise(resolve => { resolveCancel = () => resolve(hh.respondJson({ cancelled: false, run: { status: "completed" } })); });
+        }
+        return null;
+      },
+    });
+    await switchToSessionViaClick(h, "s1");
+    await h.advance(420);
+    const ws = h.wsInstances[h.wsInstances.length - 1];
+    ws.message({ type: "run.started", seq: 1, data: { run_id: "r1" } });
+    await h.flushMicrotasks(10);
+    const cancelPromise = h.evalInContext("window.send().catch(()=>{})");
+    await h.flushMicrotasks(20);
+    if (!resolveCancel) throw new Error("cancel did not reach POST");
+    if (newRunStarts) {
+      ws.message({ type: "run.started", seq: 2, data: { run_id: "r2" } });
+      await h.flushMicrotasks(10);
+    }
+    resolveCancel();
+    await cancelPromise;
+    await h.flushMicrotasks(20);
+    return JSON.parse(h.evalInContext("JSON.stringify({busy, toast: document.getElementById('toast').textContent})"));
+  };
+  return { ended: await runCase(false), newRun: await runCase(true) };
+}
+
+async function scenarioReasoningReplay() {
+  const h = await bootBridge({ sessions: [{ id: "s1", title: "S1", workspace: "/w" }] });
+  await switchToSessionViaClick(h, "s1");
+  await h.advance(420);
+  const ws = h.wsInstances[h.wsInstances.length - 1];
+  ws.message({
+    type: "assistant.message", seq: 1,
+    created_at: new Date().toISOString(),
+    data: { message_id: "m1", text: "answer", reasoning: "thought body", step: 1, thinking_ms: 2500 },
+  });
+  await h.flushMicrotasks(20);
+  return JSON.parse(h.evalInContext(`(() => {
+    const message = sessions.find(s=>s.id==="s1").messages.find(m=>m.id==="m1");
+    return JSON.stringify({ text: message?.text, reasoning: message?.reasoning, tools: message?.tools });
+  })()`));
+}
+
+async function scenarioPickerFilteringAndPresets() {
+  const h = createHarness();
+  for (const name of ["i18n.js", "app.js", "model-picker.js"]) h.loadScript(name);
+  return JSON.parse(h.evalInContext(`(() => {
+    providerData.mode = "router";
+    providerData.configured = [{
+      id: "go", name: "OpenCode Go", base_url: "https://opencode.ai/inference/go",
+      protocol: "openai-chat", enabled: true,
+      models: [
+        { id: "deepseek-v4.1-flash", enabled: true },
+        { id: "glm-5.3", enabled: true },
+        { id: "kimi-k3.1-pro", enabled: true },
+        { id: "minimax-m4", enabled: true },
+        { id: "glm-5.4", enabled: false },
+        { id: "claude-haiku-5-5", enabled: false },
+        { id: "gpt-6-luna", enabled: false },
+      ],
+    }];
+    providerData.request = null;
+    const routerIds = pickerProviders().flatMap(p => p.models.map(m => m.id));
+    const routerQuota = pickerContents(pickerProviders()[0]).includes('id="pickerQuota"');
+    const presets = providers.find(p => p.id === "opencode").models.slice();
+    const metadata = Object.fromEntries(Object.entries(opencodeGoModelMetadata).map(([id, value]) => [id, value.enabled !== false]));
+    providerData.mode = "preview";
+    const previewGo = pickerProviders().find(p => p.id === "opencode");
+    const previewQuota = pickerContents(previewGo).includes('id="pickerQuota"');
+    return JSON.stringify({
+      routerIds,
+      routerQuota,
+      presets,
+      metadata,
+      previewIds: previewGo ? previewGo.models.map(m => m.id) : [],
+      previewQuota,
+    });
+  })()`));
+}
+
+async function scenarioSessionMemoryFlow() {
+  const memory = {
+    s1: {
+      directives: { user_instruction: "", session_rules: "", updated_at: "" },
+      experience: { entries: [], updated_at: "" },
+    },
+    s2: {
+      directives: { user_instruction: "", session_rules: "", updated_at: "" },
+      experience: { entries: [], updated_at: "" },
+    },
+  };
+  const puts = [];
+  const h = await bootBridge({
+    beforeFetch: async (call, hh) => {
+      const match = call.url.match(/\/api\/sessions\/([^/]+)\/(directives|experience)$/);
+      if (!match) return null;
+      const sid = decodeURIComponent(match[1]);
+      const kind = match[2];
+      if (!memory[sid]) return hh.respondJson({ detail: "session not found" }, 404);
+      if (call.method === "GET") return hh.respondJson(memory[sid][kind]);
+      if (call.method === "PUT") {
+        const body = JSON.parse(call.body || "{}");
+        puts.push({ sid, kind, body });
+        memory[sid][kind] = kind === "directives"
+          ? { user_instruction: body.user_instruction || "", session_rules: body.session_rules || "", updated_at: "t" }
+          : { entries: Array.isArray(body.entries) ? body.entries : [], updated_at: "t" };
+        return hh.respondJson(memory[sid][kind]);
+      }
+      return null;
+    },
+  });
+  const settle = async (ms = 420) => {
+    await h.advance(ms);
+    await h.flushMicrotasks(30);
+    await h.advance(5);
+    await h.flushMicrotasks(30);
+  };
+  const state = () => JSON.parse(h.evalInContext(`JSON.stringify({
+    sessionId: sessionMemory.sessionId,
+    status: sessionMemory.status,
+    drafts: sessionMemory.drafts,
+    notice: sessionMemory.notice,
+    error: sessionMemory.error,
+    html: document.getElementById("inspectorBody").innerHTML,
+  })`));
+
+  await switchToSessionViaClick(h, "s1");
+  await settle();
+  h.evalInContext(`tab='memory'; renderInspector();`);
+  await settle(5);
+  const initial = state();
+
+  await h.evalAsync(`(async()=>{
+    updateMemoryDraft({ id: "memoryInstruction", value: "先完成记忆入口" });
+    updateMemoryDraft({ id: "memoryRules", value: "只改当前会话" });
+    updateMemoryDraft({ id: "memoryExperience", value: "第一条\\n第二条\\n第一条" });
+    await saveSessionMemory("directives", false);
+    await saveSessionMemory("experience", false);
+  })()`);
+  await settle(5);
+  const saved = state();
+
+  await switchToSessionViaClick(h, "s2");
+  await settle();
+  const onS2 = state();
+  await switchToSessionViaClick(h, "s1");
+  await settle();
+  const backOnS1 = state();
+
+  await h.evalAsync(`(async()=>{
+    await saveSessionMemory("directives", true);
+    await saveSessionMemory("experience", true);
+  })()`);
+  await settle(5);
+  const cleared = state();
+  return {
+    initial: { ...initial, html: undefined },
+    initialHasSections: initial.html.includes("当前指令") && initial.html.includes("会话经验") && initial.html.includes("memoryInstruction"),
+    saved: { ...saved, html: undefined },
+    onS2: { ...onS2, html: undefined },
+    backOnS1: { ...backOnS1, html: undefined },
+    cleared: { ...cleared, html: undefined },
+    puts,
+    memory,
+  };
+}
+
+async function scenarioSessionMemoryStaleResponse() {
+  let resolvePut;
+  const putGate = new Promise(resolve => { resolvePut = resolve; });
+  let saveStarted = false;
+  const h = await bootBridge({
+    beforeFetch: async (call, hh) => {
+      const match = call.url.match(/\/api\/sessions\/([^/]+)\/(directives|experience)$/);
+      if (!match) return null;
+      const sid = decodeURIComponent(match[1]);
+      const kind = match[2];
+      if (call.method === "GET") {
+        if (kind === "directives") return hh.respondJson({ user_instruction: "", session_rules: "", updated_at: "" });
+        return hh.respondJson({ entries: [], updated_at: "" });
+      }
+      if (call.method === "PUT") {
+        saveStarted = true;
+        await putGate;
+        return hh.respondJson({ user_instruction: "旧保存", session_rules: "", updated_at: "t" });
+      }
+      return null;
+    },
+  });
+  const settle = async (ms = 420) => {
+    await h.advance(ms);
+    await h.flushMicrotasks(30);
+    await h.advance(5);
+    await h.flushMicrotasks(30);
+  };
+  const state = () => JSON.parse(h.evalInContext(`JSON.stringify({
+    sessionId: sessionMemory.sessionId,
+    drafts: sessionMemory.drafts,
+    notice: sessionMemory.notice,
+    saving: sessionMemory.saving,
+  })`));
+
+  await switchToSessionViaClick(h, "s1");
+  await settle();
+  h.evalInContext(`tab='memory'; renderInspector();`);
+  await settle(5);
+  await h.evalAsync(`(async()=>{
+    updateMemoryDraft({ id: "memoryInstruction", value: "旧保存" });
+    saveSessionMemory("directives", false);
+  })()`);
+  await h.flushMicrotasks(5);
+  await switchToSessionViaClick(h, "s2");
+  await settle();
+  await switchToSessionViaClick(h, "s1");
+  await settle();
+  const before = state();
+  resolvePut();
+  await h.flushMicrotasks(30);
+  await settle(5);
+  return { saveStarted, before, after: state() };
+}
+
 const SCENARIOS = {
   switch_race: scenarioSwitchRace,
   switch_race_compact: scenarioSwitchRaceCompact,
@@ -561,6 +1076,19 @@ const SCENARIOS = {
   queue_withdraw_failure: scenarioQueueWithdrawFailure,
   reconnect: scenarioReconnect,
   compaction_markers: scenarioCompactionMarkers,
+  route_flow: scenarioRouteFlow,
+  route_refresh: scenarioRouteRefresh,
+  draft_persistence: scenarioDraftPersistence,
+  running_session_switch: scenarioRunningSessionSwitch,
+  queue_withdraw_by_id: scenarioQueueWithdrawById,
+  network_error_keeps_pending: scenarioNetworkErrorKeepsPending,
+  stale_transient_after_terminal: scenarioStaleTransientAfterTerminal,
+  late_receipt_after_terminal: scenarioLateReceiptAfterTerminal,
+  cancel_ack_clears_busy: scenarioCancelAckClearsBusy,
+  reasoning_replay: scenarioReasoningReplay,
+  picker_filtering_and_presets: scenarioPickerFilteringAndPresets,
+  session_memory_flow: scenarioSessionMemoryFlow,
+  session_memory_stale_response: scenarioSessionMemoryStaleResponse,
 };
 
 async function main() {

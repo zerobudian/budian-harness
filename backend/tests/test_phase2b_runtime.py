@@ -326,7 +326,13 @@ async def test_h3_runtime_replays_kept_current_user_message_after_compaction(tmp
         assert markers
         marker = markers[0]["data"]
         assert "TAILMARK" not in marker["summary"]
-        assert marker["replay_after_seq"] == int(user_event["seq"]) - 1
+        user_events = [
+            event for event in store.all_events(sid)
+            if event.get("type") == "user.message"
+        ]
+        first_kept = user_events[-4]
+        assert marker["replay_after_seq"] == int(first_kept["seq"]) - 1
+        assert user_event["seq"] >= first_kept["seq"]
 
         # 下一次请求不能把被保留的当前用户消息丢掉（replay 边界生效）。
         store.append_event(sid, "assistant.message", {"text": "REPLY1"})

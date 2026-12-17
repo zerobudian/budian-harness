@@ -362,8 +362,10 @@ function openUsagePage(options = {}) {
   $('app').hidden = true;
   page.hidden = false;
   page.scrollTop = 0;
+  const router = window.BudianRouter;
   if (options.history !== false && location.hash !== '#usage') {
-    history.pushState({page: 'usage'}, '', '#usage');
+    if (router && typeof router.push === 'function') router.push('#usage');
+    else history.pushState({page: 'usage'}, '', '#usage');
   }
   loadUsagePage();
 }
@@ -385,13 +387,26 @@ function hideUsagePage() {
 }
 
 function closeUsagePage() {
-  if (history.state && history.state.page === 'usage') {
-    history.back();
+  const router = window.BudianRouter;
+  const historyState = router ? router.state() : (typeof history !== 'undefined' && history ? history.state : null);
+  if (historyState && historyState.page === 'usage' && historyState.fromApp === true) {
+    if (router && typeof router.back === 'function') router.back();
+    else history.back();
+    return;
+  }
+  if (historyState && historyState.page === 'usage') {
+    hideUsagePage();
+    if (router && typeof router.replace === 'function') router.replace('#settings');
+    else if (location.hash === '#usage') history.replaceState({page: 'settings'}, '', '#settings');
+    if (typeof renderSettings === 'function') renderSettings();
     return;
   }
   hideUsagePage();
-  if (location.hash === '#usage') history.replaceState({page: 'settings'}, '', '#settings');
+  if (location.hash === '#usage') {
+    if (router && typeof router.replace === 'function') router.replace('#settings');
+    else history.replaceState({page: 'settings'}, '', '#settings');
+  }
   if (typeof renderSettings === 'function') renderSettings();
 }
 
-if (location.hash === '#usage') openUsagePage({history: false});
+if (window.BudianRouter ? window.BudianRouter.current().page === 'usage' : location.hash === '#usage') openUsagePage({history: false});

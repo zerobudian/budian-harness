@@ -24,6 +24,8 @@ from pathlib import Path
 from dataclasses import dataclass, field
 from typing import Any
 
+from .summary_memory import SUMMARY_SECTION_HEADINGS
+
 _TOKEN_OVERHEAD = 4
 _ARGS_PREVIEW_CHARS = 400
 _RUNTIME_PREVIEW_CHARS = 500
@@ -585,23 +587,35 @@ def _describe_truncated_results(
     return lines
 
 
-def _boundary_index(events: list[dict[str, Any]], rebuild_after_seq: int | None) -> int:
+def _boundary_index(
+    events: list[dict[str, Any]],
+    rebuild_after_seq: int | None,
+    keep_recent_turns: int = 1,
+) -> int:
     """Index of the first event that belongs to the new trajectory.
 
     The handoff summary covers everything before this point; only events at or
-    after it are replayed as messages.  The boundary is always anchored at the
-    last model-visible ``user.message`` so the current instruction (including
-    its tail) is replayed verbatim instead of living only in the bounded
-    summary.  This also covers mid-run recompaction, where the previous
-    compaction point can precede the active user message.
+    after it are replayed as messages.  The boundary is anchored at a
+    model-visible ``user.message`` so recent turns (including the active
+    instruction and its tail) replay verbatim instead of living only in the
+    bounded summary.  Up to ``keep_recent_turns`` recent turns are kept, but
+    when compaction is triggered at least one older turn stays in the summary
+    so the projection still reduces old history.  This also covers mid-run
+    recompaction, where the previous compaction point can precede the active
+    user message.
 
     ``rebuild_after_seq`` remains a fallback for histories that contain no
     model-visible user message at all.
     """
 
-    for index in range(len(events) - 1, -1, -1):
-        if _is_visible_user_message(events[index]):
-            return index
+    user_indexes = [
+        index for index, event in enumerate(events)
+        if _is_visible_user_message(event)
+    ]
+    if user_indexes:
+        recent = max(1, int(keep_recent_turns))
+        keep = min(recent, len(user_indexes) - 1) if len(user_indexes) > 1 else 1
+        return user_indexes[max(0, len(user_indexes) - max(1, keep))]
 
     if rebuild_after_seq is None:
         return len(events)
@@ -738,16 +752,28 @@ def _build_summary(
         f"pinned_in_summary={len([e for e in events if e.get('type') in PINNED_IN_SUMMARY_TYPES])} "
         f"(goal/plan/file-change fields)",
         "",
-        *section("User requirements", _user_requirements(events)),
-        *section("Assistant conclusions", _assistant_conclusions(events)),
-        *section("Experience (tool outcomes)", _experience(events)),
-        *section("Current goal", _describe_goal(_latest_event(events, "goal.updated"))),
-        *section("Current plan", _describe_plan(_latest_event(events, "plan.updated"))),
-        *section("File changes", file_changes),
-        *section("Thinking duration", thinking),
-        *section("Tool calls", tool_calls),
-        *section("Runtime events", runtime_events),
-        *section("Truncated tool results", truncated),
+        *section(SUMMARY_SECTION_HEADINGS[0], _assistant_conclusions(events)),
+        *section(SUMMARY_SECTION_HEADINGS[1], file_changes),
+        *section(
+            SUMMARY_SECTION_HEADINGS[2],
+            [
+                *_describe_goal(_latest_event(events, "goal.updated")),
+                *_describe_plan(_latest_event(events, "plan.updated")),
+            ],
+        ),
+        *section(
+            SUMMARY_SECTION_HEADINGS[3],
+            [
+                *_user_requirements(events),
+                *_experience(events),
+                *runtime_events,
+                *truncated,
+            ],
+        ),
+        *section(
+            SUMMARY_SECTION_HEADINGS[4],
+            [*tool_calls, *thinking],
+        ),
     ]
     return "\n".join(lines).rstrip() + "\n"
 
@@ -807,7 +833,7 @@ def compact_events(
         # 新上下文机制：摘要只覆盖边界之前的旧历史；边界固定在最后一条
         # 模型可见 user.message，该消息及之后的事件原文进入模型上下文，
         # 避免当前长指令只存在于被截断的摘要里。
-        boundary = _boundary_index(events, rebuild_after_seq)
+        boundary = _boundary_index(events, rebuild_after_seq, keep_recent_turns)
         # goal/plan/file 状态事件不进入消息投影；若它们发生在边界之后，
         # 仍须纳入摘要，否则会在投影里完全消失。
         summary_events = events[:boundary] + [
