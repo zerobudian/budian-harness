@@ -30,13 +30,20 @@
     <article>
       <h1>budian harness 更新检查</h1>
       <p>供客户端每日读取版本号与更新日志；机器可读清单位于 <a href="latest.json">latest.json</a>。</p>
-      <div class="version" id="version">1.1.0-1217</div>
+      <div class="version" id="version">1.1.1-1217</div>
       <h2>当前发布</h2>
       <p>发布日期：<code>2026-12-17</code></p>
-      <p>源码提交：<code>56b580860182265a87bad33a850c98292d402d5b</code></p>
-      <p>源码包 sha256：<code>244660831fa5897762958d07415903818f17b77d1ba72c1e07ba6fb79d79b6e5</code></p>
+      <p>源码提交：<code>7e04ce189c4069a92a922d5a610d8081393c593b</code></p>
+      <p>源码包 sha256：<code>dd218bd67dbf68777378708e22227bf3980faa1d8b0bbeb6c740e8a2d5f37172</code></p>
       <h2>更新日志</h2>
       <div id="changelog">
+        <div class="entry">
+          <strong>1.1.1-1217</strong> <span class="meta">2026-12-17</span>
+          <ul>
+            <li>远程控制弹窗在移动端上下左右居中，统一字号、圆角、按钮高度与警示/信任色；去掉重复说明，未开启状态更简洁</li>
+            <li>新增内网 CA HTTPS：直接运行 CLI 时加 --https，或用 BUDIAN_HTTPS=1 ./start.sh；自动为 localhost 和当前局域网 IPv4 签发证书，CA 需在访问设备首次安装并信任一次；远程控制弹窗在 HTTPS 下显示 https 地址与加密/信任 CA 提示</li>
+          </ul>
+        </div>
         <div class="entry">
           <strong>1.1.0-1217</strong> <span class="meta">2026-12-17</span>
           <ul>
@@ -101,7 +108,7 @@
       <div class="links">
         <a href="https://github.com/zerobudian/budian-harness">GitHub 仓库</a>
         <a href="latest.json">latest.json</a>
-        <a href="https://github.com/zerobudian/budian-harness/archive/56b580860182265a87bad33a850c98292d402d5b.tar.gz">源码压缩包</a>
+        <a href="https://github.com/zerobudian/budian-harness/archive/7e04ce189c4069a92a922d5a610d8081393c593b.tar.gz">源码压缩包</a>
       </div>
     </article>
   </main>

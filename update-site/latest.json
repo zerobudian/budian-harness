@@ -2,18 +2,26 @@
   "schema": 1,
   "product": "budian-harness",
   "channel": "stable",
-  "version": "1.1.0-1217",
-  "released_at": "2026-12-17T13:05:43+08:00",
-  "commit": "56b580860182265a87bad33a850c98292d402d5b",
+  "version": "1.1.1-1217",
+  "released_at": "2026-12-17T13:58:33+08:00",
+  "commit": "7e04ce189c4069a92a922d5a610d8081393c593b",
   "source": {
     "type": "github-archive",
     "repo": "https://github.com/zerobudian/budian-harness",
-    "url": "https://github.com/zerobudian/budian-harness/archive/56b580860182265a87bad33a850c98292d402d5b.tar.gz",
+    "url": "https://github.com/zerobudian/budian-harness/archive/7e04ce189c4069a92a922d5a610d8081393c593b.tar.gz",
     "branch": "main",
-    "commit": "56b580860182265a87bad33a850c98292d402d5b",
-    "sha256": "244660831fa5897762958d07415903818f17b77d1ba72c1e07ba6fb79d79b6e5"
+    "commit": "7e04ce189c4069a92a922d5a610d8081393c593b",
+    "sha256": "dd218bd67dbf68777378708e22227bf3980faa1d8b0bbeb6c740e8a2d5f37172"
   },
   "changelog": [
+    {
+      "version": "1.1.1-1217",
+      "date": "2026-12-17",
+      "changes": [
+        "远程控制弹窗在移动端上下左右居中，统一字号、圆角、按钮高度与警示/信任色；去掉重复说明，未开启状态更简洁",
+        "新增内网 CA HTTPS：直接运行 CLI 时加 --https，或用 BUDIAN_HTTPS=1 ./start.sh；自动为 localhost 和当前局域网 IPv4 签发证书，CA 需在访问设备首次安装并信任一次；远程控制弹窗在 HTTPS 下显示 https 地址与加密/信任 CA 提示"
+      ]
+    },
     {
       "version": "1.1.0-1217",
       "date": "2026-12-17",
