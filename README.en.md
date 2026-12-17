@@ -6,7 +6,7 @@
 
 A lightweight local runtime that optimizes the agent and the substrate together.
 
-Current UI version: **1.1.0-1217**
+Current UI version: **1.1.1-1217**
 
 - **Model efficiency** — delta-only prompt updates, handoff compaction and per-model 384K economy mode.
 - **Tool safety** — real execution, approvals, interruption and replay.
@@ -69,6 +69,11 @@ Supports model/effort selection, session management, streaming, approvals/questi
 Source: [`docs/optimization-report.md`](docs/optimization-report.md); verification record: [`docs/ui-qa/final-qa-report.md`](docs/ui-qa/final-qa-report.md).
 
 ## Changelog
+
+### 1.1.1-1217
+
+- The Remote Control dialog is now centered on mobile with shared typography, radii, button heights and warning/trust tokens; duplicate notes were removed for a cleaner disabled state.
+- Added internal-CA HTTPS: run the CLI with `--https` or `BUDIAN_HTTPS=1 ./start.sh`. The server generates a certificate for `localhost` and the current LAN IPv4 addresses; each client device must install and trust the CA once. The Remote Control dialog shows an `https://` address and an encryption/CA-trust note in HTTPS mode.
 
 ### 1.1.0-1217
 

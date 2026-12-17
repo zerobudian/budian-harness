@@ -6,7 +6,7 @@
 
 轻量、把 Agent 与底层一起优化到极致的本地运行时。
 
-当前界面版本：**1.1.0-1217**
+当前界面版本：**1.1.1-1217**
 
 - **模型效率** — 提示差量更新、压缩交接、按模型 384K 模式。
 - **工具安全** — 真实执行、可审批、可中断、可回放。
@@ -83,6 +83,11 @@ BUDIAN_HTTPS=1 ./start.sh
 数据来源：[`docs/optimization-report.md`](docs/optimization-report.md)；验收记录见 [`docs/ui-qa/final-qa-report.md`](docs/ui-qa/final-qa-report.md)。
 
 ## 更新日志
+
+### 1.1.1-1217
+
+- 远程控制弹窗在移动端上下左右居中，统一字号、圆角、按钮高度与警示/信任色；去掉重复说明，未开启状态更简洁。
+- 新增内网 CA HTTPS：直接运行 CLI 时加 `--https`，或用 `BUDIAN_HTTPS=1 ./start.sh`；自动为 `localhost` 和当前局域网 IPv4 签发证书，CA 需在访问设备首次安装并信任一次；远程控制弹窗在 HTTPS 下显示 `https://` 地址与加密/信任 CA 提示。
 
 ### 1.1.0-1217
 
