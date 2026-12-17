@@ -46,7 +46,7 @@ BUDIAN_PROVIDER=router \
 .venv/bin/budian-harness --acp --mock --data-dir .runtime
 ```
 
-也可用 `budian-harness-acp` 入口。支持 `initialize`、`session/new`、`session/prompt`、`session/cancel`，把思考/正文/工具调用/计划/用量事件映射为 `session/update`；敏感工具审批与 `ask_user` 提问走 `session/request_permission`。会话管理覆盖 `session/load`（带历史回放）、`session/resume`、`session/list`、`session/close`、`session/delete`、`session/set_title`、`session/set_mode`（审批/完全权限两种模式），并广播可用斜杠命令。`configOptions` 提供模型与推理强度选择，支持 `session/set_config_option` / `session/options`。提示输入支持 `text`、`resource_link`、`resource`（文本及图片 blob）与 `image`；客户端传入的 `mcpServers`、音频输入与 `session/set_config_option` 的布尔选项暂不支持。
+也可用 `budian-harness-acp` 入口。支持 `initialize`、`session/new`、`session/prompt`、`session/cancel`，把思考/正文/工具调用/计划/用量事件映射为 `session/update`；敏感工具审批与 `ask_user` 提问走 `session/request_permission`。会话管理覆盖 `session/load`（带历史回放）、`session/resume`、`session/list`、`session/close`、`session/delete`、`session/set_title`、`session/set_mode`（审批/完全权限两种模式），并广播可用斜杠命令。`configOptions` 提供模型与推理强度选择（含 Ultra；API 仍传 `high` 并注入 Ultra 提示词），支持 `session/set_config_option` / `session/options`。提示输入支持 `text`、`resource_link`、`resource`（文本及图片 blob）与 `image`；客户端传入的 `mcpServers`、音频输入与 `session/set_config_option` 的布尔选项暂不支持。
 
 ### 脚本入口
 
@@ -152,7 +152,7 @@ sh scripts/test.sh -k goal       # 追加参数透传给 pytest
 - 自定义供应商：设置页 CRUD；每供应商最多 20 模型；模型级协议、上下文、图片、原生搜索、思考档位。
 - Key 存储：`router` 模式用 macOS Keychain；`settings.json` 只存 `api_key_ref`。
 - 网络重试：最多 5 次 × 5 秒，只在首个 chunk 前；401/403 不重试。
-- Ultra code mode：记录 `ultra`，实际 API 传 `max`，系统提示注入 Ultra 指令。
+- Ultra code mode：记录 `ultra`，实际 API 传 `high`（不支持 high 时退回支持的最高档），系统提示注入 Ultra 指令。
 - 图片：Base64 data URL；最多 8 张；支持 PNG/JPEG/GIF/WebP。
 
 ### Ultra-Agents-Team

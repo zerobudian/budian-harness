@@ -6,7 +6,7 @@
 
 轻量、把 Agent 与底层一起优化到极致的本地运行时。
 
-当前界面版本：**1.1.2-1217**
+当前界面版本：**1.1.3-1217**
 
 - **模型效率** — 提示差量更新、压缩交接、按模型 384K 模式。
 - **工具安全** — 真实执行、可审批、可中断、可回放。
@@ -83,6 +83,11 @@ BUDIAN_HTTPS=1 ./start.sh
 数据来源：[`docs/optimization-report.md`](docs/optimization-report.md)；验收记录见 [`docs/ui-qa/final-qa-report.md`](docs/ui-qa/final-qa-report.md)。
 
 ## 更新日志
+
+### 1.1.3-1217
+
+- 修复思考强度拖到 Ultra 后，发送消息再打开选择器会回退到 Max 的问题；档位同步、目录刷新和本地记忆都保留 Ultra，刷新页面也能恢复。
+- ACP 的思考强度选项也声明 Ultra；后端仍按 `high` 传输并注入 Ultra 提示词特调。
 
 ### 1.1.2-1217
 

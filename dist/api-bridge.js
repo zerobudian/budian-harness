@@ -2862,6 +2862,8 @@
     let config = null;
     try { config = configFn(modelName); } catch (e) { warn("configFor", e); }
     const levels = config && Array.isArray(config.efforts) ? config.efforts.slice() : [];
+    // 与模型选择器保持一致：上层配置只说 max 时，前端仍保留合成的 ultra 档。
+    if (levels.includes("max") && !levels.includes("ultra")) levels.push("ultra");
     if (!levels.length) return;
     A.efforts = levels;
     const current = A.effort;
@@ -3015,6 +3017,7 @@
       const config = A.model ? A.configFor && A.configFor(A.model) : null;
       if (config) {
         A.efforts = config.efforts.slice();
+        if (A.efforts.includes("max") && !A.efforts.includes("ultra")) A.efforts.push("ultra");
         if (!A.efforts.includes(A.effort)) A.effort = A.efforts[A.efforts.length - 1] || "";
       }
     }

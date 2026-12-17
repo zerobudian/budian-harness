@@ -3016,6 +3016,12 @@ function resolveSlashModelArgument(argument){
 }
 // /model 的实际状态同步：providerIndex/model/efforts/effort 一起改，再重绘模型条。
 // 后端 run.started 与本地 demo 都走这里，避免下一条消息继续发旧模型。
+function effortLevelsFor(config){
+  const levels=Array.isArray(config?.efforts)?config.efforts.map(String):[];
+  // ultra 是前端合成的行为档，不写进供应商配置；同步档位时不能把它洗成 max。
+  if(levels.includes('max')&&!levels.includes('ultra'))levels.push('ultra');
+  return levels;
+}
 function applyModelSelection(modelId,effortId){
   const id=String(modelId||'').trim();
   if(!id)return false;
@@ -3024,7 +3030,8 @@ function applyModelSelection(modelId,effortId){
   const changed=String(model)!==id;
   model=id;
   const config=configFor(id);
-  efforts=[...(Array.isArray(config.efforts)?config.efforts:efforts)];
+  const levels=effortLevelsFor(config);
+  efforts=levels.length?levels:[...efforts];
   const wanted=String(effortId||'');
   if(wanted&&efforts.includes(wanted))effort=wanted;
   else if(!efforts.includes(effort))effort=efforts.at(-1)||effort;
@@ -3363,7 +3370,7 @@ document.addEventListener('click', event=>{
     }
     case 'menu': openMenu(value,el);break;
     case 'permission': permission=value;renderStrip();if(value==='ask')document.querySelector('[data-do="approval"]')?.click();toast(value==='full'?t('已切换为完全权限'):t('已切换为自动审批'));break;
-    case 'model': { const [p,m]=value.split('|');model=m;providerIndex=Math.max(0,providers.findIndex(v=>v.name===p));efforts=[...configFor(m).efforts];if(!efforts.includes(effort))effort=efforts.at(-1);renderStrip();try{if(typeof window.saveModelPreference==='function')window.saveModelPreference();}catch{}break; }
+    case 'model': { const [p,m]=value.split('|');model=m;providerIndex=Math.max(0,providers.findIndex(v=>v.name===p));const levels=effortLevelsFor(configFor(m));if(levels.length)efforts=levels;if(!efforts.includes(effort))effort=efforts.at(-1);renderStrip();try{if(typeof window.saveModelPreference==='function')window.saveModelPreference();}catch{}break; }
     case 'effort': effort=value;renderStrip();try{if(typeof window.saveModelPreference==='function')window.saveModelPreference();}catch{}break;
     case 'compress': compressContext();break;
     case 'goal': openInspector('goal');break;

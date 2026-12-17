@@ -264,6 +264,38 @@ async function scenarioModelPreference() {
   return { saved: saved ? JSON.parse(saved) : null, restored };
 }
 
+async function scenarioUltraAfterRunStarted() {
+  const h = createHarness();
+  for (const name of ["i18n.js", "app.js", "model-picker.js"]) h.loadScript(name);
+  return JSON.parse(h.evalInContext(`(() => {
+    providerData.mode = "router";
+    providerData.configured = [{
+      id: "p1", name: "P1", base_url: "https://a.example/v1", protocol: "openai-chat",
+      enabled: true,
+      models: [{ id: "m1", name: "m1", efforts: ["low", "high", "max"], default_effort: "high", effort_field: "reasoning_effort" }],
+    }];
+    providerData.request = null;
+    providers.length = 0;
+    providers.push({ id: "p1", name: "P1", models: ["m1"] });
+    providerIndex = 0;
+    modelConfigs["p1/m1"] = {
+      context: 1000000, image: true, search: false,
+      efforts: ["low", "high", "max"], effort_field: "reasoning_effort",
+    };
+    model = "m1"; effort = "ultra"; efforts = ["low", "high", "max", "ultra"];
+    modelPreferenceRestored = false;
+    // 模拟发送后 run.started 带回同样的模型和 ultra 档位。
+    applyModelSelection("m1", "ultra");
+    return JSON.stringify({
+      model,
+      effort,
+      levels: efforts,
+      label: document.getElementById("modelControl").querySelector(".mono")?.textContent || "",
+      pref: localStorage.getItem("budian-model-preference"),
+    });
+  })()`));
+}
+
 async function scenario202Race() {
   let resolvePost = null;
   const h = await bootBridge({
@@ -491,6 +523,7 @@ const SCENARIOS = {
   diff_rendering: scenarioDiffRendering,
   confirm_dialog: scenarioConfirmDialog,
   model_preference: scenarioModelPreference,
+  ultra_after_run_started: scenarioUltraAfterRunStarted,
   send_202_race: scenario202Race,
   queue_withdraw_failure: scenarioQueueWithdrawFailure,
   reconnect: scenarioReconnect,

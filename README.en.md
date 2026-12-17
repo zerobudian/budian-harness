@@ -6,7 +6,7 @@
 
 A lightweight local runtime that optimizes the agent and the substrate together.
 
-Current UI version: **1.1.2-1217**
+Current UI version: **1.1.3-1217**
 
 - **Model efficiency** — delta-only prompt updates, handoff compaction and per-model 384K economy mode.
 - **Tool safety** — real execution, approvals, interruption and replay.
@@ -69,6 +69,11 @@ Supports model/effort selection, session management, streaming, approvals/questi
 Source: [`docs/optimization-report.md`](docs/optimization-report.md); verification record: [`docs/ui-qa/final-qa-report.md`](docs/ui-qa/final-qa-report.md).
 
 ## Changelog
+
+### 1.1.3-1217
+
+- Fixed Ultra falling back to Max after sending a message and reopening the picker. Effort sync, catalog refresh and the local preference now preserve Ultra, including after a page refresh.
+- ACP thought-level options now also declare Ultra; the backend still transports `high` and applies the Ultra prompt tuning.
 
 ### 1.1.2-1217
 

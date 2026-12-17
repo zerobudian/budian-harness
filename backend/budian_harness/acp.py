@@ -46,6 +46,14 @@ _IMAGE_EXTENSIONS = {
 }
 
 
+def _declared_efforts(efforts: Any) -> list[str]:
+    declared = [str(effort) for effort in (efforts or [])]
+    # Ultra 是行为档：API 侧仍由 runtime 发 high，但 ACP 必须把它作为可选项声明。
+    if "max" in declared and "ultra" not in declared:
+        declared.append("ultra")
+    return declared
+
+
 class AcpError(Exception):
     def __init__(self, code: int, message: str, data: Any = None) -> None:
         super().__init__(message)
@@ -182,7 +190,7 @@ def build_runtime(
         {
             "id": str(model.get("id")),
             "name": str(model.get("name") or model.get("id")),
-            "efforts": [str(effort) for effort in (model.get("efforts") or [])],
+            "efforts": _declared_efforts(model.get("efforts")),
             "default_effort": model.get("default_effort"),
             "input_modalities": [
                 str(item) for item in (model.get("input_modalities") or [])

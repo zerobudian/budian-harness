@@ -65,6 +65,14 @@ def test_model_preference_survives_reload():
     }, data
 
 
+def test_ultra_survives_run_started_sync():
+    data = _run("ultra_after_run_started")
+    assert data["effort"] == "ultra", data
+    assert data["label"] == "Ultra", data
+    assert "ultra" in data["levels"], data
+    assert json.loads(data["pref"])["effort"] == "ultra", data
+
+
 def test_compaction_markers_live_replay_and_recovery():
     data = _run("compaction_markers")
     pending = data["pending"]
