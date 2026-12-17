@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import shutil
 import subprocess
+from pathlib import Path
 
 import pytest
 
@@ -51,6 +52,21 @@ def test_internal_ca_is_reused_and_server_cert_covers_lan_addresses(tmp_path):
     )
     subprocess.run(
         ["openssl", "verify", "-CAfile", str(second.ca_cert), str(second.server_cert)],
+        check=True,
+        capture_output=True,
+    )
+
+
+def test_relative_data_dir_generates_cert_under_same_directory(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+
+    tls = ensure_lan_tls(Path("relative-data"), ["192.168.1.23"])
+
+    assert tls.ca_cert == (tmp_path / "relative-data/tls/lan-ca.crt").resolve()
+    assert tls.server_cert == (tmp_path / "relative-data/tls/lan-server.crt").resolve()
+    assert tls.ca_cert.is_absolute()
+    subprocess.run(
+        ["openssl", "verify", "-CAfile", str(tls.ca_cert), str(tls.server_cert)],
         check=True,
         capture_output=True,
     )

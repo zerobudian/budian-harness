@@ -75,7 +75,8 @@ def ensure_lan_tls(data_dir: Path, lan_ips: Iterable[str] = ()) -> LanTlsFiles:
     clients do not need to install anything again.
     """
 
-    tls_dir = Path(data_dir) / "tls"
+    data_dir = Path(data_dir).expanduser().resolve()
+    tls_dir = data_dir / "tls"
     tls_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
     _write_private(tls_dir, 0o700)
 
