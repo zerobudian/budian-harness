@@ -30,13 +30,22 @@
     <article>
       <h1>budian harness 更新检查</h1>
       <p>供客户端每日读取版本号与更新日志；机器可读清单位于 <a href="latest.json">latest.json</a>。</p>
-      <div class="version" id="version">1.0.6-1217</div>
+      <div class="version" id="version">1.0.8-1217</div>
       <h2>当前发布</h2>
       <p>发布日期：<code>2026-12-17</code></p>
-      <p>源码提交：<code>e300c45e75338f57c1acd73f53b3884040a7de7e</code></p>
-      <p>源码包 sha256：<code>012ba8370099aff3289fe3956e73b6de6c073b933a7dd2d7c2efd3d123ac6a5e</code></p>
+      <p>源码提交：<code>e6d01f3b31b209c4c36eab4a5d8ec062f477acc5</code></p>
+      <p>源码包 sha256：<code>4c1ff95f36641dd0a15c9ef48c22bc5dbdcc60f4cd1476d800bdadef2078795c</code></p>
       <h2>更新日志</h2>
       <div id="changelog">
+        <div class="entry">
+          <strong>1.0.8-1217</strong> <span class="meta">2026-12-17</span>
+          <ul>
+            <li>网页端支持小蓝桌宠：设置页统一开关，在页面内显示可拖动的小蓝并记住位置；桌面端继续使用原生桌宠</li>
+            <li>桌宠脚本改为同源外部文件加载，仅桌宠页允许同源 iframe 嵌入，兼容现有安全策略</li>
+            <li>系统提示注入当前本地版本号，不读取远端最新版本</li>
+            <li>新增只读 check_harness_update 工具：从 CF 更新站获取最新版本与更新日志，并抓取 GitHub 最新 README；不安装、不改更新状态，单个来源失败仍返回其余内容</li>
+          </ul>
+        </div>
         <div class="entry">
           <strong>1.0.6-1217</strong> <span class="meta">2026-12-17</span>
           <ul>
@@ -82,7 +91,7 @@
       <div class="links">
         <a href="https://github.com/zerobudian/budian-harness">GitHub 仓库</a>
         <a href="latest.json">latest.json</a>
-        <a href="https://github.com/zerobudian/budian-harness/archive/e300c45e75338f57c1acd73f53b3884040a7de7e.tar.gz">源码压缩包</a>
+        <a href="https://github.com/zerobudian/budian-harness/archive/e6d01f3b31b209c4c36eab4a5d8ec062f477acc5.tar.gz">源码压缩包</a>
       </div>
     </article>
   </main>

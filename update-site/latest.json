@@ -2,18 +2,28 @@
   "schema": 1,
   "product": "budian-harness",
   "channel": "stable",
-  "version": "1.0.6-1217",
-  "released_at": "2026-12-17T10:41:04+08:00",
-  "commit": "e300c45e75338f57c1acd73f53b3884040a7de7e",
+  "version": "1.0.8-1217",
+  "released_at": "2026-12-17T11:54:59+08:00",
+  "commit": "e6d01f3b31b209c4c36eab4a5d8ec062f477acc5",
   "source": {
     "type": "github-archive",
     "repo": "https://github.com/zerobudian/budian-harness",
-    "url": "https://github.com/zerobudian/budian-harness/archive/e300c45e75338f57c1acd73f53b3884040a7de7e.tar.gz",
+    "url": "https://github.com/zerobudian/budian-harness/archive/e6d01f3b31b209c4c36eab4a5d8ec062f477acc5.tar.gz",
     "branch": "main",
-    "commit": "e300c45e75338f57c1acd73f53b3884040a7de7e",
-    "sha256": "012ba8370099aff3289fe3956e73b6de6c073b933a7dd2d7c2efd3d123ac6a5e"
+    "commit": "e6d01f3b31b209c4c36eab4a5d8ec062f477acc5",
+    "sha256": "4c1ff95f36641dd0a15c9ef48c22bc5dbdcc60f4cd1476d800bdadef2078795c"
   },
   "changelog": [
+    {
+      "version": "1.0.8-1217",
+      "date": "2026-12-17",
+      "changes": [
+        "网页端支持小蓝桌宠：设置页统一开关，在页面内显示可拖动的小蓝并记住位置；桌面端继续使用原生桌宠",
+        "桌宠脚本改为同源外部文件加载，仅桌宠页允许同源 iframe 嵌入，兼容现有安全策略",
+        "系统提示注入当前本地版本号，不读取远端最新版本",
+        "新增只读 check_harness_update 工具：从 CF 更新站获取最新版本与更新日志，并抓取 GitHub 最新 README；不安装、不改更新状态，单个来源失败仍返回其余内容"
+      ]
+    },
     {
       "version": "1.0.6-1217",
       "date": "2026-12-17",
