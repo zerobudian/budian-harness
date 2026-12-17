@@ -2,18 +2,25 @@
   "schema": 1,
   "product": "budian-harness",
   "channel": "stable",
-  "version": "1.1.1-1217",
-  "released_at": "2026-12-17T13:58:33+08:00",
-  "commit": "7e04ce189c4069a92a922d5a610d8081393c593b",
+  "version": "1.1.2-1217",
+  "released_at": "2026-12-17T14:16:11+08:00",
+  "commit": "4da9f8fc56063bcbccaae0b5fa343381e0dcbf49",
   "source": {
     "type": "github-archive",
     "repo": "https://github.com/zerobudian/budian-harness",
-    "url": "https://github.com/zerobudian/budian-harness/archive/7e04ce189c4069a92a922d5a610d8081393c593b.tar.gz",
+    "url": "https://github.com/zerobudian/budian-harness/archive/4da9f8fc56063bcbccaae0b5fa343381e0dcbf49.tar.gz",
     "branch": "main",
-    "commit": "7e04ce189c4069a92a922d5a610d8081393c593b",
-    "sha256": "dd218bd67dbf68777378708e22227bf3980faa1d8b0bbeb6c740e8a2d5f37172"
+    "commit": "4da9f8fc56063bcbccaae0b5fa343381e0dcbf49",
+    "sha256": "ab86186e637b82366dd45e6933a3aa5d7fc0781b60506bbefc92c182cbf2ec00"
   },
   "changelog": [
+    {
+      "version": "1.1.2-1217",
+      "date": "2026-12-17",
+      "changes": [
+        "记住对话里选过的模型、思考强度和所属供应商；刷新或重新打开页面后自动恢复，模型不可用时回退到当前可用目录（按浏览器本地保存）"
+      ]
+    },
     {
       "version": "1.1.1-1217",
       "date": "2026-12-17",
