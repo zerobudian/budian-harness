@@ -6,7 +6,7 @@
 
 A lightweight local runtime that optimizes the agent and the substrate together.
 
-Current UI version: **1.1.1-1217**
+Current UI version: **1.1.2-1217**
 
 - **Model efficiency** — delta-only prompt updates, handoff compaction and per-model 384K economy mode.
 - **Tool safety** — real execution, approvals, interruption and replay.
@@ -28,7 +28,7 @@ One script installs on first run, prepares the built-in browser CLI, starts the 
 
 ## Capabilities
 
-- Chat UI: segmented trace, model/effort switching, usage details, light/dark themes, Xiaolan pet
+- Chat UI: segmented trace, model/effort switching with last choice remembered, usage details, light/dark themes, Xiaolan pet
 - Tools: file read/write/edit, `grep` / `glob`, shell, images, web search/fetch, built-in browser, MCP
 - Context: 85% automatic compaction with handoff, large-output externalization, untrusted-content isolation
 - Models: provider presets, OpenAI/Anthropic-compatible endpoints, local keys, mid-run switching
@@ -69,6 +69,10 @@ Supports model/effort selection, session management, streaming, approvals/questi
 Source: [`docs/optimization-report.md`](docs/optimization-report.md); verification record: [`docs/ui-qa/final-qa-report.md`](docs/ui-qa/final-qa-report.md).
 
 ## Changelog
+
+### 1.1.2-1217
+
+- The selected model, thinking effort and provider are remembered in the browser; refreshing or reopening the page restores the last choice, or falls back to the current available catalog when it is no longer offered.
 
 ### 1.1.1-1217
 
