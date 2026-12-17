@@ -6,7 +6,7 @@
 
 A lightweight local runtime that optimizes the agent and the substrate together.
 
-Current UI version: **1.1.4-1218**
+Current UI version: **1.1.5-1218**
 
 - **Model efficiency** — delta-only prompt updates, handoff compaction and per-model 384K economy mode.
 - **Tool safety** — real execution, approvals, interruption and replay.
@@ -69,6 +69,14 @@ Supports model/effort selection, session management, streaming, approvals/questi
 Source: [`docs/optimization-report.md`](docs/optimization-report.md); verification record: [`docs/ui-qa/final-qa-report.md`](docs/ui-qa/final-qa-report.md).
 
 ## Changelog
+
+### 1.1.5-1218
+
+- Added a "Memory" tab to the inspector for viewing, editing and clearing the current session's user instructions, session rules and experience; scoped per session, with an experience read/write API.
+- Unified client state and routing in the client store/router for more reliable refresh, history navigation, session switching and draft restoration.
+- Context compaction now uses a fixed five-section handoff template and keeps the last 4 turns verbatim; it falls back to a deterministic summary when model output does not match the template.
+- The working-style contract is now injected in English and adds: answer directly and briefly when you can; keep simple or confidently determined answers short; keep tool calls fast and concise without losing quality, and verify anything uncertain with tools.
+- Frontend tests now exercise real behavior scenarios, replacing fragile source-string assertions while keeping necessary safety and performance contracts.
 
 ### 1.1.4-1218
 

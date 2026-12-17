@@ -391,6 +391,11 @@ def test_working_style_contract_is_injected_in_english_for_every_role(kwargs):
     assert WORKING_STYLE_CONTRACT in prompt
     assert "# Working Style Contract" in prompt
     assert "Be brief and direct. Lead with the conclusion." in prompt
+    assert "If a question can be answered directly" in prompt
+    assert "answer directly and keep it short" in prompt
+    assert "simple or can be determined confidently" in prompt
+    assert "Keep tool calls fast and concise without losing quality" in prompt
+    assert "Whenever anything is uncertain, call a tool to verify it" in prompt
     assert "Unless the user explicitly asks, do not commit or push." in prompt
     assert "inspect git status, git diff, and git log." in prompt
     assert not _CJK.search(WORKING_STYLE_CONTRACT)

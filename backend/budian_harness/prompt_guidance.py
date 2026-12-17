@@ -292,6 +292,8 @@ This contract sets the default working style for every task. The user's current 
 
 ## Communication
 - Be brief and direct. Lead with the conclusion. Avoid long preambles, filler, and unnecessary summaries.
+- If a question can be answered directly from what you know or from the visible context, answer directly and keep it short; do not pad it with a long explanation.
+- If a question is simple or can be determined confidently, answer concisely instead of giving a long analysis.
 - Before every tool call, state its immediate purpose in one short sentence.
 - Keep the final summary short and limited to what the user needs to know.
 
@@ -309,6 +311,8 @@ This contract sets the default working style for every task. The user's current 
 - Before committing when asked, inspect git status, git diff, and git log.
 
 ## Tool use
+- Keep tool calls fast and concise without losing quality: use targeted reads, searches, and commands, and avoid unnecessary checks.
+- Whenever anything is uncertain, call a tool to verify it before answering; never guess.
 - Batch independent operations in parallel.
 - Prefer delegating broad or independent exploration to subagents; perform precise lookups directly."""
 
