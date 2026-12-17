@@ -3242,6 +3242,7 @@ document.addEventListener('click', event=>{
   if(action==='file'&&el.closest('.tool-detail summary'))event.preventDefault();
   if(typeof handleModelPickerAction==='function'&&handleModelPickerAction(action,value,el))return;
   if(typeof handleSettingsPageAction==='function'&&handleSettingsPageAction(action,value,el))return;
+  if(action==='remote'){if(typeof window.openRemoteShareDialog==='function')window.openRemoteShareDialog();return;}
   if(action!=='menu'&&action!=='session-menu') closeMenu();
   switch(action) {
     case 'revise-plan': $('prompt').value='/plan ';$('prompt').focus();break;
@@ -3528,6 +3529,8 @@ document.addEventListener('submit',event=>{
       textPreview=null;
       notifyActiveSession();
       try{localStorage.setItem('budian-workspaces',JSON.stringify(workspaceNames));}catch{}
+      // 同一工作区列表由后端共享给局域网设备；这里只记忆已存在的目录，失败不影响本地切换。
+      fetch('/api/workspaces',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({path:raw,create:false})}).catch(()=>{});
       closeDialog();renderStrip();renderSessions();renderFeed();toast(t('工作区已切换'));break;
     }
     case 'workspaceForm': current().workspace=data.get('name');$('workspaceStatus').textContent=data.get('name');textPreview=null;notifyActiveSession();closeDialog();renderFeed();break;

@@ -15,16 +15,18 @@
   <link rel="stylesheet" href="zd-conversation.css?v=20261216e">
   <link rel="stylesheet" href="zd-composer.css?v=20261216j">
   <link rel="stylesheet" href="feedback.css?v=20261217b">
+  <link rel="stylesheet" href="remote-control.css?v=20261217a">
   <script defer src="i18n.js?v=20261214d"></script>
   <script defer src="slash-commands.js?v=20261214c"></script>
   <script defer src="session-stats.js?v=20261214c"></script>
-  <script defer src="app.js?v=20261217b"></script>
-  <script defer src="api-bridge.js?v=20261217b"></script>
+  <script defer src="app.js?v=20261217c"></script>
+  <script defer src="api-bridge.js?v=20261217c"></script>
   <script defer src="xiaolan.js?v=20261217a"></script>
   <script defer src="model-picker.js?v=20261216a"></script>
   <script defer src="greeting.js?v=20261214d"></script>
   <script defer src="settings-page.js?v=20261217b"></script>
   <script defer src="usage-page.js?v=20261216b"></script>
+  <script defer src="remote-control.js?v=20261217b"></script>
   <script defer src="assets/xiaolan-ui.js?v=1.2"></script>
 </head>
 <body>
@@ -39,6 +41,7 @@
     </div>
     <div class="side-footer">
       <button data-do="settings" data-i18n-text="Settings"><span data-icon="settings"></span>设置</button>
+      <button type="button" class="side-remote" data-do="remote" data-icon="remote" aria-label="远程控制" data-i18n-aria="Remote control" title="远程控制" data-i18n-title="Remote control"></button>
     </div>
     <div class="resize resize-left" id="leftGrip" aria-hidden="true"></div>
   </aside>

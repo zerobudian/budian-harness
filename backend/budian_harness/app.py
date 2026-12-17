@@ -10,6 +10,7 @@ import secrets as secure_random
 import sys
 import tempfile
 from collections import OrderedDict
+from collections.abc import Callable
 from contextlib import asynccontextmanager
 from dataclasses import asdict
 from pathlib import Path
@@ -18,6 +19,7 @@ from urllib.parse import urlsplit
 from uuid import uuid4
 
 from fastapi import (
+    Body,
     Depends,
     FastAPI,
     File,
@@ -37,6 +39,16 @@ from pydantic import BaseModel, Field
 
 from .compression import TextGZipMiddleware
 from .config import Settings
+from .lan_share import (
+    DEVICE_TRUST_MAX_AGE,
+    LAN_DEVICE_COOKIE,
+    LAN_SESSION_COOKIE,
+    LanShareError,
+    LanShareManager,
+    is_loopback_host,
+    render_lan_message_page,
+    render_pair_page,
+)
 from .prewarm import CachePrewarmer
 from .path_policy import is_in_data_read_dir, is_pseudo_fs, is_under_data_dir
 from .queue import QueueError
@@ -260,6 +272,57 @@ def _validate_session_workspace(workspace: str) -> None:
         )
 
 
+def _shared_workspaces_path(settings: Settings) -> Path:
+    return settings.data_dir / "workspaces.json"
+
+
+def _load_shared_workspaces(settings: Settings) -> list[str]:
+    """读取本机持久化、对所有已配对局域网客户端可见的工作区列表。"""
+
+    path = _shared_workspaces_path(settings)
+    try:
+        payload = json.loads(path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return []
+    except (OSError, ValueError) as exc:
+        logger.warning("could not read shared workspaces: %s", exc)
+        return []
+    values = payload.get("workspaces") if isinstance(payload, dict) else payload
+    if not isinstance(values, list):
+        return []
+    result: list[str] = []
+    for value in values:
+        if not isinstance(value, str) or not value.strip() or not os.path.isabs(value):
+            continue
+        if value not in result:
+            result.append(value)
+    return result
+
+
+def _remember_shared_workspace(settings: Settings, workspace: str) -> list[str]:
+    """原子写入共享工作区列表；写入失败只记录警告，不破坏已成功的工作区操作。"""
+
+    path = _shared_workspaces_path(settings)
+    values = _load_shared_workspaces(settings)
+    if workspace not in values:
+        values.append(workspace)
+    temp = path.with_name(f".{path.name}.{os.getpid()}.{uuid4().hex}.tmp")
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        temp.write_text(
+            json.dumps({"workspaces": values}, ensure_ascii=False, indent=2),
+            encoding="utf-8",
+        )
+        os.replace(temp, path)
+    except OSError as exc:
+        logger.warning("could not persist shared workspaces: %s", exc)
+        try:
+            temp.unlink()
+        except OSError:
+            pass
+    return values
+
+
 class ProviderBody(BaseModel):
     name: str
     protocol: Literal["openai-chat", "openai-responses", "anthropic-messages"] = "openai-chat"
@@ -433,6 +496,7 @@ def create_app(
     *,
     provider: Provider | None = None,
     secrets: SecretStore | None = None,
+    lan_addresses: Callable[[], list[str]] | None = None,
 ) -> FastAPI:
     settings = settings or Settings()
 
@@ -704,6 +768,8 @@ def create_app(
 
     app = FastAPI(title="Budian Harness Backend", version=VERSION, lifespan=lifespan)
     app.state.settings = settings
+    lan_share = LanShareManager(addresses_provider=lan_addresses)
+    app.state.lan_share = lan_share
     parent_pid: int | None = None
     try:
         if "--parent-pid" in sys.argv:
@@ -773,11 +839,46 @@ def create_app(
             return False
         if hostname in allowed_hosts:
             return True
-        return bool(in_process and hostname == IN_PROCESS_TEST_HOST)
+        if in_process and hostname == IN_PROCESS_TEST_HOST:
+            return True
+        # LAN 客户端通过本机局域网 IP 访问；只接受本机接口上实际存在的地址，
+        # 避免把任意 Host 名变成白名单（DNS 重绑定防线仍保持）。
+        return bool(lan_share.is_local_host(hostname))
 
     def client_is_in_process(connection: Any) -> bool:
         client = getattr(connection, "client", None)
         return bool(client is not None and getattr(client, "host", None) == "testclient")
+
+    def client_ip(connection: Any) -> str:
+        client = getattr(connection, "client", None)
+        return str(getattr(client, "host", "") or "") if client is not None else ""
+
+    def client_is_local(connection: Any) -> bool:
+        if client_is_in_process(connection):
+            return True
+        return is_loopback_host(client_ip(connection))
+
+    def request_is_html(request: Request) -> bool:
+        return (
+            request.method in {"GET", "HEAD"}
+            and "text/html" in (request.headers.get("accept", "").lower())
+        )
+
+    def request_is_local_only(request: Request) -> bool:
+        """Host-only controls that a paired LAN browser must not reach."""
+
+        path = request.url.path
+        method = request.method.upper()
+        if path == "/api/remote" or path.startswith("/api/remote/"):
+            return True
+        if path.startswith("/api/providers"):
+            if method not in {"GET", "HEAD", "OPTIONS"}:
+                return True
+            if path.endswith("/key"):
+                return True
+        if path == "/api/update/apply":
+            return True
+        return False
 
     # WebSocket 是同源 ws://<location.host>，CSP 的 connect-src 需要显式列出 ws/wss。
     def _csp_host(host: str) -> str:
@@ -809,15 +910,29 @@ def create_app(
         "Referrer-Policy": "no-referrer",
     }
 
+    def _csp_with_ws_host(host: str) -> str:
+        value = (host or "").strip()
+        if not value or not all(char.isalnum() or char in ".-:[]" for char in value):
+            return csp_value
+        return csp_value.replace(
+            "connect-src 'self' ",
+            f"connect-src 'self' ws://{value} wss://{value} ",
+            1,
+        )
+
     def _with_security_headers(
-        response: Response, *, allow_same_origin_frame: bool = False
+        response: Response,
+        *,
+        allow_same_origin_frame: bool = False,
+        ws_host: str = "",
     ) -> Response:
+        csp = _csp_with_ws_host(ws_host)
         for name, value in security_headers.items():
-            response.headers.setdefault(name, value)
+            response.headers.setdefault(name, csp if name == "Content-Security-Policy" else value)
         if allow_same_origin_frame:
             # 网页版小蓝通过同源 iframe 内嵌；仅此页面允许同源框架，
             # 跨源点击劫持防护保持不变。
-            response.headers["Content-Security-Policy"] = csp_value.replace(
+            response.headers["Content-Security-Policy"] = csp.replace(
                 "frame-ancestors 'none'", "frame-ancestors 'self'"
             )
             response.headers["X-Frame-Options"] = "SAMEORIGIN"
@@ -826,6 +941,34 @@ def create_app(
     # 安全：不再使用 allow_origins=["*"]。UI 与 API 同源，跨域没有正当用途；
     # 而 * 会让「用户访问的任意网页」跨域读取本机 API（含 /api/providers/{id}/key 的真实 Key）。
     # 这里改为中间件：Host 白名单 + 只放行同源，跨域一律 403；并统一附加安全响应头。
+
+    def lan_cookie_options(request: Request) -> dict[str, Any]:
+        return {
+            "httponly": True,
+            "secure": request.url.scheme == "https",
+            "samesite": "lax",
+            "path": "/",
+        }
+
+    def lan_json_error(detail: str, status_code: int, ws_host: str = "") -> Response:
+        return _with_security_headers(
+            JSONResponse(
+                {"detail": detail},
+                status_code=status_code,
+                headers={"Cache-Control": "no-store"},
+            ),
+            ws_host=ws_host,
+        )
+
+    def lan_html_page(title: str, message: str, status_code: int, ws_host: str = "") -> Response:
+        return _with_security_headers(
+            HTMLResponse(
+                render_lan_message_page(title=title, message=message),
+                status_code=status_code,
+                headers={"Cache-Control": "no-store"},
+            ),
+            ws_host=ws_host,
+        )
 
     @app.middleware("http")
     async def guard_cross_origin(request: Request, call_next):
@@ -847,6 +990,67 @@ def create_app(
                 JSONResponse({"detail": "cross-origin request blocked"}, status_code=403)
             )
         allow_probe_origin = bool(health_probe and origin)
+        # 局域网访问与本机共用同一个端口、同一个前端和同一个服务。未配对的
+        # 网络客户端只能看到配对页；配对后拿到独立 HttpOnly 会话 cookie。
+        lan_pending_cookie = ""
+        if not client_is_local(request):
+            path = request.url.path
+            pair_endpoint = path == "/lan-pair" and request.method in {"GET", "POST"}
+            if not pair_endpoint:
+                lan_session = lan_share.authenticate_session(
+                    request.cookies.get(LAN_SESSION_COOKIE)
+                )
+                auto_limit = False
+                # 已记住的设备可在配对码刷新后免输入配对码重新进入；仍受在线
+                # 设备上限约束，且仅在共享开启期间有效。
+                if lan_session is None and lan_share.enabled:
+                    device_token = request.cookies.get(LAN_DEVICE_COOKIE)
+                    if device_token:
+                        try:
+                            auto_login = lan_share.auto_login_trusted(
+                                device_token,
+                                peer_ip=client_ip(request),
+                                user_agent=request.headers.get("user-agent", ""),
+                            )
+                        except LanShareError as exc:
+                            auto_login = None
+                            auto_limit = exc.code == "online_limit"
+                        if auto_login is not None:
+                            lan_session, _device = auto_login
+                            lan_pending_cookie = lan_session.token
+                if lan_session is not None:
+                    request.state.lan_session = lan_session
+                    if request_is_local_only(request):
+                        return lan_json_error("仅本机可操作此功能", 403, host_header)
+                else:
+                    if not lan_share.enabled:
+                        if request_is_html(request):
+                            return lan_html_page(
+                                "局域网共享未开启",
+                                "请在主设备上打开「远程控制」并开启局域网共享，然后再刷新此页面。",
+                                403,
+                                host_header,
+                            )
+                        return lan_json_error("lan sharing is disabled", 403, host_header)
+                    if auto_limit:
+                        if request_is_html(request):
+                            return lan_html_page(
+                                "在线设备已达上限",
+                                "当前在线设备数已达主设备设置的限值，请先在主设备断开一台设备后再试。",
+                                403,
+                                host_header,
+                            )
+                        return lan_json_error("online device limit reached", 401, host_header)
+                    if request_is_html(request):
+                        return _with_security_headers(
+                            RedirectResponse(
+                                "/lan-pair",
+                                status_code=302,
+                                headers={"Cache-Control": "no-store"},
+                            ),
+                            ws_host=host_header,
+                        )
+                    return lan_json_error("lan pairing required", 401, host_header)
         # R2B-05：JSON 端点此前无 body 上限（30MB 也会先解析再 422，白耗内存）。
         # 文本上限 200k 字符 ≈ 600KB UTF-8，2MB 封顶足够宽裕；/api/uploads 走自己的
         # multipart 10MB 通道，豁免。
@@ -870,6 +1074,17 @@ def create_app(
                     JSONResponse({"detail": "request body too large"}, status_code=413)
                 )
         response = await call_next(request)
+        if request.url.path == "/lan-pair":
+            # 全局 no-referrer 会让 Chromium 的表单 POST 携带 Origin: null，
+            # 从而被下面的同源校验拒绝。配对页只需要同源内表单提交，改为
+            # same-origin 即可恢复正确 Origin，且不泄露到其他来源。
+            response.headers.setdefault("Referrer-Policy", "same-origin")
+        if lan_pending_cookie:
+            response.set_cookie(
+                LAN_SESSION_COOKIE,
+                lan_pending_cookie,
+                **lan_cookie_options(request),
+            )
         if allow_probe_origin:
             # 浏览器只认响应头：放行探测时必须回声 Origin，否则 fetch 仍读不到。
             response.headers.setdefault("Access-Control-Allow-Origin", origin)
@@ -882,7 +1097,9 @@ def create_app(
             and request.url.path == "/xiaolan/index.html"
         )
         return _with_security_headers(
-            response, allow_same_origin_frame=allow_same_origin_frame
+            response,
+            allow_same_origin_frame=allow_same_origin_frame,
+            ws_host=host_header,
         )
 
     def _scrub_surrogates(value: Any) -> Any:
@@ -906,6 +1123,16 @@ def create_app(
         return _with_security_headers(JSONResponse(
             {"detail": "request text is not encodable as UTF-8"}, status_code=400,
         ))
+
+    @app.exception_handler(LanShareError)
+    async def _lan_share_error(request: Request, exc: LanShareError) -> Response:
+        headers = {"Cache-Control": "no-store"}
+        if exc.retry_after is not None:
+            headers["Retry-After"] = str(exc.retry_after)
+        return _with_security_headers(
+            JSONResponse({"detail": exc.message}, status_code=exc.status_code, headers=headers),
+            ws_host=request.headers.get("host", ""),
+        )
 
     @app.exception_handler(Exception)
     async def _unhandled_error(request: Request, exc: Exception) -> Response:
@@ -952,6 +1179,13 @@ def create_app(
             if request.method not in {"GET", "HEAD", "OPTIONS"} and not origin:
                 raise HTTPException(status_code=403, detail="origin required")
             return
+        if getattr(request.state, "lan_session", None) is not None:
+            origin = request.headers.get("origin")
+            if origin and not same_origin(origin, request.url.scheme, request.headers.get("host", "")):
+                raise HTTPException(status_code=403, detail="invalid origin")
+            if request.method not in {"GET", "HEAD", "OPTIONS"} and not origin:
+                raise HTTPException(status_code=403, detail="origin required")
+            return
         raise HTTPException(status_code=401, detail="unauthorized")
 
     login_html = """<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Budian Harness 登录</title><style>body{font:16px system-ui;background:#f7f8fa;color:#202535;display:grid;place-items:center;min-height:100vh;margin:0}main{background:white;padding:32px;border-radius:18px;box-shadow:0 8px 32px #18203418;width:min(340px,80vw)}input,button{box-sizing:border-box;width:100%;padding:12px;margin-top:12px;border:1px solid #cdd1da;border-radius:8px}button{background:#3979e8;color:white;border:0;cursor:pointer}</style><main><h1>Budian Harness</h1><p>输入本地服务访问令牌。</p><form method="post" action="/auth/login"><input type="password" name="token" autocomplete="off" required autofocus aria-label="访问令牌"><button type="submit">进入</button></form></main></html>"""
@@ -970,9 +1204,102 @@ def create_app(
         response.set_cookie(cookie_name, browser_session, httponly=True, secure=request.url.scheme == "https", samesite="strict", path="/")
         return response
 
+    @app.get("/lan-pair", response_class=HTMLResponse)
+    async def lan_pair_page(request: Request, full: int = 0) -> Response:
+        if client_is_local(request):
+            return RedirectResponse("/", status_code=302)
+        if not lan_share.enabled:
+            return HTMLResponse(
+                render_lan_message_page(
+                    title="局域网共享未开启",
+                    message="请在主设备上打开「远程控制」并开启局域网共享，然后再刷新此页面。",
+                ),
+                status_code=403,
+                headers={"Cache-Control": "no-store"},
+            )
+        if lan_share.authenticate_session(request.cookies.get(LAN_SESSION_COOKIE)) is not None:
+            return RedirectResponse("/", status_code=302, headers={"Cache-Control": "no-store"})
+        device_id = request.cookies.get(LAN_DEVICE_COOKIE)
+        if device_id:
+            try:
+                auto_login = lan_share.auto_login_trusted(
+                    device_id,
+                    peer_ip=client_ip(request),
+                    user_agent=request.headers.get("user-agent", ""),
+                )
+            except LanShareError as exc:
+                auto_login = None
+                if exc.code == "online_limit":
+                    return HTMLResponse(
+                        render_lan_message_page(title="在线设备已达上限", message=exc.message),
+                        status_code=403,
+                        headers={"Cache-Control": "no-store"},
+                    )
+            if auto_login is not None:
+                session, _device = auto_login
+                response = RedirectResponse("/", status_code=303, headers={"Cache-Control": "no-store"})
+                response.set_cookie(
+                    LAN_SESSION_COOKIE,
+                    session.token,
+                    **lan_cookie_options(request),
+                )
+                return response
+        error = ""
+        if full:
+            error = f"在线设备已达上限（{lan_share.max_online} 台），请先在主设备断开一台设备。"
+        return HTMLResponse(
+            render_pair_page(error=error),
+            headers={"Cache-Control": "no-store"},
+        )
+
+    @app.post("/lan-pair")
+    async def lan_pair_submit(
+        request: Request,
+        code: str = Form(""),
+        device_name: str = Form(""),
+    ) -> Response:
+        if client_is_local(request):
+            return RedirectResponse("/", status_code=302)
+        try:
+            session, device = lan_share.pair_with_code(
+                code,
+                device_id=request.cookies.get(LAN_DEVICE_COOKIE),
+                device_name=device_name,
+                user_agent=request.headers.get("user-agent", ""),
+                peer_ip=client_ip(request),
+                platform=request.headers.get("sec-ch-ua-platform", ""),
+                model=request.headers.get("sec-ch-ua-model", ""),
+            )
+        except LanShareError as exc:
+            headers = {"Cache-Control": "no-store"}
+            if exc.retry_after is not None:
+                headers["Retry-After"] = str(exc.retry_after)
+            return HTMLResponse(
+                render_pair_page(error=exc.message, device_name=device_name),
+                status_code=exc.status_code,
+                headers=headers,
+            )
+        response = RedirectResponse("/", status_code=303, headers={"Cache-Control": "no-store"})
+        response.set_cookie(
+            LAN_SESSION_COOKIE,
+            session.token,
+            **lan_cookie_options(request),
+        )
+        response.set_cookie(
+            LAN_DEVICE_COOKIE,
+            device.id,
+            max_age=DEVICE_TRUST_MAX_AGE,
+            **lan_cookie_options(request),
+        )
+        return response
+
     @app.get("/")
     async def index(request: Request) -> Response:
-        if settings.api_token and not valid_cookie(request.cookies.get(cookie_name)):
+        if (
+            settings.api_token
+            and not valid_cookie(request.cookies.get(cookie_name))
+            and getattr(request.state, "lan_session", None) is None
+        ):
             return RedirectResponse("/auth/login", status_code=303)
         if settings.serve_ui and settings.ui_dir and (settings.ui_dir / "index.html").is_file():
             return FileResponse(settings.ui_dir / "index.html")
@@ -1026,10 +1353,81 @@ def create_app(
             return {"enabled": False, "tracked_sessions": 0}
         return prewarmer.stats()
 
+    @app.post("/api/lan/heartbeat", dependencies=[Depends(auth)])
+    async def lan_heartbeat() -> dict[str, Any]:
+        # 中间件已校验并刷新局域网会话活跃时间；本机调用也保持幂等。
+        return {"ok": True}
+
+    def remote_state() -> dict[str, Any]:
+        return lan_share.state(port=settings.port, bind_host=settings.host)
+
     @app.get("/api/remote", dependencies=[Depends(auth)])
-    async def remote_control() -> dict[str, Any]:
-        # Placeholder only: remote device control is not implemented yet.
-        raise HTTPException(status_code=501, detail="此功能开发中")
+    async def remote_control(response: Response) -> dict[str, Any]:
+        response.headers["Cache-Control"] = "no-store"
+        return remote_state()
+
+    @app.post("/api/remote/enable", dependencies=[Depends(auth)])
+    async def remote_enable(
+        response: Response,
+        payload: dict[str, Any] = Body(default={}),
+    ) -> dict[str, Any]:
+        response.headers["Cache-Control"] = "no-store"
+        if not lan_share.enabled and not lan_share.available(settings.host):
+            if lan_share.bind_required(settings.host):
+                raise HTTPException(
+                    status_code=409,
+                    detail="当前服务只监听本机，无法接受局域网连接。请通过 start.sh 或桌面端启动后重试。",
+                )
+            raise HTTPException(
+                status_code=409,
+                detail="未检测到可用的局域网 IPv4 地址，请确认设备已连接 Wi-Fi 或局域网。",
+            )
+        limit = payload.get("max_online") if isinstance(payload, dict) else None
+        lan_share.enable(limit)
+        return remote_state()
+
+    @app.post("/api/remote/disable", dependencies=[Depends(auth)])
+    async def remote_disable(response: Response) -> dict[str, Any]:
+        response.headers["Cache-Control"] = "no-store"
+        lan_share.disable()
+        return remote_state()
+
+    @app.patch("/api/remote", dependencies=[Depends(auth)])
+    async def remote_update(
+        response: Response,
+        payload: dict[str, Any] = Body(default={}),
+    ) -> dict[str, Any]:
+        response.headers["Cache-Control"] = "no-store"
+        if not isinstance(payload, dict) or "max_online" not in payload:
+            raise HTTPException(status_code=400, detail="缺少 max_online")
+        lan_share.set_max_online(payload.get("max_online"))
+        return remote_state()
+
+    @app.post("/api/remote/rotate-code", dependencies=[Depends(auth)])
+    async def remote_rotate_code(response: Response) -> dict[str, Any]:
+        response.headers["Cache-Control"] = "no-store"
+        if not lan_share.enabled:
+            raise HTTPException(status_code=409, detail="请先开启局域网共享")
+        lan_share.rotate_code()
+        return remote_state()
+
+    @app.post("/api/remote/devices/{device_id}/disconnect", dependencies=[Depends(auth)])
+    async def remote_disconnect_device(device_id: str, response: Response) -> dict[str, Any]:
+        response.headers["Cache-Control"] = "no-store"
+        lan_share.disconnect_device(device_id)
+        return remote_state()
+
+    @app.post("/api/remote/devices/{device_id}/trust", dependencies=[Depends(auth)])
+    async def remote_trust_device(device_id: str, response: Response) -> dict[str, Any]:
+        response.headers["Cache-Control"] = "no-store"
+        lan_share.trust_device(device_id, True)
+        return remote_state()
+
+    @app.delete("/api/remote/devices/{device_id}/trust", dependencies=[Depends(auth)])
+    async def remote_untrust_device(device_id: str, response: Response) -> dict[str, Any]:
+        response.headers["Cache-Control"] = "no-store"
+        lan_share.trust_device(device_id, False)
+        return remote_state()
 
     @app.get("/api/models", dependencies=[Depends(auth)])
     async def models(force: bool = False) -> dict[str, Any]:
@@ -1109,6 +1507,23 @@ def create_app(
             mode=body.mode,
         )
 
+    @app.get("/api/workspaces", dependencies=[Depends(auth)])
+    async def list_workspaces() -> dict[str, Any]:
+        """共享工作区列表：持久化目录 + 现有会话引用，供所有已配对客户端使用。"""
+
+        store: EventStore = app.state.store
+        values = _load_shared_workspaces(settings)
+        for session in store.list_sessions(include_archived=True):
+            workspace = session.get("workspace")
+            if (
+                isinstance(workspace, str)
+                and workspace.strip()
+                and os.path.isabs(workspace)
+                and workspace not in values
+            ):
+                values.append(workspace)
+        return {"workspaces": values}
+
     @app.post("/api/workspaces", dependencies=[Depends(auth)])
     async def create_workspace(body: WorkspaceCreate) -> dict[str, Any]:
         """PRD §3：工作区可选择文件夹或创建文件夹。"""
@@ -1121,14 +1536,18 @@ def create_app(
         if target.exists():
             if not target.is_dir():
                 raise HTTPException(status_code=400, detail=f"路径已存在且不是目录：{raw}")
-            return {"path": str(target.resolve()), "created": False}
+            resolved = str(target.resolve())
+            _remember_shared_workspace(settings, resolved)
+            return {"path": resolved, "created": False}
         if not body.create:
             raise HTTPException(status_code=404, detail=f"目录不存在：{raw}")
         try:
             target.mkdir(parents=True, exist_ok=True)
         except OSError as exc:
             raise HTTPException(status_code=400, detail=f"创建目录失败：{exc}") from exc
-        return {"path": str(target.resolve()), "created": True}
+        resolved = str(target.resolve())
+        _remember_shared_workspace(settings, resolved)
+        return {"path": resolved, "created": True}
 
     @app.get("/api/sessions", dependencies=[Depends(auth)])
     async def list_sessions(include_archived: bool = False) -> dict[str, Any]:
@@ -2011,9 +2430,27 @@ def create_app(
             # 「策略违规」的 1008 关闭码用于下方 Origin 路径（那里必须先 accept 才能发关闭帧）。
             await websocket.close(code=1008)
             return
+        lan_session_token = ""
+        if not client_is_local(websocket):
+            lan_session = lan_share.authenticate_session(
+                websocket.cookies.get(LAN_SESSION_COOKIE)
+            )
+            if lan_session is None:
+                # 与 HTTP 门禁一致：共享未开启 4403，未配对/会话失效 4401。
+                await websocket.accept()
+                await websocket.close(code=4403 if not lan_share.enabled else 4401)
+                return
+            lan_session_token = lan_session.token
+            origin = websocket.headers.get("origin")
+            if origin is not None and not same_origin(origin, scheme, host_header):
+                await websocket.accept()
+                await websocket.close(code=1008)
+                return
         if settings.api_token:
             authorized = valid_bearer(websocket.headers.get("authorization", ""))
             if not authorized and valid_cookie(websocket.cookies.get(cookie_name)):
+                authorized = same_origin(websocket.headers.get("origin"), scheme, host_header)
+            if not authorized and lan_session_token:
                 authorized = same_origin(websocket.headers.get("origin"), scheme, host_header)
             if not authorized:
                 # 必须先 accept 再 close：握手前 close 会变成 HTTP 403，
@@ -2104,11 +2541,30 @@ def create_app(
                     await runtime.cancel(message["run_id"])
 
         sender_task = asyncio.create_task(sender(), name=f"ws-sender:{session_id}")
+        watcher_task: asyncio.Task[None] | None = None
+        if lan_session_token:
+            async def watch_lan_session() -> None:
+                while True:
+                    await asyncio.sleep(2)
+                    if not lan_share.touch_session(lan_session_token):
+                        # 主端关闭共享、断开设备或会话过期：活跃连接不能继续收事件。
+                        await websocket.close(code=4403)
+                        return
+
+            watcher_task = asyncio.create_task(
+                watch_lan_session(), name=f"ws-lan-watch:{session_id}"
+            )
         try:
             await receiver()
         except (WebSocketDisconnect, ValueError):
             pass
         finally:
+            if watcher_task is not None:
+                watcher_task.cancel()
+                try:
+                    await watcher_task
+                except asyncio.CancelledError:
+                    pass
             sender_task.cancel()
             try:
                 await sender_task

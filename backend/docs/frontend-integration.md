@@ -25,7 +25,7 @@ http://127.0.0.1:8787/
 
 默认行为：
 
-- `BUDIAN_HOST=127.0.0.1`，`BUDIAN_PORT=8787`；默认只绑定本机。
+- `BUDIAN_HOST=127.0.0.1`，`BUDIAN_PORT=8787`；直接 CLI 默认只绑定本机，`start.sh` 传入 `--host 0.0.0.0`。
 - `BUDIAN_SERVE_UI=true` 时，若 `../dist/index.html` 存在，整个 `dist/` 会挂载到 `/`。`/api/*` 与 `/ws/*` 优先于静态文件，不会被前端路由遮挡。
 - 数据默认在 `~/.budian-harness`；示例命令用 `--data-dir .runtime` 隔离。
 - `--no-ui` 只提供 API/WS；`--mock` 强制离线 mock 供应商。

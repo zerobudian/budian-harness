@@ -1,7 +1,7 @@
 """ZCode v4 home-shell static contract.
 
 Guards the home/sidebar/topbar/inspector/timeline pass:
-- the placeholder top-bar stats entry and remote control are gone;
+- the placeholder top-bar stats entry is gone, while remote control is real;
 - schedules and the inspector stats entry remain reachable;
 - the status pill only appears for a session with activity;
 - greeting fitting stays bounded at 20-30px and keeps the text logic;
@@ -25,8 +25,9 @@ def test_removed_entries_keep_schedules_and_inspector_stats():
     bridge = _read("api-bridge.js")
 
     assert 'class="top-stats"' not in html
-    assert 'data-do="remote"' not in html
-    assert "case 'remote':" not in app
+    assert 'class="side-remote" data-do="remote"' in html
+    assert "action==='remote'" in app and "window.openRemoteShareDialog()" in app
+    assert "remote-control.js" in html
     assert '[data-do="remote"]' not in bridge
 
     # Both real features stay wired end to end.

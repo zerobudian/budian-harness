@@ -38,7 +38,6 @@
 
 | 项 | 裁定 |
 | --- | --- |
-| 远程控制（P16-2） | 用户此前确认本期仅保留“此功能开发中”占位；`GET /api/remote` 返回 501，不伪造设备列表 |
 | 流式 CoT（P9-2） | 只展示供应商公开返回的 reasoning；隐藏 CoT 不提取、不落库 |
 | `@` 文件/Skill（P2-5） | 文件优先于同名 Skill，20 KB 截断 |
 
@@ -193,7 +192,7 @@
 | # | 需求 | 实现 | 证据 | 状态 | 缺口/说明 |
 | --- | --- | --- | --- | --- | --- |
 | P16-1 | 主对话子代理卡片、运行时长、右栏回复 | `agent.spawned/completed/failed/killed`；子会话事件回放 | `runtime.py`、`app.py`（`/ws/sessions/{id}`） | 前端 | 卡片/时长展示属前端；后端事件齐全 |
-| P16-2 | 远程控制（实验性，URL code） | 按已确认的本期交付范围保留入口占位；`GET /api/remote` 返回 501 `{"detail":"此功能开发中"}` | `app.py`、`tests/test_remote_api.py` | 完成 | 仅验收占位；不宣称可用远控 |
+| P16-2 | 远程控制（实验性，URL code） | 后续按用户要求改为局域网共享：复用同一 8787 服务，`XXX-XXX` 6 位动态配对码；默认最多 3 台在线，可断开/记住设备/取消免配对；未配对访问配对页面或 API 均被门禁拦截；实现 `/api/remote*`、`/lan-pair` 与共享工作区列表 | `app.py`、`lan_share.py`、`tests/test_lan_share.py`、`dist/remote-control.js` | 完成 | 共享走 HTTP 明文并在 UI 警告；本机专属管理接口对已配对局域网客户端仍为 403 |
 
 ## 复验方式
 
@@ -206,5 +205,5 @@ sh scripts/run-dev.sh         # 离线 mock，http://127.0.0.1:8787
 
 - 测试数：**265 passed**（2026-11-29 实测）。若代码继续变化，以 `sh scripts/test.sh` 输出为准。
 - 真实模型联调：DeepSeek / OpenCode Go 的真实文本与工具调用记录见 `README.md`；本文未重新发起付费请求。
-- 未验证项：真实生产流量下的长期压缩/并发稳定性；远程控制仅验收占位。
+- 未验证项：真实生产流量下的长期压缩/并发稳定性；局域网共享在真实多台物理设备上的长期稳定性仍需实机验证。
 - UI 验收：审批/提问贴底卡、思考展示、插话、轨迹顺序已在真实浏览器（离线 fixture）逐项实测；真实 OpenCode Go 联调见 README/HANDOFF。

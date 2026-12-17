@@ -218,7 +218,8 @@ third_party/
 | `test_queue_sent_recovery.py` | 启动时把孤儿 sent 行收成 failed + 事件 | tmp,TC | — |
 | `test_read_cache.py` | 重复 read 复用结果并给提示 | tmp | — |
 | `test_redteam_r2b.py` | 红队 R2B：附件截断/指令净化/422/WS after 夹取 | tmp,WS,TC | 安全回归 |
-| `test_remote_api.py` | 远程端点显式 501 未实现 | 无 | n=2 |
+| `test_remote_api.py` | 局域网共享状态与仅回环监听拒绝开启 | 无 | n=2 |
+| `test_lan_share.py` | 配对页/门禁/动态配对码/设备上限/信任/断开/限速/WS 踢出/共享工作区 | tmp,TC,WS | 6 项 |
 | `test_retention.py` | 上传附件回收，排队中的保留 | tmp | — |
 | `test_router.py` | ProviderRouter 分派与 DeepSeek 字段 | tmp | n=15 |
 | `test_runtime_extra.py` | read_image 多模态工具消息等运行时补充 | tmp,TC | sleep=5，慢 |

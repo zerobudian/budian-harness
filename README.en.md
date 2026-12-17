@@ -6,7 +6,7 @@
 
 A lightweight local runtime that optimizes the agent and the substrate together.
 
-Current UI version: **1.0.8-1217**
+Current UI version: **1.1.0-1217**
 
 - **Model efficiency** — delta-only prompt updates, handoff compaction and per-model 384K economy mode.
 - **Tool safety** — real execution, approvals, interruption and replay.
@@ -24,7 +24,7 @@ cd budian-harness
 ./start.sh real     # router mode; configure providers and keys in the web onboarding
 ```
 
-One script installs on first run, prepares the built-in browser CLI, starts the backend and opens the browser (default `http://127.0.0.1:8787`). `mock` stays offline explicitly even when keys exist; `real` uses the providers configured in the page. Override the data directory and listener with `BUDIAN_DATA_DIR` (default `backend/.runtime`) and `BUDIAN_HOST` / `BUDIAN_PORT` (default `127.0.0.1:8787`).
+One script installs on first run, prepares the built-in browser CLI, starts the backend and opens the browser (default `http://127.0.0.1:8787`). `mock` stays offline explicitly even when keys exist; `real` uses the providers configured in the page. Override the data directory and listener with `BUDIAN_DATA_DIR` (default `backend/.runtime`), `BUDIAN_HOST` and `BUDIAN_PORT`; `start.sh` binds `0.0.0.0` by default, while the CLI alone binds only `127.0.0.1`.
 
 ## Capabilities
 
@@ -35,6 +35,7 @@ One script installs on first run, prepares the built-in browser CLI, starts the 
 - Automation: slash commands, sub-agent teams, scheduled tasks, deliverable cards
 - Protocol: standard ACP stdio server, supporting dsh-go and other compatible clients
 - Updates: check/manual update, 24-hour throttling, update/skip, sha256 verification, rollback
+- LAN sharing: dynamic pairing code on the same service, device limits, trusted devices and immediate disconnect
 - Stack: FastAPI + zero-build static frontend
 
 ## ACP integration
@@ -69,6 +70,14 @@ Source: [`docs/optimization-report.md`](docs/optimization-report.md); verificati
 
 ## Changelog
 
+### 1.1.0-1217
+
+- New Remote Control entry beside Settings: reuses the same 8787 service to enable LAN sharing, so phones and desktops can access the same workspaces, conversation list, conversations and chat capabilities after pairing.
+- Pairing code format `XXX-XXX`, valid for 15 minutes, case-insensitive, also accepting 6 characters without a hyphen; automatic/manual refresh never drops connected devices, and each IP gets at most 15 attempts in 15 minutes.
+- Up to 3 devices online by default; adjust the limit, view online devices, disconnect, remember a device for code-free access, or revoke that trust. A disconnected untrusted device must pair again; a trusted one recovers without a code.
+- First enable shows the HTTP plaintext risk warning; paired clients cannot reach local-only auth, provider-key, update and similar endpoints; disabling sharing immediately clears sessions and trust.
+- The shared workspace list persists and syncs across devices; `start.sh` and desktop bind `0.0.0.0` by default, and first-time pairing is no longer rejected as cross-origin in some browsers.
+
 ### 1.0.8-1217
 
 - Xiaolan now works on the web: the same settings switch shows a draggable pet inside the page and remembers its position; the desktop app keeps the native pet, and both use the same description.
@@ -80,11 +89,6 @@ Source: [`docs/optimization-report.md`](docs/optimization-report.md); verificati
 
 - Built-in browser reuses system Chrome/Chromium, falling back to a Playwright-cached browser or auto-install; the first run prepares the `agent-browser` CLI.
 - Removed 69 historical UI-audit WebP screenshots (~3.1 MB).
-
-### 1.0.5-1217
-
-- Three memory layers are injected independently; system prompts and injected reminders are in English.
-- Compaction summaries are model-rewritten with inline status in the thread; feedback UI reworked.
 
 ## Documentation
 
@@ -104,7 +108,6 @@ Source: [`docs/optimization-report.md`](docs/optimization-report.md); verificati
 - No prebuilt desktop package is provided; run the web UI with `./start.sh`.
 - ACP does not yet support audio input or client-provided `mcpServers`.
 - Compaction token counts are estimates; original events are never deleted.
-- Remote device control is not available yet.
 - Linux ARM64 has no official Chrome for Testing: the built-in browser needs system Chromium or a Playwright-cached Chromium.
 - The web version of Xiaolan is a draggable in-page overlay; it does not provide cross-app always-on-top or desktop-level transparency, which are desktop-only.
 

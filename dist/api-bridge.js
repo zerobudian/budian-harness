@@ -11,6 +11,25 @@
 (function () {
   "use strict";
 
+  // 局域网浏览器与本机浏览器使用同一套前端。局域网会话失效时不能只提示后
+  // 无限重连，必须整页重载到配对页（或共享关闭提示页）；本机浏览器保持原逻辑。
+  var lanReloading = false;
+  function isLocalBrowserHost() {
+    var hostname = String(location.hostname || "").toLowerCase();
+    if (!hostname) {
+      // 兼容缺少 hostname 的旧测试桩；真实浏览器始终提供 location.hostname。
+      hostname = String(location.host || "").toLowerCase().replace(/:\d+$/, "");
+    }
+    hostname = hostname.replace(/^\[|\]$/g, "");
+    return hostname === "localhost" || hostname === "::1" || hostname === "0.0.0.0" || /^127\./.test(hostname);
+  }
+  function reloadLanPage() {
+    if (isLocalBrowserHost() || lanReloading) return;
+    if (typeof location.reload !== "function") return;
+    lanReloading = true;
+    location.reload();
+  }
+
   /* i18n：本文件全部用户可见文案的英文词典（key 为中文原文；
    * zh 为默认语言时 t() 原样返回，中文断言不受影响）。 */
   if (typeof i18nRegister === "function") i18nRegister({
@@ -333,6 +352,7 @@
     return fetch(path, init).then(async response => {
       let data = null;
       try { data = await response.json(); } catch (_) { data = null; }
+      if (response.status === 401) reloadLanPage();
       return { ok: response.ok, status: response.status, data: data };
     });
   }
@@ -493,14 +513,21 @@
     return mapped;
   }
 
-  function applySessions(mapped) {
+  function applySessions(mapped, extraWorkspaces) {
     const list = A.sessions;
     if (!Array.isArray(list)) throw new Error("sessions array unavailable");
     list.length = 0;
     mapped.forEach(item => list.push(item));
 
     const names = [];
+    (Array.isArray(extraWorkspaces) ? extraWorkspaces : []).forEach(name => {
+      if (typeof name === "string" && name.trim() && !names.includes(name)) names.push(name);
+    });
     mapped.forEach(item => { if (item.workspace && !names.includes(item.workspace)) names.push(item.workspace); });
+    const previous = Array.isArray(A.workspaceNames) ? A.workspaceNames.slice() : [];
+    previous.forEach(name => {
+      if (typeof name === "string" && name.trim() && !names.includes(name)) names.push(name);
+    });
     const workspaceNames = A.workspaceNames;
     if (Array.isArray(workspaceNames)) {
       workspaceNames.length = 0;
@@ -534,10 +561,16 @@
 
     bridge.snapshot = takeSnapshot();
     try {
-      const results = await Promise.all([api("/api/models"), api("/api/sessions"), api("/api/providers")]);
+      const results = await Promise.all([
+        api("/api/models"),
+        api("/api/sessions"),
+        api("/api/providers"),
+        api("/api/workspaces")
+      ]);
       const modelsResult = results[0];
       const sessionsResult = results[1];
       const providersResult = results[2];
+      const workspacesResult = results[3];
 
       if (modelsResult.ok && modelsResult.data && Array.isArray(modelsResult.data.models)) {
         bridge.models = modelsResult.data.models;
@@ -569,7 +602,11 @@
       }
       if (!mapped.length) return;
 
-      applySessions(mapped);
+      const sharedWorkspaces = workspacesResult && workspacesResult.ok && workspacesResult.data &&
+        Array.isArray(workspacesResult.data.workspaces)
+        ? workspacesResult.data.workspaces
+        : [];
+      applySessions(mapped, sharedWorkspaces);
       installOverrides();
       bridge.installed = true;
       bridge.ready = true;
@@ -659,6 +696,10 @@
     api("/api/sessions/" + encodeURIComponent(id)).then(result => {
       if (bridge.sessionId !== id) return;
       if (result.status === 401 || result.status === 403) {
+        if (!isLocalBrowserHost()) {
+          reloadLanPage();
+          return;
+        }
         blockReconnect(id, t("后端要求 API Token，实时事件不可用"));
         return;
       }
@@ -725,7 +766,15 @@
       const code = event && event.code;
       if (code === 4401 || code === 4404) {
         // 认证过期/会话归档：后端 accept 后以应用层关闭码告知；停止重连并提示（M23）。
+        if (code === 4401 && !isLocalBrowserHost()) {
+          reloadLanPage();
+          return;
+        }
         blockReconnect(id, code === 4401 ? t("后端要求 API Token，实时事件不可用") : t("会话不存在或已归档"));
+        return;
+      }
+      if (code === 4403 && !isLocalBrowserHost()) {
+        reloadLanPage();
         return;
       }
       if (bridge.sessionId !== id) return;

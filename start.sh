@@ -11,6 +11,7 @@ elif command -v python3.12 >/dev/null 2>&1; then PY=python3.12
 else PY=python3; fi
 VENV="backend/.venv"
 DATA="${BUDIAN_DATA_DIR:-backend/.runtime}"
+HOST="${BUDIAN_HOST:-0.0.0.0}"
 
 if [ ! -x "$VENV/bin/budian-harness" ]; then
   echo "==> creating venv and installing (first run only)"
@@ -26,7 +27,9 @@ if ! "$VENV/bin/python" -m budian_harness.browser_bootstrap --install; then
 fi
 
 case "$MODE" in
-  mock) exec "$VENV/bin/budian-harness" --mock --open --data-dir "$DATA" ;;
-  real) exec env BUDIAN_PROVIDER=router "$VENV/bin/budian-harness" --open --data-dir "$DATA" ;;
+  # 同一 8787 服务监听所有网卡；非本机请求由应用内局域网门禁拦截，只有配对
+  # （或被记住）的设备才能访问。共享开关默认关闭。
+  mock) exec "$VENV/bin/budian-harness" --host "$HOST" --mock --open --data-dir "$DATA" ;;
+  real) exec env BUDIAN_PROVIDER=router "$VENV/bin/budian-harness" --host "$HOST" --open --data-dir "$DATA" ;;
   *) echo "usage: ./start.sh [mock|real]" >&2; exit 2 ;;
 esac

@@ -251,7 +251,7 @@ CSP 632-638（`script-src 'self'`、`style-src` 含 `unsafe-inline`、显式列 
 | 778/782 | GET/POST | `/auth/login`→登录页 / 校验 token→303+cookie |
 | 792 | GET | `/`→无 cookie 跳登录，否则 index.html |
 | 800 | GET | `/api/health`→provider/version/api_key_configured/compact_threshold |
-| 829/837 | GET | `/api/cache-prewarm`（只回聚合计数）/ `/api/remote`（501 占位） |
+| 829/837 | GET | `/api/cache-prewarm`（只回聚合计数）/ `/api/remote`（局域网共享状态；另有 `/api/remote/*` 与本机专属门禁） |
 | 842 | GET | `/api/models`→router 读设置页，否则实时目录并回填 model_contexts 877 |
 | 882/907 | POST | `/api/sessions`（workspace 必须绝对路径且存在）/ `/api/workspaces`（可 mkdir） |
 | 928/933/973 | GET/GET/PATCH | 会话列表 / 单会话 / 修改（title,workspace,model,effort,mode,archived,pinned） |
