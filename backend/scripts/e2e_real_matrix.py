@@ -395,9 +395,13 @@ async def step_shell(client, base: str, root: Path, ws_base: str) -> dict:
 
     def _is_shell_note(item: dict) -> bool:
         data = item.get("data") or {}
+        text = data.get("text") or ""
         return (
             item.get("type") == "user.message"
-            and "[后台 Shell 完成]" in (data.get("text") or "")
+            and any(
+                prefix in text
+                for prefix in ("[后台 Shell 完成]", "[Background shell finished]")
+            )
             and (data.get("injection") or data.get("synthetic"))
         )
 
