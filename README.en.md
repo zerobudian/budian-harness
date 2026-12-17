@@ -6,7 +6,7 @@
 
 A lightweight local runtime that optimizes the agent and the substrate together.
 
-Current UI version: **1.1.4-1217**
+Current UI version: **1.1.4-1218**
 
 - **Model efficiency** — delta-only prompt updates, handoff compaction and per-model 384K economy mode.
 - **Tool safety** — real execution, approvals, interruption and replay.
@@ -70,7 +70,7 @@ Source: [`docs/optimization-report.md`](docs/optimization-report.md); verificati
 
 ## Changelog
 
-### 1.1.4-1217
+### 1.1.4-1218
 
 - Added the Persistent tier above Ultra: the frontend and ACP declare `persistent`; the backend transports `max` (or the highest supported effort when `max` is unavailable) and injects the persistent workflow prompt with a 24-hour time budget refreshed every 12 hours.
 - Fixed page refresh returning to home from a conversation or settings; the URL now restores the active conversation and settings page.
