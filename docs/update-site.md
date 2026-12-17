@@ -54,6 +54,12 @@ curl -4 -fL --retry 3 \
   | sha256sum
 ```
 
+   更新器只接受普通文件和目录，源码包中的符号链接会被拒绝。确认发布树没有符号链接：
+
+```sh
+git ls-files -s | awk '$1 == "120000" {print $4}'
+```
+
 3. 更新 `update-site/latest.json`：写入新 `version`、`released_at`、`changelog`，并把 `source.commit`、`source.url`、`source.sha256` 改为该发布提交及其校验值；同步 `update-site/index.html` 展示内容。
 4. 部署：
 
