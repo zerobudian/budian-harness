@@ -156,7 +156,9 @@ async def test_bad_command_reports_actionable_error(tmp_path):
 
 def test_system_prompt_indexes_servers_without_tool_schemas(tmp_path):
     prompt = build_system_prompt(tmp_path, mcp_servers=["filesystem", "db"])
-    assert "filesystem、db" in prompt
+    assert "filesystem, db" in prompt
     assert "mcp_list" in prompt
     # 冷门工具只留索引：具体工具名/参数不写进系统提示
-    assert "inputSchema" not in prompt and "echo" not in prompt
+    assert "inputSchema" not in prompt
+    assert '"echo"' not in prompt
+    assert "Echo back the given text" not in prompt

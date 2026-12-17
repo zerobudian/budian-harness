@@ -1305,7 +1305,8 @@ body:has(.app.home-mode) {
 .home-workspace { min-height:44px; }
 .reference-option, .command-option { min-height:44px; align-items:center; }
 .jump-mark { position:relative; }
-.jump-mark::after { content:""; position:absolute; inset:-12px; }
+/* 标记纵向只隔 2px；热区向外扩会被后一个标记盖住，导致前面的点不到。 */
+.jump-mark::after { content:""; position:absolute; inset:0; }
 
 /* --- 输入框 16px：iOS 聚焦不再整页放大，占位与正文层级分明 --- */
 #prompt, .home-mode #prompt { font-size:16px; }

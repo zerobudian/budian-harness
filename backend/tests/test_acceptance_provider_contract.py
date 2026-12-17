@@ -269,7 +269,7 @@ async def test_runtime_ultra_transports_high_with_session_headers(tmp_path):
     assert body["reasoning_effort"] == "high"
     system = next(message for message in request.messages if message.role == "system")
     assert "Ultra" in system.content
-    assert "实际传输值：high" in system.content
+    assert "wire value: high" in system.content
 
     events = store.all_events(session["id"])
     assert [e["data"].get("effort") for e in events if e["type"] == "user.message"] == ["ultra"]

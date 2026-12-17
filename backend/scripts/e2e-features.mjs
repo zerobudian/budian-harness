@@ -8,11 +8,11 @@
  *   e) 拖拽文件：把文件拖到对话区 → 输入框自动 @ 该文件 + toast（PRD §9）
  *   f) 选择工作区：工作区菜单 → 添加工作区（真实 REST /api/workspaces）
  *   g) 新建文件夹：POST create:true 创建目录并切换
- *   h) /compact 命令端到端：发送 /compact → 后端 run.completed(command=compact)，无模型调用
+ *   h) /compact 命令端到端：发送 /compact → 模型摘要写入 context.compacted(manual)
  *   i) Agent 长循环（常驻目标 UI 面）：REST 设定 goal → 输入框上方 chip
- *      “目标进行中” + 计时器跳动（续跑循环本体由 pytest test_goal_actions.py 覆盖）
+ *      “Goal” + 计时器跳动（续跑循环本体由 pytest test_goal_actions.py 覆盖）
  *
- * 依赖后端 http://127.0.0.1:8787（router/mock 均可，本脚本不触发模型请求）。
+ * 依赖后端 http://127.0.0.1:8787（router/mock 均可；脚本会通过 UI/REST 触发运行与压缩）。
  * 用法：node backend/scripts/e2e-features.mjs
  */
 import { createRequire } from 'node:module';
@@ -160,7 +160,7 @@ async function main() {
   check('REST 启动目标', goal.status === 200 && goal.data?.goal?.status === 'active', JSON.stringify(goal.data?.goal?.status || goal.status));
   await page.waitForFunction(() => (document.querySelector('.context-chip.goal-chip')?.textContent || '').includes('Goal'), { timeout: 8000 }).catch(() => {});
   const chip1 = await page.evaluate(() => document.querySelector('.context-chip.goal-chip')?.textContent || '');
-  check('输入框上方出现“目标进行中” chip', chip1.includes('目标进行中'), chip1.trim().slice(0, 30));
+  check('输入框上方出现 Goal chip', chip1.includes('Goal'), chip1.trim().slice(0, 30));
   await page.waitForTimeout(2300);
   const chip2 = await page.evaluate(() => document.querySelector('.context-chip.goal-chip')?.textContent || '');
   const t1 = (chip1.match(/(\d+)\s*(秒|分)/g) || []).join('');
@@ -187,19 +187,34 @@ async function main() {
   }
   await page.locator('#prompt').waitFor({ state: 'visible', timeout: 15000 });
 
-  // ---------- h) /compact 命令端到端（bridge → POST /compact，无模型调用） ----------
+  // ---------- h) /compact 命令端到端（bridge → POST /compact，模型摘要写 manual 标记） ----------
+  // 空会话或无收益压缩不会写 context.compacted；另开干净会话并产生几轮历史。
+  await page.locator('[data-do="new"]').first().click();
+  await page.waitForTimeout(400);
+  for (const [index, text] of ['压缩测试第一轮', '压缩测试第二轮', '压缩测试第三轮'].entries()) {
+    await page.fill('#prompt', text);
+    await page.press('#prompt', 'Enter');
+    await page.waitForFunction(
+      (expected) => document.querySelectorAll('#feed .answer').length >= expected
+        && (typeof busy !== 'undefined' ? !busy : true),
+      index + 1,
+      { timeout: 15000 },
+    );
+    await page.waitForTimeout(300);
+  }
+  const compactSid = await page.evaluate(() => (typeof current === 'function' ? current()?.id : '') || '');
   await page.fill('#prompt', '/compact');
   await page.press('#prompt', 'Enter');
   await page.waitForTimeout(800);
   let compactEvent = null;
   for (let i = 0; i < 20; i += 1) {
-    const ev = await rest('GET', `/api/sessions/${sid}/events?limit=200`);
+    const ev = await rest('GET', `/api/sessions/${compactSid}/events?limit=200`);
     compactEvent = (ev.data?.events || []).find((e) => e.type === 'context.compacted' && e.data?.manual === true);
     if (compactEvent) break;
     await page.waitForTimeout(500);
   }
-  check('/compact 触发后端手动压缩事件且不调用模型', Boolean(compactEvent),
-    compactEvent ? `manual compact ok, triggered=${compactEvent.data.triggered}` : 'context.compacted(manual) 未找到');
+  check('/compact 触发后端手动压缩事件', Boolean(compactEvent),
+    compactEvent ? `manual compact ok, source=${compactEvent.data.summary_source}` : 'context.compacted(manual) 未找到');
 
   // ---------- f) 选择工作区 ----------
   await page.locator('[data-do="home"]').first().click();

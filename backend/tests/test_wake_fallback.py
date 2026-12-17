@@ -60,7 +60,7 @@ async def test_shell_completion_falls_back_to_injection_when_lock_lost(tmp_path:
     )
 
     queued = store.events_of_type(session["id"], "injection.queued")
-    assert queued and "后台 Shell 完成" in queued[-1]["data"]["text"]
+    assert queued and "[Background shell finished]" in queued[-1]["data"]["text"]
 
 
 @pytest.mark.asyncio

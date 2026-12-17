@@ -30,10 +30,11 @@ assert.ok(html.includes('--progress:calc(66.66666666666666% - '));
 assert.ok(html.includes('--particle-duration:3.33s'));
 assert.equal(handleModelPickerAction('picker-settings'),true);assert.equal(openedSettings,true);
 providerData.request={}; // Do not replace the fixture selection during strip rendering.
-updatePickerEffort(0);assert.equal(styles['--progress'],'calc(0% + 16px)');assert.equal(styles['--particle-duration'],'6.00s');assert.equal(styles['--nebula-hue'],'165.0');
+updatePickerEffort(0);assert.equal(styles['--progress'],'calc(0% + 14px)');assert.equal(styles['--particle-duration'],'6.00s');assert.equal(styles['--nebula-hue'],'165.0');
 updatePickerEffort(2);assert.match(styles['--progress'],/^calc\(66\.666/);assert.equal(styles['--particle-duration'],'3.33s');assert.equal(styles['--nebula-hue'],'238.3');
-updatePickerEffort(3);assert.equal(styles['--progress'],'calc(100% - 16px)');assert.equal(styles['--particle-duration'],'2.00s');assert.equal(styles['--nebula-hue'],'275.0');
-assert.match(css,/clip-path:inset\(0 calc\(100% - var\(--progress\)\) 0 0\)/);
-assert.match(css,/width:var\(--progress\);background:linear-gradient/);
+updatePickerEffort(3);assert.equal(styles['--progress'],'calc(100% - 14px)');assert.equal(styles['--particle-duration'],'2.00s');assert.equal(styles['--nebula-hue'],'275.0');
+assert.match(css,/clip-path:inset\(0 calc\(100% - max\(var\(--progress\),14%\)\) 0 0 round 30px\)/);
+assert.match(css,/\.thinking-fill \{ height:100%;width:var\(--progress\);background:#3479e3;/);
+assert.match(css,/\.thinking-slider\.is-maximum \.thinking-fill \{ width:100%;background:linear-gradient/);
 assert.match(css,/prefers-reduced-motion:reduce/);
 console.log('model picker contracts: PASS');

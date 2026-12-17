@@ -161,6 +161,15 @@ async function main() {
   check('选中输出出现引用 chip', Boolean(selected) && refChip.includes('引用'), refChip);
 
   // ---------- e) 快速索引悬停预览 ----------
+  // 按当前设计，只有 ≥2 轮对话才显示时间线索引；再产生一轮。
+  await page.fill('#prompt', '第二问：再确认一次。');
+  await page.press('#prompt', 'Enter');
+  await page.waitForFunction(
+    () => document.querySelectorAll('#feed .answer').length > 1
+      && (typeof busy !== 'undefined' ? !busy : true),
+    { timeout: 15000 },
+  );
+  await page.waitForTimeout(400);
   const mark = page.locator('#timeline .jump-mark').first();
   if (await mark.count()) {
     await mark.hover();

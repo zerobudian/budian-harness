@@ -2,7 +2,7 @@
 /**
  * 补充 E2E：PRD 核心旅程中主脚本未覆盖的两条
  *   h) 模型提问：发「演示提问」→ 问题 sheet（A/B/C 选项 + 自定义 + 提交）→ 选择 → 回答注入下一轮
- *   i) Goal：/goal 创建 → 输入框上方出现 Goal 状态条（目标进行中 + 计时）
+ *   i) Goal：/goal 创建 → 输入框上方出现 Goal 状态条（Goal + 计时）
  *
  * 依赖：后端 mock 运行在 http://127.0.0.1:8787；Chromium 见 DEFAULT_CHROME。
  * 用法：node backend/scripts/e2e-extra.mjs
@@ -88,7 +88,7 @@ async function main() {
     active: typeof goalActive !== 'undefined' ? goalActive : null,
     text: typeof goalText !== 'undefined' ? goalText : null,
   }));
-  check('Goal 状态条出现', Boolean(goal.chip) && goal.chip.includes('目标'), goal.chip || 'null');
+  check('Goal 状态条出现', Boolean(goal.chip) && goal.chip.includes('Goal'), goal.chip || 'null');
   check('Goal 文案已保存', goal.text === '完成验收测试', String(goal.text));
   await page.screenshot({ path: path.join(EVIDENCE, '22-goal-chip.png') });
 

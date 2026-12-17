@@ -207,10 +207,12 @@ def test_auditor_prompt_only_blocks_obvious_malice(tmp_path: Path):
     """策略（2026-12-14）：自动审批默认放行，只拦明显恶意，不再按「工作区外」拒绝。"""
     source = Path(__file__).resolve().parent.parent / "budian_harness" / "runtime.py"
     text = source.read_text(encoding="utf-8")
-    start = text.index("你是 Budian Harness 的自动审批员")
-    prompt = text[start:start + 1200]
-    assert "明显恶意" in prompt
-    assert "默认放行" in prompt
-    assert "拿不准时放行" in prompt
+    start = text.index("You are the automatic tool approver for Budian Harness")
+    prompt = text[start:start + 1600]
+    assert "only clearly malicious calls are blocked" in prompt
+    assert "allow by default" in prompt
+    assert "including paths outside the workspace" in prompt
+    assert "When unsure, allow." in prompt
     # 旧的「写入工作区外 → 拒绝」硬规则必须消失，否则与用户要求冲突。
-    assert "写入工作区外、联网外发" not in prompt
+    assert "outside the workspace" in prompt
+    assert "Deny calls outside the workspace" not in prompt

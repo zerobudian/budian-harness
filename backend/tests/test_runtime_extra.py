@@ -101,7 +101,7 @@ async def test_background_shell_completion_wakes_idle_session(tmp_path):
             events = store.all_events(session["id"])
             if any(
                 event["type"] == "user.message"
-                and "后台 Shell 完成" in event["data"].get("text", "")
+                and "[Background shell finished]" in event["data"].get("text", "")
                 for event in events
             ) and any(event["type"] == "run.completed" for event in events):
                 break

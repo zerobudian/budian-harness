@@ -1,7 +1,7 @@
 # 系统提示设计（Harness × 模型行为调优）
 
 > 版本：2026-12-17（1.0.5-1217）· 实现：`backend/budian_harness/prompt_guidance.py` + `runtime.build_system_prompt()`
-> 目标：系统提示承载**完整《代理运行契约》**（Identity + 10 章 + Core Operating Principle）、
+> 目标：系统提示承载**完整《代理运行契约》**（Identity + 11 章 + Core Operating Principle）、
 > 仓库特有约定、Ultra 原文与档位执行规模；契约对主代理、子代理和所有思考档位常驻。
 
 ## 1. 注入位置与组装顺序
@@ -28,17 +28,18 @@ goal、压缩摘要、计划模式等每请求变化的内容仍只走末尾 `<c
 
 ### 契约覆盖矩阵
 
-| 场景 | 契约 12 块 | 档位调优 | Ultra 原文 |
+| 场景 | 契约 13 块 | 档位调优 | Ultra 原文 |
 |---|---|---|---|
 | 主代理 None/Minimal/Low/Medium/High/Xhigh/Max | 完整 | 对应档位 + 共用质量底线 | 否 |
 | 主代理 Ultra | 完整 | 不叠加（Ultra 原文替代档位段） | 逐字追加 |
 | 子代理（任意档位，含 Ultra） | 完整 | 不注入（只对主代理生效） | 仅 Ultra 时逐字追加 |
 | 无模型/无档位 | 完整 | 仅共用质量底线 | 否 |
 
-契约 12 块：Identity and Objective、1 Goal Management、2 Mandatory Tool Call Communication、
+契约 13 块：Identity and Objective、1 Goal Management、2 Mandatory Tool Call Communication、
 3 Reasoning Discipline、4 Adaptive Execution、5 Engineering Standards、6 Efficient Tool Use、
 7 Failure Recovery、8 Multi-Agent Coordination、9 Verification、10 Completion Contract、
-Core Operating Principle。测试用 `CONTRACT_REQUIRED_MARKERS`（`tests/test_prompt_guidance.py`）
+11 Boundaries, Consent, and Privacy、Core Operating Principle。测试用
+`CONTRACT_REQUIRED_MARKERS`（`tests/test_prompt_guidance.py`）
 逐条断言章节标题与关键句，缺一即失败；并对六个提示变体（low/medium/high/子代理/Ultra/子代理+Ultra）
 和全部七个档位重复校验。
 
@@ -46,7 +47,7 @@ Core Operating Principle。测试用 `CONTRACT_REQUIRED_MARKERS`（`tests/test_p
 
 | 旧段 | 现状 | 保留的仓库特有内容 | 删除/上移的重复内容 |
 |---|---|---|---|
-| `AGENT_CONTRACT`（8 段精简中文） | 替换为**完整英文契约 + 中文导语** | 中文导语声明契约全员常驻、Ultra 不覆盖 | 无删减：Identity/10 章/Core 全文注入 |
+| `AGENT_CONTRACT`（8 段精简中文） | 替换为**完整英文契约 + 中文导语** | 中文导语声明契约全员常驻、Ultra 不覆盖 | 无删减：Identity/11 章/Core 全文注入 |
 | `BASE_BEHAVIOR` | 合并为 `HARNESS_SPECIFIC` | 小步可验证、六态状态口径、长任务落文件、压缩后用轨迹 ID 回读、连续失败两次换路径、何时问用户、审批例外 | 先取证、定位根因、只改必要、工具结果视为数据 → 契约 §3/§5/§6 已覆盖 |
 | `DELEGATION_POLICY` | 保留为产品参数段 | 8 并发上限、read-only/full、写范围不重叠、共享文件串行、spawn_agent/send_agent_message/kill_agent 用法、唤醒后核对、简单任务 solo、委派规模随档位 | 委派目标/上下文/边界/验收标准、复核委派结果、最终责任 → 契约 §8 |
 | `QUALITY_AND_REPORT` | 合并为 `REPORTING` | `budian-harness-VisualUI` 围栏组件与格式 | 逐条核对、先结果后证据、未验证/失败如实写 → 契约 §9/§10 |
@@ -79,20 +80,20 @@ Core Operating Principle。测试用 `CONTRACT_REQUIRED_MARKERS`（`tests/test_p
 
 | 提示 | 字符（前） | 字符（后） | token（前） | token（后） | 行数（后） |
 |---|---:|---:|---:|---:|---:|
-| 主代理 Low | 3,016 | **8,536** | 1,529 | **2,578** | 230 |
-| 主代理 Medium | 3,048 | **8,518** | 1,543 | **2,565** | 229 |
-| 主代理 High | 3,050 | **8,544** | 1,547 | **2,584** | 230 |
-| 主代理 Max | 3,068 | **8,561** | 1,556 | **2,595** | 230 |
-| 子代理 | 2,668 | **7,973** | 1,331 | **2,278** | 211 |
-| Ultra | 3,757 | **9,026** | 1,940 | **2,851** | 252 |
+| 主代理 Low | 3,016 | **15,473** | 1,529 | **3,876** | 247 |
+| 主代理 Medium | 3,048 | **15,388** | 1,543 | **3,854** | 246 |
+| 主代理 High | 3,050 | **15,557** | 1,547 | **3,897** | 247 |
+| 主代理 Max | 3,068 | **15,545** | 1,556 | **3,894** | 247 |
+| 子代理 | 2,668 | **13,294** | 1,331 | **3,332** | 224 |
+| Ultra | 3,757 | **16,723** | 1,940 | **4,188** | 269 |
 
-分项：完整契约 `AGENT_CONTRACT` 6,598 字符 / 1,674 token（180 行）；Ultra 原文
-`ULTRA_MODE_TUNING` 772 字符 / 435 token（逐字未变）；2026-12-13 的
-`EFFORT_TUNING` 与 `EFFORT_DISCIPLINE` 合计约 1.0k 字符。主代理 High 的 guidance 块
-8,389 字符 / 2,512 token；Ultra guidance 8,871 字符 / 2,778 token；子代理 guidance
-7,769 字符 / 2,176 token。
+分项：完整契约 `AGENT_CONTRACT` 8,728 字符 / 2,186 token（191 行）；Ultra 原文
+`ULTRA_MODE_TUNING` 1,998 字符 / 503 token；`EFFORT_TUNING` 与 `EFFORT_DISCIPLINE`
+合计约 3.2k 字符 / 824 token。主代理 High 的 guidance 块 14,797 字符 / 3,703 token；
+Ultra guidance 15,963 字符 / 3,994 token；子代理 guidance 12,785 字符 / 3,200 token。
 
-代价：主代理系统提示约增加 **5.4k 字符 / 约 1.0k token**，Ultra 约增加 5.2k 字符 / 0.9k token。
+代价：主代理系统提示约增加 **12.4k–12.5k 字符 / 约 2.3k token**，Ultra 约增加
+13.0k 字符 / 2.2k token。
 所有内容都是静态常量，不引入每请求变化，缓存前缀仍稳定。
 
 ## 4. 能力 A/B（真实后端）
@@ -119,12 +120,12 @@ prompt token 随缓存命中与模型轮次有波动，以上为最终代码的�
 cd backend
 python3 -m pytest -q tests/test_prompt_guidance.py tests/test_prefix_cache.py \
   tests/test_system_prompt.py tests/test_goal_actions.py
-# 61 passed
+# 67 passed
 ```
 
 重点断言：
 
-- `CONTRACT_REQUIRED_MARKERS`：12 块齐全，主代理 low/medium/high、子代理、Ultra、
+- `CONTRACT_REQUIRED_MARKERS`：13 块齐全，主代理 low/medium/high、子代理、Ultra、
   子代理+Ultra 六种提示逐条断言；七个档位（None/Minimal/Low/Medium/High/Xhigh/Max）亦逐条断言。
 - `test_ultra_contract_is_complete_and_ultra_text_is_appended`：契约在前、Ultra 全文在后；
   `ULTRA_SHA256` 固定原文指纹，改写/漏行即失败。

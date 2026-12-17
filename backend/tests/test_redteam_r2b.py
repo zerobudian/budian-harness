@@ -61,14 +61,14 @@ def test_custom_instructions_sanitized_and_after_honesty():
         assert bad not in clean
     assert "\n" in clean and "\t" in clean
     prompt = build_system_prompt(None, custom_instructions=dirty)
-    assert prompt.index("保持诚实") < prompt.index("用户自定义指令")
+    assert prompt.index("Be honest") < prompt.index("User custom instructions")
     assert "\u202e" not in prompt and "\u0000" not in prompt
     child = build_system_prompt(
         None, agent_name="w", agent_permission="read-only",
         parent_session_id="p", custom_instructions="子代理也要遵守",
     )
-    assert "子代理「w」" in child
-    assert "主代理，一个运行在用户本机" not in child
+    assert 'You are the Budian Harness subagent "w"' in child
+    assert "You are the main agent of Budian Harness" not in child
     assert "子代理也要遵守" in child
 
 

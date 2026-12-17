@@ -1,6 +1,7 @@
-"""Acceptance tests for the PRD P2 85% deterministic compaction contract.
+"""Acceptance tests for the PRD P2 85% context-compaction contract.
 
-Additive only: no existing assertion is changed. ``test_context.py`` and
+Auto compaction first writes a deterministic marker and may then append a
+model-refined marker; both are append-only. ``test_context.py`` and
 ``test_compaction_stress.py`` keep their explicit 0.80 thresholds; this file
 pins the shipped default (0.85), the retention window and the trace-id
 read-back loop.
@@ -285,9 +286,12 @@ async def test_runtime_auto_compaction_fires_at_85_percent(tmp_path):
         })
 
     event_limit, before = _triggering_limit(store.all_events(session_id))
-    provider = ScriptedProvider([[("text", "完成"), (
-        "usage", {"prompt_tokens": 10, "completion_tokens": 2},
-    )]])
+    provider = ScriptedProvider([
+        [("text", "MODEL-SUMMARY-1")],
+        [("text", "完成"), (
+            "usage", {"prompt_tokens": 10, "completion_tokens": 2},
+        )],
+    ])
     settings = Settings(
         data_dir=tmp_path, provider="mock", serve_ui=False, goal_auto_continue=False,
     )
@@ -315,17 +319,30 @@ async def test_runtime_auto_compaction_fires_at_85_percent(tmp_path):
         event for event in store.all_events(session_id)
         if event["type"] == "context.compacted"
     ]
-    assert len(compacted) == 1
-    payload = compacted[0]["data"]
+    assert len(compacted) == 2
+    deterministic, refined = compacted
+    payload = deterministic["data"]
     assert payload["threshold"] == 0.85
     assert payload["before_tokens"] >= 0.85 * event_limit
     assert payload["after_tokens"] < payload["before_tokens"]
+    assert refined["data"]["summary"] == "MODEL-SUMMARY-1"
+    assert refined["data"]["summary_mode"] == "model"
+    assert refined["data"]["refined_from"] == deterministic["id"]
 
-    request = provider.requests[0]
-    joined = "\n".join(str(message.content) for message in request.messages)
-    assert "[trace:evt_" in joined
-    assert "u7" in joined
-    assert "a7" in joined
+    main_requests = [
+        request for request in provider.requests
+        if any(
+            message.role == "user" and str(message.content) == "继续"
+            for message in request.messages
+        )
+    ]
+    assert main_requests
+    joined = "\n".join(
+        str(message.content) for message in main_requests[-1].messages
+    )
+    assert "MODEL-SUMMARY-1" in joined
+    assert "u7" + "u" * 500 not in joined
+    assert "a7" + "a" * 800 not in joined
 
 
 async def test_runtime_feeds_compaction_summary_back_to_the_model(tmp_path):
@@ -345,7 +362,10 @@ async def test_runtime_feeds_compaction_summary_back_to_the_model(tmp_path):
     })
 
     event_limit, _ = _triggering_limit(store.all_events(session_id))
-    provider = ScriptedProvider([[("text", "完成")]])
+    provider = ScriptedProvider([
+        [("text", "MODEL-SUMMARY-WITH-GOAL")],
+        [("text", "完成")],
+    ])
     settings = Settings(
         data_dir=tmp_path, provider="mock", serve_ui=False, goal_auto_continue=False,
     )
@@ -367,8 +387,16 @@ async def test_runtime_feeds_compaction_summary_back_to_the_model(tmp_path):
         runtime.bus.unsubscribe(session_id, queue)
         await runtime.shutdown()
 
-    joined = "\n".join(str(message.content) for message in provider.requests[0].messages)
-    assert "# Session handoff" in joined
+    assert len(provider.requests) >= 2
+    rewrite = "\n".join(
+        str(message.content) for message in provider.requests[0].messages
+    )
+    assert "## New trajectory digest" in rewrite
+    joined = "\n".join(
+        str(message.content) for message in provider.requests[-1].messages
+    )
+    assert "MODEL-SUMMARY-WITH-GOAL" in joined
+    assert "继续" in joined
     assert "目标：完成验收" in joined
 
 

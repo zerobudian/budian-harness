@@ -219,9 +219,9 @@ def test_ultra_mode_maps_to_high_and_injects_prompt(tmp_path):
         # 2026-12-05：Ultra 由单句注入升级为用户提供的 Ultra Mode 调优全文，
         # 断言随之收紧到全文关键段落（不是放宽）。
         assert "# Ultra Mode" in system.content
-        assert "主动多智能体协作" in system.content
-        assert "不得盲目信任子智能体的完成报告" in system.content
-        assert "实际传输值：high" in system.content
+        assert "Proactive multi-agent collaboration" in system.content
+        assert "Do not trust subagent completion reports blindly" in system.content
+        assert "wire value: high" in system.content
         user = next(
             event for event in _events(client, session["id"])
             if event["type"] == "user.message"

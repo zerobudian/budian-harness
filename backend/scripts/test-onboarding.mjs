@@ -16,6 +16,7 @@ const context={
   presetModelCapability:()=>({}), isGoProvider:()=>false,providerHostname:()=>'',
   closeMenu(){}, renderStrip(){}, mountSettingsPage(){settingsOpened=true;},
   document:{querySelector:()=>null},
+  window:{},
 };
 vm.createContext(context);
 const top=source.slice(0,source.indexOf('// Handle these forms before'));

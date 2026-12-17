@@ -67,7 +67,7 @@ try {
     await page.goto(base);
     await page.waitForFunction(() => String(window.send).includes('bridgeSend') && document.querySelector('[data-do="session"][data-value="existing"]'));
     await page.locator('[data-do="session"][data-value="existing"]').first().click();
-    const message = page.locator('.pending-turn').filter({hasText:'A queued message'});
+    const message = page.locator('.queue-item').filter({hasText:'A queued message'});
     await message.waitFor();
     assert.equal(await message.count(), 1, 'one authoritative queued message is rendered');
     await page.evaluate(() => {

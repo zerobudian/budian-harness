@@ -49,7 +49,7 @@ def test_api_and_system_prompt_end_to_end(tmp_path):
         while not provider.requests and __import__("time").monotonic() < deadline:
             __import__("time").sleep(0.02)
         system = provider.requests[0].messages[0].content
-        assert "用户自定义指令" in system and "永远先读代码再改" in system
+        assert "User custom instructions" in system and "永远先读代码再改" in system
 
 
 def test_custom_instructions_reach_child_agents_too(tmp_path):
