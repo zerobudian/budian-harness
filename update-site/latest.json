@@ -2,18 +2,29 @@
   "schema": 1,
   "product": "budian-harness",
   "channel": "stable",
-  "version": "1.1.4-1218",
-  "released_at": "2026-12-17T17:03:53+08:00",
-  "commit": "0bbb2236d3e3ecb1a6c50c2e6acd14f467690d7f",
+  "version": "1.1.5-1218",
+  "released_at": "2026-12-18T01:19:03+08:00",
+  "commit": "39670a4de73ce7bb9a1e3a5f9cae86b74decd9ba",
   "source": {
     "type": "github-archive",
     "repo": "https://github.com/zerobudian/budian-harness",
-    "url": "https://github.com/zerobudian/budian-harness/archive/0bbb2236d3e3ecb1a6c50c2e6acd14f467690d7f.tar.gz",
+    "url": "https://github.com/zerobudian/budian-harness/archive/39670a4de73ce7bb9a1e3a5f9cae86b74decd9ba.tar.gz",
     "branch": "main",
-    "commit": "0bbb2236d3e3ecb1a6c50c2e6acd14f467690d7f",
-    "sha256": "9df954874cbf4679b6d4821e6c8b86c08d390499769a4253922e03be78d115a5"
+    "commit": "39670a4de73ce7bb9a1e3a5f9cae86b74decd9ba",
+    "sha256": "d0d69c24e251cb591c93befcbc31e53d5203c8e368cdc0738c0bb0d04c60fd66"
   },
   "changelog": [
+    {
+      "version": "1.1.5-1218",
+      "date": "2026-12-18",
+      "changes": [
+        "右栏检查器新增「记忆」标签页：可查看、编辑、清空当前会话的用户指令、会话规则和经验，仅作用于当前会话；补齐经验读写接口与跨会话隔离",
+        "前端状态与路由统一到客户端 store/router，刷新、前进后退、会话切换和草稿恢复更稳定",
+        "上下文压缩改用固定五段交接模板，保留最近 4 轮原文；模型输出不符合模板时回退确定性摘要",
+        "工作风格契约统一为英文并补充：能直接回答的问题直接、简短回答；能简单回答或确定的问题不长篇；工具调用快速简短但不牺牲质量，有任何不确定先调工具验证",
+        "前端测试转向真实行为场景，替换脆弱源码字符串断言，保留安全、性能等必要契约"
+      ]
+    },
     {
       "version": "1.1.4-1218",
       "date": "2026-12-17",

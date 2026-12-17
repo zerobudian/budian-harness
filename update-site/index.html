@@ -30,13 +30,23 @@
     <article>
       <h1>budian harness 更新检查</h1>
       <p>供客户端每日读取版本号与更新日志；机器可读清单位于 <a href="latest.json">latest.json</a>。</p>
-      <div class="version" id="version">1.1.4-1218</div>
+      <div class="version" id="version">1.1.5-1218</div>
       <h2>当前发布</h2>
-      <p>发布日期：<code>2026-12-17</code></p>
-      <p>源码提交：<code>0bbb2236d3e3ecb1a6c50c2e6acd14f467690d7f</code></p>
-      <p>源码包 sha256：<code>9df954874cbf4679b6d4821e6c8b86c08d390499769a4253922e03be78d115a5</code></p>
+      <p>发布日期：<code>2026-12-18</code></p>
+      <p>源码提交：<code>39670a4de73ce7bb9a1e3a5f9cae86b74decd9ba</code></p>
+      <p>源码包 sha256：<code>d0d69c24e251cb591c93befcbc31e53d5203c8e368cdc0738c0bb0d04c60fd66</code></p>
       <h2>更新日志</h2>
       <div id="changelog">
+        <div class="entry">
+          <strong>1.1.5-1218</strong> <span class="meta">2026-12-18</span>
+          <ul>
+            <li>右栏检查器新增「记忆」标签页：可查看、编辑、清空当前会话的用户指令、会话规则和经验，仅作用于当前会话；补齐经验读写接口与跨会话隔离</li>
+            <li>前端状态与路由统一到客户端 store/router，刷新、前进后退、会话切换和草稿恢复更稳定</li>
+            <li>上下文压缩改用固定五段交接模板，保留最近 4 轮原文；模型输出不符合模板时回退确定性摘要</li>
+            <li>工作风格契约统一为英文并补充：能直接回答的问题直接、简短回答；能简单回答或确定的问题不长篇；工具调用快速简短但不牺牲质量，有任何不确定先调工具验证</li>
+            <li>前端测试转向真实行为场景，替换脆弱源码字符串断言，保留安全、性能等必要契约</li>
+          </ul>
+        </div>
         <div class="entry">
           <strong>1.1.4-1218</strong> <span class="meta">2026-12-17</span>
           <ul>
