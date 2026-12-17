@@ -809,9 +809,18 @@ def create_app(
         "Referrer-Policy": "no-referrer",
     }
 
-    def _with_security_headers(response: Response) -> Response:
+    def _with_security_headers(
+        response: Response, *, allow_same_origin_frame: bool = False
+    ) -> Response:
         for name, value in security_headers.items():
             response.headers.setdefault(name, value)
+        if allow_same_origin_frame:
+            # 网页版小蓝通过同源 iframe 内嵌；仅此页面允许同源框架，
+            # 跨源点击劫持防护保持不变。
+            response.headers["Content-Security-Policy"] = csp_value.replace(
+                "frame-ancestors 'none'", "frame-ancestors 'self'"
+            )
+            response.headers["X-Frame-Options"] = "SAMEORIGIN"
         return response
 
     # 安全：不再使用 allow_origins=["*"]。UI 与 API 同源，跨域没有正当用途；
@@ -868,7 +877,13 @@ def create_app(
         if origin:
             response.headers["Access-Control-Allow-Origin"] = origin
             response.headers["Vary"] = "Origin"
-        return _with_security_headers(response)
+        allow_same_origin_frame = (
+            request.method in {"GET", "HEAD"}
+            and request.url.path == "/xiaolan/index.html"
+        )
+        return _with_security_headers(
+            response, allow_same_origin_frame=allow_same_origin_frame
+        )
 
     def _scrub_surrogates(value: Any) -> Any:
         """剔除孤立代理对（U+D800–U+DFFF）：它们无法 UTF-8 编码，曾让错误回显变裸 500。"""

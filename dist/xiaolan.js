@@ -11,6 +11,12 @@
   let eventVersion = 0;
   let errorTimer = 0;
   let dragOrSizePending = false;
+  const WEB_PET_ID = 'xiaolanWebPet';
+  const WEB_PET_MARGIN = 24;
+  const WEB_PET_PAGE = '/xiaolan/index.html?web=1&v=20261217a';
+  let webPetWrap = null;
+  let webPetFrame = null;
+  let webPetPos = null;
 
   const runtime = {
     base: 'idle',
@@ -38,6 +44,82 @@
   }
 
   function isDesktop() { return typeof tauriInvoke() === 'function'; }
+
+  function petDims(size) {
+    const s = clamp(Number(size) || DEFAULTS.size, 64, 144);
+    return { width: Math.round(s * 2.5), height: Math.round(s * 2.3) };
+  }
+
+  function clampWebPoint(x, y, size) {
+    const dims = petDims(size);
+    const maxX = Math.max(0, (Number(window.innerWidth) || dims.width) - dims.width);
+    const maxY = Math.max(0, (Number(window.innerHeight) || dims.height) - dims.height);
+    return { x: clamp(Number(x) || 0, 0, maxX), y: clamp(Number(y) || 0, 0, maxY) };
+  }
+
+  function defaultWebPosition(size) {
+    const dims = petDims(size);
+    const vw = Number(window.innerWidth) || dims.width + WEB_PET_MARGIN * 2;
+    const vh = Number(window.innerHeight) || dims.height + WEB_PET_MARGIN * 2;
+    return clampWebPoint(vw - dims.width - WEB_PET_MARGIN, vh - dims.height - WEB_PET_MARGIN, size);
+  }
+
+  function setWebPetPosition(x, y, size) {
+    if (!webPetWrap) return null;
+    const pos = clampWebPoint(x, y, size);
+    webPetPos = pos;
+    webPetWrap.style.left = pos.x + 'px';
+    webPetWrap.style.top = pos.y + 'px';
+    return pos;
+  }
+
+  function setWebPetSize(settings) {
+    if (!webPetWrap) return;
+    const dims = petDims(settings.size);
+    webPetWrap.style.width = dims.width + 'px';
+    webPetWrap.style.height = dims.height + 'px';
+    const pos = webPetPos || defaultWebPosition(settings.size);
+    setWebPetPosition(pos.x, pos.y, settings.size);
+  }
+
+  function openWebPet() {
+    if (webPetWrap) return;
+    const settings = readSettings();
+    const wrap = document.createElement('div');
+    wrap.id = WEB_PET_ID;
+    wrap.className = 'xiaolan-web-pet';
+    wrap.setAttribute('aria-label', '小蓝桌宠');
+    const frame = document.createElement('iframe');
+    frame.className = 'xiaolan-web-pet-frame';
+    frame.title = '小蓝桌宠';
+    frame.setAttribute('allowtransparency', 'true');
+    frame.setAttribute('tabindex', '-1');
+    frame.src = WEB_PET_PAGE + '&size=' + encodeURIComponent(String(settings.size));
+    wrap.appendChild(frame);
+    const dims = petDims(settings.size);
+    wrap.style.width = dims.width + 'px';
+    wrap.style.height = dims.height + 'px';
+    webPetWrap = wrap;
+    webPetFrame = frame;
+    const pos = Number.isFinite(settings.x) && Number.isFinite(settings.y)
+      ? clampWebPoint(settings.x, settings.y, settings.size)
+      : defaultWebPosition(settings.size);
+    setWebPetPosition(pos.x, pos.y, settings.size);
+    document.body.appendChild(wrap);
+    frame.addEventListener('load', () => {
+      if (webPetFrame === frame) sendSnapshot();
+    });
+  }
+
+  function closeWebPet() {
+    const wrap = webPetWrap;
+    webPetWrap = null;
+    webPetFrame = null;
+    webPetPos = null;
+    if (!wrap) return;
+    if (wrap.parentNode) wrap.parentNode.removeChild(wrap);
+    else if (typeof wrap.remove === 'function') wrap.remove();
+  }
 
   function sanitize(raw) {
     const value = raw && typeof raw === 'object' ? raw : {};
@@ -73,18 +155,24 @@
   }
 
   function postCommand(command) {
-    if (!channel) return;
+    const message = {
+      type: 'xiaolan:command',
+      command,
+      id: 'host-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 8)
+    };
+    if (channel) {
+      try { channel.postMessage(message); } catch (_) {}
+      return;
+    }
+    if (!webPetFrame || !webPetFrame.contentWindow) return;
     try {
-      channel.postMessage({
-        type: 'xiaolan:command',
-        command,
-        id: 'host-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 8)
-      });
+      webPetFrame.contentWindow.postMessage(message, window.location.origin);
     } catch (_) {}
   }
 
   function sendSnapshot() {
-    if (!readSettings().enabled || !isDesktop()) return;
+    if (!readSettings().enabled) return;
+    if (!isDesktop() && !webPetWrap) return;
     postCommand({ type: 'settings', value: readSettings() });
     if (nativeBase() === 'ask' || runtime.base === 'ask') postCommand({ type: 'state', value: 'ask' });
     else if (runtime.base === 'error') postCommand({ type: 'state', value: 'error' });
@@ -127,7 +215,10 @@
 
   function openPet() {
     const invoke = tauriInvoke();
-    if (!invoke) return;
+    if (!invoke) {
+      openWebPet();
+      return;
+    }
     const settings = readSettings();
     const x = Number.isFinite(settings.x) ? settings.x : null;
     const y = Number.isFinite(settings.y) ? settings.y : null;
@@ -138,7 +229,10 @@
 
   function closePet() {
     const invoke = tauriInvoke();
-    if (!invoke) return;
+    if (!invoke) {
+      closeWebPet();
+      return;
+    }
     invoke('xiaolan_close').catch(() => {});
   }
 
@@ -149,10 +243,16 @@
       else closePet();
       return;
     }
-    if (!next.enabled || !invoke) return;
-    if (next.size !== prev.size && !dragOrSizePending) {
-      dragOrSizePending = true;
-      invoke('xiaolan_set_size', { size: next.size }).catch(() => {}).then(() => { dragOrSizePending = false; });
+    if (!next.enabled) return;
+    if (next.size !== prev.size) {
+      if (!invoke) {
+        setWebPetSize(next);
+        return;
+      }
+      if (!dragOrSizePending) {
+        dragOrSizePending = true;
+        invoke('xiaolan_set_size', { size: next.size }).catch(() => {}).then(() => { dragOrSizePending = false; });
+      }
     }
   }
 
@@ -160,7 +260,6 @@
     const opts = options || {};
     const prev = readSettings();
     const incoming = Object.assign({}, prev, patch || {});
-    if (incoming.enabled && !isDesktop()) incoming.enabled = false;
     const next = sanitize(incoming);
     try { localStorage.setItem(STORE_KEY, JSON.stringify(next)); } catch (_) {}
     if (!opts.positionOnly) applyChange(prev, next);
@@ -224,7 +323,7 @@
     if (!replaying) eventVersion += 1;
     const type = event.type;
     const data = event.data || {};
-    const active = readSettings().enabled && isDesktop();
+    const active = readSettings().enabled;
     if (!active || replaying) {
       // 回放期间只累积内部状态；replay.completed 后由宿主发一次静态快照，绝不重放撒花/爱心/临时态。
       trackReplayState(type, data);
@@ -381,8 +480,60 @@
     selectSession(detail && detail.id);
   });
 
+  function syncWebPetFromStorage() {
+    if (isDesktop()) return;
+    const settings = readSettings();
+    if (!settings.enabled) {
+      closeWebPet();
+      return;
+    }
+    if (!webPetWrap) {
+      openWebPet();
+      return;
+    }
+    setWebPetSize(settings);
+    if (Number.isFinite(settings.x) && Number.isFinite(settings.y)) {
+      setWebPetPosition(settings.x, settings.y, settings.size);
+    }
+  }
+
   window.addEventListener('storage', (event) => {
-    if (event && event.key === STORE_KEY) emit();
+    if (event && event.key === STORE_KEY) {
+      syncWebPetFromStorage();
+      if (webPetWrap) {
+        const settings = readSettings();
+        if (settings.enabled) postCommand({ type: 'settings', value: settings });
+      }
+      emit();
+    }
+  });
+
+  window.addEventListener('resize', () => {
+    if (!webPetWrap) return;
+    const settings = readSettings();
+    const pos = webPetPos || defaultWebPosition(settings.size);
+    setWebPetPosition(pos.x, pos.y, settings.size);
+  });
+
+  window.addEventListener('message', (event) => {
+    const frame = webPetFrame;
+    if (!frame || !event || event.source !== frame.contentWindow) return;
+    const data = event.data;
+    if (!data || typeof data !== 'object') return;
+    if (data.type === 'xiaolan:web-drag') {
+      const settings = readSettings();
+      const current = webPetPos || defaultWebPosition(settings.size);
+      const dx = Number(data.dx) || 0;
+      const dy = Number(data.dy) || 0;
+      setWebPetPosition(current.x + dx, current.y + dy, settings.size);
+    } else if (data.type === 'xiaolan:web-drag-end') {
+      if (webPetPos) writePosition(webPetPos.x, webPetPos.y);
+    } else if (data.type === 'xiaolan:web-size') {
+      const size = Number(data.size);
+      if (Number.isFinite(size)) writeSettings({ size });
+    } else if (data.type === 'xiaolan:web-reset-position') {
+      resetPosition();
+    }
   });
 
   try {
@@ -400,6 +551,13 @@
   }
 
   function resetPosition() {
+    if (!isDesktop()) {
+      const settings = readSettings();
+      const pos = defaultWebPosition(settings.size);
+      writePosition(null, null);
+      if (webPetWrap) setWebPetPosition(pos.x, pos.y, settings.size);
+      return Promise.resolve([pos.x, pos.y]);
+    }
     const invoke = tauriInvoke();
     if (!invoke) return Promise.resolve(null);
     return invoke('xiaolan_reset_position').then((pos) => {
@@ -417,7 +575,7 @@
     if (initialized) return;
     initialized = true;
     const settings = readSettings();
-    if (settings.enabled && isDesktop()) openPet();
+    if (settings.enabled) openPet();
   }
 
   window.xiaolanPetHost = {

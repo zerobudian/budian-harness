@@ -49,6 +49,7 @@ from .tools.base import (
 )
 from .tools.mentions import resolve_mentions
 from .tools.shell import ShellManager
+from .updates import read_app_version
 
 
 class QueuePromoteError(RuntimeError):
@@ -356,6 +357,7 @@ def build_system_prompt(
     model: str | None = None,
     effort: str | None = None,
     language: str = "zh",
+    app_version: str | None = None,
     custom_instructions: str = "",
     mcp_servers: list[str] | None = None,
     directives_block: str = "",
@@ -380,8 +382,10 @@ def build_system_prompt(
         "Be honest: never claim an action you did not perform, and never fabricate tool results.",
         "When you need to read, modify, execute, or wait, call the tool directly; do not pretend by writing text.",
         f"Current system: {platform.system()} {platform.release()}",
-        language_line,
     ]
+    if app_version:
+        parts.append(f"Budian Harness version: {app_version}")
+    parts.append(language_line)
     if model and "deepseek" in str(model).casefold():
         parts.append(DEEPSEEK_RECENCY_NOTE)
     if custom_instructions.strip():
@@ -542,6 +546,7 @@ class Runtime:
         self.server_tool_models = set(server_tool_models or ())
         self.search_client = search_client
         self.settings = settings
+        self.app_version = read_app_version(settings.ui_dir)
         self.default_model = default_model
         self.model_contexts = dict(model_contexts or {})
         self.bus = EventBus(seq_provider=store.last_seq)
@@ -2135,6 +2140,7 @@ class Runtime:
                     agent_name=session.get("agent_name"), agent_permission=agent_permission,
                     parent_session_id=parent_session_id, skills=frozen_block["skills"],
                     model=model, effort=effort, language=self._session_language(session_id),
+                    app_version=self.app_version,
                     custom_instructions=self._custom_instructions(),
                     mcp_servers=frozen_block["mcp"],
                     directives_block=directives_block,

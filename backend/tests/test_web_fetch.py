@@ -486,7 +486,12 @@ def test_doh_primary_ignores_system_dns(monkeypatch):
 def test_system_fallback_only_on_transport_unavailability(monkeypatch, answer, accepted):
     def unavailable(host):
         raise web_mod.ResolverUnavailable()
+    def hostname_unavailable(host):
+        raise web_mod.ResolverUnavailable()
     monkeypatch.setattr(web_mod, "_cloudflare_resolve", unavailable)
+    # fake-IP 的受控 DoH 复核由 test_fake_ip_system_dns_is_rechecked_by_hostname_doh
+    # 单独覆盖；这里显式模拟复核不可用，避免用例依赖真实外网可达性。
+    monkeypatch.setattr(web_mod, "_hostname_doh_resolve", hostname_unavailable)
     monkeypatch.setattr(web_mod.socket, "getaddrinfo", lambda *a, **k: _addr_info(answer))
     if accepted:
         assert web_mod._resolve_target("https://example.com/")[1] == answer

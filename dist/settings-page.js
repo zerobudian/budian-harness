@@ -29,10 +29,7 @@ if (typeof i18nRegister === 'function') i18nRegister({
   '重新查看首次引导':'Replay first-run guide',
   // 小蓝桌宠
   '外观':'Appearance','小蓝桌宠':'Xiaolan desktop pet','小蓝桌宠设置':'Xiaolan desktop pet settings',
-  '在桌面上显示小蓝；关闭后不创建桌宠窗口。':'Shows Xiaolan on your desktop; when off, no pet window is created.',
-  '小蓝桌宠需要桌面版；纯浏览器中开关不可用，但可先调整外观参数。':'Xiaolan desktop pet needs the desktop app; the switch is unavailable in a browser, but you can preset its appearance here.',
-  '小蓝桌宠需要桌面版':'Xiaolan desktop pet needs the desktop app',
-  '小蓝桌宠需要桌面版；当前浏览器中只保存外观参数。':'Xiaolan desktop pet needs the desktop app; this browser only saves appearance settings.',
+  '显示小蓝；桌面版为原生桌宠，网页版在页面内显示并可拖动位置；关闭后隐藏。':'Shows Xiaolan; the desktop app uses the native pet, and the web version shows it in the page with dragging; off hides it.',
   '大小':'Size','气泡':'Speech bubble','减少动态':'Reduce motion',
   '桌宠说话时显示文字气泡。':'Shows text bubbles when the pet speaks.',
   '默认跟随系统；手动调整后以你的选择为准。':'Follows the system by default; once adjusted, your choice is used.',
@@ -150,7 +147,7 @@ if (typeof i18nRegister === 'function') i18nRegister({
 });
 
 // 版本号只从这里读取，设置页与关于页共用同一份展示文案。
-const APP_VERSION='1.0.6-1217';
+const APP_VERSION='1.0.8-1217';
 function releaseVersionText(){return t('正式版 · 版本 {version}',{version:APP_VERSION});}
 
 // 语言触发器显示当前界面语言（简体中文 / English 是菜单专有名词，不进词典）。
@@ -468,23 +465,21 @@ function xiaolanSettingsState(){
   }
 }
 function xiaolanAppearanceMarkup(){
-  const desktop=!!(window.xiaolanPetHost&&window.xiaolanPetHost.isDesktop());
   const settings=xiaolanSettingsState();
-  const on=desktop&&settings.enabled;
-  const note=desktop?t('在桌面上显示小蓝；关闭后不创建桌宠窗口。'):t('小蓝桌宠需要桌面版；纯浏览器中开关不可用，但可先调整外观参数。');
+  const on=settings.enabled;
+  const note=t('显示小蓝；桌面版为原生桌宠，网页版在页面内显示并可拖动位置；关闭后隐藏。');
   return '<div class="basic-section xiaolan-appearance"><div class="basic-label">'+t('外观')+'</div>'+
     '<div class="xiaolan-row"><div class="xiaolan-copy"><strong id="xiaolanPetLabel">'+t('小蓝桌宠')+'</strong>'+
     '<small class="settings-note" id="xiaolanPetNote">'+note+'</small></div>'+
     '<div class="xiaolan-actions">'+
-    '<button type="button" id="xiaolanEnabled" class="xiaolan-switch'+(on?' on':'')+'" role="switch" aria-checked="'+(on?'true':'false')+'" aria-labelledby="xiaolanPetLabel" data-do="toggle-xiaolan"'+(desktop?'':' disabled')+'><span aria-hidden="true"></span></button>'+
+    '<button type="button" id="xiaolanEnabled" class="xiaolan-switch'+(on?' on':'')+'" role="switch" aria-checked="'+(on?'true':'false')+'" aria-labelledby="xiaolanPetLabel" data-do="toggle-xiaolan"><span aria-hidden="true"></span></button>'+
     button('xiaolan-settings',t('设置'),undefined,'secondary')+
     '</div></div></div>';
 }
 function xiaolanSyncBasic(settings){
   const sw=$('xiaolanEnabled');
   if(!sw)return;
-  const desktop=!!(window.xiaolanPetHost&&window.xiaolanPetHost.isDesktop());
-  const on=desktop&&settings.enabled;
+  const on=settings.enabled;
   sw.setAttribute('aria-checked',on?'true':'false');
   sw.classList.toggle('on',on);
 }
@@ -502,8 +497,6 @@ function xiaolanSyncDialog(settings){
   if(reduceNote)reduceNote.textContent=settings.reduceMotion===null?t('默认跟随系统；手动调整后以你的选择为准。'):t('已手动设置；可点“跟随系统”恢复。');
   const sleep=$('xiaolanSleepAfter');
   if(sleep)sleep.value=String(settings.sleepAfter);
-  const resetPos=$('xiaolanResetPos');
-  if(resetPos)resetPos.disabled=!(window.xiaolanPetHost&&window.xiaolanPetHost.isDesktop());
 }
 function xiaolanSyncAll(settings){xiaolanSyncBasic(settings);xiaolanSyncDialog(settings);}
 function xiaolanApplySettings(patch){
@@ -534,7 +527,6 @@ function bindXiaolanDialog(){
   });
 }
 function openXiaolanSettingsDialog(){
-  const desktop=!!(window.xiaolanPetHost&&window.xiaolanPetHost.isDesktop());
   const settings=xiaolanSettingsState();
   const reduceOn=xiaolanReduceEffective(settings);
   const sleepLabel=(value)=>value===0?((typeof budianLang==='function'&&budianLang()==='en')?'Off':'关闭'):t(value===60000?'1 分钟':value===180000?'3 分钟':'5 分钟');
@@ -550,10 +542,9 @@ function openXiaolanSettingsDialog(){
     button('xiaolan-reduce-system',t('跟随系统'),undefined,'text-btn')+'</div></div>'+
     '<div class="xiaolan-field"><label for="xiaolanSleepAfter">'+t('自动休息')+'</label>'+
     '<select id="xiaolanSleepAfter">'+sleepOptions.map(([value,label])=>'<option value="'+value+'"'+(value===settings.sleepAfter?' selected':'')+'>'+label+'</option>').join('')+'</select></div>'+
-    (desktop?'':'<p class="settings-note">'+t('小蓝桌宠需要桌面版；当前浏览器中只保存外观参数。')+'</p>')+
     '<p class="settings-note">'+t('恢复默认值只重置大小、气泡、动态与自动休息，不会改变桌宠开关。')+'</p>'+
     '<div class="actions xiaolan-dialog-actions">'+
-    '<button type="button" class="secondary" id="xiaolanResetPos" data-do="xiaolan-reset-position"'+(desktop?'':' disabled')+'>'+t('重置位置')+'</button>'+
+    '<button type="button" class="secondary" id="xiaolanResetPos" data-do="xiaolan-reset-position">'+t('重置位置')+'</button>'+
     '<button type="button" class="secondary" data-do="xiaolan-reset-defaults">'+t('恢复默认值')+'</button>'+
     '<button type="button" class="primary" data-do="close-dialog">'+t('完成')+'</button>'+
     '</div></div>';
@@ -999,7 +990,6 @@ function handleSettingsPageAction(action,value,element) {
     return true;
   }
   if(action==='toggle-xiaolan'){
-    if(!(window.xiaolanPetHost&&window.xiaolanPetHost.isDesktop())){toast(t('小蓝桌宠需要桌面版'));return true;}
     const settings=xiaolanSettingsState();
     xiaolanApplySettings({enabled:!settings.enabled});
     return true;
@@ -1025,7 +1015,7 @@ function handleSettingsPageAction(action,value,element) {
   }
   if(action==='xiaolan-reset-position'){
     const host=window.xiaolanPetHost;
-    if(!host||typeof host.isDesktop!=='function'||!host.isDesktop()){toast(t('小蓝桌宠需要桌面版'));return true;}
+    if(!host||typeof host.resetPosition!=='function')return true;
     host.resetPosition().then((pos)=>{if(pos)toast(t('位置已重置'));});
     return true;
   }

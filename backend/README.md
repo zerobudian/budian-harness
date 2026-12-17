@@ -124,6 +124,7 @@ sh scripts/test.sh -k goal       # 追加参数透传给 pytest
 | `present_files` | 登记工作区内交付文件（≤20 个、单个 ≤50 MB），推送 `deliverables.presented`，对话里出下载卡片 |
 | `schedule_task` | 定时任务：间隔（`30m`/`2h`/`1d`）、每 N 小时对齐整点（`every_hours`+`minute`）或每天 `HH:MM` + 可选星期；`create`/`update`（改标题、prompt、触发条件、目标会话）/`list`/`pause`/`resume`/`cancel`，到点投递 prompt |
 | `web_search` / `web_fetch` | DeepSeek Search/Fetch API；实时网页搜索与正文读取 |
+| `check_harness_update` | 直接请求官方 CF 更新站清单，返回最新版本、发布时间与更新日志，并抓取 GitHub 最新 README，与当前本地版本比较；只读，不安装、不改更新状态；单个来源失败时仍返回其余可用内容 |
 
 ### 权限
 

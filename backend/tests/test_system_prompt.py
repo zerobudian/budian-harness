@@ -3,9 +3,15 @@ OpenCode 的公开做法）：roster 不再进 system，改由每次请求末尾
 <context-reminder> user 消息携带（见 runtime.build_context_reminder）。"""
 from __future__ import annotations
 
+import asyncio
 from pathlib import Path
 
-from budian_harness.runtime import build_context_reminder, build_system_prompt
+import pytest
+
+from budian_harness.config import Settings
+from budian_harness.providers.base import ChatRequest, Chunk
+from budian_harness.runtime import Runtime, build_context_reminder, build_system_prompt
+from budian_harness.store import EventStore
 
 
 def _agents() -> list[dict]:
@@ -69,6 +75,12 @@ def test_system_prompt_is_frozen_static_segment(tmp_path: Path):
     assert "Current subagents" not in first, "roster 必须移出 system"
 
 
+def test_current_app_version_is_optional_in_system_prompt(tmp_path: Path):
+    versioned = build_system_prompt(tmp_path, app_version="1.0.8-1217")
+    assert "Budian Harness version: 1.0.8-1217" in versioned
+    assert "Budian Harness version:" not in build_system_prompt(tmp_path)
+
+
 def test_deepseek_models_get_the_recency_note(tmp_path):
     prompt = build_system_prompt(tmp_path, model="deepseek-v4.1-flash")
     assert "Knowledge freshness (DeepSeek)" in prompt
@@ -90,3 +102,39 @@ def test_deepseek_note_survives_ultra_and_child_prompts(tmp_path):
     )
     assert "Knowledge freshness (DeepSeek)" in ultra
     assert "Knowledge freshness (DeepSeek)" in child
+
+
+class _Scripted:
+    name = "scripted"
+
+    def __init__(self):
+        self.requests: list[ChatRequest] = []
+
+    async def stream(self, request: ChatRequest):
+        self.requests.append(request)
+        yield Chunk(type="text", text="ok")
+
+
+@pytest.mark.asyncio
+async def test_runtime_injects_local_ui_version_not_remote(tmp_path: Path):
+    ui_dir = tmp_path / "ui"
+    ui_dir.mkdir()
+    (ui_dir / "settings-page.js").write_text(
+        "const APP_VERSION='9.9.9-local';\n", encoding="utf-8"
+    )
+    provider = _Scripted()
+    settings = Settings(
+        data_dir=tmp_path, provider="mock", serve_ui=False, ui_dir=ui_dir,
+    )
+    runtime = Runtime(
+        EventStore(tmp_path / "h.sqlite3"), provider, settings,
+        default_model="m", model_contexts={"m": 100_000},
+    )
+    sid = runtime.store.create_session(
+        title="version", workspace=str(tmp_path), mode="full"
+    )["id"]
+    await runtime.start_run(sid, text="hello", model="m", effort="high", mode="full")
+    await asyncio.sleep(0.3)
+    await runtime.shutdown()
+    system = provider.requests[0].messages[0].content
+    assert "Budian Harness version: 9.9.9-local" in system

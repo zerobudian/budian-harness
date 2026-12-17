@@ -8,6 +8,11 @@ import subprocess
 from pathlib import Path
 
 import pytest
+from fastapi.testclient import TestClient
+
+from budian_harness.app import create_app
+from budian_harness.config import Settings
+from budian_harness.providers import MockProvider
 
 ROOT = Path(__file__).resolve().parents[2]
 DIST = ROOT / "dist"
@@ -69,6 +74,7 @@ def test_product_pet_page_and_settings_contract():
     page = _read(DIST / "xiaolan" / "index.html")
     settings = _read(DIST / "settings-page.js")
     host = _read(DIST / "xiaolan.js")
+    pet_script = _read(DIST / "xiaolan" / "pet.js")
     bridge = _read(DIST / "api-bridge.js")
     css = _read(DIST / "model-picker.css")
 
@@ -77,7 +83,7 @@ def test_product_pet_page_and_settings_contract():
     assert index.index("xiaolan.js") < index.index("settings-page.js")
     assert "budian.xiaolanPet.v1" in host
     assert "budian.xiaolanPet.v1" in settings
-    assert "budian.xiaolanPet.v1" in page
+    assert "budian.xiaolanPet.v1" in pet_script
     assert "enabled: false" in host  # default off
     assert "xiaoLan" not in page and "xiaoLan" not in host
 
@@ -90,12 +96,22 @@ def test_product_pet_page_and_settings_contract():
     assert "data-do=\"toggle-xiaolan\"" in settings
     assert "xiaolan-reset-position" in settings and "xiaolan-reset-defaults" in settings
     assert "不会改变桌宠开关" in settings
+    assert "显示小蓝；桌面版为原生桌宠，网页版在页面内显示并可拖动位置；关闭后隐藏。" in settings
+    assert "Shows Xiaolan; the desktop app uses the native pet" in settings
+    for stale in ("小蓝桌宠需要桌面版", "纯浏览器中开关不可用", "当前浏览器中只保存外观参数", "在桌面上显示小蓝"):
+        assert stale not in settings
     assert "keydown" not in settings  # Esc handled by native dialog; no duplicate global hijack
     assert "event.target===dlg" in settings and "trigger.focus()" in settings
     assert "xiaolan-field" in css and ".xiaolan-switch" in css
     assert "max-width:560px" in css and "@media" in css
     assert "xiaolanHostEvent" in bridge and "xiaolanHostReplayEnd" in bridge
     assert bridge.index("xiaolanHostEvent") > bridge.index("function handleEvent")
+    assert "WEB_PET_PAGE" in host and "openWebPet" in host
+    assert "xiaolan:web-drag" in host and "xiaolan:web-reset-position" in host
+    assert '<script src="shell.js' in page and '<script src="pet.js' in page
+    assert "<script>" not in page  # CSP script-src 'self' 下不能有内联脚本
+    for token in ("WEB_EMBED", "HOSTED_MODE", "xiaolan:web-drag", "xiaolan:web-drag-end", "xiaolan:web-size", "xiaolan:web-reset-position"):
+        assert token in pet_script
 
     # Product page never exposes demo console/desktop/buttons.
     for bad in ("演示控制台", "独立窗口", "控制台", "demo", "topbar", "dock", "wallpaper", "panel-head", "reopen", "popout", "ctxHidePanel", "eventPopout", "eventDispatch", "green"):
@@ -103,6 +119,33 @@ def test_product_pet_page_and_settings_contract():
     assert 'id="petStage"' in page and 'id="ctxMenu"' in page
     assert 'shell=1' in _read(TAURI / "src" / "lib.rs")
     assert 'src="xiaolan/index.html"' not in _read(TAURI / "src" / "lib.rs")
+
+
+def test_pet_page_can_only_be_framed_same_origin(tmp_path):
+    settings = Settings(
+        data_dir=tmp_path / "data",
+        provider="mock",
+        serve_ui=True,
+        ui_dir=DIST,
+        retry_attempts=1,
+        retry_delay=0,
+    )
+    with TestClient(create_app(settings, provider=MockProvider())) as client:
+        pet = client.get("/xiaolan/index.html")
+        assert pet.status_code == 200
+        pet_csp = pet.headers["content-security-policy"]
+        assert "frame-ancestors 'self'" in pet_csp
+        assert "frame-ancestors 'none'" not in pet_csp
+        assert "script-src 'self'" in pet_csp
+        assert pet.headers["x-frame-options"] == "SAMEORIGIN"
+
+        # 主页面与 API 仍禁止任何框架嵌入，避免放宽全局点击劫持防护。
+        index = client.get("/")
+        assert index.status_code == 200
+        assert "frame-ancestors 'none'" in index.headers["content-security-policy"]
+        assert index.headers["x-frame-options"] == "DENY"
+        health = client.get("/api/health")
+        assert health.headers["x-frame-options"] == "DENY"
 
 
 def test_tauri_window_and_permissions_contract():
@@ -141,12 +184,42 @@ const source = fs.readFileSync(path, 'utf8');
 
 function makeEnv(options) {
   const store = new Map();
+  if (options.stored) {
+    for (const [key, value] of Object.entries(options.stored)) {
+      store.set(key, typeof value === 'string' ? value : JSON.stringify(value));
+    }
+  }
   const messages = [];
   const invoked = [];
   const listeners = {};
+  function makeElement(tag) {
+    const el = {
+      tagName: String(tag).toUpperCase(), id: '', className: '', style: {}, attributes: {},
+      children: [], parentNode: null, contentWindow: tag === 'iframe' ? {} : undefined,
+      setAttribute(name, value) { el.attributes[name] = String(value); },
+      appendChild(child) { child.parentNode = el; el.children.push(child); return child; },
+      removeChild(child) {
+        const index = el.children.indexOf(child);
+        if (index >= 0) el.children.splice(index, 1);
+        child.parentNode = null;
+        return child;
+      },
+      addEventListener() {},
+      remove() { if (el.parentNode) el.parentNode.removeChild(el); }
+    };
+    return el;
+  }
+  const body = makeElement('body');
   const env = {};
   env.window = env;
-  env.document = { readyState: 'complete', addEventListener() {}, querySelector() { return null; } };
+  env.innerWidth = 1280;
+  env.innerHeight = 800;
+  env.location = { origin: 'http://localhost' };
+  env.document = {
+    readyState: 'complete', body,
+    createElement: (tag) => makeElement(tag),
+    addEventListener() {}, querySelector() { return null; }
+  };
   env.localStorage = {
     getItem: (key) => (store.has(key) ? store.get(key) : null),
     setItem: (key, value) => store.set(key, String(value)),
@@ -180,10 +253,51 @@ function makeEnv(options) {
 
 (async () => {
   const result = {};
-  // Browser: switch is not usable and never persists enabled=true.
+  // Browser boot: enabled=true creates the in-page iframe on load and restores x/y.
+  const browserBoot = makeEnv({
+    desktop: false,
+    stored: { 'budian.xiaolanPet.v1': { enabled: true, size: 96, x: 10, y: 20 } }
+  });
+  const bootWrap = browserBoot.env.document.body.children.find((el) => el.id === 'xiaolanWebPet') || null;
+  const bootFrame = bootWrap && bootWrap.children.find((el) => el.tagName === 'IFRAME') || null;
+  result.browserBoot = bootWrap ? {
+    left: bootWrap.style.left, top: bootWrap.style.top,
+    width: bootWrap.style.width, height: bootWrap.style.height,
+    src: bootFrame ? bootFrame.src : null
+  } : null;
+
+  // Browser: the same switch opens a draggable, persistent in-page pet.
   const browser = makeEnv({ desktop: false });
-  const bstate = browser.env.xiaolanPetHost.setSettings({ enabled: true, size: 128 });
-  result.browser = { enabled: bstate.enabled, size: bstate.size, invoked: browser.invoked.length, desktop: browser.env.xiaolanPetHost.isDesktop() };
+  const browserHost = browser.env.xiaolanPetHost;
+  const bstate = browserHost.setSettings({ enabled: true, size: 128 });
+  const body = browser.env.document.body;
+  const wrap = body.children.find((el) => el.id === 'xiaolanWebPet') || null;
+  const frame = wrap && wrap.children.find((el) => el.tagName === 'IFRAME') || null;
+  const initial = wrap ? {
+    left: wrap.style.left, top: wrap.style.top,
+    width: wrap.style.width, height: wrap.style.height,
+    src: frame ? frame.src : null
+  } : null;
+  if (frame && wrap) {
+    browser.env.fire('message', { source: frame.contentWindow, data: { type: 'xiaolan:web-drag', dx: -100, dy: -50 } });
+    browser.env.fire('message', { source: frame.contentWindow, data: { type: 'xiaolan:web-drag-end' } });
+    // 非当前 iframe 来源的消息必须忽略。
+    browser.env.fire('message', { source: {}, data: { type: 'xiaolan:web-drag', dx: -1000, dy: -1000 } });
+    browser.env.fire('message', { source: frame.contentWindow, data: { type: 'xiaolan:web-size', size: 100 } });
+  }
+  const afterMessages = browserHost.getSettings();
+  const resized = wrap ? { left: wrap.style.left, top: wrap.style.top, width: wrap.style.width, height: wrap.style.height } : null;
+  const resetPos = await browserHost.resetPosition();
+  const afterReset = {
+    settings: browserHost.getSettings(),
+    left: wrap ? wrap.style.left : null, top: wrap ? wrap.style.top : null
+  };
+  browserHost.setSettings({ enabled: false });
+  result.browser = {
+    enabled: bstate.enabled, size: bstate.size, invoked: browser.invoked.length, desktop: browserHost.isDesktop(),
+    initial, afterMessages, resized, resetPos, afterReset,
+    removed: body.children.indexOf(wrap) === -1
+  };
 
   // Desktop: defaults, open/size/settings/close and durability.
   const desktop = makeEnv({ desktop: true });
@@ -262,9 +376,32 @@ function makeEnv(options) {
 def test_xiaolan_host_behavior():
     data = _node(HOST_BEHAVIOR, str(DIST / "xiaolan.js"))
 
-    assert data["browser"]["desktop"] is False
-    assert data["browser"]["enabled"] is False
-    assert data["browser"]["invoked"] == 0
+    assert data["browserBoot"] == {
+        "left": "10px", "top": "20px", "width": "240px", "height": "221px",
+        "src": "/xiaolan/index.html?web=1&v=20261217a&size=96",
+    }
+
+    browser = data["browser"]
+    assert browser["desktop"] is False
+    assert browser["enabled"] is True
+    assert browser["size"] == 128  # 浏览器端现在会持久化 enabled=true
+    assert browser["invoked"] == 0
+    assert browser["initial"] == {
+        "left": "936px", "top": "482px", "width": "320px", "height": "294px",
+        "src": "/xiaolan/index.html?web=1&v=20261217a&size=128",
+    }
+    assert browser["afterMessages"]["enabled"] is True
+    assert browser["afterMessages"]["size"] == 100
+    assert browser["afterMessages"]["x"] == 836 and browser["afterMessages"]["y"] == 432
+    assert browser["resized"] == {
+        "left": "836px", "top": "432px", "width": "250px", "height": "230px",
+    }
+    assert browser["resetPos"] == [1006, 546]
+    assert browser["afterReset"]["settings"]["x"] is None
+    assert browser["afterReset"]["settings"]["y"] is None
+    assert browser["afterReset"]["left"] == "1006px"
+    assert browser["afterReset"]["top"] == "546px"
+    assert browser["removed"] is True
 
     before = data["desktop"]["before"]
     assert before == {"enabled": False, "size": 96, "bubble": True, "reduceMotion": None, "sleepAfter": 180000, "x": None, "y": None}

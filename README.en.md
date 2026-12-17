@@ -6,7 +6,7 @@
 
 A lightweight local runtime that optimizes the agent and the substrate together.
 
-Current UI version: **1.0.6-1217**
+Current UI version: **1.0.8-1217**
 
 - **Model efficiency** — delta-only prompt updates, handoff compaction and per-model 384K economy mode.
 - **Tool safety** — real execution, approvals, interruption and replay.
@@ -69,6 +69,13 @@ Source: [`docs/optimization-report.md`](docs/optimization-report.md); verificati
 
 ## Changelog
 
+### 1.0.8-1217
+
+- Xiaolan now works on the web: the same settings switch shows a draggable pet inside the page and remembers its position; the desktop app keeps the native pet, and both use the same description.
+- Pet scripts now load as same-origin external files, and only the pet page may be framed by the same origin, keeping the existing security policy intact.
+- The system prompt now includes the current local version (for example `Budian Harness version: 1.0.8-1217`); it never reads the latest remote version.
+- Added the read-only `check_harness_update` tool: the model can fetch the latest version and changelog from the Cloudflare update site and the latest GitHub README, then compare them with the current local version; it does not install or change update state, and returns the remaining source if either one fails.
+
 ### 1.0.6-1217
 
 - Built-in browser reuses system Chrome/Chromium, falling back to a Playwright-cached browser or auto-install; the first run prepares the `agent-browser` CLI.
@@ -78,11 +85,6 @@ Source: [`docs/optimization-report.md`](docs/optimization-report.md); verificati
 
 - Three memory layers are injected independently; system prompts and injected reminders are in English.
 - Compaction summaries are model-rewritten with inline status in the thread; feedback UI reworked.
-
-### 1.0.4-1217
-
-- Added check/manual update (24-hour throttle) and read-only `grep` / `glob`.
-- Update manifest pins the source commit and source-archive `sha256`, with rollback on failure.
 
 ## Documentation
 
@@ -104,6 +106,7 @@ Source: [`docs/optimization-report.md`](docs/optimization-report.md); verificati
 - Compaction token counts are estimates; original events are never deleted.
 - Remote device control is not available yet.
 - Linux ARM64 has no official Chrome for Testing: the built-in browser needs system Chromium or a Playwright-cached Chromium.
+- The web version of Xiaolan is a draggable in-page overlay; it does not provide cross-app always-on-top or desktop-level transparency, which are desktop-only.
 
 ## Terms
 
