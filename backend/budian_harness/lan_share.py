@@ -554,7 +554,13 @@ class LanShareManager:
         # 要永久取消免配对，主端需点“取消免配对”。
 
     # ---- serialization -------------------------------------------------
-    def state(self, *, port: int, bind_host: str | None) -> dict[str, Any]:
+    def state(
+        self,
+        *,
+        port: int,
+        bind_host: str | None,
+        scheme: str = "http",
+    ) -> dict[str, Any]:
         now = self._now()
         self._prune(now)
         self._current_code(now)
@@ -584,13 +590,16 @@ class LanShareManager:
         addresses = self._addresses()
         bind_required = self.bind_required(bind_host)
         primary = addresses[0] if addresses else ""
+        secure = scheme == "https"
+        remote_scheme = "https" if secure else "http"
         return {
             "enabled": self.enabled,
             "available": bool(not bind_required and addresses),
             "bind_required": bind_required,
+            "secure": secure,
             "port": int(port),
             "addresses": addresses,
-            "address": f"http://{primary}:{int(port)}" if primary else "",
+            "address": f"{remote_scheme}://{primary}:{int(port)}" if primary else "",
             "pairing_code": self.pairing_code if self.enabled else "",
             "pairing_code_expires_in": max(
                 0, int(round(self.code_issued_at + self.code_ttl - now))

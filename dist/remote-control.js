@@ -63,6 +63,9 @@
       "关闭局域网共享": "Turn off LAN sharing",
       "开启局域网共享": "Turn on LAN sharing",
       "安全提示": "Security note",
+      "HTTPS 已启用（内网 CA）": "HTTPS enabled (local CA)",
+      "连接已加密。新设备首次访问前需要安装并信任本机的内网 CA 证书。": "The connection is encrypted. New devices must install and trust this computer's local CA certificate before their first visit.",
+      "HTTPS 使用本机内网 CA；新设备首次访问前需要安装并信任该 CA 证书。": "HTTPS uses this computer's local CA; new devices must install and trust that CA certificate before their first visit.",
       "局域网设备": "LAN device",
       "网络错误，请稍后重试": "Network error; please try again later",
       "请求失败（HTTP {status}）": "Request failed (HTTP {status})",
@@ -152,12 +155,20 @@
       (disabled ? " disabled" : "") + ' title="' + esc(t("切换局域网共享")) + '"><span aria-hidden="true"></span></button>';
   }
 
-  function warningHtml() {
+  function httpsNoteHtml() {
+    return '<p class="remote-note secure"><strong>' + esc(t("HTTPS 已启用（内网 CA）")) + '</strong> ' +
+      esc(t("连接已加密。新设备首次访问前需要安装并信任本机的内网 CA 证书。")) + '</p>';
+  }
+
+  function warningHtml(s) {
+    var transportBullet = s && s.secure
+      ? t("HTTPS 使用本机内网 CA；新设备首次访问前需要安装并信任该 CA 证书。")
+      : t("HTTP 明文传输：同一局域网中的其他人可能窃取或篡改消息、文件和工作区内容。");
     return '<section class="remote-warning" role="alertdialog" aria-labelledby="remoteWarningTitle">' +
       '<h3 id="remoteWarningTitle">' + esc(t("开启局域网共享？")) + '</h3>' +
       '<ul>' +
       '<li>' + esc(t("局域网内其他设备可以访问此电脑上的工作区和对话。")) + '</li>' +
-      '<li>' + esc(t("HTTP 明文传输：同一局域网中的其他人可能窃取或篡改消息、文件和工作区内容。")) + '</li>' +
+      '<li>' + esc(transportBullet) + '</li>' +
       '<li>' + esc(t("只应在你信任的网络中开启；不需要时请及时关闭。")) + '</li>' +
       '</ul>' +
       '<label class="remote-check"><input type="checkbox" id="remoteWarningAck">' + esc(t("不再提醒")) + '</label>' +
@@ -258,8 +269,10 @@
 
     return '<section class="remote-card">' + limitCard + '</section>' +
       addressCard +
-      '<p class="remote-note warn"><strong>' + esc(t("安全提示")) + '</strong> ' +
-      esc(t("HTTP 明文传输：同一局域网中的其他人可能窃取或篡改消息、文件和工作区内容。")) + '</p>' +
+      (s.secure
+        ? httpsNoteHtml()
+        : '<p class="remote-note warn"><strong>' + esc(t("安全提示")) + '</strong> ' +
+          esc(t("HTTP 明文传输：同一局域网中的其他人可能窃取或篡改消息、文件和工作区内容。")) + '</p>') +
       onlineCard + rememberedCard +
       '<p class="remote-note">' + esc(t("关闭局域网共享后，所有已连接设备会立刻断开，已记住的设备也会被清除。")) + '</p>' +
       offHost;
@@ -285,12 +298,14 @@
       '</div>' + switchHtml(s) + '</div>';
     var body;
     if (warningOpen) {
-      body = warningHtml();
+      body = warningHtml(s);
     } else if (s.enabled) {
       body = enabledHtml(s);
     } else {
-      body = '<p class="remote-note warn"><strong>' + esc(t("安全提示")) + '</strong> ' +
-        esc(t("HTTP 明文传输：同一局域网中的其他人可能窃取或篡改消息、文件和工作区内容。")) + '</p>' +
+      body = (s.secure
+        ? httpsNoteHtml()
+        : '<p class="remote-note warn"><strong>' + esc(t("安全提示")) + '</strong> ' +
+          esc(t("HTTP 明文传输：同一局域网中的其他人可能窃取或篡改消息、文件和工作区内容。")) + '</p>') +
         (hostNote ? '<p class="remote-note warn">' + esc(hostNote) + '</p>' : "");
     }
     rootEl.innerHTML = hero + body;

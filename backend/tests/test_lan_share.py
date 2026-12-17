@@ -134,6 +134,24 @@ def test_enable_reports_address_and_code_stays_valid_within_15_minutes(lan_app):
     assert response.status_code in {400, 401}
 
 
+def test_state_reports_https_address_and_secure_flag():
+    manager = LanShareManager(addresses_provider=lambda: [LAN_IP])
+
+    state = manager.state(port=8787, bind_host="0.0.0.0", scheme="https")
+
+    assert state["address"] == f"https://{LAN_IP}:8787"
+    assert state["secure"] is True
+
+
+def test_remote_api_uses_https_scheme_from_request(tmp_path):
+    app = _make_app(tmp_path)
+    with TestClient(app, base_url=f"https://{LAN_IP}:8787") as local:
+        state = local.get("/api/remote").json()
+
+    assert state["secure"] is True
+    assert state["address"] == f"https://{LAN_IP}:8787"
+
+
 def test_lan_gate_pair_page_and_local_only_controls(lan_app):
     app, local = lan_app
     remote = _remote(app)

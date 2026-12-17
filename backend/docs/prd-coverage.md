@@ -192,7 +192,7 @@
 | # | 需求 | 实现 | 证据 | 状态 | 缺口/说明 |
 | --- | --- | --- | --- | --- | --- |
 | P16-1 | 主对话子代理卡片、运行时长、右栏回复 | `agent.spawned/completed/failed/killed`；子会话事件回放 | `runtime.py`、`app.py`（`/ws/sessions/{id}`） | 前端 | 卡片/时长展示属前端；后端事件齐全 |
-| P16-2 | 远程控制（实验性，URL code） | 后续按用户要求改为局域网共享：复用同一 8787 服务，`XXX-XXX` 6 位动态配对码；默认最多 3 台在线，可断开/记住设备/取消免配对；未配对访问配对页面或 API 均被门禁拦截；实现 `/api/remote*`、`/lan-pair` 与共享工作区列表 | `app.py`、`lan_share.py`、`tests/test_lan_share.py`、`dist/remote-control.js` | 完成 | 共享走 HTTP 明文并在 UI 警告；本机专属管理接口对已配对局域网客户端仍为 403 |
+| P16-2 | 远程控制（实验性，URL code） | 后续按用户要求改为局域网共享：复用同一 8787 服务，`XXX-XXX` 6 位动态配对码；默认最多 3 台在线，可断开/记住设备/取消免配对；未配对访问配对页面或 API 均被门禁拦截；实现 `/api/remote*`、`/lan-pair` 与共享工作区列表；可选 `--https` 内网 CA | `app.py`、`lan_share.py`、`lan_tls.py`、`tests/test_lan_share.py`、`tests/test_lan_tls.py`、`dist/remote-control.js` | 完成 | 默认 HTTP 并在 UI 警告；启用内网 CA HTTPS 时提示安装/信任 CA；本机专属管理接口对已配对局域网客户端仍为 403 |
 
 ## 复验方式
 

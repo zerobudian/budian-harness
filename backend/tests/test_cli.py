@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import sys
+import types
 from pathlib import Path
 
 import pytest
@@ -21,12 +22,17 @@ from budian_harness.settings_store import (
 def _run_cli(monkeypatch, argv: list[str]) -> dict:
     captured: dict = {}
 
-    def fake_run(app, host=None, port=None, log_level=None):
+    def fake_run(app, host=None, port=None, log_level=None, **kwargs):
         captured.update({"app": app, "host": host, "port": port})
+        captured.update(kwargs)
 
     monkeypatch.setattr(sys, "argv", ["budian-harness", *argv])
     monkeypatch.setattr(cli.uvicorn, "run", fake_run)
-    monkeypatch.setattr(cli, "_open_browser_later", lambda settings: captured.setdefault("opened", True))
+    def fake_open(settings, scheme="http"):
+        captured["opened"] = True
+        captured["open_scheme"] = scheme
+
+    monkeypatch.setattr(cli, "_open_browser_later", fake_open)
     cli.main()
     return captured
 
@@ -50,6 +56,25 @@ def test_cli_applies_host_port_and_data_dir(monkeypatch, tmp_path):
 def test_cli_open_flag_only_when_ui_served(monkeypatch, tmp_path):
     captured = _run_cli(monkeypatch, ["--data-dir", str(tmp_path), "--open"])
     assert captured.get("opened") is True
+    assert captured.get("open_scheme") == "http"
+
+
+def test_cli_https_uses_internal_ca_and_opens_https(monkeypatch, tmp_path):
+    fake_tls = types.SimpleNamespace(
+        server_cert=tmp_path / "lan-server.crt",
+        server_key=tmp_path / "lan-server.key",
+        ca_cert=tmp_path / "lan-ca.crt",
+    )
+    monkeypatch.setattr(
+        "budian_harness.lan_tls.ensure_lan_tls",
+        lambda data_dir, lan_ips: fake_tls,
+    )
+
+    captured = _run_cli(monkeypatch, ["--https", "--data-dir", str(tmp_path / "data"), "--open"])
+
+    assert captured["ssl_certfile"] == str(fake_tls.server_cert)
+    assert captured["ssl_keyfile"] == str(fake_tls.server_key)
+    assert captured.get("open_scheme") == "https"
 
 
 def _seed_provider_with_key(data_dir: Path) -> None:

@@ -1358,16 +1358,21 @@ def create_app(
         # 中间件已校验并刷新局域网会话活跃时间；本机调用也保持幂等。
         return {"ok": True}
 
-    def remote_state() -> dict[str, Any]:
-        return lan_share.state(port=settings.port, bind_host=settings.host)
+    def remote_state(request: Request) -> dict[str, Any]:
+        return lan_share.state(
+            port=settings.port,
+            bind_host=settings.host,
+            scheme=request.url.scheme,
+        )
 
     @app.get("/api/remote", dependencies=[Depends(auth)])
-    async def remote_control(response: Response) -> dict[str, Any]:
+    async def remote_control(request: Request, response: Response) -> dict[str, Any]:
         response.headers["Cache-Control"] = "no-store"
-        return remote_state()
+        return remote_state(request)
 
     @app.post("/api/remote/enable", dependencies=[Depends(auth)])
     async def remote_enable(
+        request: Request,
         response: Response,
         payload: dict[str, Any] = Body(default={}),
     ) -> dict[str, Any]:
@@ -1384,16 +1389,17 @@ def create_app(
             )
         limit = payload.get("max_online") if isinstance(payload, dict) else None
         lan_share.enable(limit)
-        return remote_state()
+        return remote_state(request)
 
     @app.post("/api/remote/disable", dependencies=[Depends(auth)])
-    async def remote_disable(response: Response) -> dict[str, Any]:
+    async def remote_disable(request: Request, response: Response) -> dict[str, Any]:
         response.headers["Cache-Control"] = "no-store"
         lan_share.disable()
-        return remote_state()
+        return remote_state(request)
 
     @app.patch("/api/remote", dependencies=[Depends(auth)])
     async def remote_update(
+        request: Request,
         response: Response,
         payload: dict[str, Any] = Body(default={}),
     ) -> dict[str, Any]:
@@ -1401,33 +1407,45 @@ def create_app(
         if not isinstance(payload, dict) or "max_online" not in payload:
             raise HTTPException(status_code=400, detail="缺少 max_online")
         lan_share.set_max_online(payload.get("max_online"))
-        return remote_state()
+        return remote_state(request)
 
     @app.post("/api/remote/rotate-code", dependencies=[Depends(auth)])
-    async def remote_rotate_code(response: Response) -> dict[str, Any]:
+    async def remote_rotate_code(request: Request, response: Response) -> dict[str, Any]:
         response.headers["Cache-Control"] = "no-store"
         if not lan_share.enabled:
             raise HTTPException(status_code=409, detail="请先开启局域网共享")
         lan_share.rotate_code()
-        return remote_state()
+        return remote_state(request)
 
     @app.post("/api/remote/devices/{device_id}/disconnect", dependencies=[Depends(auth)])
-    async def remote_disconnect_device(device_id: str, response: Response) -> dict[str, Any]:
+    async def remote_disconnect_device(
+        device_id: str,
+        request: Request,
+        response: Response,
+    ) -> dict[str, Any]:
         response.headers["Cache-Control"] = "no-store"
         lan_share.disconnect_device(device_id)
-        return remote_state()
+        return remote_state(request)
 
     @app.post("/api/remote/devices/{device_id}/trust", dependencies=[Depends(auth)])
-    async def remote_trust_device(device_id: str, response: Response) -> dict[str, Any]:
+    async def remote_trust_device(
+        device_id: str,
+        request: Request,
+        response: Response,
+    ) -> dict[str, Any]:
         response.headers["Cache-Control"] = "no-store"
         lan_share.trust_device(device_id, True)
-        return remote_state()
+        return remote_state(request)
 
     @app.delete("/api/remote/devices/{device_id}/trust", dependencies=[Depends(auth)])
-    async def remote_untrust_device(device_id: str, response: Response) -> dict[str, Any]:
+    async def remote_untrust_device(
+        device_id: str,
+        request: Request,
+        response: Response,
+    ) -> dict[str, Any]:
         response.headers["Cache-Control"] = "no-store"
         lan_share.trust_device(device_id, False)
-        return remote_state()
+        return remote_state(request)
 
     @app.get("/api/models", dependencies=[Depends(auth)])
     async def models(force: bool = False) -> dict[str, Any]:

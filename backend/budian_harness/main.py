@@ -21,6 +21,10 @@ def main() -> None:
     parser.add_argument("--acp", action="store_true", help="run as an Agent Client Protocol server over stdio")
     parser.add_argument("--no-ui", action="store_true", help="do not serve ../dist")
     parser.add_argument(
+        "--https", action="store_true",
+        help="serve HTTPS using a locally generated internal CA (clients must trust its CA certificate)",
+    )
+    parser.add_argument(
         "--open", action="store_true",
         help="open the web UI in the default browser once the server is up",
     )
@@ -52,9 +56,30 @@ def main() -> None:
     if args.parent_pid:
         _watch_parent(args.parent_pid)
     app = create_app(settings)
+    https = bool(args.https) or os.getenv("BUDIAN_HTTPS", "").strip().lower() in {"1", "true", "yes", "on"}
+    ssl_certfile = None
+    ssl_keyfile = None
+    if https:
+        from .lan_share import lan_ipv4_addresses
+        from .lan_tls import TlsSetupError, ensure_lan_tls
+
+        try:
+            tls = ensure_lan_tls(settings.data_dir, lan_ipv4_addresses())
+        except TlsSetupError as exc:
+            parser.error(str(exc))
+        ssl_certfile = str(tls.server_cert)
+        ssl_keyfile = str(tls.server_key)
+        print(f"HTTPS CA certificate (install/trust on clients): {tls.ca_cert}", flush=True)
     if args.open and settings.serve_ui:
-        _open_browser_later(settings)
-    uvicorn.run(app, host=settings.host, port=settings.port, log_level="info")
+        _open_browser_later(settings, scheme="https" if https else "http")
+    uvicorn.run(
+        app,
+        host=settings.host,
+        port=settings.port,
+        log_level="info",
+        ssl_certfile=ssl_certfile,
+        ssl_keyfile=ssl_keyfile,
+    )
 
 
 def _parent_alive(pid: int) -> bool:
@@ -91,7 +116,7 @@ def _watch_parent(pid: int, *, interval: float = 2.0, on_dead=None) -> threading
     return thread
 
 
-def _open_browser_later(settings: Settings) -> None:
+def _open_browser_later(settings: Settings, *, scheme: str = "http") -> None:
     """Open the UI shortly after uvicorn starts; a headless box just no-ops."""
 
     import threading
@@ -103,7 +128,7 @@ def _open_browser_later(settings: Settings) -> None:
         host = "127.0.0.1"
     if ":" in host and not host.startswith("["):
         host = f"[{host}]"
-    url = f"http://{host}:{settings.port}"
+    url = f"{scheme}://{host}:{settings.port}"
 
     def _open() -> None:
         time.sleep(1.2)
