@@ -359,6 +359,9 @@ async def test_runtime_persistent_transports_max_and_injects_budget(tmp_path):
     system = next(message for message in request.messages if message.role == "system")
     assert "Persistent Mode" in system.content
     assert "wire value: max" in system.content
+    assert "requires you to create the goal yourself" in system.content
+    assert "call set_goal and then start_goal before doing the work" in system.content
+    assert "update pending/in_progress/completed" in system.content
     assert any(
         isinstance(message.content, str)
         and "Persistent mode time budget" in message.content

@@ -111,6 +111,12 @@ def test_persistent_prompt_inherits_ultra_and_adds_workflow(tmp_path: Path):
     assert "above Ultra" in prompt
     assert "update_plan" in prompt
     assert "set_goal" in prompt and "start_goal" in prompt
+    assert "requires you to create the goal yourself" in prompt
+    assert "call set_goal and then start_goal before doing the work" in prompt
+    assert "do not wait for the user to ask" in prompt
+    assert "update pending/in_progress/completed" in prompt
+    assert "verify each item before marking it completed" in prompt
+    assert "do not start a parallel long-task system" in prompt
     assert "spawn_agent" in prompt
     assert "Effort tier expectations" not in prompt
 
@@ -485,6 +491,7 @@ def test_ultra_effort_request_carries_full_ultra_tuning_and_high_transport(tmp_p
     assert "Do not trust subagent completion reports blindly" in system.content
     assert "wire value: high" in system.content
     assert ULTRA_MODE_TUNING in system.content
+    assert "requires you to create the goal yourself" not in system.content
     assert not _missing(system.content)
 
 
@@ -502,6 +509,8 @@ def test_persistent_effort_request_injects_workflow_and_budget(tmp_path: Path):
     assert PERSISTENT_MODE_TUNING in system.content
     assert ULTRA_MODE_TUNING in system.content
     assert "wire value: max" in system.content
+    assert "call set_goal and then start_goal before doing the work" in system.content
+    assert "update pending/in_progress/completed" in system.content
     assert any(
         isinstance(message.content, str)
         and "Persistent mode time budget" in message.content

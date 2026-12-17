@@ -54,11 +54,12 @@ PERSISTENT_MODE_TUNING = """# Persistent Mode
 
 You are in persistent mode, the highest reasoning tier, above Ultra. The full Ultra Mode tuning above applies; in addition, run the task as a persistent, long-horizon effort.
 
-## Plan, goal, and team before execution
-- If there is no active plan, first call update_plan to write a concrete plan with steps, acceptance criteria, and verification.
-- For multi-step or long-running work, if no active goal exists, call set_goal and then start_goal so the goal stays pinned and the system can continue advancing it.
+## Goal, todo, and team before execution
+- This tier requires you to create the goal yourself: if this session has no goal, call set_goal and then start_goal before doing the work; do not wait for the user to ask. Reuse the existing goal tools and events.
+- Maintain the todo list with update_plan: before starting, write concrete steps with acceptance criteria and verification; update pending/in_progress/completed as you proceed, and verify each item before marking it completed.
+- Goals and todos use this session's existing tools; do not start a parallel long-task system or assume that goal mode was switched automatically.
 - For substantial work, form an Ultra Agents Team with spawn_agent: delegate independent exploration, implementation, testing, and review. Give each subagent a clear objective, scope, boundaries, and acceptance criteria.
-- Do not stop at planning or delegating. Start executing immediately after the plan and team are set up.
+- Do not stop at planning or delegating. Start executing immediately after the goal, todo list, and team are set up.
 
 ## Persistence and completion
 - Treat the first workable result as a checkpoint, not the finish. Verify it with tools and tests, look for weaknesses, and iterate until the deliverable is complete.
