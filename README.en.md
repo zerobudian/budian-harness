@@ -71,29 +71,18 @@ Source: [`docs/optimization-report.md`](docs/optimization-report.md); verificati
 
 ### 1.0.6-1217
 
-- The built-in browser now works out of the box: it automatically reuses system Chrome/Chromium; when missing, it first tries a Playwright-cached Chromium/headless shell, then runs `agent-browser install` and retries the original command. Disable auto-install with `BUDIAN_BROWSER_AUTO_INSTALL=0`.
-- Removed 69 historical UI-audit WebP screenshots (~3.1 MB) while keeping the audit conclusions and verification notes.
+- Built-in browser reuses system Chrome/Chromium, falling back to a Playwright-cached browser or auto-install.
+- Removed 69 historical UI-audit WebP screenshots (~3.1 MB).
 
 ### 1.0.5-1217
 
-- Three independent memory layers: user instructions, model-maintained experience (`update_experience`) and the compaction summary, injected separately without cross-writing.
-- System prompts, injected reminders and delta notices now share English wording; only the language-localization line follows the UI language.
-- Compaction summaries are rewritten by the model from the previous summary plus the new trajectory digest (falling back to the deterministic summary on failure), keeping the active user message verbatim. During manual and automatic compaction, a small centered “Compacting context…” line appears below the previous message and becomes “Context compacted”; it scrolls with the thread, survives restart replay, and compaction no longer raises a toast.
-- Reworked feedback UI: toasts are stackable glass cards with pause/close controls; native `<dialog>` panels share a title bar, close button and mobile drawer styling.
+- Three memory layers are injected independently; system prompts and injected reminders are in English.
+- Compaction summaries are model-rewritten with inline status in the thread; feedback UI reworked.
 
 ### 1.0.4-1217
 
-- About now offers check for updates / manual update; startup checks are throttled to 24 hours, with update or skip this version.
-- The update manifest pins the repository, commit and source-archive `sha256`; a maintenance process verifies and applies it, restarts and rolls back on failure; Git source checkouts only.
-- Added read-only `grep` / `glob` file tools: regex search (with `include` filtering) and glob discovery, skipping dependency directories and symlinks.
-
-### 1.0.3-1216
-
-- Added standard ACP stdio integration with dsh-go support as a custom Agent.
-
-### 1.0.2-1216
-
-- Stability and offline-test improvements; added Xiaolan desktop-pet settings and window integration.
+- Added check/manual update (24-hour throttle) and read-only `grep` / `glob`.
+- Update manifest pins the source commit and source-archive `sha256`, with rollback on failure.
 
 ## Documentation
 
