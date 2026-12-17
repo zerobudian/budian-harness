@@ -87,15 +87,40 @@ spec_native="$(native_path "$work")"
 # ModuleNotFoundError（实测过一次）。
 "$venv_python" -m "pip" install "$backend_native" pyinstaller
 
+echo "==> 准备内置 agent-browser CLI"
+browser_tools="$work/browser-tools"
+browser_bin="$work/browser-bin"
+mkdir -p "$browser_bin"
+browser_cli="$(
+  BUDIAN_BROWSER_TOOLS_DIR="$browser_tools" \
+  BUDIAN_BROWSER_AUTO_INSTALL=1 \
+  "$venv_python" -m budian_harness.browser_bootstrap --install --print-path \
+    | tr -d '\r' | tail -n 1
+)"
+if [[ ! -s "$browser_cli" ]]; then
+  echo "!! 无法安装内置 agent-browser CLI" >&2
+  exit 1
+fi
+bundle_browser_name="agent-browser${exe_suffix}"
+cp "$browser_cli" "$browser_bin/$bundle_browser_name"
+chmod +x "$browser_bin/$bundle_browser_name" 2>/dev/null || true
+if ! "$browser_bin/$bundle_browser_name" --version >/dev/null 2>&1; then
+  echo "!! 内置 agent-browser CLI 无法执行（架构不匹配？）：$browser_cli" >&2
+  exit 1
+fi
+echo "==> 内置 CLI：$browser_cli"
+
 echo "==> 构建单文件 sidecar（内嵌 dist/，否则冻结后 / 会 404 白屏）"
 # 在 $work 里构建而不是 $repo/backend：当工作目录里存在同名目录 budian_harness/ 时，
 # PyInstaller 会优先解析它，导致分析树不完整。
 cd "$work"
+browser_bundle_native="$(native_path "$browser_bin")"
 "$venv_python" -m PyInstaller \
   --noconfirm --clean --onefile \
   --name budian-harness-sidecar \
   --collect-all budian_harness \
   --add-data "$repo_dist${add_data_sep}dist" \
+  --add-data "$browser_bundle_native${add_data_sep}agent-browser" \
   --distpath "$dist_native" \
   --workpath "$build_native" \
   --specpath "$spec_native" \

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import os
 import sys
 from pathlib import Path
 
@@ -48,6 +49,60 @@ async def test_missing_cli_reports_actionable_error(tmp_path):
     result = await tool.run({"command": "open example.com"}, _ctx(tmp_path))
     assert result.is_error
     assert "未找到 agent-browser CLI" in result.content
+
+
+async def test_missing_cli_is_installed_once_then_used(tmp_path, monkeypatch):
+    record = tmp_path / "argv.json"
+    cli = _fake_cli(
+        tmp_path,
+        f"import json,sys\nopen({str(record)!r},'w').write(json.dumps(sys.argv[1:]))\nprint('ok')\n",
+    )
+    installed = False
+    installs = 0
+
+    def resolver():
+        return str(cli) if installed else None
+
+    def installer():
+        nonlocal installed, installs
+        installs += 1
+        installed = True
+        return str(cli)
+
+    monkeypatch.delenv("BUDIAN_BROWSER_AUTO_INSTALL", raising=False)
+    tool = BrowserTool(cli_resolver=resolver, cli_installer=installer)
+    result = await tool.run({"command": "get url"}, _ctx(tmp_path))
+    assert not result.is_error
+    assert installs == 1
+    assert json.loads(record.read_text()) == ["get", "url"]
+
+
+async def test_cli_installation_failure_surfaces_reason(tmp_path, monkeypatch):
+    def installer():
+        raise RuntimeError("npm registry unavailable")
+
+    monkeypatch.delenv("BUDIAN_BROWSER_AUTO_INSTALL", raising=False)
+    tool = BrowserTool(cli_resolver=lambda: None, cli_installer=installer)
+    result = await tool.run({"command": "open example.com"}, _ctx(tmp_path))
+    assert result.is_error
+    assert "未找到 agent-browser CLI" in result.content
+    assert "自动准备 CLI 失败" in result.content
+    assert "npm registry unavailable" in result.content
+
+
+async def test_cli_installation_can_be_disabled(tmp_path, monkeypatch):
+    installs = 0
+
+    def installer():
+        nonlocal installs
+        installs += 1
+        return "/unused"
+
+    monkeypatch.setenv("BUDIAN_BROWSER_AUTO_INSTALL", "0")
+    tool = BrowserTool(cli_resolver=lambda: None, cli_installer=installer)
+    result = await tool.run({"command": "open example.com"}, _ctx(tmp_path))
+    assert result.is_error
+    assert installs == 0
 
 
 async def test_forwards_argv_and_returns_full_output(tmp_path):
@@ -105,6 +160,17 @@ async def test_empty_command_is_rejected(tmp_path):
 async def test_resolve_cli_prefers_env(monkeypatch, tmp_path):
     exe = _fake_cli(tmp_path, "print('hi')\n")
     monkeypatch.setenv("BUDIAN_BROWSER_CLI", str(exe))
+    assert resolve_cli() == str(exe)
+
+
+async def test_resolve_cli_finds_sidecar_bundled_binary(tmp_path, monkeypatch):
+    name = "agent-browser.exe" if os.name == "nt" else "agent-browser"
+    exe = tmp_path / "agent-browser" / name
+    exe.parent.mkdir(parents=True)
+    exe.write_text("", encoding="utf-8")
+    exe.chmod(0o755)
+    monkeypatch.setattr(sys, "_MEIPASS", str(tmp_path), raising=False)
+    monkeypatch.delenv("BUDIAN_BROWSER_CLI", raising=False)
     assert resolve_cli() == str(exe)
 
 

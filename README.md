@@ -24,7 +24,7 @@ cd budian-harness
 ./start.sh real     # router 模式，在网页引导里配置供应商和 Key
 ```
 
-一个脚本完成首次环境安装、启动后端并自动打开浏览器（默认 `http://127.0.0.1:8787`）。`mock` 显式离线，即使本机已存 Key 也不会切到真实 API；`real` 使用页面里配置的供应商。`BUDIAN_DATA_DIR`（默认 `backend/.runtime`）、`BUDIAN_HOST` / `BUDIAN_PORT`（默认 `127.0.0.1:8787`）可覆盖数据目录和监听地址。
+一个脚本完成首次环境安装、准备内置浏览器 CLI、启动后端并自动打开浏览器（默认 `http://127.0.0.1:8787`）。`mock` 显式离线，即使本机已存 Key 也不会切到真实 API；`real` 使用页面里配置的供应商。`BUDIAN_DATA_DIR`（默认 `backend/.runtime`）、`BUDIAN_HOST` / `BUDIAN_PORT`（默认 `127.0.0.1:8787`）可覆盖数据目录和监听地址。
 
 ## 能力
 
@@ -71,7 +71,7 @@ cd budian-harness
 
 ### 1.0.6-1217
 
-- 内置浏览器自动复用系统 Chrome/Chromium；缺失时使用本机 Playwright 缓存或自动安装。
+- 内置浏览器自动复用系统 Chrome/Chromium，缺失时使用 Playwright 缓存或自动安装；首次运行自动准备 `agent-browser` CLI。
 - 清理 69 张历史 UI 审计 WebP 截图（约 3.1 MB）。
 
 ### 1.0.5-1217

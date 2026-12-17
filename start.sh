@@ -19,6 +19,12 @@ if [ ! -x "$VENV/bin/budian-harness" ]; then
   "$VENV/bin/pip" install -q -e backend
 fi
 
+# Prepare the native browser CLI without requiring a global npm install.
+echo "==> preparing agent-browser CLI"
+if ! "$VENV/bin/python" -m budian_harness.browser_bootstrap --install; then
+  echo "!! agent-browser CLI not ready; the browser tool will retry on first use" >&2
+fi
+
 case "$MODE" in
   mock) exec "$VENV/bin/budian-harness" --mock --open --data-dir "$DATA" ;;
   real) exec env BUDIAN_PROVIDER=router "$VENV/bin/budian-harness" --open --data-dir "$DATA" ;;

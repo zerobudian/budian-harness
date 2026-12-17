@@ -85,6 +85,9 @@ sh scripts/test.sh -k goal       # 追加参数透传给 pytest
 | `BUDIAN_MAX_GOAL_CONTINUATIONS` | `100` | 续跑上限，防止失控 |
 | `BUDIAN_OPENCODE_EFFORT_FIELD` | 无 | 确认 Go 协议字段后再填；不猜 |
 | `BUDIAN_SERVE_UI` | `true` | 是否挂载 `../dist` |
+| `BUDIAN_BROWSER_CLI` | 无 | 显式指定 `agent-browser` 可执行文件 |
+| `BUDIAN_BROWSER_TOOLS_DIR` | `~/.budian-harness/tools/agent-browser` | 受管 CLI 的 npm 安装目录；`start.sh` 与浏览器工具共用 |
+| `BUDIAN_BROWSER_AUTO_INSTALL` | `true` | 缺失时自动安装 CLI 与浏览器；`0` 关闭 |
 
 ## 已实现
 

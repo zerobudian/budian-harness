@@ -10,9 +10,11 @@ Design notes
 * No shell is involved. The command line is parsed with :mod:`shlex` and
   executed as an argv vector, so quoting bugs cannot turn into command
   injection.
-* Resolution order for the executable: ``BUDIAN_BROWSER_CLI`` env var, then
-  ``agent-browser`` on ``PATH``, then the binaries shipped under
-  ``third_party/agent-browser/bin``. Desktop packaging ships the CLI.
+* Resolution order for the executable: ``BUDIAN_BROWSER_CLI`` env var, the CLI
+  embedded in a desktop sidecar, binaries under ``third_party/agent-browser``,
+  the managed CLI installed by ``start.sh``, then ``agent-browser`` on ``PATH``.
+  When no CLI is found, the managed install is attempted once unless
+  ``BUDIAN_BROWSER_AUTO_INSTALL`` is disabled.
 * The CLI reuses an installed Chrome/Chromium automatically. When no browser
   is found, this tool first retries with a Chromium already present in the
   Playwright cache, then (unless ``BUDIAN_BROWSER_AUTO_INSTALL`` is disabled)
@@ -25,9 +27,11 @@ from __future__ import annotations
 import asyncio
 import os
 import shlex
+import sys
 from pathlib import Path
 from typing import Any
 
+from ..browser_bootstrap import install_cli, resolve_managed_cli
 from .base import ToolContext, ToolResult, ToolSpec, wrap_untrusted
 
 MAX_OUTPUT_CHARS = 2_000_000
@@ -74,6 +78,10 @@ def _candidate_binaries() -> list[Path]:
     env_path = os.environ.get("BUDIAN_BROWSER_CLI", "").strip()
     if env_path:
         candidates.append(Path(env_path))
+    bundle_root = getattr(sys, "_MEIPASS", None)
+    if bundle_root:
+        base = Path(bundle_root) / "agent-browser"
+        candidates.extend([base / "agent-browser", base / "agent-browser.exe"])
     for directory in _VENDORED_BIN_DIRS:
         if not directory.is_dir():
             continue
@@ -81,6 +89,9 @@ def _candidate_binaries() -> list[Path]:
             path = directory / name
             if path.is_file():
                 candidates.append(path)
+    managed = resolve_managed_cli()
+    if managed is not None:
+        candidates.append(managed)
     return candidates
 
 
@@ -229,8 +240,21 @@ class BrowserTool:
         sensitive=True,
     )
 
-    def __init__(self, *, cli_resolver=resolve_cli, browser_finder=find_cached_browser):
-        self._resolve_cli = cli_resolver
+    def __init__(
+        self,
+        *,
+        cli_resolver=None,
+        browser_finder=find_cached_browser,
+        cli_installer=None,
+    ):
+        self._resolve_cli = cli_resolver or resolve_cli
+        if cli_installer is not None:
+            self._cli_installer = cli_installer
+        elif cli_resolver is None:
+            self._cli_installer = install_cli
+        else:
+            # Tests and callers that inject a resolver own CLI acquisition.
+            self._cli_installer = None
         self._find_browser = browser_finder
         self._install_lock = asyncio.Lock()
 
@@ -241,13 +265,31 @@ class BrowserTool:
             return ToolResult(content=str(exc), is_error=True)
 
         cli = self._resolve_cli()
+        cli_install_error = ""
+        if (
+            not cli
+            and self._cli_installer is not None
+            and _auto_install_enabled()
+        ):
+            async with self._install_lock:
+                cli = self._resolve_cli()
+                if not cli:
+                    try:
+                        installed = await asyncio.to_thread(self._cli_installer)
+                    except Exception as exc:  # noqa: BLE001 - surfaced to the model
+                        cli_install_error = str(exc) or type(exc).__name__
+                    else:
+                        cli = str(installed) if installed else self._resolve_cli()
         if not cli:
+            content = (
+                "未找到 agent-browser CLI。运行 ./start.sh 会自动安装；"
+                "也可设置 BUDIAN_BROWSER_CLI 指向已安装的可执行文件。"
+            )
+            if cli_install_error:
+                clipped, _ = _clip(cli_install_error)
+                content += "\n自动准备 CLI 失败：" + wrap_untrusted(clipped)
             return ToolResult(
-                content=(
-                    "未找到 agent-browser CLI。桌面安装包里会随应用打包；"
-                    "开发环境可设置 BUDIAN_BROWSER_CLI 指向已构建的二进制，"
-                    "或把 agent-browser 放到 PATH 中。"
-                ),
+                content=content,
                 is_error=True,
             )
 

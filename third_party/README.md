@@ -15,17 +15,16 @@
 
 ### 在本机使用
 
-```sh
-# 开发期：二进制可由 npm 安装，或用 BUDIAN_BROWSER_CLI 指向已构建的产物
-npm install -g agent-browser
-export BUDIAN_BROWSER_CLI="$(command -v agent-browser)"
-```
+源码运行由 `./start.sh` 自动把固定版本的 CLI 安装到
+`~/.budian-harness/tools/agent-browser`；也可用 `BUDIAN_BROWSER_TOOLS_DIR`
+改变位置，或用 `BUDIAN_BROWSER_CLI` 显式指向已有可执行文件。
 
 ### 构建（桌面打包阶段）
 
 上游 `package.json` 的 `optionalDependencies` 按平台分发预编译 CLI
-（如 `@agent-browser/cli-linux-arm64-gnu`）。桌面安装包应把对应平台的
-`agent-browser` 二进制放进应用资源目录，并把 `BUDIAN_BROWSER_CLI` 指向它。
+（如 `@agent-browser/cli-linux-arm64-gnu`）。`desktop/build-sidecar.sh`
+会把对应平台的 `agent-browser` 原生二进制打进 sidecar，`browser.py` 在
+PyInstaller 运行时直接从内置资源解析，不依赖用户全局安装 Node/npm。
 
 浏览器运行时优先复用系统 Chrome/Chromium（CLI 自动发现）。后端 `browser`
 工具在首次需要且未找到浏览器时，会先查找本机 Playwright 缓存里的

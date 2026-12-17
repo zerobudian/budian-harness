@@ -24,7 +24,7 @@ cd budian-harness
 ./start.sh real     # router mode; configure providers and keys in the web onboarding
 ```
 
-One script installs on first run, starts the backend and opens the browser (default `http://127.0.0.1:8787`). `mock` stays offline explicitly even when keys exist; `real` uses the providers configured in the page. Override the data directory and listener with `BUDIAN_DATA_DIR` (default `backend/.runtime`) and `BUDIAN_HOST` / `BUDIAN_PORT` (default `127.0.0.1:8787`).
+One script installs on first run, prepares the built-in browser CLI, starts the backend and opens the browser (default `http://127.0.0.1:8787`). `mock` stays offline explicitly even when keys exist; `real` uses the providers configured in the page. Override the data directory and listener with `BUDIAN_DATA_DIR` (default `backend/.runtime`) and `BUDIAN_HOST` / `BUDIAN_PORT` (default `127.0.0.1:8787`).
 
 ## Capabilities
 
@@ -71,7 +71,7 @@ Source: [`docs/optimization-report.md`](docs/optimization-report.md); verificati
 
 ### 1.0.6-1217
 
-- Built-in browser reuses system Chrome/Chromium, falling back to a Playwright-cached browser or auto-install.
+- Built-in browser reuses system Chrome/Chromium, falling back to a Playwright-cached browser or auto-install; the first run prepares the `agent-browser` CLI.
 - Removed 69 historical UI-audit WebP screenshots (~3.1 MB).
 
 ### 1.0.5-1217
