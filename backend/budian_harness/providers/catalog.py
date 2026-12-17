@@ -31,11 +31,10 @@ PRESETS: list[dict[str, Any]] = [
         "context": 1_000_000,
         "economy_context": False,
         "output": 131_072,
-        # PRD §6 的 OpenCode Go 表格标明这 5 个模型都支持图片理解；此前 glm-5.3
-        # 被标成纯文本，与 PRD 不符，导致保存该模型时图片被禁用。
+        # 用户 2026-12-17 确认：GLM-5.3 不支持图片理解，GLM-5.4 才支持。
         # 原生搜索仍不开启：实测 Go 网关会静默忽略 deepseek_web_search 服务端工具
         # （无 tool_calls / 无 server_tool_use），开启只会让模型误以为能联网。
-        "input_modalities": ["text", "image"],
+        "input_modalities": ["text"],
         "efforts": ["low", "high", "max"],
         "tools": True,
         "source": "preset",

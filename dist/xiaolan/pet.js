@@ -26,7 +26,7 @@
 
   const STORE_KEY = 'budian.xiaolanPet.v1';
   const defaultSettings = () => ({
-    size: 96, bubble: true, reduce: reduceQuery.matches, sleepAfter: 180000, x: null, y: null
+    size: 48, bubble: true, reduce: reduceQuery.matches, sleepAfter: 180000, x: null, y: null
   });
   let reduceOverride = null;
   let settings = defaultSettings();
@@ -43,7 +43,7 @@
     if (Object.prototype.hasOwnProperty.call(stored, 'reduceMotion')) {
       reduceOverride = stored.reduceMotion === null ? null : !!stored.reduceMotion;
     }
-    settings.size = clamp(Math.round((Number(stored.size) || 96) / 4) * 4, 64, 144);
+    settings.size = clamp(Math.round((Number(stored.size) || 48) / 4) * 4, 48, 72);
     settings.bubble = stored.bubble !== false;
     settings.sleepAfter = [0, 60000, 180000, 300000].includes(Number(stored.sleepAfter)) ? Number(stored.sleepAfter) : 180000;
     settings.x = Number.isFinite(Number(stored.x)) ? Number(stored.x) : null;
@@ -53,7 +53,7 @@
   loadProductSettings();
   if (HOSTED_MODE) {
     const fromShell = Number(params.get('size'));
-    if (Number.isFinite(fromShell) && fromShell > 0) settings.size = clamp(Math.round(fromShell / 4) * 4, 64, 144);
+    if (Number.isFinite(fromShell) && fromShell > 0) settings.size = clamp(Math.round(fromShell / 4) * 4, 48, 72);
     settings.x = null;
     settings.y = null;
   }
@@ -155,6 +155,7 @@
     baseSetAt = now;
     lastActivity = now;
     nextMoodAt = now + rand(6000, 12000);
+    if (changed && (name === 'thinking' || name === 'coding' || name === 'tool')) say(LABELS[name]);
     if (changed && name === 'ask') say(pick(ASK_LINES));
     if (changed && name === 'error') say(pick(ERROR_LINES));
     syncUi();
@@ -835,7 +836,7 @@
   }
 
   function setSize(nextSize) {
-    const size = clamp(Math.round(Number(nextSize) / 4) * 4, 64, 144);
+    const size = clamp(Math.round(Number(nextSize) / 4) * 4, 48, 72);
     if (!Number.isFinite(size) || size === settings.size) return;
     const old = settings.size;
     if (!HOSTED_MODE) {
@@ -897,7 +898,7 @@
     reduceOverride = null;
     if (HOSTED_MODE) {
       const fromShell = Number(params.get('size'));
-      if (Number.isFinite(fromShell) && fromShell > 0) settings.size = clamp(Math.round(fromShell / 4) * 4, 64, 144);
+      if (Number.isFinite(fromShell) && fromShell > 0) settings.size = clamp(Math.round(fromShell / 4) * 4, 48, 72);
     }
     base = 'idle';
     baseSetAt = performance.now();

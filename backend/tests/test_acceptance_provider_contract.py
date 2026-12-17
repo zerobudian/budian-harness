@@ -17,7 +17,9 @@ from budian_harness.providers.anthropic_messages import AnthropicMessagesProvide
 from budian_harness.providers.base import ChatRequest, Message
 from budian_harness.providers.openai_chat import OpenAIChatProvider
 from budian_harness.providers.openai_responses import OpenAIResponsesProvider
+from budian_harness.providers.router import Route
 from budian_harness.runtime import Runtime
+from budian_harness.settings_store import ModelConfig, ProviderConfig
 from budian_harness.store import EventStore
 
 UA = "budian-harness-acceptance/9.9"
@@ -218,6 +220,39 @@ class _RecordingProvider:
             yield chunk
 
 
+class _StubRouterStore:
+    def __init__(self, providers):
+        self._providers = providers
+
+    def list_providers(self):
+        return list(self._providers)
+
+
+class _StubRouter:
+    def __init__(self, adapter, efforts):
+        self.adapter = adapter
+        self.store = _StubRouterStore([
+            ProviderConfig(
+                id="stub", name="Stub", protocol="openai-chat",
+                base_url="https://api.example.com", enabled=True,
+                models=[ModelConfig(
+                    id="m1", name="M1", context=1_000_000,
+                    efforts=efforts, default_effort="high",
+                    effort_field="reasoning_effort",
+                )],
+            )
+        ])
+
+    def resolve(self, model_id: str) -> Route:
+        return Route(
+            model_id=model_id, provider_id="stub", protocol="openai-chat",
+            base_url="https://api.example.com", adapter=self.adapter,
+        )
+
+    def output_limit(self, model_id: str):
+        return None
+
+
 async def test_runtime_ultra_transports_high_with_session_headers(tmp_path):
     captured: dict = {"sse": CHAT_SSE}
     store = EventStore(tmp_path / "harness.sqlite3")
@@ -274,6 +309,63 @@ async def test_runtime_ultra_transports_high_with_session_headers(tmp_path):
     events = store.all_events(session["id"])
     assert [e["data"].get("effort") for e in events if e["type"] == "user.message"] == ["ultra"]
     assert [e["data"].get("effort") for e in events if e["type"] == "assistant.message"] == ["ultra"]
+
+
+async def test_runtime_persistent_transports_max_and_injects_budget(tmp_path):
+    captured: dict = {"sse": CHAT_SSE}
+    store = EventStore(tmp_path / "harness.sqlite3")
+    session = store.create_session(
+        title="persistent-wire", workspace=str(tmp_path), mode="full",
+    )
+    settings = Settings(
+        data_dir=tmp_path, provider="mock", serve_ui=False, goal_auto_continue=False,
+    )
+    async with _capturing_client(captured) as client:
+        inner = OpenAIChatProvider(
+            api_key="key-1", effort_field="reasoning_effort", client=client,
+        )
+        provider = _RecordingProvider(inner)
+        router = _StubRouter(provider, ["low", "high", "max"])
+        runtime = Runtime(
+            store,
+            provider,
+            settings,
+            default_model="m1",
+            model_contexts={"m1": 1_000_000},
+            provider_router=router,
+        )
+        queue = runtime.bus.subscribe(session["id"])
+        try:
+            await runtime.start_run(
+                session["id"],
+                text="persistent 请求契约",
+                model="m1",
+                effort="persistent",
+                mode="full",
+            )
+            while True:
+                event = await asyncio.wait_for(queue.get(), timeout=10)
+                if event["type"] == "run.completed":
+                    break
+                if event["type"] == "run.failed":
+                    raise AssertionError(event["data"])
+        finally:
+            runtime.bus.unsubscribe(session["id"], queue)
+            await runtime.shutdown()
+
+    request = provider.requests[0]
+    assert request.effort == "max"  # Persistent 在 Ultra 之上，传输最大思考档
+    assert captured["body"]["reasoning_effort"] == "max"
+    system = next(message for message in request.messages if message.role == "system")
+    assert "Persistent Mode" in system.content
+    assert "wire value: max" in system.content
+    assert any(
+        isinstance(message.content, str)
+        and "Persistent mode time budget" in message.content
+        for message in request.messages
+    )
+    events = store.all_events(session["id"])
+    assert [e["data"].get("effort") for e in events if e["type"] == "user.message"] == ["persistent"]
 
 
 async def _drain(provider, request: ChatRequest) -> list:

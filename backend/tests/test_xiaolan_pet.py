@@ -77,6 +77,7 @@ def test_product_pet_page_and_settings_contract():
     pet_script = _read(DIST / "xiaolan" / "pet.js")
     bridge = _read(DIST / "api-bridge.js")
     css = _read(DIST / "model-picker.css")
+    feedback = _read(DIST / "feedback.css")
 
     assert 'src="xiaolan.js' in index
     assert "xiaolan.js" in index and "settings-page.js" in index
@@ -86,6 +87,14 @@ def test_product_pet_page_and_settings_contract():
     assert "budian.xiaolanPet.v1" in pet_script
     assert "enabled: false" in host  # default off
     assert "xiaoLan" not in page and "xiaoLan" not in host
+    assert 'min="48"' in settings and 'max="72"' in settings
+    assert "size:[48,52,56,60,64,68,72]" in settings
+    assert "48, 72" in host and "48, 72" in pet_script
+    assert 'data-size="48"' in page and 'data-size="64"' in page and 'data-size="72"' in page
+    assert "--s:48px" in page
+    assert "budian:active-session" in host and "document.addEventListener" in host
+    assert "notifyActiveSessionChange" in bridge
+    assert "say(LABELS[name])" in pet_script
 
     for text in ("外观", "小蓝桌宠", "小蓝桌宠设置", "大小", "气泡", "减少动态", "自动休息", "重置位置", "恢复默认值"):
         assert text in settings
@@ -103,6 +112,7 @@ def test_product_pet_page_and_settings_contract():
     assert "keydown" not in settings  # Esc handled by native dialog; no duplicate global hijack
     assert "event.target===dlg" in settings and "trigger.focus()" in settings
     assert "xiaolan-field" in css and ".xiaolan-switch" in css
+    assert "dialog#dialog:has(.xiaolan-settings-form)" in feedback and "margin: auto" in feedback
     assert "max-width:560px" in css and "@media" in css
     assert "xiaolanHostEvent" in bridge and "xiaolanHostReplayEnd" in bridge
     assert bridge.index("xiaolanHostEvent") > bridge.index("function handleEvent")
@@ -283,7 +293,7 @@ function makeEnv(options) {
     browser.env.fire('message', { source: frame.contentWindow, data: { type: 'xiaolan:web-drag-end' } });
     // 非当前 iframe 来源的消息必须忽略。
     browser.env.fire('message', { source: {}, data: { type: 'xiaolan:web-drag', dx: -1000, dy: -1000 } });
-    browser.env.fire('message', { source: frame.contentWindow, data: { type: 'xiaolan:web-size', size: 100 } });
+    browser.env.fire('message', { source: frame.contentWindow, data: { type: 'xiaolan:web-size', size: 64 } });
   }
   const afterMessages = browserHost.getSettings();
   const resized = wrap ? { left: wrap.style.left, top: wrap.style.top, width: wrap.style.width, height: wrap.style.height } : null;
@@ -377,48 +387,48 @@ def test_xiaolan_host_behavior():
     data = _node(HOST_BEHAVIOR, str(DIST / "xiaolan.js"))
 
     assert data["browserBoot"] == {
-        "left": "10px", "top": "20px", "width": "240px", "height": "221px",
-        "src": "/xiaolan/index.html?web=1&v=20261217a&size=96",
+        "left": "10px", "top": "20px", "width": "180px", "height": "166px",
+        "src": "/xiaolan/index.html?web=1&v=20261217b&size=72",
     }
 
     browser = data["browser"]
     assert browser["desktop"] is False
     assert browser["enabled"] is True
-    assert browser["size"] == 128  # 浏览器端现在会持久化 enabled=true
+    assert browser["size"] == 72  # 超出新上限 72 时夹回 72
     assert browser["invoked"] == 0
     assert browser["initial"] == {
-        "left": "936px", "top": "482px", "width": "320px", "height": "294px",
-        "src": "/xiaolan/index.html?web=1&v=20261217a&size=128",
+        "left": "1076px", "top": "610px", "width": "180px", "height": "166px",
+        "src": "/xiaolan/index.html?web=1&v=20261217b&size=72",
     }
     assert browser["afterMessages"]["enabled"] is True
-    assert browser["afterMessages"]["size"] == 100
-    assert browser["afterMessages"]["x"] == 836 and browser["afterMessages"]["y"] == 432
+    assert browser["afterMessages"]["size"] == 64
+    assert browser["afterMessages"]["x"] == 976 and browser["afterMessages"]["y"] == 560
     assert browser["resized"] == {
-        "left": "836px", "top": "432px", "width": "250px", "height": "230px",
+        "left": "976px", "top": "560px", "width": "160px", "height": "147px",
     }
-    assert browser["resetPos"] == [1006, 546]
+    assert browser["resetPos"] == [1096, 629]
     assert browser["afterReset"]["settings"]["x"] is None
     assert browser["afterReset"]["settings"]["y"] is None
-    assert browser["afterReset"]["left"] == "1006px"
-    assert browser["afterReset"]["top"] == "546px"
+    assert browser["afterReset"]["left"] == "1096px"
+    assert browser["afterReset"]["top"] == "629px"
     assert browser["removed"] is True
 
     before = data["desktop"]["before"]
-    assert before == {"enabled": False, "size": 96, "bubble": True, "reduceMotion": None, "sleepAfter": 180000, "x": None, "y": None}
+    assert before == {"enabled": False, "size": 48, "bubble": True, "reduceMotion": None, "sleepAfter": 180000, "x": None, "y": None}
     assert data["desktop"]["open"][0] == "xiaolan_open"
-    assert data["desktop"]["open"][1]["size"] == 96
+    assert data["desktop"]["open"][1]["size"] == 48
     assert data["desktop"]["open"][1]["x"] is None and data["desktop"]["open"][1]["y"] is None
-    assert data["desktop"]["size"][1]["size"] == 128
+    assert data["desktop"]["size"][1]["size"] == 72
     assert data["desktop"]["close"] is True
     assert data["desktop"]["settings"] == {
-        "enabled": True, "size": 128, "bubble": False, "reduceMotion": True,
+        "enabled": True, "size": 72, "bubble": False, "reduceMotion": True,
         "sleepAfter": 0, "x": None, "y": None,
     }
     assert data["desktop"]["stored"]["enabled"] is False
-    assert data["desktop"]["stored"]["size"] == 128
+    assert data["desktop"]["stored"]["size"] == 72
 
     assert data["restoredStored"] == {
-        "enabled": True, "size": 104, "bubble": True, "reduceMotion": None,
+        "enabled": True, "size": 72, "bubble": True, "reduceMotion": None,
         "sleepAfter": 180000, "x": 50, "y": 60,
     }
 
@@ -439,7 +449,7 @@ def test_xiaolan_host_behavior():
     assert not any(c["type"] == "state" and c["value"] in {"done", "dispatch", "message", "finishMini"} for c in after)
 
     assert data["defaults"]["resetDefaults"]["enabled"] is True
-    assert data["defaults"]["resetDefaults"]["size"] == 96
+    assert data["defaults"]["resetDefaults"]["size"] == 48
     assert data["defaults"]["pos"] == [900, 600]
     assert data["defaults"]["stored"]["x"] == 900 and data["defaults"]["stored"]["y"] == 600
     assert data["defaults"]["stored"]["enabled"] is True

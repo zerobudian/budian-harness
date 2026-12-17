@@ -2171,5 +2171,5 @@ body:has(.app.home-mode), body:has(.app.chat-mode) { background: var(--bg); }
   height: 100%;
   border: 0;
   background: transparent;
-  color-scheme: light dark;
+  color-scheme: normal;
 }

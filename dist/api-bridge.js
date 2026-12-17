@@ -470,6 +470,108 @@
     } catch (e) { warn("restore failed", e); }
   }
 
+  /* ------------------------------------------------------------------ *
+   * 页面路由（刷新后恢复当前页面）
+   * ------------------------------------------------------------------ */
+
+  function routeHash() {
+    try { return typeof location !== "undefined" && location && typeof location.hash === "string" ? location.hash : ""; }
+    catch (_) { return ""; }
+  }
+
+  function sessionRoute(id) {
+    return "#session/" + encodeURIComponent(String(id || ""));
+  }
+
+  function sessionIdFromRoute(hash) {
+    if (typeof hash !== "string" || !hash.startsWith("#session/")) return null;
+    try { return decodeURIComponent(hash.slice("#session/".length)); }
+    catch (_) { return null; }
+  }
+
+  function routeBase() {
+    try { return (location.pathname || "/") + (location.search || ""); }
+    catch (_) { return "/"; }
+  }
+
+  function writeRoute(hash, push) {
+    try {
+      if (typeof history === "undefined" || !history || typeof history.replaceState !== "function") return;
+      const target = hash ? routeBase() + hash : routeBase();
+      const state = hash && hash.startsWith("#session/")
+        ? { page: "session", id: sessionIdFromRoute(hash) }
+        : { page: "home" };
+      if (push && typeof history.pushState === "function") history.pushState(state, "", target);
+      else history.replaceState(state, "", target);
+    } catch (_) { /* history may be unavailable (tests / embedded views) */ }
+  }
+
+  function syncSessionRoute() {
+    const hash = routeHash();
+    // 设置页、用量页拥有自己的 hash 与返回栈，不在这里覆盖。
+    if (hash === "#settings" || hash === "#usage") return;
+    const id = visibleSession();
+    const target = id ? sessionRoute(id) : "";
+    if (hash === target) return;
+    writeRoute(target, true);
+  }
+
+  function applySessionRoute(hash) {
+    const id = sessionIdFromRoute(hash);
+    if (id && localSession(id)) {
+      if (typeof switchReferenceDraft === "function") switchReferenceDraft(id);
+      A.active = id;
+      A.isHome = false;
+      A.activeRunMessage = null;
+      bridge.sessionId = id;
+      connectWS(id);
+      refreshQueue(id);
+      scheduleRender(0);
+      notifyActiveSessionChange();
+      return true;
+    }
+    if (id) writeRoute("", false);
+    if (typeof switchReferenceDraft === "function") switchReferenceDraft("home");
+    A.isHome = true;
+    notifyActiveSessionChange();
+    renderNow();
+    return false;
+  }
+
+  function restorePageRoute(hash, attempt) {
+    if (hash !== "#settings" && hash !== "#usage") return;
+    let onboarded = false;
+    try { onboarded = localStorage.getItem("budian-onboarded") === "true"; }
+    catch (_) { onboarded = true; }
+    if (!onboarded) return;
+    const ready = hash === "#settings"
+      ? typeof window.renderSettings === "function"
+      : typeof window.openUsagePage === "function";
+    if (!ready) {
+      if ((attempt || 0) < 40) setTimeout(() => restorePageRoute(hash, (attempt || 0) + 1), 50);
+      return;
+    }
+    try {
+      if (hash === "#settings") window.renderSettings();
+      else window.openUsagePage({ history: false });
+    } catch (e) { warn("restore page route", e); }
+  }
+
+  function notifyActiveSessionChange() {
+    try {
+      if (typeof notifyActiveSession === "function") {
+        notifyActiveSession();
+        return;
+      }
+      if (typeof document !== "undefined" && document &&
+          typeof document.dispatchEvent === "function" && typeof CustomEvent === "function") {
+        document.dispatchEvent(new CustomEvent("budian:active-session", {
+          detail: { id: visibleSession(), isHome: Boolean(A.isHome) }
+        }));
+      }
+    } catch (_) { /* host event listeners must not break navigation */ }
+  }
+
   function toLocalSession(raw) {
     // 分组键保留后端返回的完整 workspace 路径，同名目录不会并成一组；
     // workspaceShort 供 UI 显示短名，app.js 可防御性读取。
@@ -611,17 +713,35 @@
       bridge.installed = true;
       bridge.ready = true;
 
-      // PRD §16：启动完成后落在首页，而不是直接进入上次的会话。
-      A.isHome = true;
-      renderNow();
-      connectWS(bridge.sessionId);
-      refreshQueue(bridge.sessionId);
+      // 无路由 hash 时保持原行为（启动落在首页）；#session/<id> 则恢复该会话，
+      // 刷新设置页/用量页时 history.state 里还记录着底层会话，返回时一并恢复。
+      const hash = routeHash();
+      let deepSession = sessionIdFromRoute(hash);
+      if (!deepSession && (hash === "#settings" || hash === "#usage")) {
+        let historyState = null;
+        try { historyState = typeof history !== "undefined" && history ? history.state : null; }
+        catch (_) { historyState = null; }
+        deepSession = sessionIdFromRoute(historyState && historyState.returnHash);
+      }
+      if (deepSession && localSession(deepSession)) {
+        if (typeof switchReferenceDraft === "function") switchReferenceDraft(deepSession);
+        switchTo(deepSession);
+      } else {
+        if (sessionIdFromRoute(hash)) writeRoute("", false);
+        A.isHome = true;
+        renderNow();
+        connectWS(bridge.sessionId);
+        refreshQueue(bridge.sessionId);
+      }
+      notifyActiveSessionChange();
+      restorePageRoute(hash);
 
       if (!bridge.watcher) {
         bridge.watcher = setInterval(() => {
           if (!bridge.ready) return;
           const next = visibleSession();
           if (next && next !== bridge.sessionId) switchTo(next);
+          syncSessionRoute();
           const sid = visibleInteractionSession();
           if (sid !== bridge.interactionSessionId) {
             bridge.interactionSessionId = sid;
@@ -891,6 +1011,7 @@
   document.addEventListener("budian:active-session", () => {
     if (!bridge.ready) return;
     syncVisibleSession();
+    syncSessionRoute();
   });
 
   function restoreLocalQueue(sid, removed) {
@@ -1020,6 +1141,8 @@
     }
     connectWS(created.id);
     renderNow();
+    notifyActiveSessionChange();
+    syncSessionRoute();
     return created.id;
   }
 
@@ -1127,6 +1250,8 @@
           A.isHome = false;
           if (typeof adoptReferenceDraft === "function") adoptReferenceDraft(sid);
           connectWS(sid);
+          notifyActiveSessionChange();
+          syncSessionRoute();
         }
       } finally {
         bridge.creatingSession = false;
@@ -2862,8 +2987,11 @@
     let config = null;
     try { config = configFn(modelName); } catch (e) { warn("configFor", e); }
     const levels = config && Array.isArray(config.efforts) ? config.efforts.slice() : [];
-    // 与模型选择器保持一致：上层配置只说 max 时，前端仍保留合成的 ultra 档。
-    if (levels.includes("max") && !levels.includes("ultra")) levels.push("ultra");
+    // 与模型选择器保持一致：上层配置只说 max 时，前端仍保留合成的 ultra / persistent 档。
+    if (levels.includes("max")) {
+      if (!levels.includes("ultra")) levels.push("ultra");
+      if (!levels.includes("persistent")) levels.push("persistent");
+    }
     if (!levels.length) return;
     A.efforts = levels;
     const current = A.effort;
@@ -2984,8 +3112,11 @@
           search: Boolean(item.native_search),
           efforts: (() => {
             const list = Array.isArray(item.efforts) && item.efforts.length ? item.efforts.map(String) : ["high"];
-            // PRD P5：滑杆在 Max 之上再加一档 Ultra；API 侧由 runtime 固定发 high
-            if (list.includes("max") && !list.includes("ultra")) list.push("ultra");
+            // PRD P5：滑杆在 Max 之上再加 Ultra / Persistent；API 侧由 runtime 映射
+            if (list.includes("max")) {
+              if (!list.includes("ultra")) list.push("ultra");
+              if (!list.includes("persistent")) list.push("persistent");
+            }
             return list;
           })(),
         };
@@ -3017,7 +3148,10 @@
       const config = A.model ? A.configFor && A.configFor(A.model) : null;
       if (config) {
         A.efforts = config.efforts.slice();
-        if (A.efforts.includes("max") && !A.efforts.includes("ultra")) A.efforts.push("ultra");
+        if (A.efforts.includes("max")) {
+          if (!A.efforts.includes("ultra")) A.efforts.push("ultra");
+          if (!A.efforts.includes("persistent")) A.efforts.push("persistent");
+        }
         if (!A.efforts.includes(A.effort)) A.effort = A.efforts[A.efforts.length - 1] || "";
       }
     }
@@ -3034,7 +3168,7 @@
       const efforts = (Array.isArray(config.efforts) && config.efforts.length
         ? config.efforts.map(String)
         : (Array.isArray(meta.efforts) && meta.efforts.length ? meta.efforts.slice() : ["high"])
-      ).filter(level => level !== "ultra");
+      ).filter(level => level !== "ultra" && level !== "persistent");
       const context = Number(config.context) > 0 ? Number(config.context)
         : (Number(meta.context) > 0 ? Number(meta.context) : 1000000);
       return {
@@ -3402,6 +3536,14 @@
       clearInterval(bridge.watcher);
       bridge.watcher = null;
     }
+  });
+
+  // 浏览器前进/后退：会话 hash 恢复会话；设置页/用量页交给各自脚本处理。
+  window.addEventListener("popstate", () => {
+    if (!bridge.ready) return;
+    const hash = routeHash();
+    if (hash === "#settings" || hash === "#usage") return;
+    applySessionRoute(hash);
   });
 
   // model-picker.js 也是 defer，且在 api-bridge.js 之后执行。

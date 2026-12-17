@@ -229,7 +229,7 @@ def test_migrates_v1_opencode_preset_to_all_models(tmp_path, settings_path, secr
     assert migrated.migrate_presets() is True
 
     saved = json.loads(settings_path.read_text(encoding="utf-8"))
-    assert saved["version"] == 3
+    assert saved["version"] == 4
     by_id = {
         model["id"]: model
         for provider in saved["providers"]

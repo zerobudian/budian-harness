@@ -4,7 +4,7 @@ import asyncio
 import contextvars
 import json
 import platform
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Callable
 
@@ -26,7 +26,12 @@ from .experience import (
 from .ids import new_id
 from .media import MediaError, build_content, image_part
 from .permissions import PermissionManager
-from .prompt_guidance import build_guidance
+from .prompt_guidance import (
+    PERSISTENT_BUDGET_SECONDS,
+    PERSISTENT_REFRESH_SECONDS,
+    build_guidance,
+    persistent_budget_reminder,
+)
 from .providers.base import ChatRequest, Message, Provider
 from .providers.catalog import PRESETS
 from .providers.retry import RetryingProvider
@@ -449,6 +454,7 @@ def build_context_reminder(
     agents: list[dict[str, Any]] | None = None,
     is_child: bool = False,
     goal_text: str | None = None,
+    persistent_budget: str | None = None,
     plan_mode: bool = False,
     compaction_summary: str | None = None,
     model_change: tuple[str, str] | None = None,
@@ -488,6 +494,8 @@ def build_context_reminder(
             "- Work style: at the start of each iteration, use update_plan to split the work into a todo list, then execute item by item; when this turn ends, the system wakes the next iteration automatically.\n"
             "- Marking completion (complete_goal) or blockage (block_goal) needs a second confirmation: the first call is only a reminder. Before calling again, review the evidence, tests, and alternatives already tried. A confirmed second call ends it; if that review finds more work or uncertainty, prefer continuing over stopping."
         )
+    if persistent_budget:
+        parts.append(persistent_budget)
     if directives:
         parts.append(directives)
     if experience:
@@ -1903,6 +1911,13 @@ class Runtime:
             workspace = Path(workspace_value).expanduser() if workspace_value else Path.cwd()
             parent_session_id = session.get("parent_session_id")
             agent_permission = session.get("agent_permission")
+            # Persistent mode's 24h budget is anchored at the start of this root
+            # run and refreshed every 12h. Subagents never get their own budget.
+            persistent_budget_anchor: datetime | None = (
+                datetime.now(timezone.utc)
+                if effort == "persistent" and not parent_session_id
+                else None
+            )
             if agent_permission == "read-only":
                 allowed_tools = set(READ_ONLY_TOOLS)
             elif parent_session_id:
@@ -1943,7 +1958,7 @@ class Runtime:
                             "do not guess page content from memory. If you need to search and native search is unavailable, tell the user about the limitation."
                         )
                     transport_effort = effort
-                    if effort == "ultra":
+                    if effort in ("ultra", "persistent"):
                         supported: list[str] = []
                         for provider_config in (self.provider_router.store.list_providers()
                                                 if self.provider_router is not None else []):
@@ -1953,7 +1968,14 @@ class Runtime:
                                     break
                             if supported:
                                 break
-                        transport_effort = "high" if "high" in supported else (supported[-1] if supported else "high")
+                        if effort == "ultra":
+                            transport_effort = "high" if "high" in supported else (supported[-1] if supported else "high")
+                        else:
+                            # 持续档在 Ultra 之上：传输优先用 max（最大思考），
+                            # 模型不支持 max 时退回最高支持档，未知时保守用 high。
+                            # 行为差异由 persistent 提示词与时间预算提供，不发明
+                            # 供应商不认识的 maxthink 字符串。
+                            transport_effort = "max" if "max" in supported else (supported[-1] if supported else "high")
                     provider = self.provider
                     if self.provider_router is not None:
                         try:
@@ -2106,6 +2128,18 @@ class Runtime:
                 directives_block = frozen_block.get("directives_block") or ""
                 experience_block = frozen_block.get("experience_block") or ""
                 roster = self._agent_roster(session_id, agent_descriptions)
+                persistent_budget = None
+                if effort == "persistent" and not parent_session_id:
+                    now_utc = datetime.now(timezone.utc)
+                    if persistent_budget_anchor is None:
+                        persistent_budget_anchor = now_utc
+                    elif (now_utc - persistent_budget_anchor).total_seconds() >= PERSISTENT_REFRESH_SECONDS:
+                        persistent_budget_anchor = now_utc
+                    persistent_budget = persistent_budget_reminder(
+                        persistent_budget_anchor + timedelta(seconds=PERSISTENT_BUDGET_SECONDS)
+                    )
+                else:
+                    persistent_budget_anchor = None
                 reminder = build_context_reminder(
                     today=today,
                     # reminder 仅在变化时追加进历史：名册变化会触发新 reminder，
@@ -2113,6 +2147,7 @@ class Runtime:
                     agents=roster,
                     is_child=bool(parent_session_id),
                     goal_text=goal_text,
+                    persistent_budget=persistent_budget,
                     plan_mode=plan_mode,
                     compaction_summary=self._last_compaction_summaries.get(session_id),
                     model_change=model_change,

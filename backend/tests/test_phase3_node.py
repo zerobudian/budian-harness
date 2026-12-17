@@ -73,6 +73,14 @@ def test_ultra_survives_run_started_sync():
     assert json.loads(data["pref"])["effort"] == "ultra", data
 
 
+def test_persistent_survives_run_started_sync():
+    data = _run("persistent_after_run_started")
+    assert data["effort"] == "persistent", data
+    assert data["label"] == "persistent", data
+    assert "persistent" in data["levels"], data
+    assert json.loads(data["pref"])["effort"] == "persistent", data
+
+
 def test_compaction_markers_live_replay_and_recovery():
     data = _run("compaction_markers")
     pending = data["pending"]

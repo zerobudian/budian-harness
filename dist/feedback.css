@@ -528,6 +528,23 @@ dialog#dialog .field-control:focus-visible {
   dialog#dialog .secondary { min-height: 38px; }
 }
 
+/* 小蓝桌宠设置：保持全端居中的标准对话框（移动端也不改底部抽屉），
+   控件与按钮沿用产品弹窗的左右对齐和右对齐操作区。 */
+dialog#dialog:has(.xiaolan-settings-form) {
+  width: min(420px, calc(100vw - 32px));
+  max-width: calc(100vw - 32px);
+  margin: auto;
+  border-radius: 20px;
+}
+
+@media (max-width: 650px) {
+  dialog#dialog:has(.xiaolan-settings-form) {
+    width: calc(100vw - 32px);
+    max-width: calc(100vw - 32px);
+    margin: auto;
+  }
+}
+
 /* ---------- Accessibility ---------- */
 
 @media (prefers-reduced-motion: reduce) {

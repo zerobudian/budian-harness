@@ -3,7 +3,7 @@
   'use strict';
 
   const STORE_KEY = 'budian.xiaolanPet.v1';
-  const DEFAULTS = { enabled: false, size: 96, bubble: true, reduceMotion: null, sleepAfter: 180000, x: null, y: null };
+  const DEFAULTS = { enabled: false, size: 48, bubble: true, reduceMotion: null, sleepAfter: 180000, x: null, y: null };
   const SLEEP_VALUES = [0, 60000, 180000, 300000];
   const listeners = new Set();
   let channel = null;
@@ -13,7 +13,7 @@
   let dragOrSizePending = false;
   const WEB_PET_ID = 'xiaolanWebPet';
   const WEB_PET_MARGIN = 24;
-  const WEB_PET_PAGE = '/xiaolan/index.html?web=1&v=20261217a';
+  const WEB_PET_PAGE = '/xiaolan/index.html?web=1&v=20261217b';
   let webPetWrap = null;
   let webPetFrame = null;
   let webPetPos = null;
@@ -46,7 +46,7 @@
   function isDesktop() { return typeof tauriInvoke() === 'function'; }
 
   function petDims(size) {
-    const s = clamp(Number(size) || DEFAULTS.size, 64, 144);
+    const s = clamp(Number(size) || DEFAULTS.size, 48, 72);
     return { width: Math.round(s * 2.5), height: Math.round(s * 2.3) };
   }
 
@@ -124,7 +124,7 @@
   function sanitize(raw) {
     const value = raw && typeof raw === 'object' ? raw : {};
     const num = Number(value.size);
-    const size = Number.isFinite(num) ? clamp(Math.round(num / 4) * 4, 64, 144) : DEFAULTS.size;
+    const size = Number.isFinite(num) ? clamp(Math.round(num / 4) * 4, 48, 72) : DEFAULTS.size;
     const sleep = Number(value.sleepAfter);
     const x = value.x === null || value.x === undefined || value.x === '' ? null : Number(value.x);
     const y = value.y === null || value.y === undefined || value.y === '' ? null : Number(value.y);
@@ -475,10 +475,16 @@
     refreshSnapshot(activeSessionId);
   };
 
-  window.addEventListener('budian:active-session', (event) => {
+  function handleActiveSession(event) {
     const detail = event && event.detail;
-    selectSession(detail && detail.id);
-  });
+    if (detail && detail.isHome) selectSession(null);
+    else selectSession(detail && detail.id);
+  }
+  // app.js 在 document 上派发（不冒泡）；旧测试桩/其他宿主可能发在 window，两处都接。
+  if (typeof document !== "undefined" && document && typeof document.addEventListener === "function") {
+    document.addEventListener("budian:active-session", handleActiveSession);
+  }
+  window.addEventListener("budian:active-session", handleActiveSession);
 
   function syncWebPetFromStorage() {
     if (isDesktop()) return;

@@ -147,7 +147,7 @@ if (typeof i18nRegister === 'function') i18nRegister({
 });
 
 // 版本号只从这里读取，设置页与关于页共用同一份展示文案。
-const APP_VERSION='1.1.3-1217';
+const APP_VERSION='1.1.4-1217';
 function releaseVersionText(){return t('正式版 · 版本 {version}',{version:APP_VERSION});}
 
 // 语言触发器显示当前界面语言（简体中文 / English 是菜单专有名词，不进词典）。
@@ -410,7 +410,7 @@ function mountSettingsPage(content) {
       $('providerKey').replaceWith(previousKey);
     }else previousKey.value='';
   }
-  if(location.hash!=='#settings')history.pushState({page:'settings'},'','#settings');
+  if(location.hash!=='#settings')history.pushState({page:'settings',returnHash:location.hash},'','#settings');
   $('settingsPage').scrollTop=0;
 }
 function closeSettingsPage() {
@@ -426,7 +426,12 @@ function closeSettingsPage() {
   settingsDraft=null;
   settingsSelectedProviderId=null;
   providerDraftCache.clear();
-  if(location.hash==='#settings')history.replaceState({},'',location.pathname+location.search);
+  if(location.hash==='#settings'){
+    let returnHash=(history.state&&typeof history.state.returnHash==='string')?history.state.returnHash:'';
+    if(returnHash==='#settings'||returnHash==='#usage')returnHash='';
+    const state=returnHash.startsWith('#session/')?{page:'session'}:{page:'home'};
+    history.replaceState(state,'',location.pathname+location.search+returnHash);
+  }
   renderStrip();
   settingsReturnFocus?.focus?.();
 }
@@ -455,13 +460,13 @@ function xiaolanSettingsState(){
     const sleep=Number(raw.sleepAfter);
     return {
       enabled:raw.enabled===true,
-      size:[64,68,72,76,80,84,88,92,96,100,104,108,112,116,120,124,128,132,136,140,144].includes(Number(raw.size))?Number(raw.size):96,
+      size:[48,52,56,60,64,68,72].includes(Number(raw.size))?Number(raw.size):48,
       bubble:raw.bubble!==false,
       reduceMotion:raw.reduceMotion===null||raw.reduceMotion===undefined?null:!!raw.reduceMotion,
       sleepAfter:[0,60000,180000,300000].includes(sleep)?sleep:180000
     };
   }catch(_){
-    return {enabled:false,size:96,bubble:true,reduceMotion:null,sleepAfter:180000};
+    return {enabled:false,size:48,bubble:true,reduceMotion:null,sleepAfter:180000};
   }
 }
 function xiaolanAppearanceMarkup(){
@@ -533,7 +538,7 @@ function openXiaolanSettingsDialog(){
   const sleepOptions=[[0,sleepLabel(0)],[60000,sleepLabel(60000)],[180000,sleepLabel(180000)],[300000,sleepLabel(300000)]];
   const content='<div class="dialog-content xiaolan-settings-form">'+
     '<div class="xiaolan-field"><div class="xiaolan-field-head"><label for="xiaolanSize">'+t('大小')+'</label><output id="xiaolanSizeOut" for="xiaolanSize">'+settings.size+'</output></div>'+
-    '<input id="xiaolanSize" type="range" min="64" max="144" step="4" value="'+settings.size+'" aria-label="'+t('大小')+'"></div>'+
+    '<input id="xiaolanSize" type="range" min="48" max="72" step="4" value="'+settings.size+'" aria-label="'+t('大小')+'"></div>'+
     '<div class="xiaolan-field-row"><div><strong id="xiaolanBubbleLabel">'+t('气泡')+'</strong><small class="settings-note">'+t('桌宠说话时显示文字气泡。')+'</small></div>'+
     '<button type="button" id="xiaolanBubble" class="xiaolan-switch'+(settings.bubble?' on':'')+'" role="switch" aria-checked="'+(settings.bubble?'true':'false')+'" aria-labelledby="xiaolanBubbleLabel" data-do="toggle-xiaolan-bubble"><span aria-hidden="true"></span></button></div>'+
     '<div class="xiaolan-field-row"><div><strong id="xiaolanReduceLabel">'+t('减少动态')+'</strong><small class="settings-note" id="xiaolanReduceNote">'+(settings.reduceMotion===null?t('默认跟随系统；手动调整后以你的选择为准。'):t('已手动设置；可点“跟随系统”恢复。'))+'</small></div>'+
@@ -1009,7 +1014,7 @@ function handleSettingsPageAction(action,value,element) {
   if(action==='xiaolan-reset-defaults'){
     const host=window.xiaolanPetHost;
     if(host&&typeof host.resetDefaults==='function')xiaolanSyncAll(host.resetDefaults());
-    else xiaolanApplySettings({size:96,bubble:true,reduceMotion:null,sleepAfter:180000});
+    else xiaolanApplySettings({size:48,bubble:true,reduceMotion:null,sleepAfter:180000});
     toast(t('已恢复默认值'));
     return true;
   }
@@ -1058,8 +1063,8 @@ function handleSettingsPageSubmit(form,data) {
     const previous=settingsDraft.models[index];
     const config={id,name:previous?.id===id?previous.name:id,context,output:previous?.output??null,
       image:data.has('image'),native_search:nativeSearchAllowed(settingsDraft)&&data.has('search'),
-      // ultra 是行为档（API 侧固定发 high），不能写进供应商配置。
-      efforts:[...modelEditLevels].filter(level=>level!=='ultra'),default_effort:(()=>{const kept=modelEditLevels.filter(level=>level!=='ultra');return kept.includes(previous?.default_effort)?previous.default_effort:kept[0]||'high';})(),
+      // ultra / persistent 是行为档（API 侧分别发 high / max），不能写进供应商配置。
+      efforts:[...modelEditLevels].filter(level=>level!=='ultra'&&level!=='persistent'),default_effort:(()=>{const kept=modelEditLevels.filter(level=>level!=='ultra'&&level!=='persistent');return kept.includes(previous?.default_effort)?previous.default_effort:kept[0]||'high';})(),
       protocol:data.get('protocol')||null,effort_field:String(data.get('effort_field')||'').trim()||null,economy_context:data.has('economy'),enabled:data.has('enabled')};
     if(index===-1)settingsDraft.models.push(config);else settingsDraft.models[index]=config;
     renderSettings();toast(t('模型已加入草稿，保存供应商后生效'));return true;
@@ -1111,7 +1116,19 @@ document.addEventListener('dragend',()=>{draggedSettingLevel=null;});
 document.addEventListener('change',event=>{
   if(event.target&&event.target.id==='skillFile')uploadSkillFile(event.target);
 });
-if(location.hash==='#settings'&&$('onboarding').hidden)renderSettings();
+function restoreSettingsPageFromHash(attempt=0){
+  if(location.hash!=='#settings')return;
+  let onboarded=false;
+  try{onboarded=localStorage.getItem('budian-onboarded')==='true';}
+  catch(_){onboarded=true;}
+  if(!onboarded)return;
+  if(typeof onboardingStep!=='undefined'&&onboardingStep){
+    if(attempt<40)setTimeout(()=>restoreSettingsPageFromHash(attempt+1),50);
+    return;
+  }
+  if($('settingsPage').hidden)renderSettings();
+}
+setTimeout(()=>restoreSettingsPageFromHash(0),0);
 
 // Startup always follows the OS, independently of the workspace preference.
 const startupSystemTheme=matchMedia('(prefers-color-scheme: dark)');

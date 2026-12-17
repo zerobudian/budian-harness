@@ -1108,13 +1108,19 @@ def test_glm_53_image_capability_in_presets():
         provider for provider in default_settings() if provider.id == "opencode-go"
     )
     glm = next(model for model in opencode.models if model.id == "glm-5.3")
-    assert glm.image is True
+    assert glm.image is False
     assert glm.effort_field == "reasoning_effort"
 
     catalog_glm = next(
         model for model in preset_models() if model["id"] == "glm-5.3"
     )
-    assert "image" in catalog_glm["input_modalities"]
+    assert "image" not in catalog_glm["input_modalities"]
+    glm54 = next(model for model in opencode.models if model.id == "glm-5.4")
+    assert glm54.image is True
+    catalog_glm54 = next(
+        model for model in preset_models() if model["id"] == "glm-5.4"
+    )
+    assert "image" in catalog_glm54["input_modalities"]
 
 
 def test_settings_migration_updates_glm_53_image_without_touching_enabled(tmp_path):
@@ -1141,7 +1147,7 @@ def test_settings_migration_updates_glm_53_image_without_touching_enabled(tmp_pa
         provider for provider in migrated.load() if provider.id == "opencode-go"
     )
     models = {model.id: model for model in opencode.models}
-    assert models["glm-5.3"].image is True
+    assert models["glm-5.3"].image is False
     assert models["glm-5.3"].enabled is False
     assert models["glm-5.4"].enabled is True
     assert models["glm-5.3"].effort_field == "reasoning_effort"
@@ -1160,7 +1166,7 @@ def test_router_models_api_reports_glm_53_image_modality(tmp_path):
         glm = next(
             model for model in payload["models"] if model["id"] == "glm-5.3"
         )
-        assert "image" in glm["input_modalities"]
+        assert "image" not in glm["input_modalities"]
         assert glm["effort_field"] == "reasoning_effort"
 
 
@@ -1168,7 +1174,7 @@ def test_frontend_glm_53_metadata_declares_image():
     app_js = (ROOT / "dist" / "app.js").read_text(encoding="utf-8")
     match = re.search(r"'glm-5\.3'\s*:\s*\{([^}]*)\}", app_js)
     assert match is not None, "opencodeGoModelMetadata['glm-5.3'] not found"
-    assert re.search(r"\bimage\s*:\s*true\b", match.group(1))
+    assert re.search(r"\bimage\s*:\s*false\b", match.group(1))
 
 
 # ---------------------------------------------------------------------------
@@ -1439,6 +1445,6 @@ def test_settings_migration_recognizes_go_by_base_url(tmp_path):
     assert migrated.migrate_presets() is True
     saved = migrated.load()
     glm = saved[0].models[0]
-    assert glm.image is True
+    assert glm.image is False
     assert glm.enabled is False
     assert glm.effort_field == "reasoning_effort"

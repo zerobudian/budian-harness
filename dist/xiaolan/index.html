@@ -21,11 +21,12 @@
   --pink:#FF8FA3;
   --ink:#1B2430;
   --muted:#6C7C91;
-  --s:96px;
+  --s:48px;
   --panel-w:330px;
 }
 *{box-sizing:border-box;}
-html,body{height:100%;}
+html,body{height:100%;background:transparent;}
+html{color-scheme:normal;}
 html{-webkit-text-size-adjust:100%;}
 body{
   margin:0; overflow:hidden; color:var(--ink); background:transparent;
@@ -360,9 +361,9 @@ html[data-reduce="on"] .bubble{transition-duration:.01ms !important;}
 <div class="ctx-menu" id="ctxMenu" role="menu" hidden>
   <div class="ctx-title">小蓝</div>
   <div class="ctx-sizes" role="group" aria-label="大小">
-    <button type="button" data-size="64">小</button>
-    <button type="button" data-size="96">标准</button>
-    <button type="button" data-size="128">大</button>
+    <button type="button" data-size="48">小</button>
+    <button type="button" data-size="64">中</button>
+    <button type="button" data-size="72">大</button>
   </div>
   <button type="button" id="ctxBubble" role="menuitem">气泡：开</button>
   <button type="button" id="ctxReduce" role="menuitem">减少动态：关</button>

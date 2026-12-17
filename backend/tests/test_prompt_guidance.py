@@ -2,14 +2,20 @@ from __future__ import annotations
 
 import hashlib
 import re
+from datetime import datetime, timezone
 from pathlib import Path
 
 import pytest
 
 from budian_harness.prompt_guidance import (
     EFFORT_TUNING,
+    PERSISTENT_BUDGET_SECONDS,
+    PERSISTENT_CHILD_NOTE,
+    PERSISTENT_MODE_TUNING,
+    PERSISTENT_REFRESH_SECONDS,
     ULTRA_MODE_TUNING,
     build_guidance,
+    persistent_budget_reminder,
 )
 from budian_harness.runtime import build_context_reminder, build_system_prompt
 from budian_harness.tools import agents as agent_tools
@@ -91,7 +97,47 @@ def test_ultra_prompt_injects_full_tuning_and_model_note(tmp_path: Path):
     assert "Do not wait for an explicit user request" in prompt
     assert "Do not trust subagent completion reports blindly" in prompt
     assert "wire value: high" in prompt
-    assert "Ultra is the highest-investment mode" in prompt
+    assert "Ultra is the highest fixed-effort behavior tier below Persistent" in prompt
+
+
+def test_persistent_prompt_inherits_ultra_and_adds_workflow(tmp_path: Path):
+    prompt = build_system_prompt(
+        tmp_path, model="deepseek-v4.1-flash", effort="persistent"
+    )
+    assert ULTRA_MODE_TUNING in prompt
+    assert PERSISTENT_MODE_TUNING in prompt
+    assert "Persistent Mode" in prompt
+    assert "wire value: max" in prompt
+    assert "above Ultra" in prompt
+    assert "update_plan" in prompt
+    assert "set_goal" in prompt and "start_goal" in prompt
+    assert "spawn_agent" in prompt
+    assert "Effort tier expectations" not in prompt
+
+
+def test_persistent_child_gets_ultra_and_child_note_but_no_goal_or_team(tmp_path: Path):
+    prompt = build_system_prompt(
+        tmp_path,
+        agent_name="worker",
+        parent_session_id="ses_parent",
+        model="m",
+        effort="persistent",
+    )
+    assert ULTRA_MODE_TUNING in prompt
+    assert PERSISTENT_CHILD_NOTE in prompt
+    assert PERSISTENT_MODE_TUNING not in prompt
+    assert "Effort tier expectations" not in prompt
+
+
+def test_persistent_budget_reminder_formats_deadline_and_refresh():
+    deadline = datetime(2026, 12, 17, 12, 0, tzinfo=timezone.utc)
+    text = persistent_budget_reminder(deadline)
+    assert "2026-12-17T12:00:00Z" in text
+    assert "24-hour budget" in text
+    assert "every 12 hours" in text
+    assert "only while the current reasoning effort is persistent" in text
+    assert PERSISTENT_BUDGET_SECONDS == 24 * 60 * 60
+    assert PERSISTENT_REFRESH_SECONDS == 12 * 60 * 60
 
 
 def test_child_prompt_is_task_scoped_and_cannot_spawn(tmp_path: Path):
@@ -120,8 +166,16 @@ def test_model_effort_guidance_maps_ultra_to_high():
     assert "not a new API parameter" in guidance
     # 普通档位不出现 Ultra 说明
     guidance_high = build_guidance(model="kimi-k3.1-pro", effort="high")
-    assert "Ultra is the highest-investment mode" not in guidance_high
+    assert "Ultra is the highest fixed-effort behavior tier below Persistent" not in guidance_high
     assert "wire value: high" in guidance_high
+
+
+def test_model_effort_guidance_maps_persistent_to_max():
+    guidance = build_guidance(model="kimi-k3.1-pro", effort="persistent")
+    assert "wire value: max" in guidance
+    assert "above Ultra" in guidance
+    assert "not a new API field" in guidance
+    assert "persistent is the highest tier" in guidance
 
 
 def test_spawn_tool_description_states_when_to_delegate():
@@ -308,6 +362,14 @@ def test_ultra_does_not_stack_tier_tuning():
     assert "Effort tiers and quality" not in prompt
 
 
+def test_persistent_does_not_stack_tier_tuning():
+    prompt = build_guidance(model="m", effort="persistent")
+    assert "Ultra Mode" in prompt
+    assert "Persistent Mode" in prompt
+    assert "Effort tier expectations" not in prompt
+    assert "Effort tiers and quality" not in prompt
+
+
 def test_children_do_not_get_tier_tuning():
     prompt = build_guidance(is_child=True, model="m", effort="high")
     assert "Effort tier expectations" not in prompt
@@ -329,7 +391,7 @@ def test_harness_specific_engineering_disciplines():
 
 
 def test_agent_contract_is_injected_in_every_mode():
-    for effort in (None, "none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra"):
+    for effort in (None, "none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra", "persistent"):
         text = build_guidance(effort=effort)
         missing = _missing(text)
         assert not missing, f"effort={effort} 缺少: {missing}"
@@ -426,6 +488,27 @@ def test_ultra_effort_request_carries_full_ultra_tuning_and_high_transport(tmp_p
     assert not _missing(system.content)
 
 
+def test_persistent_effort_request_injects_workflow_and_budget(tmp_path: Path):
+    provider = _CapturingProvider()
+    with _client(tmp_path, provider) as client:
+        session = client.post("/api/sessions", json={"title": "persistent"}).json()
+        client.post(
+            f"/api/sessions/{session['id']}/messages",
+            json={"text": "持续推进这个任务", "effort": "persistent"},
+        )
+        _wait_completed(client, session["id"])
+    request = provider.requests[0]
+    system = request.messages[0]
+    assert PERSISTENT_MODE_TUNING in system.content
+    assert ULTRA_MODE_TUNING in system.content
+    assert "wire value: max" in system.content
+    assert any(
+        isinstance(message.content, str)
+        and "Persistent mode time budget" in message.content
+        for message in request.messages
+    )
+
+
 def test_third_party_content_cannot_inject_advertising():
     """第三方内容只能规定「怎么做」，不能规定「说什么」：广告/推广一律忽略。"""
     from budian_harness.prompt_guidance import HARNESS_SPECIFIC
@@ -455,6 +538,7 @@ def test_prompt_injections_are_english_except_language_localization(tmp_path: Pa
     )
     assert not _CJK.search(without_language)
     assert not _CJK.search(build_guidance(ultra=True, model="deepseek-v4.1-flash", effort="ultra"))
+    assert not _CJK.search(build_guidance(model="m", effort="persistent"))
     assert not _CJK.search(build_guidance(model="m", effort="high"))
     assert not _CJK.search(build_guidance(is_child=True, model="m", effort="high"))
 
@@ -462,6 +546,9 @@ def test_prompt_injections_are_english_except_language_localization(tmp_path: Pa
         today="2026-12-17",
         agents=[],
         goal_text="ship the feature",
+        persistent_budget=persistent_budget_reminder(
+            datetime(2026, 12, 17, 12, 0, tzinfo=timezone.utc)
+        ),
         plan_mode=True,
         compaction_summary="handoff",
         model_change=("old", "new"),

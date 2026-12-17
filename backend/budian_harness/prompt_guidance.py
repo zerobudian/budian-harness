@@ -10,6 +10,8 @@ Sections are plain strings joined by blank lines by ``build_system_prompt``.
 
 from __future__ import annotations
 
+from datetime import datetime, timezone
+
 # Ultra mode tuning text, verbatim from the user (2026-12-05).
 # Do not paraphrase: tests assert these markers and the user owns the wording.
 ULTRA_MODE_TUNING = """# Ultra Mode
@@ -43,6 +45,47 @@ The main agent owns the task. It sets the architecture, coordinates the work, ma
 Finish only when the user's core objective is achieved, every deliverable has been checked, critical defects are resolved, or a concrete external blocker prevents progress. For simple tasks, execute directly and avoid unnecessary delegation.
 
 Throughout, prioritize final delivery quality while avoiding wasted reasoning, duplicate work, and pointless tool calls."""
+
+# Persistent mode tuning. It sits above Ultra and inherits Ultra's
+# agents-team collaboration text; this block adds the long-running workflow.
+PERSISTENT_MODE_TUNING = """# Persistent Mode
+
+You are in persistent mode, the highest reasoning tier, above Ultra. The full Ultra Mode tuning above applies; in addition, run the task as a persistent, long-horizon effort.
+
+## Plan, goal, and team before execution
+- If there is no active plan, first call update_plan to write a concrete plan with steps, acceptance criteria, and verification.
+- For multi-step or long-running work, if no active goal exists, call set_goal and then start_goal so the goal stays pinned and the system can continue advancing it.
+- For substantial work, form an Ultra Agents Team with spawn_agent: delegate independent exploration, implementation, testing, and review. Give each subagent a clear objective, scope, boundaries, and acceptance criteria.
+- Do not stop at planning or delegating. Start executing immediately after the plan and team are set up.
+
+## Persistence and completion
+- Treat the first workable result as a checkpoint, not the finish. Verify it with tools and tests, look for weaknesses, and iterate until the deliverable is complete.
+- Keep making useful progress until the user's objective and acceptance criteria are fully met and verified.
+- Partial progress, difficulty, or a long task are not reasons to stop. Diagnose blockers, try alternatives, and continue. Stop only when the work is complete or a concrete external blocker cannot be worked around.
+- Do not add unrelated work just to use more time; respect explicit user limits and stop conditions.
+- A persistent-mode time budget may appear in the session context. Use it for pacing; keep working while the task requires it."""
+
+# Subagents inherit persistent mode but must not create their own goals or
+# nested agent teams; the parent owns planning and team coordination.
+PERSISTENT_CHILD_NOTE = """## Persistent mode (subagent)
+Persistent mode is active in this session. Complete your assigned task fully, verify the result, and do not stop at partial progress. Report concise results to the parent; the parent owns goal and team management."""
+
+PERSISTENT_BUDGET_SECONDS = 24 * 60 * 60
+PERSISTENT_REFRESH_SECONDS = 12 * 60 * 60
+
+
+def persistent_budget_reminder(deadline: datetime) -> str:
+    """Render the model-visible deadline for a root persistent run."""
+    when = deadline.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    return (
+        "## Persistent mode time budget\n"
+        f"- Current task deadline: {when} (UTC).\n"
+        "- This deadline applies only while the current reasoning effort is persistent. "
+        "The system provides a 24-hour budget and refreshes this deadline every 12 hours while persistent mode remains active, "
+        "so do not rush, compromise quality, or stop early just because the deadline is approaching.\n"
+        "- Use available time tools to check the current time if needed. Keep working toward the user's goal; "
+        "the budget is guidance for pacing, not permission to cut corners or do unrelated work."
+    )
 
 # 系统级运行契约（完整版）：Identity + 11 章 + Core Operating Principle。
 # 逐字对齐产品《代理运行契约》，不因角色或档位删减。保留英文原文，便于与契约
@@ -331,13 +374,14 @@ EFFORT_TUNING: dict[str, str] = {
 
 def effort_tuning_guidance(effort: str | None) -> str:
     """Per-tier execution scale for the main agent (Ultra excluded: it gets the
-    translated ULTRA_MODE_TUNING instead).
+    translated ULTRA_MODE_TUNING instead; Persistent gets Ultra's text plus
+    PERSISTENT_MODE_TUNING).
 
     Every known tier is prefixed with ``EFFORT_DISCIPLINE`` so no tier can be
     read as permission to skip tools or verification. Unknown/empty effort still
     gets the discipline block (the contract applies regardless of tier).
     """
-    if effort and effort.lower() == "ultra":
+    if effort and effort.lower() in {"ultra", "persistent"}:
         return ""
     tier = EFFORT_TUNING.get((effort or "").lower(), "")
     if tier:
@@ -350,19 +394,28 @@ def model_effort_guidance(model: str | None, effort: str | None) -> str:
 
     "ultra" is a behavior-level mode (it injects the agents-team tuning
     prompt), not an API tier: the request transports "high" so the model does
-    not overthink or burn budget. Tell the model this so it does not invent a
-    new API field when handling "ultra".
+    not overthink or burn budget. "persistent" sits above Ultra and transports
+    "max" (or the highest supported tier) while adding the persistent workflow
+    and time budget. Tell the model this so it does not invent a new API field.
     """
     if not model:
         return ""
     lines = ["## Current model and reasoning effort", f"- Current model: {model}"]
     if effort:
         shown = effort
-        transport = "high" if effort == "ultra" else effort
+        transport = (
+            "high" if effort == "ultra"
+            else "max" if effort == "persistent"
+            else effort
+        )
         lines.append(f"- Current reasoning effort tier: {shown} (wire value: {transport})")
         if effort == "ultra":
             lines.append(
-                "- Ultra is the highest-investment mode: it mounts the agents-team collaboration prompt (behavior level), proactively decomposes and delegates, compares approaches and edge cases more deeply, and arranges stricter tests and audits. It is not a new API parameter; the wire effort is fixed at high to avoid overthinking and overspending."
+                "- Ultra is the highest fixed-effort behavior tier below Persistent: it mounts the agents-team collaboration prompt (behavior level), proactively decomposes and delegates, compares approaches and edge cases more deeply, and arranges stricter tests and audits. It is not a new API parameter; the wire effort is fixed at high to avoid overthinking and overspending."
+            )
+        elif effort == "persistent":
+            lines.append(
+                "- persistent is the highest tier, above Ultra: it inherits Ultra's agents-team collaboration prompt and uses the maximum wire effort (max, or the highest supported effort when max is unavailable). persistent is a behavior tier, not a new API field. A time budget may be supplied in the session context."
             )
     lines.append("- The user switches models or effort tiers; do not invent model capabilities or quota.")
     return "\n".join(lines)
@@ -378,9 +431,11 @@ def build_guidance(
     """Compose the behavior-guidance block appended to the system prompt.
 
     Order: full contract -> repository rules -> delegation or child role ->
-    reporting format -> model/effort note -> effort scale -> Ultra tuning.
+    reporting format -> model/effort note -> effort scale -> Ultra tuning ->
+    Persistent tuning.
     The contract is unconditional, so main/child and every effort include it;
-    Ultra appends its tuning text without replacing the contract.
+    Ultra appends its tuning text without replacing the contract; Persistent
+    inherits Ultra and adds the long-horizon workflow.
     """
     parts: list[str] = []
     parts.append(AGENT_CONTRACT)
@@ -393,8 +448,11 @@ def build_guidance(
     note = model_effort_guidance(model, effort)
     if note:
         parts.append(note)
-    if ultra:
+    persistent = (effort or "").lower() == "persistent"
+    if ultra or persistent:
         parts.append(ULTRA_MODE_TUNING)
+        if persistent:
+            parts.append(PERSISTENT_CHILD_NOTE if is_child else PERSISTENT_MODE_TUNING)
     elif not is_child:
         tier = effort_tuning_guidance(effort)
         if tier:

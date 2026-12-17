@@ -503,7 +503,7 @@ async def test_session_config_options_select_model_and_reasoning(tmp_path):
         )
         assert reasoning_state["currentValue"] == "low"
         assert {opt["value"] for opt in reasoning_state["options"]} == {
-            "low", "high", "max", "ultra",
+            "low", "high", "max", "ultra", "persistent",
         }
 
         selected = await client.call("session/set_config_option", {
@@ -540,6 +540,17 @@ async def test_session_config_options_select_model_and_reasoning(tmp_path):
             if opt["category"] == "thought_level"
         )["currentValue"] == "ultra"
         assert client.server.store.get_session(session_id)["effort"] == "ultra"
+
+        persistent = await client.call("session/set_config_option", {
+            "sessionId": session_id,
+            "configId": "reasoning",
+            "value": "persistent",
+        })
+        assert next(
+            opt for opt in persistent["result"]["configOptions"]
+            if opt["category"] == "thought_level"
+        )["currentValue"] == "persistent"
+        assert client.server.store.get_session(session_id)["effort"] == "persistent"
 
         bad_model = await client.call("session/set_config_option", {
             "sessionId": session_id, "configId": "model", "value": "nope",

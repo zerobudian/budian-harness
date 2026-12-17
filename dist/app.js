@@ -340,7 +340,7 @@ function syncAgentClock(){
 // to the current OpenCode Go catalog. Runtime integrations must refresh metadata.
 const opencodeGoModelMetadata={
   'deepseek-v4.1-flash':{context:1000000,image:true,search:false,efforts:['low','high','max'],protocol:'OpenAI Chat',effort_field:'reasoning_effort',enabled:true},
-  'glm-5.3':{context:1000000,image:true,search:false,efforts:['low','high','max'],protocol:'OpenAI Chat',effort_field:'reasoning_effort',enabled:true},
+  'glm-5.3':{context:1000000,image:false,search:false,efforts:['low','high','max'],protocol:'OpenAI Chat',effort_field:'reasoning_effort',enabled:true},
   'kimi-k3.1-pro':{context:1048576,image:true,search:false,efforts:['low','high','max'],protocol:'OpenAI Chat',effort_field:'reasoning_effort',enabled:true},
   'minimax-m4':{context:1000000,output:524288,image:true,search:false,efforts:['low','medium','high','xhigh','max'],protocol:'OpenAI Chat',effort_field:'reasoning_effort',enabled:true},
   'glm-5.4':{context:1048576,output:131072,image:true,search:false,efforts:['low','high','max'],protocol:'OpenAI Chat',effort_field:'reasoning_effort',enabled:false},
@@ -2153,7 +2153,7 @@ function renderStrip() {
   $('permission').setAttribute('aria-label',permissionLabel);
   $('permission').title=permissionLabel;
   $('permission').classList.toggle('danger',permission==='full');
-  const effortLabelForStrip=effort==='ultra'?'Ultra':(effort?effort.charAt(0).toUpperCase()+effort.slice(1):'');
+  const effortLabelForStrip=effort==='ultra'?'Ultra':effort==='persistent'?'persistent':(effort?effort.charAt(0).toUpperCase()+effort.slice(1):'');
   $('modelControl').innerHTML='<span class="model-name" title="'+escapeHTML(model)+'">'+escapeHTML(shortModelName(model))+'</span><span class="mono">'+escapeHTML(effortLabelForStrip)+'</span>'+icon('down');
   contextTokens=isHome?0:(current().contextTokens??(current().demo?256000:0));
   // 上下文 gauge：首页隐藏；真实会话 0 也可见，百分比优先读 bridge 写入的 contextDetails。
@@ -3018,8 +3018,11 @@ function resolveSlashModelArgument(argument){
 // 后端 run.started 与本地 demo 都走这里，避免下一条消息继续发旧模型。
 function effortLevelsFor(config){
   const levels=Array.isArray(config?.efforts)?config.efforts.map(String):[];
-  // ultra 是前端合成的行为档，不写进供应商配置；同步档位时不能把它洗成 max。
-  if(levels.includes('max')&&!levels.includes('ultra'))levels.push('ultra');
+  // ultra / persistent 是前端合成的行为档，不写进供应商配置；同步档位时不能把它们洗成 max。
+  if(levels.includes('max')){
+    if(!levels.includes('ultra'))levels.push('ultra');
+    if(!levels.includes('persistent'))levels.push('persistent');
+  }
   return levels;
 }
 function applyModelSelection(modelId,effortId){

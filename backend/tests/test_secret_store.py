@@ -88,21 +88,22 @@ def test_save_provider_with_api_key_on_linux(tmp_path: Path):
 
 
 def test_provider_upsert_rejects_persistent_ultra(tmp_path: Path):
-    """P1-6：ultra 是 UI 专属档，不得写进供应商配置。"""
+    """P1-6：ultra / persistent 是 UI 专属档，不得写进供应商配置。"""
     with _client(tmp_path) as client:
         body = {
             "name": "u-provider", "protocol": "openai-chat",
             "base_url": "https://api.example.com/v1", "enabled": True,
             "models": [{
                 "id": "m1", "name": "M1", "context": 1000000,
-                "efforts": ["low", "ultra"], "default_effort": "ultra",
+                "efforts": ["low", "ultra", "persistent"], "default_effort": "persistent",
             }],
         }
         response = client.put("/api/providers/u-provider", json=body)
         assert response.status_code == 200, response.text
         model = response.json()["models"][0]
         assert "ultra" not in model["efforts"]
-        assert model["default_effort"] != "ultra"
+        assert "persistent" not in model["efforts"]
+        assert model["default_effort"] not in {"ultra", "persistent"}
 
 
 def test_provider_upsert_ultra_only_model_rejected(tmp_path: Path):
@@ -118,6 +119,21 @@ def test_provider_upsert_ultra_only_model_rejected(tmp_path: Path):
         response = client.put("/api/providers/u-only", json=body)
         assert response.status_code == 400
         assert "ultra" in response.json()["detail"]
+
+
+def test_provider_upsert_persistent_only_model_rejected(tmp_path: Path):
+    with _client(tmp_path) as client:
+        body = {
+            "name": "p-only", "protocol": "openai-chat",
+            "base_url": "https://api.example.com/v1", "enabled": True,
+            "models": [{
+                "id": "m1", "name": "M1", "context": 1000000,
+                "efforts": ["persistent"], "default_effort": "high",
+            }],
+        }
+        response = client.put("/api/providers/p-only", json=body)
+        assert response.status_code == 400
+        assert "persistent" in response.json()["detail"]
 
 
 def test_saved_key_provider_auto_upgrades_to_router(tmp_path: Path):

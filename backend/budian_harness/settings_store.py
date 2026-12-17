@@ -28,7 +28,7 @@ PROTOCOLS: frozenset[str] = frozenset(
     {"openai-chat", "openai-responses", "anthropic-messages"}
 )
 KEYCHAIN_SERVICE = "budian-harness"
-SETTINGS_VERSION = 3
+SETTINGS_VERSION = 4
 
 
 class SettingsError(Exception):
@@ -502,7 +502,8 @@ def _provider_from_dict(data: Mapping[str, Any]) -> ProviderConfig:
 def _opencode_go_default_models() -> list[ModelConfig]:
     """OpenCode Go 预设：全部模型都进配置，默认只启用额度最充足的四个。
 
-    Claude / GPT / GLM 5.4 仍在供应商详情页里，可以按需打开；模型级开关
+    Claude / GPT / GLM 5.4 仍在供应商详情页里，可以按需打开（GLM 5.3 额度比 5.4 多 140 USD，
+    因此 5.4 默认保持关闭）；模型级开关
     避免把它们挤进模型选择器。
     """
 
@@ -525,7 +526,7 @@ def _opencode_go_default_models() -> list[ModelConfig]:
             name="GLM 5.3",
             context=1_000_000,
             output=131_072,
-            image=True,
+            image=False,
             native_search=False,
             efforts=["low", "high", "max"],
             default_effort="high",
@@ -775,9 +776,10 @@ class SettingsStore:
 
         Version 1 had no model-level switch, so every saved model was implicitly
         enabled.  Apply the new default enable set once, append missing preset
-        models.  Version 3 syncs capabilities for already-known models (GLM 5.3
-        gained image input, known Chat providers gained their verified effort
-        field) while preserving enable/disable and custom-model choices.
+        models.  Version 3 synced capabilities for already-known models and
+        Chat providers gained their verified effort field.  Version 4 corrects
+        the GLM capability split (5.3 text-only, 5.4 vision) while preserving
+        enable/disable choices.
         """
 
         if not self.path.exists():
@@ -824,6 +826,8 @@ class SettingsStore:
             go_provider = is_opencode_go_base_url(provider.base_url)
             for model in provider.models:
                 if go_provider and model.id == "glm-5.3":
+                    model.image = False
+                elif go_provider and model.id == "glm-5.4":
                     model.image = True
                 protocol = model.protocol or provider.protocol
                 if protocol == "openai-chat" and not model.effort_field:
@@ -991,15 +995,17 @@ class SettingsStore:
             else:
                 raise SettingsError("config must be a ProviderConfig")
 
-            # ultra 是行为档（挂载 agents 团队提示词；API 侧固定发 high），不落进供应商配置。
+            # ultra / persistent 是行为档（挂载提示词；API 侧分别发 high / max），
+            # 不落进供应商配置。
+            synthetic_efforts = {"ultra", "persistent"}
             for model in candidate.models:
-                if "ultra" in model.efforts:
-                    kept = [level for level in model.efforts if level != "ultra"]
+                if any(level in synthetic_efforts for level in model.efforts):
+                    kept = [level for level in model.efforts if level not in synthetic_efforts]
                     if not kept:
                         raise SettingsError(
-                            f"model {model.id!r} 只配置了 ultra；ultra 不能持久化，请至少保留一个原生档位"
+                            f"model {model.id!r} 只配置了行为档（ultra/persistent）；行为档不能持久化，请至少保留一个原生档位"
                         )
-                    if model.default_effort == "ultra":
+                    if model.default_effort in synthetic_efforts:
                         model.default_effort = kept[-1]
                     model.efforts = kept
             validated = _validate_provider(candidate, self.max_models)

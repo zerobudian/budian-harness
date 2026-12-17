@@ -1155,7 +1155,8 @@
 #popover.model-popover .thinking-slider .thinking-fill,
 #popover.model-popover .thinking-slider:not(.is-maximum) .thinking-fill,
 #popover.model-popover .thinking-slider.is-maximum .thinking-fill,
-#popover.model-popover .thinking-slider.is-ultra .thinking-fill {
+#popover.model-popover .thinking-slider.is-ultra .thinking-fill,
+#popover.model-popover .thinking-slider.is-persistent .thinking-fill {
   background: linear-gradient(100deg,
     var(--fill-a, #3479e3),
     var(--fill-b, #5f93ee) 58%,
@@ -1164,7 +1165,8 @@
 }
 #popover.model-popover .thinking-track::after,
 #popover.model-popover .thinking-slider.is-maximum .thinking-track::after,
-#popover.model-popover .thinking-slider.is-ultra .thinking-track::after {
+#popover.model-popover .thinking-slider.is-ultra .thinking-track::after,
+#popover.model-popover .thinking-slider.is-persistent .thinking-track::after {
   display: none;
   content: none;
   animation: none;
@@ -1178,7 +1180,6 @@
   overflow: hidden;
   clip-path: inset(0 calc(100% - var(--progress, 100%)) 0 0);
 }
-#popover.model-popover .thinking-slider.is-ultra .thinking-particles { clip-path: none; }
 #popover.model-popover .thinking-slider .thinking-particles i {
   left: 0;
   top: var(--y);
@@ -1281,7 +1282,8 @@
 #popover.model-popover .thinking-slider .thinking-thumb,
 #popover.model-popover .thinking-slider:not(.is-maximum) .thinking-thumb,
 #popover.model-popover .thinking-slider.is-maximum .thinking-thumb,
-#popover.model-popover .thinking-slider.is-ultra .thinking-thumb {
+#popover.model-popover .thinking-slider.is-ultra .thinking-thumb,
+#popover.model-popover .thinking-slider.is-persistent .thinking-thumb {
   background: #fff;
   box-shadow: 0 1px 2px rgba(0, 0, 0, .12);
   transition: left 120ms ease-out;

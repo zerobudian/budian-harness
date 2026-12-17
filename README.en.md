@@ -6,7 +6,7 @@
 
 A lightweight local runtime that optimizes the agent and the substrate together.
 
-Current UI version: **1.1.3-1217**
+Current UI version: **1.1.4-1217**
 
 - **Model efficiency** — delta-only prompt updates, handoff compaction and per-model 384K economy mode.
 - **Tool safety** — real execution, approvals, interruption and replay.
@@ -69,6 +69,13 @@ Supports model/effort selection, session management, streaming, approvals/questi
 Source: [`docs/optimization-report.md`](docs/optimization-report.md); verification record: [`docs/ui-qa/final-qa-report.md`](docs/ui-qa/final-qa-report.md).
 
 ## Changelog
+
+### 1.1.4-1217
+
+- Added the Persistent tier above Ultra: the frontend and ACP declare `persistent`; the backend transports `max` (or the highest supported effort when `max` is unavailable) and injects the persistent workflow prompt with a 24-hour time budget refreshed every 12 hours.
+- Fixed page refresh returning to home from a conversation or settings; the URL now restores the active conversation and settings page.
+- Fixed the opaque white pet frame in dark theme. Xiaolan now ranges 48–72px (default 48, medium preset 64), the settings dialog is centered and aligned, and tool/status bubbles are restored.
+- GLM-5.3 is now text-only; GLM-5.4 gains vision but stays disabled by default (5.3 has 140 USD more quota).
 
 ### 1.1.3-1217
 

@@ -52,7 +52,7 @@ function saveModelPreference(){
 }
 window.saveModelPreference=saveModelPreference;
 const providerModes={mock:t('模拟后端'),deepseek:t('DeepSeek 直连'),'opencode-go':t('OpenCode Go 直连'),router:t('自定义路由')};
-const effortLabels = {none:'None',minimal:'Minimal',low:'Low',medium:'Medium',high:'High',xhigh:'Xhigh',max:'Max',ultra:'Ultra'};
+const effortLabels = {none:'None',minimal:'Minimal',low:'Low',medium:'Medium',high:'High',xhigh:'Xhigh',max:'Max',ultra:'Ultra',persistent:'persistent'};
 // [x%, y%, 头部直径, 亮度种子, 尾焰长度px]。v6：20 颗火箭里 4 颗是长而亮的主力（最长 82px），
 // 其余短而淡；长短/亮度分层，密度够「雨」又不至于像一排白条。
 const effortParticleSeeds = [
@@ -176,7 +176,10 @@ function nativeSearchAllowed(provider) {
 
 function modelEffortLevels(config) {
   const levels=Array.isArray(config?.efforts)?[...new Set(config.efforts.filter(level=>typeof level==='string'&&level.trim()))]:[];
-  if(levels.includes('max')&&!levels.includes('ultra'))levels.push('ultra');
+  if(levels.includes('max')){
+    if(!levels.includes('ultra'))levels.push('ultra');
+    if(!levels.includes('persistent'))levels.push('persistent');
+  }
   return levels;
 }
 
@@ -316,19 +319,19 @@ function pickerNotice() {
 }
 
 
-// 火箭雨参数（v6）：速度按档位成倍增长。用户指定 Low 1× / High 5× / Max 10× / Ultra 20×；
-// Low 的周期 2.0s（含静息段），High 0.4s、Max 0.2s、Ultra 0.1s；在途时长提高到周期的约 80%。
+// 火箭雨参数（v6）：速度按档位成倍增长。用户指定 Low 1× / High 5× / Max 10× / Ultra 20× / Persistent 40×；
+// Low 的周期 2.0s（含静息段），High 0.4s、Max 0.2s、Ultra 0.1s、Persistent 0.05s；在途时长提高到周期的约 80%。
 // 其余档位（medium/xhigh 等）按用户表补齐，没有标签时按位置 1→20× 线性兜底。
 // 尾迹色随档位：蓝 #7a9bf5 → 薰衣草 #937ef0 → 玫瑰 #e686aa（浅底上也要读得出）。
 const METEOR_BASE_DURATION = 2.0;
-const METEOR_SPEEDS = {none:1,minimal:1,low:1,medium:3,high:5,xhigh:7,max:10,ultra:20};
+const METEOR_SPEEDS = {none:1,minimal:1,low:1,medium:3,high:5,xhigh:7,max:10,ultra:20,persistent:40};
 function meteorSpeed(effortName, progress) {
   if (effortName && Object.hasOwn(METEOR_SPEEDS, effortName)) return METEOR_SPEEDS[effortName];
   return 1 + 19 * Math.max(0, Math.min(1, progress));
 }
-// 火星数量也用同一倍率：40 颗池子按 speed/20 取整，Low 2、High 10、Max 20、Ultra 40。
+// 火星数量也用同一倍率：40 颗池子按 speed/20 取整，Low 2、High 10、Max 20、Ultra 40；Persistent 封顶 40。
 function meteorSparkCount(effortName, progress) {
-  return Math.max(2, Math.round(effortSparkSeeds.length * meteorSpeed(effortName, progress) / 20));
+  return Math.min(effortSparkSeeds.length, Math.max(2, Math.round(effortSparkSeeds.length * meteorSpeed(effortName, progress) / 20)));
 }
 function applySparkVisibility(effortName, progress) {
   const slider = document.querySelector('.thinking-slider');
@@ -349,7 +352,8 @@ const METEOR_FILLS = {
   high: ['#3f5fdf','#6763e7','#9c6bdc'],
   xhigh: ['#4f57da','#7a5dde','#b067d0'],
   max: ['#5a4bd2','#8656d8','#bd63c4'],
-  ultra: ['#6259c8','#a665ce','#ec7895']
+  ultra: ['#6259c8','#a665ce','#ec7895'],
+  persistent: ['#7f1d1d','#f97316','#fde68a']
 };
 function meteorFill(effortName, progress) {
   if (effortName && Object.hasOwn(METEOR_FILLS, effortName)) return METEOR_FILLS[effortName];
@@ -395,7 +399,8 @@ function pickerContents(provider) {
   const rangeIndex = Math.max(0,efforts.indexOf(effort));
   const percent = efforts.length < 2 ? 100 : rangeIndex/(efforts.length-1)*100;
   const sparkCount = meteorSparkCount(effort, percent/100);
-  const sliderClass = effort==='ultra' ? 'is-ultra' : '';
+  const sliderClass = effort==='ultra' ? 'is-ultra' : effort==='persistent' ? 'is-persistent' : '';
+  const thinkingClass = effort==='ultra' ? ' is-ultra' : effort==='persistent' ? ' is-persistent' : '';
   const progress=effortPosition(percent,effortStopOffset(rangeIndex,efforts.length));
   const speed=(6-4*percent/100).toFixed(2)+'s';
   const hue=(165+110*percent/100).toFixed(1);
@@ -404,7 +409,7 @@ function pickerContents(provider) {
     '<div class="picker-body"><div class="picker-models"><div class="picker-section-head"><div class="picker-section-label">'+t('模型')+'</div>'+button('picker-settings',t('前往设置'),undefined,'picker-settings-link')+'</div><div class="picker-model-list" role="group" aria-label="'+t('可用模型')+'">'+
       (provider.models.length ? provider.models.map(({id,image})=>'<button type="button" class="picker-model" data-do="picker-model" data-value="'+escapeHTML(id)+'" title="'+escapeHTML(id)+'" aria-pressed="'+(model===id)+'"><span>'+escapeHTML(typeof shortModelName==='function'?shortModelName(id):id)+'</span>'+(isDeepSeek1214Model(provider,id)?'<span class="release-tail" title="DeepSeek-v4.1-1214">1214</span>':'')+(image?'<span class="vision-badge">'+t('视觉')+'</span>':'')+(model===id?icon('check'):'')+'</button>').join('') : '<p class="picker-empty">'+t('还没有模型')+'</p>')+
     '</div></div>'+
-    (efforts.length?'<div class="picker-thinking'+(effort==='ultra'?' is-ultra':'')+'"><div class="thinking-heading"><label for="effortRange">'+t('思考强度')+'</label><output id="effortLabel" for="effortRange">'+escapeHTML(effortLabels[effort]||effort)+'</output></div><div class="thinking-slider '+sliderClass+'" style="--progress:'+progress+';--particle-duration:'+speed+';--nebula-hue:'+hue+';'+meteorVars(percent/100, effort)+'"><div class="thinking-track"><div class="thinking-fill"></div><div class="thinking-particles" aria-hidden="true">'+effortParticleMarkup(sparkCount)+'</div></div><div class="thinking-stops" data-tiers="'+efforts.length+'" aria-hidden="true">'+effortStopsMarkup(efforts,rangeIndex)+'</div><span class="thinking-thumb" aria-hidden="true"></span><input id="effortRange" type="range" min="0" max="'+(efforts.length-1)+'" step="any" value="'+rangeIndex+'" aria-label="'+t('思考强度')+'" aria-valuetext="'+escapeHTML(effortLabels[effort]||effort)+'" '+(efforts.length===1?'disabled':'')+'></div></div>':'<p class="picker-no-thinking">'+t('此模型未配置思考强度')+'</p>')+
+    (efforts.length?'<div class="picker-thinking'+thinkingClass+'"><div class="thinking-heading"><label for="effortRange">'+t('思考强度')+'</label><output id="effortLabel" for="effortRange">'+escapeHTML(effortLabels[effort]||effort)+'</output></div><div class="thinking-slider '+sliderClass+'" style="--progress:'+progress+';--particle-duration:'+speed+';--nebula-hue:'+hue+';'+meteorVars(percent/100, effort)+'"><div class="thinking-track"><div class="thinking-fill"></div><div class="thinking-particles" aria-hidden="true">'+effortParticleMarkup(sparkCount)+'</div></div><div class="thinking-stops" data-tiers="'+efforts.length+'" aria-hidden="true">'+effortStopsMarkup(efforts,rangeIndex)+'</div><span class="thinking-thumb" aria-hidden="true"></span><input id="effortRange" type="range" min="0" max="'+(efforts.length-1)+'" step="any" value="'+rangeIndex+'" aria-label="'+t('思考强度')+'" aria-valuetext="'+escapeHTML(effortLabels[effort]||effort)+'" '+(efforts.length===1?'disabled':'')+'></div></div>':'<p class="picker-no-thinking">'+t('此模型未配置思考强度')+'</p>')+
     (isGoProvider(provider)&&providerData.mode!=='preview'?'<section class="picker-quota" id="pickerQuota" aria-label="'+t('OpenCode Go 额度')+'" aria-live="polite">'+quotaMarkup()+'</section>':'')+'</div></section>';
 }
 
@@ -446,10 +451,15 @@ function updatePickerEffort(value,live=false) {
     for(const [name,value] of Object.entries(meteorStyle(progress, effort))) slider.style.setProperty(name,value);
     applySparkVisibility(effort, progress);
     const isUltra=effort==='ultra';
+    const isPersistent=effort==='persistent';
     slider.classList.toggle('is-ultra',isUltra);
+    slider.classList.toggle('is-persistent',isPersistent);
     slider.setAttribute('data-effort',effort);
     const thinking=document.querySelector('.picker-thinking');
-    if(thinking)thinking.classList.toggle('is-ultra',isUltra);
+    if(thinking){
+      thinking.classList.toggle('is-ultra',isUltra);
+      thinking.classList.toggle('is-persistent',isPersistent);
+    }
     slider.querySelectorAll('.thinking-stops i').forEach(node=>{
       const tier=Number(node.getAttribute('data-index'));
       node.classList.toggle('is-active',tier===index);
