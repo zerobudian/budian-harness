@@ -2,18 +2,29 @@
   "schema": 1,
   "product": "budian-harness",
   "channel": "stable",
-  "version": "1.0.8-1217",
-  "released_at": "2026-12-17T11:54:59+08:00",
-  "commit": "e6d01f3b31b209c4c36eab4a5d8ec062f477acc5",
+  "version": "1.1.0-1217",
+  "released_at": "2026-12-17T13:05:43+08:00",
+  "commit": "56b580860182265a87bad33a850c98292d402d5b",
   "source": {
     "type": "github-archive",
     "repo": "https://github.com/zerobudian/budian-harness",
-    "url": "https://github.com/zerobudian/budian-harness/archive/e6d01f3b31b209c4c36eab4a5d8ec062f477acc5.tar.gz",
+    "url": "https://github.com/zerobudian/budian-harness/archive/56b580860182265a87bad33a850c98292d402d5b.tar.gz",
     "branch": "main",
-    "commit": "e6d01f3b31b209c4c36eab4a5d8ec062f477acc5",
-    "sha256": "4c1ff95f36641dd0a15c9ef48c22bc5dbdcc60f4cd1476d800bdadef2078795c"
+    "commit": "56b580860182265a87bad33a850c98292d402d5b",
+    "sha256": "244660831fa5897762958d07415903818f17b77d1ba72c1e07ba6fb79d79b6e5"
   },
   "changelog": [
+    {
+      "version": "1.1.0-1217",
+      "date": "2026-12-17",
+      "changes": [
+        "侧栏设置旁新增“远程控制”：复用同一个 8787 服务开启局域网共享，手机/电脑浏览器经配对码访问同一套工作区、对话列表、对话和聊天能力",
+        "配对码 XXX-XXX，15 分钟有效，大小写不敏感，也接受 6 位无连字符；自动/手动刷新不影响已连接设备，单 IP 15 分钟内最多尝试 15 次",
+        "默认最多 3 台设备同时在线，可调上限、查看在线设备、断开连接、记住设备免配对或取消免配对；断开未记住设备需重新配对，已记住设备可免码恢复",
+        "首次开启显示 HTTP 明文风险提示；已配对客户端不能访问主端鉴权、供应商 Key、更新等仅本机接口；关闭共享立即清空会话和信任",
+        "共享工作区列表持久化并在设备间同步；start.sh 和桌面端默认绑定 0.0.0.0，并修复部分浏览器首次配对被误判跨域的问题"
+      ]
+    },
     {
       "version": "1.0.8-1217",
       "date": "2026-12-17",
