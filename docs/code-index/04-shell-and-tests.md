@@ -121,7 +121,7 @@ third_party/
 | 改动状态 | 声明为**未修改上游源码** | README.md:13-14 |
 | 用途 | 后端原生 `browser` 工具通过 argv 调用 CLI，不经 shell | README.md:11-12；budian_harness/tools/browser.py:13 |
 | 解析顺序 | `BUDIAN_BROWSER_CLI` → vendored `bin/`、`cli/target/release` → PATH | browser.py:55-85（与 docs/mcp-and-browser.md 描述一致） |
-| 平台限制 | Chrome for Testing 无 Linux ARM64，需安装包带 Chromium + `--executable-path` | README.md:30-32 |
+| 平台限制 / 兜底 | Chrome for Testing 无 Linux ARM64；优先系统 Chrome/Chromium，缺失时复用 Playwright 缓存或自动安装 | README.md:30-36；browser.py |
 
 许可证义务提醒：README.md:13-14 明确「改动必须记录改动点/原因/同步方式，并保留版权与 NOTICE 要求」，当前无 NOTICE 文件。
 

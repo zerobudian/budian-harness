@@ -6,7 +6,7 @@
 
 轻量、把 Agent 与底层一起优化到极致的本地运行时。
 
-当前界面版本：**1.0.5-1217**
+当前界面版本：**1.0.6-1217**
 
 - **模型效率** — 提示差量更新、压缩交接、按模型 384K 模式。
 - **工具安全** — 真实执行、可审批、可中断、可回放。
@@ -69,6 +69,11 @@ cd budian-harness
 
 ## 更新日志
 
+### 1.0.6-1217
+
+- 内置浏览器更傻瓜：优先自动复用系统 Chrome/Chromium；缺失时先用本机 Playwright 缓存的 Chromium/headless shell，再自动执行 `agent-browser install` 并重试原命令；可用 `BUDIAN_BROWSER_AUTO_INSTALL=0` 关闭自动安装。
+- 清理 69 张历史 UI 审计 WebP 截图（约 3.1 MB），保留审计结论与复验记录。
+
 ### 1.0.5-1217
 
 - 三层记忆独立维护：用户指令、模型用 `update_experience` 维护的经验记忆、压缩摘要分层注入，互不混写。
@@ -109,6 +114,7 @@ cd budian-harness
 - ACP 暂不支持音频输入及客户端传入的 `mcpServers`。
 - 上下文压缩的 token 数为估算值；原始事件不会删除。
 - 远程设备控制能力尚未开放。
+- Linux ARM64 没有官方 Chrome for Testing：内置浏览器需要系统 Chromium 或本机 Playwright 缓存的 Chromium。
 
 ## 协议
 

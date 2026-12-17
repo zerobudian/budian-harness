@@ -12,8 +12,12 @@ Design notes
   injection.
 * Resolution order for the executable: ``BUDIAN_BROWSER_CLI`` env var, then
   ``agent-browser`` on ``PATH``, then the binaries shipped under
-  ``third_party/agent-browser/bin``. Desktop packaging ships the binary; the
-  backend never downloads a browser at runtime.
+  ``third_party/agent-browser/bin``. Desktop packaging ships the CLI.
+* The CLI reuses an installed Chrome/Chromium automatically. When no browser
+  is found, this tool first retries with a Chromium already present in the
+  Playwright cache, then (unless ``BUDIAN_BROWSER_AUTO_INSTALL`` is disabled)
+  runs ``agent-browser install`` and retries once. Installation happens only
+  when the browser is first needed, never at backend startup.
 """
 
 from __future__ import annotations
@@ -29,6 +33,14 @@ from .base import ToolContext, ToolResult, ToolSpec, wrap_untrusted
 MAX_OUTPUT_CHARS = 2_000_000
 DEFAULT_TIMEOUT_MS = 120_000
 MAX_TIMEOUT_MS = 600_000
+AUTO_INSTALL_TIMEOUT_MS = 300_000
+
+_MISSING_BROWSER_MARKERS = (
+    "chrome not found",
+    "engine_not_installed",
+    "no chrome binary found",
+    "could not find chrome",
+)
 
 #: Commands that only read the page and never change remote state. Kept for
 #: callers that want to reason about read-only browser work; the tool itself
@@ -106,6 +118,80 @@ def _clip(text: str, limit: int = MAX_OUTPUT_CHARS) -> tuple[str, bool]:
     return text[:limit] + f"\n\n[truncated: {len(text) - limit} chars omitted]", True
 
 
+def _auto_install_enabled() -> bool:
+    value = os.environ.get("BUDIAN_BROWSER_AUTO_INSTALL", "").strip().lower()
+    return value not in {"0", "false", "no", "off"}
+
+
+def _uses_explicit_browser(parts: list[str], env: dict[str, str]) -> bool:
+    if env.get("AGENT_BROWSER_EXECUTABLE_PATH", "").strip():
+        return True
+    return any(
+        part == "--executable-path" or part.startswith("--executable-path=")
+        for part in parts
+    )
+
+
+def _missing_browser(output: str) -> bool:
+    lowered = output.lower()
+    return any(marker in lowered for marker in _MISSING_BROWSER_MARKERS)
+
+
+def _playwright_cache_roots() -> list[Path]:
+    configured = os.environ.get("PLAYWRIGHT_BROWSERS_PATH", "").strip()
+    if configured:
+        # Playwright uses "0" for package-local browsers; that is not a directory.
+        return [] if configured == "0" else [Path(configured).expanduser()]
+    home = Path.home()
+    roots = [
+        home / ".cache" / "ms-playwright",
+        home / "Library" / "Caches" / "ms-playwright",
+    ]
+    local_app_data = os.environ.get("LOCALAPPDATA", "").strip()
+    if local_app_data:
+        roots.append(Path(local_app_data) / "ms-playwright")
+    return roots
+
+
+def find_cached_browser() -> str | None:
+    """Return a local Playwright Chromium when the CLI cannot find a browser."""
+    patterns = (
+        "chromium-*/chrome-linux*/chrome",
+        "chromium-*/chrome-mac*/Chromium.app/Contents/MacOS/Chromium",
+        "chromium-*/chrome-win*/chrome.exe",
+        "chromium_headless_shell-*/chrome-headless-shell-linux*/chrome-headless-shell",
+        "chromium_headless_shell-*/chrome-headless-shell-mac*/chrome-headless-shell",
+        "chromium_headless_shell-*/chrome-headless-shell-win*/chrome-headless-shell.exe",
+    )
+    candidates: list[Path] = []
+    for root in _playwright_cache_roots():
+        if not root.is_dir():
+            continue
+        for pattern in patterns:
+            try:
+                matches = list(root.glob(pattern))
+            except OSError:
+                continue
+            for candidate in matches:
+                try:
+                    if candidate.is_file() and os.access(candidate, os.X_OK):
+                        candidates.append(candidate)
+                except OSError:
+                    continue
+    if not candidates:
+        return None
+    best: Path | None = None
+    best_mtime = -1.0
+    for candidate in candidates:
+        try:
+            mtime = candidate.stat().st_mtime
+        except OSError:
+            continue
+        if mtime > best_mtime:
+            best, best_mtime = candidate, mtime
+    return str(best) if best is not None else None
+
+
 class BrowserTool:
     spec = ToolSpec(
         name="browser",
@@ -114,6 +200,7 @@ class BrowserTool:
             "核心循环：open URL → snapshot -i 取 @e1 引用 → click @e1 → 再 snapshot 确认。"
             "页面变化或跳转后 @eN 失效，必须重新 snapshot。\n"
             "首次使用可先 browser(\"skills get core\") 读匹配 CLI 版本的用法；"
+            "浏览器缺失时会自动复用本机缓存或尝试安装，首次可能较慢。"
             "静态页优先 web_fetch，交互/登录/截图/渲染结果用本工具。"
         ),
         parameters={
@@ -142,8 +229,10 @@ class BrowserTool:
         sensitive=True,
     )
 
-    def __init__(self, *, cli_resolver=resolve_cli):
+    def __init__(self, *, cli_resolver=resolve_cli, browser_finder=find_cached_browser):
         self._resolve_cli = cli_resolver
+        self._find_browser = browser_finder
+        self._install_lock = asyncio.Lock()
 
     async def run(self, args: dict[str, Any], ctx: ToolContext) -> ToolResult:
         try:
@@ -176,39 +265,133 @@ class BrowserTool:
         # The desktop bundle cannot rely on a global install path.
         env.setdefault("AGENT_BROWSER_HOME", str(Path.home() / ".agent-browser"))
 
-        try:
+        async def execute(command: list[str], run_env: dict[str, str], limit_ms: int):
             process = await asyncio.create_subprocess_exec(
-                *argv,
+                *command,
                 cwd=str(ctx.workspace) if ctx.workspace else None,
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE,
-                env=env,
+                env=run_env,
             )
-        except FileNotFoundError:
-            return ToolResult(content=f"无法执行浏览器 CLI：{cli} 不存在。", is_error=True)
-        except OSError as exc:
+            try:
+                stdout, stderr = await asyncio.wait_for(
+                    process.communicate(), timeout=limit_ms / 1000
+                )
+            except asyncio.TimeoutError:
+                process.kill()
+                await process.wait()
+                raise
+            return (
+                process.returncode,
+                stdout.decode("utf-8", errors="replace"),
+                stderr.decode("utf-8", errors="replace"),
+            )
+
+        def combined(out: str, err: str) -> str:
+            return out + (("\n" + err) if err.strip() else "")
+
+        def launch_error(exc: BaseException) -> ToolResult:
+            if isinstance(exc, asyncio.TimeoutError):
+                return ToolResult(
+                    content=f"浏览器命令超时（{timeout_ms} ms）：{' '.join(parts)}",
+                    is_error=True,
+                )
+            if isinstance(exc, FileNotFoundError):
+                return ToolResult(content=f"无法执行浏览器 CLI：{cli} 不存在。", is_error=True)
             return ToolResult(content=f"无法执行浏览器 CLI：{exc}", is_error=True)
 
-        try:
-            stdout, stderr = await asyncio.wait_for(process.communicate(), timeout=timeout_ms / 1000)
-        except asyncio.TimeoutError:
-            process.kill()
-            await process.wait()
+        def build_result(
+            returncode: int,
+            out: str,
+            err: str,
+            extra: dict[str, Any] | None = None,
+        ) -> ToolResult:
+            text, truncated = _clip(combined(out, err))
+            data: dict[str, Any] = {"exit_code": returncode, "truncated": truncated}
+            if extra:
+                data.update(extra)
+            if returncode != 0:
+                # Failure output is still page/CLI text (stderr often carries the
+                # DOM snippet that made the command fail), so it is third-party
+                # data exactly like a successful snapshot.
+                return ToolResult(
+                    content=wrap_untrusted(text or f"agent-browser 退出码 {returncode}"),
+                    is_error=True,
+                    data=data,
+                )
+            return ToolResult(content=wrap_untrusted(text), data=data)
+
+        def setup_failure(details: str) -> ToolResult:
+            clipped, truncated = _clip(details)
+            content = (
+                "浏览器未就绪，自动安装没有成功。请安装系统 Chrome/Chromium，"
+                "或用 `--executable-path` / `AGENT_BROWSER_EXECUTABLE_PATH` 指定浏览器。"
+            )
+            if clipped:
+                content += "\n\n" + wrap_untrusted(clipped)
             return ToolResult(
-                content=f"浏览器命令超时（{timeout_ms} ms）：{' '.join(parts)}",
+                content=content,
                 is_error=True,
+                data={"exit_code": returncode, "truncated": truncated, "setup_failed": True},
             )
 
-        out = stdout.decode("utf-8", errors="replace")
-        err = stderr.decode("utf-8", errors="replace")
-        text, truncated = _clip(out + (("\n" + err) if err.strip() else ""))
-        if process.returncode != 0:
-            # Failure output is still page/CLI text (stderr often carries the
-            # DOM snippet that made the command fail), so it is third-party
-            # data exactly like a successful snapshot.
-            return ToolResult(
-                content=wrap_untrusted(text or f"agent-browser 退出码 {process.returncode}"),
-                is_error=True,
-                data={"exit_code": process.returncode, "truncated": truncated},
-            )
-        return ToolResult(content=wrap_untrusted(text), data={"exit_code": 0, "truncated": truncated})
+        try:
+            returncode, out, err = await execute(argv, env, timeout_ms)
+        except (asyncio.TimeoutError, OSError) as exc:
+            return launch_error(exc)
+
+        if not (
+            returncode != 0
+            and _missing_browser(combined(out, err))
+            and not _uses_explicit_browser(parts, env)
+        ):
+            return build_result(returncode, out, err)
+
+        setup: dict[str, Any] = {}
+        # 1) Reuse a Chromium already present in the Playwright cache.
+        fallback = self._find_browser()
+        if fallback:
+            fallback_env = {**env, "AGENT_BROWSER_EXECUTABLE_PATH": fallback}
+            try:
+                fallback_code, fallback_out, fallback_err = await execute(
+                    argv, fallback_env, timeout_ms
+                )
+            except (asyncio.TimeoutError, OSError) as exc:
+                return launch_error(exc)
+            if fallback_code == 0 or not _missing_browser(
+                combined(fallback_out, fallback_err)
+            ):
+                setup["auto_executable_path"] = fallback
+                return build_result(
+                    fallback_code, fallback_out, fallback_err, setup
+                )
+
+        # 2) Install Chrome for Testing once, then retry the original command.
+        if not _auto_install_enabled():
+            return build_result(returncode, out, err)
+        install_text = ""
+        install_ok = False
+        try:
+            async with self._install_lock:
+                install_code, install_out, install_err = await execute(
+                    [cli, "install"], env, AUTO_INSTALL_TIMEOUT_MS
+                )
+            install_text = combined(install_out, install_err)
+            install_ok = install_code == 0
+        except asyncio.TimeoutError:
+            install_text = f"自动安装浏览器超时（{AUTO_INSTALL_TIMEOUT_MS} ms）"
+        except OSError as exc:
+            install_text = f"无法执行自动安装：{exc}"
+        if not install_ok:
+            return setup_failure(install_text)
+
+        setup["auto_installed"] = True
+        try:
+            retry_code, retry_out, retry_err = await execute(argv, env, timeout_ms)
+        except (asyncio.TimeoutError, OSError) as exc:
+            return launch_error(exc)
+        if retry_code == 0:
+            return build_result(retry_code, retry_out, retry_err, setup)
+        if _missing_browser(combined(retry_out, retry_err)):
+            return setup_failure(install_text)
+        return build_result(retry_code, retry_out, retry_err, setup)

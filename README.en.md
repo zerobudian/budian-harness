@@ -6,7 +6,7 @@
 
 A lightweight local runtime that optimizes the agent and the substrate together.
 
-Current UI version: **1.0.5-1217**
+Current UI version: **1.0.6-1217**
 
 - **Model efficiency** — delta-only prompt updates, handoff compaction and per-model 384K economy mode.
 - **Tool safety** — real execution, approvals, interruption and replay.
@@ -69,6 +69,11 @@ Source: [`docs/optimization-report.md`](docs/optimization-report.md); verificati
 
 ## Changelog
 
+### 1.0.6-1217
+
+- The built-in browser now works out of the box: it automatically reuses system Chrome/Chromium; when missing, it first tries a Playwright-cached Chromium/headless shell, then runs `agent-browser install` and retries the original command. Disable auto-install with `BUDIAN_BROWSER_AUTO_INSTALL=0`.
+- Removed 69 historical UI-audit WebP screenshots (~3.1 MB) while keeping the audit conclusions and verification notes.
+
 ### 1.0.5-1217
 
 - Three independent memory layers: user instructions, model-maintained experience (`update_experience`) and the compaction summary, injected separately without cross-writing.
@@ -109,6 +114,7 @@ Source: [`docs/optimization-report.md`](docs/optimization-report.md); verificati
 - ACP does not yet support audio input or client-provided `mcpServers`.
 - Compaction token counts are estimates; original events are never deleted.
 - Remote device control is not available yet.
+- Linux ARM64 has no official Chrome for Testing: the built-in browser needs system Chromium or a Playwright-cached Chromium.
 
 ## Terms
 

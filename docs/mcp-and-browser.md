@@ -17,8 +17,12 @@ browser("get url")
   ref 语义、截图、trace、network、登录态全部由 CLI 负责。
 - 可执行文件解析顺序：`BUDIAN_BROWSER_CLI` → `third_party/agent-browser/bin` →
   `PATH` 中的 `agent-browser`。
-- 浏览器运行时（Chromium/Chrome）不在运行时下载：由桌面安装包附带，或用
-  `--executable-path` 指向系统浏览器。Linux ARM64 没有官方 Chrome for Testing。
+- 浏览器运行时优先复用系统 Chrome/Chromium（由 CLI 自动发现）。缺失时，工具先查找
+  本机 Playwright 缓存里的 Chromium/headless shell；仍找不到再运行一次
+  `agent-browser install` 并重试原命令。不会在后端启动时下载。
+- Linux ARM64 没有官方 Chrome for Testing 构建，该平台需系统 Chromium 或本机
+  Playwright Chromium；也可用 `--executable-path` / `AGENT_BROWSER_EXECUTABLE_PATH`
+  显式指定。自动安装可通过 `BUDIAN_BROWSER_AUTO_INSTALL=0` 关闭。
 
 ## MCP
 

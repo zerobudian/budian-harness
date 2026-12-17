@@ -7,7 +7,7 @@ from pathlib import Path
 import pytest
 
 from budian_harness.tools.base import ToolContext
-from budian_harness.tools.browser import BrowserTool, resolve_cli
+from budian_harness.tools.browser import BrowserTool, find_cached_browser, resolve_cli
 
 pytestmark = pytest.mark.asyncio
 
@@ -21,6 +21,26 @@ def _fake_cli(tmp_path: Path, body: str) -> Path:
     path.write_text("#!/usr/bin/env python3\n" + body, encoding="utf-8")
     path.chmod(0o755)
     return path
+
+
+def _logging_cli(tmp_path: Path, body: str, calls: Path) -> Path:
+    return _fake_cli(
+        tmp_path,
+        "import json, os, sys\n"
+        f"CALLS = {str(calls)!r}\n"
+        "with open(CALLS, 'a', encoding='utf-8') as f:\n"
+        "    f.write(json.dumps([sys.argv[1:], "
+        "os.environ.get('AGENT_BROWSER_EXECUTABLE_PATH')]) + '\\n')\n"
+        + body,
+    )
+
+
+def _read_calls(path: Path) -> list[list[object]]:
+    return [
+        json.loads(line)
+        for line in path.read_text(encoding="utf-8").splitlines()
+        if line.strip()
+    ]
 
 
 async def test_missing_cli_reports_actionable_error(tmp_path):
@@ -86,3 +106,126 @@ async def test_resolve_cli_prefers_env(monkeypatch, tmp_path):
     exe = _fake_cli(tmp_path, "print('hi')\n")
     monkeypatch.setenv("BUDIAN_BROWSER_CLI", str(exe))
     assert resolve_cli() == str(exe)
+
+
+async def test_missing_browser_reuses_cached_chromium(tmp_path, monkeypatch):
+    calls = tmp_path / "calls.jsonl"
+    cli = _logging_cli(
+        tmp_path,
+        "if not os.environ.get('AGENT_BROWSER_EXECUTABLE_PATH'):\n"
+        "    print('Chrome not found. Checked: agent-browser cache', file=sys.stderr)\n"
+        "    raise SystemExit(1)\n"
+        "print('Example Domain')\n",
+        calls,
+    )
+    monkeypatch.delenv("BUDIAN_BROWSER_AUTO_INSTALL", raising=False)
+    tool = BrowserTool(
+        cli_resolver=lambda: str(cli),
+        browser_finder=lambda: "/fake/cached-chromium",
+    )
+    result = await tool.run({"command": "get title"}, _ctx(tmp_path))
+    assert not result.is_error
+    assert result.data["auto_executable_path"] == "/fake/cached-chromium"
+    assert _read_calls(calls) == [
+        [["get", "title"], None],
+        [["get", "title"], "/fake/cached-chromium"],
+    ]
+
+
+async def test_missing_browser_auto_installs_and_retries(tmp_path, monkeypatch):
+    calls = tmp_path / "calls.jsonl"
+    marker = tmp_path / "installed"
+    marker_literal = repr(str(marker))
+    cli = _logging_cli(
+        tmp_path,
+        "if sys.argv[1:] == ['install']:\n"
+        f"    open({marker_literal}, 'w').write('ok')\n"
+        "    print('installed Chrome')\n"
+        "    raise SystemExit(0)\n"
+        f"if not os.path.exists({marker_literal}):\n"
+        "    print('Auto-launch failed: Chrome not found.', file=sys.stderr)\n"
+        "    raise SystemExit(1)\n"
+        "print('page ok')\n",
+        calls,
+    )
+    monkeypatch.delenv("BUDIAN_BROWSER_AUTO_INSTALL", raising=False)
+    tool = BrowserTool(cli_resolver=lambda: str(cli), browser_finder=lambda: None)
+    result = await tool.run({"command": "open example.com"}, _ctx(tmp_path))
+    assert not result.is_error
+    assert result.data["auto_installed"] is True
+    assert _read_calls(calls) == [
+        [["open", "example.com"], None],
+        [["install"], None],
+        [["open", "example.com"], None],
+    ]
+
+
+async def test_auto_install_can_be_disabled(tmp_path, monkeypatch):
+    calls = tmp_path / "calls.jsonl"
+    cli = _logging_cli(
+        tmp_path,
+        "print('Chrome not found.', file=sys.stderr)\nraise SystemExit(1)\n",
+        calls,
+    )
+    monkeypatch.setenv("BUDIAN_BROWSER_AUTO_INSTALL", "0")
+    tool = BrowserTool(cli_resolver=lambda: str(cli), browser_finder=lambda: None)
+    result = await tool.run({"command": "open example.com"}, _ctx(tmp_path))
+    assert result.is_error
+    assert "Chrome not found" in result.content
+    assert _read_calls(calls) == [[["open", "example.com"], None]]
+
+
+async def test_auto_install_failure_surfaces_guidance(tmp_path, monkeypatch):
+    calls = tmp_path / "calls.jsonl"
+    cli = _logging_cli(
+        tmp_path,
+        "if sys.argv[1:] == ['install']:\n"
+        "    print('Chrome for Testing does not provide Linux ARM64 builds.')\n"
+        "    raise SystemExit(1)\n"
+        "print('Chrome not found.', file=sys.stderr)\n"
+        "raise SystemExit(1)\n",
+        calls,
+    )
+    monkeypatch.delenv("BUDIAN_BROWSER_AUTO_INSTALL", raising=False)
+    tool = BrowserTool(cli_resolver=lambda: str(cli), browser_finder=lambda: None)
+    result = await tool.run({"command": "open example.com"}, _ctx(tmp_path))
+    assert result.is_error
+    assert result.data["setup_failed"] is True
+    assert "Chrome for Testing does not provide Linux ARM64 builds." in result.content
+    assert "--executable-path" in result.content
+    assert _read_calls(calls) == [
+        [["open", "example.com"], None],
+        [["install"], None],
+    ]
+
+
+async def test_explicit_browser_is_not_overridden(tmp_path, monkeypatch):
+    calls = tmp_path / "calls.jsonl"
+    cli = _logging_cli(
+        tmp_path,
+        "print('Chrome not found.', file=sys.stderr)\nraise SystemExit(1)\n",
+        calls,
+    )
+    monkeypatch.setenv("AGENT_BROWSER_EXECUTABLE_PATH", "/custom/chrome")
+    monkeypatch.delenv("BUDIAN_BROWSER_AUTO_INSTALL", raising=False)
+    tool = BrowserTool(
+        cli_resolver=lambda: str(cli),
+        browser_finder=lambda: "/cached/chrome",
+    )
+    result = await tool.run({"command": "open example.com"}, _ctx(tmp_path))
+    assert result.is_error
+    assert _read_calls(calls) == [[["open", "example.com"], "/custom/chrome"]]
+
+
+async def test_find_cached_browser_finds_playwright_headless_shell(tmp_path, monkeypatch):
+    executable = (
+        tmp_path
+        / "chromium_headless_shell-1259"
+        / "chrome-headless-shell-linux-arm64"
+        / "chrome-headless-shell"
+    )
+    executable.parent.mkdir(parents=True)
+    executable.write_text("", encoding="utf-8")
+    executable.chmod(0o755)
+    monkeypatch.setenv("PLAYWRIGHT_BROWSERS_PATH", str(tmp_path))
+    assert find_cached_browser() == str(executable)

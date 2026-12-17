@@ -27,6 +27,11 @@ export BUDIAN_BROWSER_CLI="$(command -v agent-browser)"
 （如 `@agent-browser/cli-linux-arm64-gnu`）。桌面安装包应把对应平台的
 `agent-browser` 二进制放进应用资源目录，并把 `BUDIAN_BROWSER_CLI` 指向它。
 
-浏览器运行时（Chrome for Testing）**不受 Linux ARM64 支持**：上游只提供
-x64 版本。桌面端需要在安装包里附带或复用系统 Chromium，并通过
-`--executable-path` 指定；本仓库不在运行时下载浏览器。
+浏览器运行时优先复用系统 Chrome/Chromium（CLI 自动发现）。后端 `browser`
+工具在首次需要且未找到浏览器时，会先查找本机 Playwright 缓存里的
+Chromium/headless shell；仍找不到再执行一次 `agent-browser install` 并重试，
+可用 `BUDIAN_BROWSER_AUTO_INSTALL=0` 关闭自动安装。该兜底不在后端启动时触发。
+
+Linux ARM64 没有官方 Chrome for Testing 构建，因此该平台需要系统 Chromium
+或本机 Playwright Chromium（也可通过 `--executable-path` 显式指定）。
+桌面安装包仍建议附带或复用系统 Chromium。
