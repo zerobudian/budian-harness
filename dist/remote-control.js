@@ -18,8 +18,6 @@
       "重试": "Retry",
       "当前服务只监听本机，无法接受局域网连接。请通过 start.sh 或桌面端启动后重试。": "This service listens on localhost only and cannot accept LAN connections. Start it via start.sh or the desktop app and try again.",
       "未检测到可用的局域网 IPv4 地址，请确认设备已连接 Wi-Fi 或局域网。": "No LAN IPv4 address was found. Check that this device is connected to Wi-Fi or a local network.",
-      "开启后，同一局域网内的设备可访问此电脑的工作区、对话与聊天能力。": "When on, devices on the same LAN can access this computer's workspaces, conversations and chat capabilities.",
-      "开启局域网共享前，请确认当前网络可信。": "Before enabling LAN sharing, make sure the current network is trusted.",
       "访问地址": "Access address",
       "复制": "Copy",
       "已复制": "Copied",
@@ -282,8 +280,7 @@
         : t("未检测到可用的局域网 IPv4 地址，请确认设备已连接 Wi-Fi 或局域网。");
     }
     var hero = '<div class="remote-hero"><div class="remote-hero-copy">' +
-      '<div class="remote-eyebrow">' + iconHtml("remote") + '<span>' + esc(t("远程控制")) + '</span></div>' +
-      '<h3>' + esc(t("局域网共享")) + '</h3>' +
+      '<h3 class="remote-hero-title">' + iconHtml("remote") + '<span>' + esc(t("局域网共享")) + '</span></h3>' +
       '<p>' + esc(t("让同一局域网内的设备通过浏览器访问这台电脑上的工作区、对话和聊天。")) + '</p>' +
       '</div>' + switchHtml(s) + '</div>';
     var body;
@@ -292,11 +289,9 @@
     } else if (s.enabled) {
       body = enabledHtml(s);
     } else {
-      body = '<p class="remote-note">' + esc(t("开启后，同一局域网内的设备可访问此电脑的工作区、对话与聊天能力。")) + '</p>' +
-        '<p class="remote-note warn"><strong>' + esc(t("安全提示")) + '</strong> ' +
+      body = '<p class="remote-note warn"><strong>' + esc(t("安全提示")) + '</strong> ' +
         esc(t("HTTP 明文传输：同一局域网中的其他人可能窃取或篡改消息、文件和工作区内容。")) + '</p>' +
-        (hostNote ? '<p class="remote-note warn">' + esc(hostNote) + '</p>' : "") +
-        '<p class="remote-note">' + esc(t("开启局域网共享前，请确认当前网络可信。")) + '</p>';
+        (hostNote ? '<p class="remote-note warn">' + esc(hostNote) + '</p>' : "");
     }
     rootEl.innerHTML = hero + body;
   }
