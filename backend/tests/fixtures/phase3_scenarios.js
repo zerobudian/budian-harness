@@ -212,6 +212,58 @@ async function scenarioConfirmDialog() {
   return { beforeDecision, afterConfirm, cancelPutBefore: beforeCancel, cancelPutAfter: afterCancel };
 }
 
+async function scenarioModelPreference() {
+  const providers = [
+    {
+      id: "p1", name: "P1", base_url: "https://a.example/v1", protocol: "openai-chat",
+      enabled: true,
+      models: [{ id: "m1", name: "m1", efforts: ["low", "high"], default_effort: "high", effort_field: "reasoning_effort" }],
+    },
+    {
+      id: "p2", name: "P2", base_url: "https://b.example/v1", protocol: "openai-chat",
+      enabled: true,
+      models: [{ id: "m2", name: "m2", efforts: ["low", "medium", "high"], default_effort: "high", effort_field: "reasoning_effort" }],
+    },
+  ];
+  const configured = JSON.stringify(providers);
+  const load = harness => {
+    for (const name of ["i18n.js", "app.js", "model-picker.js"]) harness.loadScript(name);
+  };
+
+  const h = createHarness();
+  load(h);
+  const saved = h.evalInContext(`(() => {
+    providerData.mode = "router";
+    providerData.configured = ${configured};
+    providerData.request = null;
+    model = "m1"; effort = "high"; pickerProviderId = "p1"; modelPreferenceRestored = false;
+    handleModelPickerAction("picker-provider", "p2");
+    handleModelPickerAction("picker-model", "m2");
+    updatePickerEffort(0, false);
+    return localStorage.getItem("budian-model-preference");
+  })()`);
+
+  // 重新加载页面：只保留 localStorage，模型目录再次从后端就绪。
+  const h2 = createHarness();
+  if (saved) h2.localStorage.setItem("budian-model-preference", saved);
+  load(h2);
+  const restored = JSON.parse(h2.evalInContext(`(() => {
+    providerData.mode = "router";
+    providerData.configured = ${configured};
+    providerData.request = null;
+    modelPreferenceRestored = false;
+    model = "m1"; effort = "high"; pickerProviderId = "p1";
+    renderStrip();
+    return JSON.stringify({
+      model,
+      effort,
+      providerId: pickerProviderId,
+      label: document.getElementById("modelControl").querySelector(".model-name")?.textContent || "",
+    });
+  })()`));
+  return { saved: saved ? JSON.parse(saved) : null, restored };
+}
+
 async function scenario202Race() {
   let resolvePost = null;
   const h = await bootBridge({
@@ -438,6 +490,7 @@ const SCENARIOS = {
   switch_race_compact: scenarioSwitchRaceCompact,
   diff_rendering: scenarioDiffRendering,
   confirm_dialog: scenarioConfirmDialog,
+  model_preference: scenarioModelPreference,
   send_202_race: scenario202Race,
   queue_withdraw_failure: scenarioQueueWithdrawFailure,
   reconnect: scenarioReconnect,

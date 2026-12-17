@@ -54,6 +54,17 @@ def test_switch_race_compact_targets_newly_selected_session():
     assert not any("/api/sessions/s1/" in url for url in data["compactUrls"]), data
 
 
+def test_model_preference_survives_reload():
+    data = _run("model_preference")
+    assert data["saved"] == {"model": "m2", "effort": "low", "providerId": "p2"}, data
+    assert data["restored"] == {
+        "model": "m2",
+        "effort": "low",
+        "providerId": "p2",
+        "label": "m2",
+    }, data
+
+
 def test_compaction_markers_live_replay_and_recovery():
     data = _run("compaction_markers")
     pending = data["pending"]

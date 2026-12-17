@@ -3029,6 +3029,7 @@ function applyModelSelection(modelId,effortId){
   if(wanted&&efforts.includes(wanted))effort=wanted;
   else if(!efforts.includes(effort))effort=efforts.at(-1)||effort;
   renderStrip();
+  try{if(typeof window.saveModelPreference==='function')window.saveModelPreference();}catch{}
   try{if(typeof renderSettings==='function'&&!$('settingsPage').hidden)renderSettings();}catch{}
   return changed;
 }
@@ -3362,8 +3363,8 @@ document.addEventListener('click', event=>{
     }
     case 'menu': openMenu(value,el);break;
     case 'permission': permission=value;renderStrip();if(value==='ask')document.querySelector('[data-do="approval"]')?.click();toast(value==='full'?t('已切换为完全权限'):t('已切换为自动审批'));break;
-    case 'model': { const [p,m]=value.split('|');model=m;providerIndex=Math.max(0,providers.findIndex(v=>v.name===p));efforts=[...configFor(m).efforts];if(!efforts.includes(effort))effort=efforts.at(-1);renderStrip();break; }
-    case 'effort': effort=value;renderStrip();break;
+    case 'model': { const [p,m]=value.split('|');model=m;providerIndex=Math.max(0,providers.findIndex(v=>v.name===p));efforts=[...configFor(m).efforts];if(!efforts.includes(effort))effort=efforts.at(-1);renderStrip();try{if(typeof window.saveModelPreference==='function')window.saveModelPreference();}catch{}break; }
+    case 'effort': effort=value;renderStrip();try{if(typeof window.saveModelPreference==='function')window.saveModelPreference();}catch{}break;
     case 'compress': compressContext();break;
     case 'goal': openInspector('goal');break;
     case 'edit-goal': goalDialog();$('goalForm')?.elements.goal.focus();break;

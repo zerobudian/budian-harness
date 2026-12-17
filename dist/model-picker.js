@@ -29,6 +29,28 @@ const providerData={mode:'loading',catalog:null,configured:null,hasKey:false,sou
 const quotaCache = new Map();
 let pickerAnchor = null;
 let pickerProviderId = null;
+// 记住用户选过的模型、思考强度和供应商；只在显式选择时写入，刷新后由 pickerModel 恢复。
+const MODEL_PREF_KEY='budian-model-preference';
+let modelPreferenceRestored=false;
+function readModelPreference(){
+  try{
+    const saved=JSON.parse(localStorage.getItem(MODEL_PREF_KEY)||'null');
+    if(!saved||typeof saved!=='object')return null;
+    const modelId=typeof saved.model==='string'?saved.model.trim():'';
+    if(!modelId)return null;
+    return {
+      model:modelId,
+      effort:typeof saved.effort==='string'?saved.effort:'',
+      providerId:typeof saved.providerId==='string'?saved.providerId:''
+    };
+  }catch{return null;}
+}
+function saveModelPreference(){
+  if(!model)return;
+  try{localStorage.setItem(MODEL_PREF_KEY,JSON.stringify({model,effort,providerId:pickerProviderId||''}));}catch{}
+  modelPreferenceRestored=true;
+}
+window.saveModelPreference=saveModelPreference;
 const providerModes={mock:t('模拟后端'),deepseek:t('DeepSeek 直连'),'opencode-go':t('OpenCode Go 直连'),router:t('自定义路由')};
 const effortLabels = {none:'None',minimal:'Minimal',low:'Low',medium:'Medium',high:'High',xhigh:'Xhigh',max:'Max',ultra:'Ultra'};
 // [x%, y%, 头部直径, 亮度种子, 尾焰长度px]。v6：20 颗火箭里 4 颗是长而亮的主力（最长 82px），
@@ -222,6 +244,24 @@ function presetModelCapability(preset,id) {
 
 function pickerModel() {
   const choices=pickerProviders();
+  let restoredNow=false;
+  if(!modelPreferenceRestored&&!['loading','unavailable'].includes(providerData.mode)){
+    const saved=readModelPreference();
+    if(saved){
+      // 先按供应商 id + 模型恢复；供应商被删/改名时再按模型 id 找当前可用项。
+      const provider=choices.find(p=>p.id===saved.providerId&&p.models.some(m=>m.id===saved.model))||
+        choices.find(p=>p.models.some(m=>m.id===saved.model));
+      if(provider){
+        pickerProviderId=provider.id;
+        model=saved.model;
+        effort=saved.effort||'';
+        modelPreferenceRestored=true;
+        restoredNow=true;
+      }
+    }else{
+      modelPreferenceRestored=true;
+    }
+  }
   const provider=choices.find(p=>p.id===pickerProviderId&&p.models.some(m=>m.id===model))||
     choices.find(p=>p.models.some(m=>m.id===model))||choices.find(p=>p.id===pickerProviderId)||choices[0];
   const selected=provider?.models.find(m=>m.id===model)||provider?.models[0];
@@ -231,6 +271,7 @@ function pickerModel() {
   pickerProviderId=provider?.id||null;
   const legacyIndex=providers.findIndex(p=>p.id===pickerProviderId);
   if(legacyIndex>=0)providerIndex=legacyIndex;
+  if(restoredNow)saveModelPreference();
   return provider;
 }
 
@@ -375,6 +416,7 @@ function openModelPicker(anchor=$('modelControl')) {
   }
   const provider = pickerModel();
   renderStrip();
+  saveModelPreference();
   menu(anchor,pickerContents(provider));
   $('modelControl').setAttribute('aria-expanded','true');
   $('modelControl').setAttribute('aria-haspopup','dialog');
@@ -418,6 +460,7 @@ function updatePickerEffort(value,live=false) {
     $('effortRange').setAttribute('aria-valuetext',effortLabels[effort]||effort);
   }
   renderStrip();
+  if(!live)saveModelPreference();
 }
 
 function formatQuotaReset(resetAt) {
