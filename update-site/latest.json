@@ -2,18 +2,27 @@
   "schema": 1,
   "product": "budian-harness",
   "channel": "stable",
-  "version": "1.0.5-1217",
-  "released_at": "2026-12-17T02:32:37+08:00",
-  "commit": "8a362d990101a27e718f8b271a487bed08b09a75",
+  "version": "1.0.6-1217",
+  "released_at": "2026-12-17T10:30:57+08:00",
+  "commit": "a471ebfcffe3a7724d92627302165cec1e6516b4",
   "source": {
     "type": "github-archive",
     "repo": "https://github.com/zerobudian/budian-harness",
-    "url": "https://github.com/zerobudian/budian-harness/archive/8a362d990101a27e718f8b271a487bed08b09a75.tar.gz",
+    "url": "https://github.com/zerobudian/budian-harness/archive/a471ebfcffe3a7724d92627302165cec1e6516b4.tar.gz",
     "branch": "main",
-    "commit": "8a362d990101a27e718f8b271a487bed08b09a75",
-    "sha256": "bc503ecd78bb42c8da560c9d95f732e8dd7f49b54e4dfc63a29432a6aa00ac0c"
+    "commit": "a471ebfcffe3a7724d92627302165cec1e6516b4",
+    "sha256": "e69bb5f99ae46c768c032cc29a311a050373e757e0e8fc464d4be11420ad546b"
   },
   "changelog": [
+    {
+      "version": "1.0.6-1217",
+      "date": "2026-12-17",
+      "changes": [
+        "内置浏览器自动复用系统 Chrome/Chromium，缺失时使用 Playwright 缓存或自动安装",
+        "./start.sh 首次运行自动准备固定版本的 agent-browser CLI；桌面构建把 CLI 原生二进制打入 sidecar",
+        "清理 69 张历史 UI 审计 WebP 截图（约 3.1 MB）"
+      ]
+    },
     {
       "version": "1.0.5-1217",
       "date": "2026-12-17",

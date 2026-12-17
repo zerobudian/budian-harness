@@ -30,13 +30,21 @@
     <article>
       <h1>budian harness 更新检查</h1>
       <p>供客户端每日读取版本号与更新日志；机器可读清单位于 <a href="latest.json">latest.json</a>。</p>
-      <div class="version" id="version">1.0.5-1217</div>
+      <div class="version" id="version">1.0.6-1217</div>
       <h2>当前发布</h2>
       <p>发布日期：<code>2026-12-17</code></p>
-      <p>源码提交：<code>8a362d990101a27e718f8b271a487bed08b09a75</code></p>
-      <p>源码包 sha256：<code>bc503ecd78bb42c8da560c9d95f732e8dd7f49b54e4dfc63a29432a6aa00ac0c</code></p>
+      <p>源码提交：<code>a471ebfcffe3a7724d92627302165cec1e6516b4</code></p>
+      <p>源码包 sha256：<code>e69bb5f99ae46c768c032cc29a311a050373e757e0e8fc464d4be11420ad546b</code></p>
       <h2>更新日志</h2>
       <div id="changelog">
+        <div class="entry">
+          <strong>1.0.6-1217</strong> <span class="meta">2026-12-17</span>
+          <ul>
+            <li>内置浏览器自动复用系统 Chrome/Chromium，缺失时使用 Playwright 缓存或自动安装</li>
+            <li>./start.sh 首次运行自动准备固定版本的 agent-browser CLI；桌面构建把 CLI 原生二进制打入 sidecar</li>
+            <li>清理 69 张历史 UI 审计 WebP 截图（约 3.1 MB）</li>
+          </ul>
+        </div>
         <div class="entry">
           <strong>1.0.5-1217</strong> <span class="meta">2026-12-17</span>
           <ul>
@@ -74,7 +82,7 @@
       <div class="links">
         <a href="https://github.com/zerobudian/budian-harness">GitHub 仓库</a>
         <a href="latest.json">latest.json</a>
-        <a href="https://github.com/zerobudian/budian-harness/archive/8a362d990101a27e718f8b271a487bed08b09a75.tar.gz">源码压缩包</a>
+        <a href="https://github.com/zerobudian/budian-harness/archive/a471ebfcffe3a7724d92627302165cec1e6516b4.tar.gz">源码压缩包</a>
       </div>
     </article>
   </main>
