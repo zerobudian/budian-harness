@@ -2960,6 +2960,9 @@
         image: Boolean(model.image),
         native_search: Boolean(model.native_search),
         efforts: Array.isArray(model.efforts) && model.efforts.length ? model.efforts.map(String) : [],
+        native_efforts: Array.isArray(model.native_efforts) ? model.native_efforts.map(String) : null,
+        available_efforts: Array.isArray(model.available_efforts) ? model.available_efforts.map(String) : null,
+        effort_tiers: model.effort_tiers && typeof model.effort_tiers === "object" ? model.effort_tiers : null,
         protocol: model.protocol ? String(model.protocol) : null
       });
     });
@@ -2975,9 +2978,22 @@
         context: Number(meta.context) > 0 ? Number(meta.context) : 1000000,
         image: Boolean(meta.image),
         search: Boolean(meta.native_search),
-        efforts: Array.isArray(meta.efforts) && meta.efforts.length ? meta.efforts.slice() : ["low", "high", "max"]
+        efforts: Array.isArray(meta.native_efforts) && meta.native_efforts.length
+          ? meta.native_efforts.slice()
+          : (Array.isArray(meta.efforts) && meta.efforts.length ? meta.efforts.slice() : ["low", "high", "max"]),
+        available_efforts: Array.isArray(meta.available_efforts) && meta.available_efforts.length
+          ? meta.available_efforts.slice()
+          : (Array.isArray(meta.efforts) && meta.efforts.length ? meta.efforts.slice() : ["low", "high", "max"]),
+        effort_tiers: meta.effort_tiers || null
       };
     });
+  }
+
+  function bridgeEffortLevels(config) {
+    const source = config && Array.isArray(config.available_efforts) && config.available_efforts.length
+      ? config.available_efforts
+      : (config && Array.isArray(config.efforts) ? config.efforts : []);
+    return [...new Set(source.map(String).filter(Boolean))];
   }
 
   function refreshEffortsFromConfig() {
@@ -2986,12 +3002,7 @@
     if (!modelName || !configFn) return;
     let config = null;
     try { config = configFn(modelName); } catch (e) { warn("configFor", e); }
-    const levels = config && Array.isArray(config.efforts) ? config.efforts.slice() : [];
-    // 与模型选择器保持一致：上层配置只说 max 时，前端仍保留合成的 ultra / persistent 档。
-    if (levels.includes("max")) {
-      if (!levels.includes("ultra")) levels.push("ultra");
-      if (!levels.includes("persistent")) levels.push("persistent");
-    }
+    const levels = bridgeEffortLevels(config);
     if (!levels.length) return;
     A.efforts = levels;
     const current = A.effort;
@@ -3110,15 +3121,10 @@
           context: Number(item.context) > 0 ? Number(item.context) : 1000000,
           image: Array.isArray(item.input_modalities) && item.input_modalities.some(type => type === "image" || (typeof type === "string" && type.startsWith("image/"))),
           search: Boolean(item.native_search),
-          efforts: (() => {
-            const list = Array.isArray(item.efforts) && item.efforts.length ? item.efforts.map(String) : ["high"];
-            // PRD P5：滑杆在 Max 之上再加 Ultra / Persistent；API 侧由 runtime 映射
-            if (list.includes("max")) {
-              if (!list.includes("ultra")) list.push("ultra");
-              if (!list.includes("persistent")) list.push("persistent");
-            }
-            return list;
-          })(),
+          efforts: Array.isArray(item.efforts) && item.efforts.length ? item.efforts.map(String) : ["high"],
+          native_efforts: Array.isArray(item.native_efforts) ? item.native_efforts.map(String) : null,
+          available_efforts: Array.isArray(item.available_efforts) ? item.available_efforts.map(String) : null,
+          effort_tiers: item.effort_tiers && typeof item.effort_tiers === "object" ? item.effort_tiers : null,
         };
         configs[key] = Object.assign({}, configs[key], config);
         bridge.modelMeta.set(key, {
@@ -3127,6 +3133,9 @@
           image: config.image,
           native_search: config.search,
           efforts: config.efforts.slice(),
+          native_efforts: config.native_efforts ? config.native_efforts.slice() : null,
+          available_efforts: config.available_efforts ? config.available_efforts.slice() : null,
+          effort_tiers: config.effort_tiers,
           protocol: item.protocol ? String(item.protocol) : null,
         });
       });
@@ -3147,11 +3156,7 @@
       if (!current.models.includes(A.model)) A.model = current.models[0] || "";
       const config = A.model ? A.configFor && A.configFor(A.model) : null;
       if (config) {
-        A.efforts = config.efforts.slice();
-        if (A.efforts.includes("max")) {
-          if (!A.efforts.includes("ultra")) A.efforts.push("ultra");
-          if (!A.efforts.includes("persistent")) A.efforts.push("persistent");
-        }
+        A.efforts = bridgeEffortLevels(config);
         if (!A.efforts.includes(A.effort)) A.effort = A.efforts[A.efforts.length - 1] || "";
       }
     }
@@ -3165,10 +3170,13 @@
       const key = id + "/" + String(modelId);
       const config = configs[key] || {};
       const meta = bridge.modelMeta.get(key) || {};
-      const efforts = (Array.isArray(config.efforts) && config.efforts.length
-        ? config.efforts.map(String)
-        : (Array.isArray(meta.efforts) && meta.efforts.length ? meta.efforts.slice() : ["high"])
-      ).filter(level => level !== "ultra" && level !== "persistent");
+      const efforts = (Array.isArray(config.native_efforts) && config.native_efforts.length
+        ? config.native_efforts.map(String)
+        : (Array.isArray(meta.native_efforts) && meta.native_efforts.length
+          ? meta.native_efforts.map(String)
+          : (Array.isArray(config.efforts) && config.efforts.length
+            ? config.efforts.map(String)
+            : (Array.isArray(meta.efforts) && meta.efforts.length ? meta.efforts.slice() : ["high"]))));
       const context = Number(config.context) > 0 ? Number(config.context)
         : (Number(meta.context) > 0 ? Number(meta.context) : 1000000);
       return {

@@ -25,6 +25,7 @@ from .experience import (
 )
 from .ids import new_id
 from .media import MediaError, build_content, image_part
+from .model_capabilities import SYNTHETIC_EFFORTS, prompt_mode, wire_effort
 from .permissions import PermissionManager
 from .prompt_guidance import (
     PERSISTENT_BUDGET_SECONDS,
@@ -361,6 +362,7 @@ def build_system_prompt(
     skills: list[dict[str, Any]] | None = None,
     model: str | None = None,
     effort: str | None = None,
+    transport_effort: str | None = None,
     language: str = "zh",
     app_version: str | None = None,
     custom_instructions: str = "",
@@ -423,6 +425,7 @@ def build_system_prompt(
             is_child=bool(parent_session_id),
             model=model,
             effort=effort,
+            transport_effort=transport_effort,
         )
     )
     agents_md = _read_agents_md(workspace)
@@ -1915,7 +1918,7 @@ class Runtime:
             # run and refreshed every 12h. Subagents never get their own budget.
             persistent_budget_anchor: datetime | None = (
                 datetime.now(timezone.utc)
-                if effort == "persistent" and not parent_session_id
+                if prompt_mode(effort) == "persistent" and not parent_session_id
                 else None
             )
             if agent_permission == "read-only":
@@ -1958,7 +1961,7 @@ class Runtime:
                             "do not guess page content from memory. If you need to search and native search is unavailable, tell the user about the limitation."
                         )
                     transport_effort = effort
-                    if effort in ("ultra", "persistent"):
+                    if effort in SYNTHETIC_EFFORTS:
                         supported: list[str] = []
                         for provider_config in (self.provider_router.store.list_providers()
                                                 if self.provider_router is not None else []):
@@ -1968,14 +1971,9 @@ class Runtime:
                                     break
                             if supported:
                                 break
-                        if effort == "ultra":
-                            transport_effort = "high" if "high" in supported else (supported[-1] if supported else "high")
-                        else:
-                            # 持续档在 Ultra 之上：传输优先用 max（最大思考），
-                            # 模型不支持 max 时退回最高支持档，未知时保守用 high。
-                            # 行为差异由 persistent 提示词与时间预算提供，不发明
-                            # 供应商不认识的 maxthink 字符串。
-                            transport_effort = "max" if "max" in supported else (supported[-1] if supported else "high")
+                        # 行为档的 wire 映射由 model_capabilities 统一决定：
+                        # Ultra → high；Persistent → max（缺省退回最高支持档/high）。
+                        transport_effort = wire_effort(effort, supported)
                     provider = self.provider
                     if self.provider_router is not None:
                         try:
@@ -2129,7 +2127,7 @@ class Runtime:
                 experience_block = frozen_block.get("experience_block") or ""
                 roster = self._agent_roster(session_id, agent_descriptions)
                 persistent_budget = None
-                if effort == "persistent" and not parent_session_id:
+                if prompt_mode(effort) == "persistent" and not parent_session_id:
                     now_utc = datetime.now(timezone.utc)
                     if persistent_budget_anchor is None:
                         persistent_budget_anchor = now_utc
@@ -2171,10 +2169,11 @@ class Runtime:
                 # P2-06：模型目录的 output 上限传给供应商（不再让适配器各自硬编码）。
                 max_output_tokens = self.provider_router.output_limit(model) if self.provider_router is not None else None
                 base_system_prompt = build_system_prompt(
-                    workspace, ultra=effort == "ultra",
+                    workspace, ultra=prompt_mode(effort) == "ultra",
                     agent_name=session.get("agent_name"), agent_permission=agent_permission,
                     parent_session_id=parent_session_id, skills=frozen_block["skills"],
-                    model=model, effort=effort, language=self._session_language(session_id),
+                    model=model, effort=effort, transport_effort=transport_effort,
+                    language=self._session_language(session_id),
                     app_version=self.app_version,
                     custom_instructions=self._custom_instructions(),
                     mcp_servers=frozen_block["mcp"],

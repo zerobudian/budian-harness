@@ -70,6 +70,7 @@ from .directives import (
     from_event as directives_from_event,
     merge_update as merge_directives,
 )
+from .model_capabilities import effort_capabilities
 from .questions import QuestionError
 from .session_stats import StatsAccumulator, collect_session_stats
 from .skills import SkillError, SkillManager
@@ -378,6 +379,7 @@ def _provider_payload(
                 "image": model.image,
                 "native_search": model.native_search,
                 "efforts": model.efforts,
+                **effort_capabilities(model.efforts),
                 "default_effort": model.default_effort,
                 "protocol": model.protocol,
                 "effort_field": effective_effort_field(
@@ -568,6 +570,7 @@ def create_app(
                     "output": model.output,
                     "input_modalities": ["text"] + (["image"] if model.image else []),
                     "efforts": model.efforts,
+                    **effort_capabilities(model.efforts),
                     "default_effort": model.default_effort,
                     "source": "settings",
                 }
@@ -1479,6 +1482,8 @@ def create_app(
                 for model in provider.models
                 if model.enabled
             ]
+            for item in items:
+                item.update(effort_capabilities(item.get("efforts") or []))
             return {"models": items, "source": "settings"}
         catalog = app.state.deepseek_catalog if settings.provider == "deepseek" else app.state.catalog
         items, source = await catalog.list_models(
@@ -1509,6 +1514,8 @@ def create_app(
                 runtime.model_contexts[item["id"]] = effective_context(
                     item["context"], item.get("economy_context")
                 )
+        for item in items:
+            item.update(effort_capabilities(item.get("efforts") or []))
         return {"models": items, "source": source}
 
     @app.post("/api/sessions", dependencies=[Depends(auth)])

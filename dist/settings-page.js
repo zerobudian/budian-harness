@@ -271,8 +271,15 @@ function selectSettingsProvider(id){
   settingsDraft={
     id:provider.id,name:memo.name??provider.name,base_url:memo.base_url??provider.base_url,protocol:memo.protocol??provider.protocol,
     enabled:provider.enabled!==false,api_key_configured:provider.api_key_configured===true,
-    models:provider.models.map(m=>({...m,efforts:modelEffortLevels(m)}))
+    models:provider.models.map(m=>({...m,efforts:modelNativeEffortLevels(m)}))
   };
+}
+
+function modelNativeEffortLevels(config){
+  const source=Array.isArray(config?.native_efforts)&&config.native_efforts.length
+    ?config.native_efforts
+    :(Array.isArray(config?.efforts)?config.efforts:[]);
+  return [...new Set(source.filter(level=>typeof level==='string'&&level.trim()))];
 }
 
 function stashProviderForm() {
@@ -789,7 +796,7 @@ function modelDialog(index){
   if(!settingsDraft||settingsBusy)return;
   stashProviderForm();
   const config=settingsDraft.models[index];
-  modelEditLevels=modelEffortLevels(config);
+  modelEditLevels=modelNativeEffortLevels(config);
   const searchAllowed=nativeSearchAllowed(settingsDraft);
   const searchNotice=isGoProvider(settingsDraft)?t('OpenCode Go 不提供原生搜索。网页搜索工具需要后端单独配置 DeepSeek Key。'):
     !searchAllowed?t('仅 DeepSeek 官方 API 主机支持原生搜索。'):t('原生搜索使用 DeepSeek 官方 API。');
@@ -1063,8 +1070,7 @@ function handleSettingsPageSubmit(form,data) {
     const previous=settingsDraft.models[index];
     const config={id,name:previous?.id===id?previous.name:id,context,output:previous?.output??null,
       image:data.has('image'),native_search:nativeSearchAllowed(settingsDraft)&&data.has('search'),
-      // ultra / persistent 是行为档（API 侧分别发 high / max），不能写进供应商配置。
-      efforts:[...modelEditLevels].filter(level=>level!=='ultra'&&level!=='persistent'),default_effort:(()=>{const kept=modelEditLevels.filter(level=>level!=='ultra'&&level!=='persistent');return kept.includes(previous?.default_effort)?previous.default_effort:kept[0]||'high';})(),
+      efforts:[...modelEditLevels],default_effort:(()=>{const kept=modelEditLevels;return kept.includes(previous?.default_effort)?previous.default_effort:kept[0]||'high';})(),
       protocol:data.get('protocol')||null,effort_field:String(data.get('effort_field')||'').trim()||null,economy_context:data.has('economy'),enabled:data.has('enabled')};
     if(index===-1)settingsDraft.models.push(config);else settingsDraft.models[index]=config;
     renderSettings();toast(t('模型已加入草稿，保存供应商后生效'));return true;

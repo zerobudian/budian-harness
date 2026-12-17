@@ -20,6 +20,7 @@ from uuid import uuid4
 
 from .config import Settings
 from .media import DEFAULT_MAX_IMAGE_BYTES, MediaError
+from .model_capabilities import available_efforts
 from .runtime import ActiveRunError, BudgetedEventQueue, Runtime
 from .store import EventStore
 
@@ -47,14 +48,8 @@ _IMAGE_EXTENSIONS = {
 
 
 def _declared_efforts(efforts: Any) -> list[str]:
-    declared = [str(effort) for effort in (efforts or [])]
-    # Ultra / Persistent 是行为档：ACP 必须把它们作为可选项声明。
-    if "max" in declared:
-        if "ultra" not in declared:
-            declared.append("ultra")
-        if "persistent" not in declared:
-            declared.append("persistent")
-    return declared
+    # 统一由后端模型能力模块派生行为档（Ultra / Persistent）。
+    return available_efforts(efforts)
 
 
 class AcpError(Exception):

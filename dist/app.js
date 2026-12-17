@@ -3017,13 +3017,10 @@ function resolveSlashModelArgument(argument){
 // /model 的实际状态同步：providerIndex/model/efforts/effort 一起改，再重绘模型条。
 // 后端 run.started 与本地 demo 都走这里，避免下一条消息继续发旧模型。
 function effortLevelsFor(config){
-  const levels=Array.isArray(config?.efforts)?config.efforts.map(String):[];
-  // ultra / persistent 是前端合成的行为档，不写进供应商配置；同步档位时不能把它们洗成 max。
-  if(levels.includes('max')){
-    if(!levels.includes('ultra'))levels.push('ultra');
-    if(!levels.includes('persistent'))levels.push('persistent');
-  }
-  return levels;
+  const source=Array.isArray(config?.available_efforts)&&config.available_efforts.length
+    ?config.available_efforts
+    :(Array.isArray(config?.efforts)?config.efforts:[]);
+  return [...new Set(source.map(String).filter(Boolean))];
 }
 function applyModelSelection(modelId,effortId){
   const id=String(modelId||'').trim();

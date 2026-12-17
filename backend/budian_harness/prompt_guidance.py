@@ -12,6 +12,8 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 
+from .model_capabilities import prompt_mode, wire_effort
+
 # Ultra mode tuning text, verbatim from the user (2026-12-05).
 # Do not paraphrase: tests assert these markers and the user owns the wording.
 ULTRA_MODE_TUNING = """# Ultra Mode
@@ -381,7 +383,7 @@ def effort_tuning_guidance(effort: str | None) -> str:
     read as permission to skip tools or verification. Unknown/empty effort still
     gets the discipline block (the contract applies regardless of tier).
     """
-    if effort and effort.lower() in {"ultra", "persistent"}:
+    if prompt_mode(effort) in {"ultra", "persistent"}:
         return ""
     tier = EFFORT_TUNING.get((effort or "").lower(), "")
     if tier:
@@ -389,7 +391,12 @@ def effort_tuning_guidance(effort: str | None) -> str:
     return EFFORT_DISCIPLINE
 
 
-def model_effort_guidance(model: str | None, effort: str | None) -> str:
+def model_effort_guidance(
+    model: str | None,
+    effort: str | None,
+    *,
+    transport_effort: str | None = None,
+) -> str:
     """Model/effort note for the prompt (the 'harness x model' coordination).
 
     "ultra" is a behavior-level mode (it injects the agents-team tuning
@@ -403,17 +410,14 @@ def model_effort_guidance(model: str | None, effort: str | None) -> str:
     lines = ["## Current model and reasoning effort", f"- Current model: {model}"]
     if effort:
         shown = effort
-        transport = (
-            "high" if effort == "ultra"
-            else "max" if effort == "persistent"
-            else effort
-        )
+        mode = prompt_mode(effort)
+        transport = transport_effort or wire_effort(effort)
         lines.append(f"- Current reasoning effort tier: {shown} (wire value: {transport})")
-        if effort == "ultra":
+        if mode == "ultra":
             lines.append(
                 "- Ultra is the highest fixed-effort behavior tier below Persistent: it mounts the agents-team collaboration prompt (behavior level), proactively decomposes and delegates, compares approaches and edge cases more deeply, and arranges stricter tests and audits. It is not a new API parameter; the wire effort is fixed at high to avoid overthinking and overspending."
             )
-        elif effort == "persistent":
+        elif mode == "persistent":
             lines.append(
                 "- persistent is the highest tier, above Ultra: it inherits Ultra's agents-team collaboration prompt and uses the maximum wire effort (max, or the highest supported effort when max is unavailable). persistent is a behavior tier, not a new API field. A time budget may be supplied in the session context."
             )
@@ -427,6 +431,7 @@ def build_guidance(
     is_child: bool = False,
     model: str | None = None,
     effort: str | None = None,
+    transport_effort: str | None = None,
 ) -> str:
     """Compose the behavior-guidance block appended to the system prompt.
 
@@ -445,10 +450,10 @@ def build_guidance(
     else:
         parts.append(DELEGATION_POLICY)
     parts.append(REPORTING)
-    note = model_effort_guidance(model, effort)
+    note = model_effort_guidance(model, effort, transport_effort=transport_effort)
     if note:
         parts.append(note)
-    persistent = (effort or "").lower() == "persistent"
+    persistent = prompt_mode(effort) == "persistent"
     if ultra or persistent:
         parts.append(ULTRA_MODE_TUNING)
         if persistent:

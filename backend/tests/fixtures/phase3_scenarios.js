@@ -272,7 +272,7 @@ async function scenarioUltraAfterRunStarted() {
     providerData.configured = [{
       id: "p1", name: "P1", base_url: "https://a.example/v1", protocol: "openai-chat",
       enabled: true,
-      models: [{ id: "m1", name: "m1", efforts: ["low", "high", "max"], default_effort: "high", effort_field: "reasoning_effort" }],
+      models: [{ id: "m1", name: "m1", efforts: ["low", "high", "max"], available_efforts: ["low", "high", "max", "ultra"], default_effort: "high", effort_field: "reasoning_effort" }],
     }];
     providerData.request = null;
     providers.length = 0;
@@ -280,7 +280,7 @@ async function scenarioUltraAfterRunStarted() {
     providerIndex = 0;
     modelConfigs["p1/m1"] = {
       context: 1000000, image: true, search: false,
-      efforts: ["low", "high", "max"], effort_field: "reasoning_effort",
+      efforts: ["low", "high", "max"], available_efforts: ["low", "high", "max", "ultra"], effort_field: "reasoning_effort",
     };
     model = "m1"; effort = "ultra"; efforts = ["low", "high", "max", "ultra"];
     modelPreferenceRestored = false;
@@ -304,7 +304,7 @@ async function scenarioPersistentAfterRunStarted() {
     providerData.configured = [{
       id: "p1", name: "P1", base_url: "https://a.example/v1", protocol: "openai-chat",
       enabled: true,
-      models: [{ id: "m1", name: "m1", efforts: ["low", "high", "max"], default_effort: "high", effort_field: "reasoning_effort" }],
+      models: [{ id: "m1", name: "m1", efforts: ["low", "high", "max"], available_efforts: ["low", "high", "max", "ultra", "persistent"], default_effort: "high", effort_field: "reasoning_effort" }],
     }];
     providerData.request = null;
     providers.length = 0;
@@ -312,7 +312,7 @@ async function scenarioPersistentAfterRunStarted() {
     providerIndex = 0;
     modelConfigs["p1/m1"] = {
       context: 1000000, image: true, search: false,
-      efforts: ["low", "high", "max"], effort_field: "reasoning_effort",
+      efforts: ["low", "high", "max"], available_efforts: ["low", "high", "max", "ultra", "persistent"], effort_field: "reasoning_effort",
     };
     model = "m1"; effort = "persistent"; efforts = ["low", "high", "max", "ultra", "persistent"];
     modelPreferenceRestored = false;

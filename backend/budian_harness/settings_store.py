@@ -22,6 +22,8 @@ from typing import Any, Literal, Protocol
 from urllib.parse import urlsplit
 from uuid import uuid4
 
+from .model_capabilities import BEHAVIOR_EFFORTS
+
 ProtocolName = Literal["openai-chat", "openai-responses", "anthropic-messages"]
 
 PROTOCOLS: frozenset[str] = frozenset(
@@ -997,15 +999,14 @@ class SettingsStore:
 
             # ultra / persistent 是行为档（挂载提示词；API 侧分别发 high / max），
             # 不落进供应商配置。
-            synthetic_efforts = {"ultra", "persistent"}
             for model in candidate.models:
-                if any(level in synthetic_efforts for level in model.efforts):
-                    kept = [level for level in model.efforts if level not in synthetic_efforts]
+                if any(level in BEHAVIOR_EFFORTS for level in model.efforts):
+                    kept = [level for level in model.efforts if level not in BEHAVIOR_EFFORTS]
                     if not kept:
                         raise SettingsError(
                             f"model {model.id!r} 只配置了行为档（ultra/persistent）；行为档不能持久化，请至少保留一个原生档位"
                         )
-                    if model.default_effort in synthetic_efforts:
+                    if model.default_effort in BEHAVIOR_EFFORTS:
                         model.default_effort = kept[-1]
                     model.efforts = kept
             validated = _validate_provider(candidate, self.max_models)

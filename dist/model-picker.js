@@ -175,12 +175,10 @@ function nativeSearchAllowed(provider) {
 }
 
 function modelEffortLevels(config) {
-  const levels=Array.isArray(config?.efforts)?[...new Set(config.efforts.filter(level=>typeof level==='string'&&level.trim()))]:[];
-  if(levels.includes('max')){
-    if(!levels.includes('ultra'))levels.push('ultra');
-    if(!levels.includes('persistent'))levels.push('persistent');
-  }
-  return levels;
+  const source=Array.isArray(config?.available_efforts)&&config.available_efforts.length
+    ?config.available_efforts
+    :(Array.isArray(config?.efforts)?config.efforts:[]);
+  return [...new Set(source.filter(level=>typeof level==='string'&&level.trim()))];
 }
 
 // Anthropic / Responses carry effort through protocol-defined fields.  A
