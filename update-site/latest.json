@@ -2,18 +2,31 @@
   "schema": 1,
   "product": "budian-harness",
   "channel": "stable",
-  "version": "1.1.5-1218",
-  "released_at": "2026-12-18T02:30:32+08:00",
-  "commit": "f7d9e3018e5265cd9eb356ccfec74dea59c9b8b8",
+  "version": "1.2.0-1219",
+  "released_at": "2026-12-18T16:37:27+08:00",
+  "commit": "971a51c0d2fd080a1edad175ad64bb00495dae72",
   "source": {
     "type": "github-archive",
     "repo": "https://github.com/zerobudian/budian-harness",
-    "url": "https://github.com/zerobudian/budian-harness/archive/f7d9e3018e5265cd9eb356ccfec74dea59c9b8b8.tar.gz",
+    "url": "https://github.com/zerobudian/budian-harness/archive/971a51c0d2fd080a1edad175ad64bb00495dae72.tar.gz",
     "branch": "main",
-    "commit": "f7d9e3018e5265cd9eb356ccfec74dea59c9b8b8",
-    "sha256": "b19f752b8e4399d2519101c6e4b264f0ee6d1b871d12dc2192f3bf471b1f92b1"
+    "commit": "971a51c0d2fd080a1edad175ad64bb00495dae72",
+    "sha256": "5a0fe38f057b81aedbaa935fa402b0959d888ab13eb93ae1d470c7e14382c1d0"
   },
   "changelog": [
+    {
+      "version": "1.2.0-1219",
+      "date": "2026-12-18",
+      "changes": [
+        "新增 Ultra Agents Team：派发必须交代背景、角色、所需上下文、干活内容与交付条件；子代理是监工/门控，可在深度/并发上限内自组队",
+        "新增 Assignment 工作流：子代理完成自动提交报告，父代理用 accept_assignment / rework_assignment 验收；打回会唤醒原代理返工，支持取消与 worktree diff/merge",
+        "新增项目根、会话绑定/重绑与隔离 git worktree；启动时对账失效工作区，并发 full 子代理自动升级工作树",
+        "恢复与限制：启动恢复/手动续跑、结构化终态与错误码、length 截断续写、溢出紧急压缩、工具循环熔断与 max steps",
+        "权限：窄范围记忆授权（路径、命令参数、URL origin、参数哈希）与 plan 模式硬闸",
+        "新增非交互 JSONL exec 与 Python SDK；TurnProjection 统一公共事件，ACP 补齐取消/失败工具终态并返回 usage 与 turn meta",
+        "新增 12 题评测套件、离线自检与 CI 确定性测试；文档同步"
+      ]
+    },
     {
       "version": "1.1.5-1218",
       "date": "2026-12-18",

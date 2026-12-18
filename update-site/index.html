@@ -30,13 +30,25 @@
     <article>
       <h1>budian harness 更新检查</h1>
       <p>供客户端每日读取版本号与更新日志；机器可读清单位于 <a href="latest.json">latest.json</a>。</p>
-      <div class="version" id="version">1.1.5-1218</div>
+      <div class="version" id="version">1.2.0-1219</div>
       <h2>当前发布</h2>
       <p>发布日期：<code>2026-12-18</code></p>
-      <p>源码提交：<code>f7d9e3018e5265cd9eb356ccfec74dea59c9b8b8</code></p>
-      <p>源码包 sha256：<code>b19f752b8e4399d2519101c6e4b264f0ee6d1b871d12dc2192f3bf471b1f92b1</code></p>
+      <p>源码提交：<code>971a51c0d2fd080a1edad175ad64bb00495dae72</code></p>
+      <p>源码包 sha256：<code>5a0fe38f057b81aedbaa935fa402b0959d888ab13eb93ae1d470c7e14382c1d0</code></p>
       <h2>更新日志</h2>
       <div id="changelog">
+        <div class="entry">
+          <strong>1.2.0-1219</strong> <span class="meta">2026-12-18</span>
+          <ul>
+            <li>新增 Ultra Agents Team：派发必须交代背景、角色、所需上下文、干活内容与交付条件；子代理是监工/门控，可在深度/并发上限内自组队</li>
+            <li>新增 Assignment 工作流：子代理完成自动提交报告，父代理用 accept_assignment / rework_assignment 验收；打回会唤醒原代理返工，支持取消与 worktree diff/merge</li>
+            <li>新增项目根、会话绑定/重绑与隔离 git worktree；启动时对账失效工作区，并发 full 子代理自动升级工作树</li>
+            <li>恢复与限制：启动恢复/手动续跑、结构化终态与错误码、length 截断续写、溢出紧急压缩、工具循环熔断与 max steps</li>
+            <li>权限：窄范围记忆授权（路径、命令参数、URL origin、参数哈希）与 plan 模式硬闸</li>
+            <li>新增非交互 JSONL exec 与 Python SDK；TurnProjection 统一公共事件，ACP 补齐取消/失败工具终态并返回 usage 与 turn meta</li>
+            <li>新增 12 题评测套件、离线自检与 CI 确定性测试；文档同步</li>
+          </ul>
+        </div>
         <div class="entry">
           <strong>1.1.5-1218</strong> <span class="meta">2026-12-18</span>
           <ul>
