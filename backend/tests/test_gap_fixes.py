@@ -13,6 +13,7 @@ from budian_harness.app import create_app
 from budian_harness.config import Settings
 from budian_harness.providers.base import ChatRequest, Chunk
 from budian_harness.providers.openai_chat import OpenAIChatProvider
+from budian_harness.permission_rules import list_rules
 from budian_harness.store import EventStore
 from budian_harness.tools.base import ToolContext
 from budian_harness.tools.history import ReadHistoryTool
@@ -119,6 +120,7 @@ def test_allow_with_remember_flag_is_not_persisted(tmp_path: Path):
         _wait(client, session_id, "run.completed")
         store = client.app.state.store
         assert store.is_tool_remembered(session_id, "write_file") is False
+        assert list_rules(store, session_id) == []
 
         # 第二次同一工具仍应再次询问
         client.post(f"/api/sessions/{session_id}/messages", json={"text": "写文件 b"})

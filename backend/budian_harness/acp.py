@@ -19,10 +19,12 @@ from urllib.parse import unquote, urlsplit
 from uuid import uuid4
 
 from .config import Settings
+from .ids import new_id
 from .media import DEFAULT_MAX_IMAGE_BYTES, MediaError
 from .model_capabilities import available_efforts
 from .runtime import ActiveRunError, BudgetedEventQueue, Runtime
 from .store import EventStore
+from .turn_projection import TurnProjection
 
 logger = logging.getLogger(__name__)
 
@@ -332,6 +334,9 @@ class SessionBridge:
         self._streamed: dict[str, dict[str, str]] = {}
         self._last_finish_reason: str | None = None
         self._turn_lock = asyncio.Lock()
+        self._turn: TurnProjection | None = None
+        self._turn_after_seq = 0
+        self._terminal_tool_ids: set[str] = set()
 
     async def _pump(self) -> None:
         try:
@@ -388,11 +393,79 @@ class SessionBridge:
         self._ui_tasks.add(task)
         task.add_done_callback(self._ui_tasks.discard)
 
+    async def _emit_projection_events(self, projected: list[dict[str, Any]]) -> None:
+        for item in projected:
+            if item.get("type") != "item.completed":
+                continue
+            data = item.get("data")
+            if not isinstance(data, dict):
+                continue
+            if data.get("itemType") != "tool_call" or not data.get("synthetic"):
+                continue
+            call_id = str(data.get("itemId") or "")
+            if not call_id or call_id in self._terminal_tool_ids:
+                continue
+            self._terminal_tool_ids.add(call_id)
+            text = str(data.get("result") or "")
+            await self._send_update({
+                "sessionUpdate": "tool_call_update",
+                "toolCallId": call_id,
+                "status": "failed",
+                "content": [{
+                    "type": "content",
+                    "content": {"type": "text", "text": text},
+                }],
+            })
+
+    def _turn_usage(self, projection: TurnProjection) -> dict[str, Any]:
+        total: dict[str, Any] = {}
+        for run_id in projection.runs:
+            run = self.store.get_run(run_id) or {}
+            usage = run.get("usage")
+            if not isinstance(usage, dict):
+                continue
+            for key, value in usage.items():
+                if isinstance(value, (int, float)) and not isinstance(value, bool):
+                    total[key] = total.get(key, 0) + value
+        if "total_tokens" not in total and (
+            "prompt_tokens" in total or "completion_tokens" in total
+        ):
+            total["total_tokens"] = int(total.get("prompt_tokens", 0)) + int(
+                total.get("completion_tokens", 0)
+            )
+        return total
+
+    def _turn_meta(
+        self,
+        projection: TurnProjection,
+        *,
+        status: str,
+        usage: dict[str, Any],
+        error: str | None = None,
+    ) -> dict[str, Any]:
+        meta: dict[str, Any] = {
+            "schemaVersion": projection.schema_version,
+            "turnId": projection.turn_id,
+            "status": status,
+            "sequence": projection.sequence,
+            "runs": list(projection.runs),
+            "usage": usage,
+            "events": list(projection.events),
+        }
+        if error is not None:
+            meta["error"] = error
+        return meta
+
     async def _handle_event(self, event: dict[str, Any]) -> None:
         event_type = event.get("type")
         data = event.get("data")
         if not isinstance(event_type, str) or not isinstance(data, dict):
             return
+        turn = self._turn
+        if turn is not None and not turn.sealed:
+            seq = event.get("seq")
+            if not isinstance(seq, int) or seq > self._turn_after_seq:
+                await self._emit_projection_events(turn.consume(event))
 
         if event_type == "assistant.delta":
             text = data.get("text")
@@ -496,6 +569,9 @@ class SessionBridge:
             call_id = str(data.get("tool_call_id") or "")
             if not call_id:
                 return
+            if call_id in self._terminal_tool_ids:
+                return
+            self._terminal_tool_ids.add(call_id)
             content = data.get("content")
             if isinstance(content, str):
                 text = content
@@ -588,16 +664,24 @@ class SessionBridge:
                     else "end_turn"
                 )
                 self._last_finish_reason = None
-                self._record_outcome(run_id, {"stopReason": stop_reason})
+                outcome = {"stopReason": stop_reason}
+                if isinstance(data.get("limit_exceeded"), dict):
+                    outcome["limit_exceeded"] = data["limit_exceeded"]
+                self._record_outcome(run_id, outcome)
             return
 
         if event_type == "run.failed":
             run_id = str(data.get("run_id") or "")
             if run_id:
-                self._record_outcome(run_id, {
+                outcome = {
                     "error": str(data.get("error") or "run failed"),
                     "run_id": run_id,
-                })
+                }
+                if data.get("error_code") is not None:
+                    outcome["error_code"] = str(data["error_code"])
+                if isinstance(data.get("limit_exceeded"), dict):
+                    outcome["limit_exceeded"] = data["limit_exceeded"]
+                self._record_outcome(run_id, outcome)
             return
 
         if event_type == "run.cancelled":
@@ -760,6 +844,11 @@ class SessionBridge:
             text, images = self.server.build_prompt_content(blocks)
             if not text.strip() and not images:
                 raise AcpError(INVALID_PARAMS, "prompt is empty")
+            self._turn_after_seq = self.store.last_event_seq(self.session_id)
+            turn = TurnProjection(self.session_id, new_id("turn"))
+            turn.start()
+            self._turn = turn
+            self._terminal_tool_ids = set()
             try:
                 started = await self.runtime.start_run(
                     self.session_id,
@@ -767,11 +856,17 @@ class SessionBridge:
                     images=images or None,
                 )
             except ActiveRunError as exc:
+                self._turn = None
                 raise AcpError(SESSION_BUSY, f"session has an active run: {exc.run_id}") from None
             except KeyError:
+                self._turn = None
                 raise AcpError(RESOURCE_NOT_FOUND, "session not found") from None
             except (ValueError, MediaError) as exc:
+                self._turn = None
                 raise AcpError(INVALID_PARAMS, str(exc)) from None
+            except Exception:
+                self._turn = None
+                raise
             run_id = started["run"]["id"]
             outcome: dict[str, Any] = {}
             while True:
@@ -786,13 +881,38 @@ class SessionBridge:
                     run_id = active["id"]
                     continue
                 break
+            usage = self._turn_usage(self._turn)
             if outcome.get("error") is not None:
+                error = str(outcome["error"])
+                projected = self._turn.finish(status="failed", error=error)
+                await self._emit_projection_events(projected)
+                meta = self._turn_meta(
+                    self._turn, status="failed", usage=usage, error=error
+                )
+                self._turn = None
                 raise AcpError(
                     INTERNAL_ERROR,
-                    str(outcome["error"]),
-                    {"run_id": run_id},
+                    error,
+                    {
+                        "run_id": run_id,
+                        "usage": usage,
+                        "_meta": {"budian/turn": meta},
+                    },
                 )
-            return {"stopReason": outcome.get("stopReason") or "end_turn"}
+            stop_reason = outcome.get("stopReason") or "end_turn"
+            status = "cancelled" if stop_reason == "cancelled" else "completed"
+            projected = self._turn.finish(
+                status=status,
+                limit_exceeded=outcome.get("limit_exceeded"),
+            )
+            await self._emit_projection_events(projected)
+            meta = self._turn_meta(self._turn, status=status, usage=usage)
+            self._turn = None
+            return {
+                "stopReason": stop_reason,
+                "usage": usage,
+                "_meta": {"budian/turn": meta},
+            }
 
     async def _await_run_task(self, run_id: str) -> None:
         task = self.runtime._tasks.get(run_id)
@@ -807,13 +927,16 @@ class SessionBridge:
             pass
 
     async def cancel(self) -> None:
+        # 先取消 run，让它以 run.cancelled 终态落库；若先取消审批 UI 任务，
+        # _ask_permission 会把取消当成 deny 解析，run 可能抢在 runtime.cancel
+        # 之前正常完成，stopReason 就会错误地变成 end_turn。
+        active = self.store.active_run(self.session_id)
+        if active is not None:
+            await self.runtime.cancel(active["id"])
         for task in list(self._ui_tasks):
             task.cancel()
         if self._ui_tasks:
             await asyncio.gather(*self._ui_tasks, return_exceptions=True)
-        active = self.store.active_run(self.session_id)
-        if active is not None:
-            await self.runtime.cancel(active["id"])
 
     async def close(self) -> None:
         for waiters in self._outcome_waiters.values():

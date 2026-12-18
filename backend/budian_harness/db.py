@@ -4,7 +4,7 @@ import sqlite3
 import threading
 from pathlib import Path
 
-SCHEMA_VERSION = 4
+SCHEMA_VERSION = 5
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS sessions (
@@ -21,7 +21,10 @@ CREATE TABLE IF NOT EXISTS sessions (
     parent_session_id TEXT,
     agent_name TEXT,
     agent_permission TEXT,
-    agent_status TEXT
+    agent_status TEXT,
+    project_id TEXT,
+    project_workspace_id TEXT,
+    run_location TEXT NOT NULL DEFAULT 'current'
 );
 
 CREATE TABLE IF NOT EXISTS events (
@@ -108,6 +111,118 @@ CREATE TABLE IF NOT EXISTS auto_approvals (
     tool TEXT NOT NULL,
     created_at TEXT NOT NULL,
     PRIMARY KEY (session_id, tool)
+);
+
+CREATE TABLE IF NOT EXISTS projects (
+    id TEXT PRIMARY KEY,
+    name TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    archived INTEGER NOT NULL DEFAULT 0
+);
+
+CREATE TABLE IF NOT EXISTS project_roots (
+    id TEXT PRIMARY KEY,
+    project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    label TEXT NOT NULL DEFAULT '',
+    path TEXT NOT NULL,
+    is_primary INTEGER NOT NULL DEFAULT 0,
+    created_at TEXT NOT NULL,
+    UNIQUE(project_id, path)
+);
+CREATE INDEX IF NOT EXISTS idx_project_roots_project
+    ON project_roots(project_id);
+
+CREATE TABLE IF NOT EXISTS workspace_worktrees (
+    id TEXT PRIMARY KEY,
+    project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    project_root_id TEXT NOT NULL REFERENCES project_roots(id) ON DELETE CASCADE,
+    session_id TEXT,
+    parent_session_id TEXT,
+    repo_root TEXT NOT NULL,
+    path TEXT NOT NULL UNIQUE,
+    branch TEXT NOT NULL,
+    base_commit TEXT NOT NULL,
+    base_tree TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'creating',
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    removed_at TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_worktrees_session
+    ON workspace_worktrees(session_id);
+CREATE INDEX IF NOT EXISTS idx_worktrees_parent
+    ON workspace_worktrees(parent_session_id);
+
+CREATE TABLE IF NOT EXISTS assignments (
+    id TEXT PRIMARY KEY,
+    parent_session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+    child_session_id TEXT NOT NULL UNIQUE REFERENCES sessions(id) ON DELETE CASCADE,
+    project_id TEXT,
+    project_root_id TEXT,
+    objective TEXT NOT NULL,
+    done_when TEXT NOT NULL DEFAULT '[]',
+    workspace_mode TEXT NOT NULL DEFAULT 'shared',
+    worktree_id TEXT,
+    state TEXT NOT NULL DEFAULT 'queued',
+    result TEXT,
+    evidence TEXT NOT NULL DEFAULT '[]',
+    deliverables TEXT NOT NULL DEFAULT '[]',
+    depth INTEGER NOT NULL DEFAULT 1,
+    round INTEGER NOT NULL DEFAULT 0,
+    review TEXT,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    merged_at TEXT,
+    merge_result TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_assignments_parent
+    ON assignments(parent_session_id, state);
+CREATE INDEX IF NOT EXISTS idx_assignments_child
+    ON assignments(child_session_id);
+
+CREATE TABLE IF NOT EXISTS turn_checkpoints (
+    run_id TEXT PRIMARY KEY REFERENCES runs(id) ON DELETE CASCADE,
+    session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+    phase TEXT NOT NULL,
+    last_event_seq INTEGER NOT NULL DEFAULT 0,
+    open_call_ids TEXT NOT NULL DEFAULT '[]',
+    resume_count INTEGER NOT NULL DEFAULT 0,
+    plan_mode INTEGER NOT NULL DEFAULT 0,
+    mode TEXT NOT NULL DEFAULT 'approval',
+    updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_checkpoints_session
+    ON turn_checkpoints(session_id, updated_at);
+
+CREATE TABLE IF NOT EXISTS permission_rules (
+    id TEXT PRIMARY KEY,
+    session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+    tool TEXT NOT NULL,
+    scope_type TEXT NOT NULL,
+    scope TEXT NOT NULL,
+    effect TEXT NOT NULL DEFAULT 'allow',
+    created_at TEXT NOT NULL,
+    last_used_at TEXT,
+    UNIQUE(session_id, tool, scope_type, scope, effect)
+);
+CREATE INDEX IF NOT EXISTS idx_permission_rules_session
+    ON permission_rules(session_id, tool);
+
+CREATE TABLE IF NOT EXISTS resume_policies (
+    session_id TEXT PRIMARY KEY REFERENCES sessions(id) ON DELETE CASCADE,
+    policy TEXT NOT NULL DEFAULT 'ask',
+    updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS goal_continuations (
+    session_id TEXT PRIMARY KEY REFERENCES sessions(id) ON DELETE CASCADE,
+    goal_id TEXT NOT NULL,
+    revision INTEGER NOT NULL DEFAULT 1,
+    armed INTEGER NOT NULL DEFAULT 0,
+    rounds INTEGER NOT NULL DEFAULT 0,
+    budget INTEGER NOT NULL DEFAULT 0,
+    updated_at TEXT NOT NULL
 );
 """
 
@@ -229,6 +344,7 @@ def init_db(db_path: Path) -> None:
     conn = connect(db_path)
     try:
         conn.execute("PRAGMA journal_mode=WAL")
+        _backup_before_migration(conn, db_path)
         conn.executescript(SCHEMA)
         existing = {row["name"] for row in conn.execute("PRAGMA table_info(sessions)")}
         for column, ddl in (
@@ -236,9 +352,15 @@ def init_db(db_path: Path) -> None:
             ("agent_name", "TEXT"),
             ("agent_permission", "TEXT"),
             ("agent_status", "TEXT"),
+            ("project_id", "TEXT"),
+            ("project_workspace_id", "TEXT"),
+            ("run_location", "TEXT NOT NULL DEFAULT 'current'"),
         ):
             if column not in existing:
                 conn.execute(f"ALTER TABLE sessions ADD COLUMN {column} {ddl}")
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_sessions_project ON sessions(project_id)"
+        )
         schedule_columns = {row["name"] for row in conn.execute("PRAGMA table_info(schedules)")}
         for column, ddl in (("interval_hours", "INTEGER"), ("at_minute", "INTEGER")):
             if column not in schedule_columns:
@@ -251,3 +373,44 @@ def init_db(db_path: Path) -> None:
         conn.commit()
     finally:
         conn.close()
+
+
+def _backup_before_migration(conn: sqlite3.Connection, db_path: Path) -> None:
+    """Best-effort snapshot of an existing database before a schema upgrade.
+
+    The app runs on phones where an upgrade can happen after months of local
+    history.  We keep one copy per source schema version.  The copy is created
+    with the sqlite backup API so committed WAL frames are included.
+    """
+
+    try:
+        row = conn.execute(
+            "SELECT value FROM meta WHERE key='schema_version'"
+        ).fetchone()
+    except sqlite3.Error:
+        return
+    if row is None:
+        return
+    try:
+        current = int(row[0])
+    except (TypeError, ValueError):
+        return
+    if current >= SCHEMA_VERSION:
+        return
+    backup_path = db_path.with_name(f"{db_path.name}.v{current}.bak")
+    if backup_path.exists():
+        return
+    try:
+        target = sqlite3.connect(backup_path)
+        try:
+            with target:
+                conn.backup(target)
+        finally:
+            target.close()
+    except (OSError, sqlite3.Error):
+        # A backup failure must not make the app unusable.  The migration itself
+        # is additive and idempotent; users can still retry on the next start.
+        try:
+            backup_path.unlink(missing_ok=True)
+        except OSError:
+            pass

@@ -39,6 +39,7 @@ from pydantic import BaseModel, Field
 
 from .compression import TextGZipMiddleware
 from .config import Settings
+from . import checkpoints as ckpt
 from .lan_share import (
     DEVICE_TRUST_MAX_AGE,
     LAN_DEVICE_COOKIE,
@@ -53,6 +54,8 @@ from .prewarm import CachePrewarmer
 from .path_policy import is_in_data_read_dir, is_pseudo_fs, is_under_data_dir
 from .queue import QueueError
 from .runtime import ActiveRunError, Runtime
+from .workspaces import WorkspaceError
+from .assignments import AssignmentError
 from .media import DEFAULT_MAX_IMAGE_BYTES, MediaError, normalize_image
 from .settings_store import (
     default_secret_store,
@@ -164,9 +167,50 @@ def active_api_key(settings: Settings) -> str | None:
 class SessionCreate(BaseModel):
     title: str = ""
     workspace: str | None = None
+    project_id: str | None = None
+    root_id: str | None = None
     model: str | None = None
     effort: str | None = None
     mode: Literal["approval", "full"] = "approval"
+
+
+class ProjectRootInput(BaseModel):
+    path: str
+    label: str = ""
+    primary: bool = False
+
+
+class ProjectCreate(BaseModel):
+    name: str
+    roots: list[ProjectRootInput]
+    primary_index: int = 0
+
+
+class ProjectPatch(BaseModel):
+    name: str | None = None
+    archived: bool | None = None
+
+
+class RootCreate(BaseModel):
+    path: str
+    label: str = ""
+    primary: bool = False
+
+
+class SessionBind(BaseModel):
+    project_id: str
+    root_id: str | None = None
+    run_location: Literal["current", "worktree"] = "current"
+
+
+class SessionRebind(BaseModel):
+    root_id: str
+
+
+class AssignmentActionBody(BaseModel):
+    review: str | None = None
+    feedback: str | None = None
+    reason: str | None = None
 
 
 class WorkspaceCreate(BaseModel):
@@ -182,6 +226,14 @@ class SessionPatch(BaseModel):
     mode: Literal["approval", "full"] | None = None
     archived: bool | None = None
     pinned: bool | None = None
+
+
+class ResumeBody(BaseModel):
+    run_id: str | None = None
+
+
+class ResumePolicyBody(BaseModel):
+    policy: Literal["resume", "ask", "off"]
 
 
 class AttachmentRef(BaseModel):
@@ -752,6 +804,25 @@ def create_app(
                 app.state.lost_queue_items += 1
         except Exception:
             pass
+        # 工作树对账：清理崩溃遗留的 creating/孤儿工作树；只看干净的树，
+        # 脏树保留给用户合并或显式 force 删除，绝不静默丢修改。
+        try:
+            app.state.worktree_reconcile = runtime.worktrees.reconcile()
+            app.state.missing_worktree_sessions = runtime.workspaces.reconcile_sessions()
+        except Exception:
+            logger.exception("worktree reconcile failed")
+            app.state.worktree_reconcile = {"removed": [], "skipped": [], "errors": []}
+            app.state.missing_worktree_sessions = []
+        # 持久化目标续跑在重启后必须先解除武装：旧修订不能自动继续烧 token。
+        # 自动恢复在收尾、队列和注入对账之后执行，避免和用户排队消息抢跑。
+        try:
+            app.state.recovery = await runtime.recover_interrupted_runs()
+        except Exception:
+            logger.exception("interrupted run recovery failed")
+            app.state.recovery = {
+                "resumed": [], "required": [], "skipped": [],
+                "busy": [], "failed": [],
+            }
         # 上传附件回收：uploads 目录以前只增不减，长期使用会吃满磁盘。
         # 只清理超过保留期且未被排队消息引用的文件（见 retention.py）。
         try:
@@ -1135,6 +1206,20 @@ def create_app(
     async def _unicode_encode_error(request: Request, exc: UnicodeEncodeError) -> Response:
         return _with_security_headers(JSONResponse(
             {"detail": "request text is not encodable as UTF-8"}, status_code=400,
+        ))
+
+    @app.exception_handler(WorkspaceError)
+    async def _workspace_error(request: Request, exc: WorkspaceError) -> Response:
+        return _with_security_headers(JSONResponse(
+            {"detail": exc.message, "code": exc.code},
+            status_code=exc.status_code,
+        ))
+
+    @app.exception_handler(AssignmentError)
+    async def _assignment_error(request: Request, exc: AssignmentError) -> Response:
+        return _with_security_headers(JSONResponse(
+            {"detail": exc.message, "code": exc.code, "details": exc.details},
+            status_code=exc.status_code,
         ))
 
     @app.exception_handler(LanShareError)
@@ -1531,16 +1616,178 @@ def create_app(
     @app.post("/api/sessions", dependencies=[Depends(auth)])
     async def create_session(body: SessionCreate) -> dict[str, Any]:
         store: EventStore = app.state.store
+        runtime: Runtime = app.state.runtime
         workspace = body.workspace
+        project_id = body.project_id
+        root_id = body.root_id
+        selected_root: dict[str, Any] | None = None
+        if root_id and not project_id:
+            root = runtime.workspaces.get_root(root_id)
+            project_id = root["project_id"]
+        if project_id:
+            selected_root = runtime.workspaces.resolve_root(project_id, root_id)
+            if workspace is not None:
+                if os.path.realpath(workspace) != os.path.realpath(selected_root["path"]):
+                    raise WorkspaceError(
+                        "workspace_mismatch",
+                        "会话工作目录与项目根不一致",
+                        400,
+                    )
+            workspace = selected_root["path"]
         if workspace is not None:
             _validate_session_workspace(workspace)
-        return store.create_session(
+        session = store.create_session(
             title=body.title,
-            workspace=body.workspace,
+            workspace=workspace,
             model=body.model,
             effort=body.effort,
             mode=body.mode,
         )
+        if project_id and selected_root is not None:
+            runtime.workspaces.bind_session(
+                session["id"], project_id, selected_root["id"], run_location="current"
+            )
+            session = store.get_session(session["id"]) or session
+        return session
+
+    @app.get("/api/projects", dependencies=[Depends(auth)])
+    async def list_projects(include_archived: bool = False) -> dict[str, Any]:
+        runtime: Runtime = app.state.runtime
+        return {"projects": runtime.workspaces.list_projects(include_archived=include_archived)}
+
+    @app.post("/api/projects", dependencies=[Depends(auth)])
+    async def create_project(body: ProjectCreate) -> dict[str, Any]:
+        runtime: Runtime = app.state.runtime
+        roots = [{"path": root.path, "label": root.label} for root in body.roots]
+        primary_index = body.primary_index
+        if primary_index == 0:
+            marked = [index for index, root in enumerate(body.roots) if root.primary]
+            if marked:
+                primary_index = marked[0]
+        return runtime.workspaces.create_project(
+            body.name, roots, primary_index=primary_index
+        )
+
+    @app.get("/api/projects/{project_id}", dependencies=[Depends(auth)])
+    async def get_project(project_id: str) -> dict[str, Any]:
+        runtime: Runtime = app.state.runtime
+        return runtime.workspaces.get_project(project_id)
+
+    @app.patch("/api/projects/{project_id}", dependencies=[Depends(auth)])
+    async def patch_project(project_id: str, body: ProjectPatch) -> dict[str, Any]:
+        runtime: Runtime = app.state.runtime
+        return runtime.workspaces.update_project(
+            project_id, name=body.name, archived=body.archived
+        )
+
+    @app.delete("/api/projects/{project_id}", dependencies=[Depends(auth)])
+    async def delete_project(project_id: str) -> dict[str, Any]:
+        runtime: Runtime = app.state.runtime
+        return runtime.workspaces.delete_project(project_id)
+
+    @app.get("/api/projects/{project_id}/roots", dependencies=[Depends(auth)])
+    async def list_project_roots(project_id: str) -> dict[str, Any]:
+        runtime: Runtime = app.state.runtime
+        return {"roots": runtime.workspaces.list_roots(project_id)}
+
+    @app.post("/api/projects/{project_id}/roots", dependencies=[Depends(auth)])
+    async def add_project_root(project_id: str, body: RootCreate) -> dict[str, Any]:
+        runtime: Runtime = app.state.runtime
+        return runtime.workspaces.add_root(
+            project_id, body.path, label=body.label, primary=body.primary
+        )
+
+    @app.delete(
+        "/api/projects/{project_id}/roots/{root_id}",
+        dependencies=[Depends(auth)],
+    )
+    async def remove_project_root(project_id: str, root_id: str) -> dict[str, Any]:
+        runtime: Runtime = app.state.runtime
+        return runtime.workspaces.remove_root(project_id, root_id)
+
+    @app.get("/api/assignments", dependencies=[Depends(auth)])
+    async def list_assignments(
+        parent_session_id: str | None = None,
+        child_session_id: str | None = None,
+        project_id: str | None = None,
+        state: str | None = None,
+    ) -> dict[str, Any]:
+        runtime: Runtime = app.state.runtime
+        return {
+            "assignments": runtime.assignments.list_assignments(
+                parent_session_id=parent_session_id,
+                child_session_id=child_session_id,
+                project_id=project_id,
+                state=state,
+            )
+        }
+
+    @app.get("/api/assignments/{assignment_id}", dependencies=[Depends(auth)])
+    async def get_assignment(assignment_id: str) -> dict[str, Any]:
+        runtime: Runtime = app.state.runtime
+        return runtime.assignments.get(assignment_id)
+
+    @app.post("/api/assignments/{assignment_id}/accept", dependencies=[Depends(auth)])
+    async def accept_assignment(
+        assignment_id: str, body: AssignmentActionBody
+    ) -> dict[str, Any]:
+        runtime: Runtime = app.state.runtime
+        return await runtime.accept_assignment(assignment_id, review=body.review)
+
+    @app.post("/api/assignments/{assignment_id}/rework", dependencies=[Depends(auth)])
+    async def rework_assignment(
+        assignment_id: str, body: AssignmentActionBody
+    ) -> dict[str, Any]:
+        runtime: Runtime = app.state.runtime
+        return await runtime.rework_assignment(
+            assignment_id, feedback=body.feedback, review=body.review
+        )
+
+    @app.post("/api/assignments/{assignment_id}/cancel", dependencies=[Depends(auth)])
+    async def cancel_assignment(
+        assignment_id: str, body: AssignmentActionBody
+    ) -> dict[str, Any]:
+        runtime: Runtime = app.state.runtime
+        return await runtime.cancel_assignment(assignment_id, reason=body.reason)
+
+    @app.post("/api/assignments/{assignment_id}/merge", dependencies=[Depends(auth)])
+    async def merge_assignment(assignment_id: str) -> dict[str, Any]:
+        runtime: Runtime = app.state.runtime
+        return await runtime.merge_assignment(assignment_id)
+
+    @app.get("/api/assignments/{assignment_id}/diff", dependencies=[Depends(auth)])
+    async def assignment_diff(assignment_id: str) -> dict[str, Any]:
+        runtime: Runtime = app.state.runtime
+        assignment = runtime.assignments.get(assignment_id)
+        worktree_id = assignment.get("worktree_id")
+        if not worktree_id:
+            raise AssignmentError(
+                "no_worktree", "该 assignment 没有隔离工作树", 409
+            )
+        return runtime.worktrees.diff(worktree_id)
+
+    @app.post("/api/sessions/{session_id}/bind", dependencies=[Depends(auth)])
+    async def bind_session_workspace(
+        session_id: str, body: SessionBind
+    ) -> dict[str, Any]:
+        store: EventStore = app.state.store
+        if store.get_session(session_id) is None:
+            raise HTTPException(status_code=404, detail="session not found")
+        runtime: Runtime = app.state.runtime
+        root = runtime.workspaces.resolve_root(body.project_id, body.root_id)
+        return runtime.workspaces.bind_session(
+            session_id, body.project_id, root["id"], run_location=body.run_location
+        )
+
+    @app.post("/api/sessions/{session_id}/rebind", dependencies=[Depends(auth)])
+    async def rebind_session_workspace(
+        session_id: str, body: SessionRebind
+    ) -> dict[str, Any]:
+        store: EventStore = app.state.store
+        if store.get_session(session_id) is None:
+            raise HTTPException(status_code=404, detail="session not found")
+        runtime: Runtime = app.state.runtime
+        return runtime.workspaces.rebind_session(session_id, body.root_id)
 
     @app.get("/api/workspaces", dependencies=[Depends(auth)])
     async def list_workspaces() -> dict[str, Any]:
@@ -1654,12 +1901,64 @@ def create_app(
     @app.patch("/api/sessions/{session_id}", dependencies=[Depends(auth)])
     async def patch_session(session_id: str, body: SessionPatch) -> dict[str, Any]:
         store: EventStore = app.state.store
-        if store.get_session(session_id) is None:
+        current = store.get_session(session_id)
+        if current is None:
             raise HTTPException(status_code=404, detail="session not found")
         fields = {key: value for key, value in body.model_dump(exclude_unset=True).items()}
         if fields.get("workspace") is not None:
+            if (
+                fields["workspace"] != current.get("workspace")
+                and store.active_run(session_id) is not None
+            ):
+                raise HTTPException(
+                    status_code=409,
+                    detail="会话运行中不能修改工作目录，请先停止当前运行",
+                )
             _validate_session_workspace(fields["workspace"])
         return store.update_session(session_id, **fields) or {}
+
+    @app.get("/api/sessions/{session_id}/recovery", dependencies=[Depends(auth)])
+    async def get_session_recovery(session_id: str) -> dict[str, Any]:
+        store: EventStore = app.state.store
+        if store.get_session(session_id) is None:
+            raise HTTPException(status_code=404, detail="session not found")
+        runtime: Runtime = app.state.runtime
+        return runtime.recovery_status(session_id)
+
+    @app.post("/api/sessions/{session_id}/resume", dependencies=[Depends(auth)])
+    async def resume_session(
+        session_id: str, body: ResumeBody | None = None
+    ) -> dict[str, Any]:
+        store: EventStore = app.state.store
+        if store.get_session(session_id) is None:
+            raise HTTPException(status_code=404, detail="session not found")
+        runtime: Runtime = app.state.runtime
+        try:
+            result = await runtime.resume_interrupted(
+                session_id, body.run_id if body else None
+            )
+        except ActiveRunError as exc:
+            raise HTTPException(
+                status_code=409, detail=f"session already has an active run: {exc.run_id}"
+            ) from None
+        except LookupError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from None
+        except (RuntimeError, KeyError) as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from None
+        return {"ok": True, **result}
+
+    @app.put(
+        "/api/sessions/{session_id}/resume-policy",
+        dependencies=[Depends(auth)],
+    )
+    async def put_session_resume_policy(
+        session_id: str, body: ResumePolicyBody
+    ) -> dict[str, Any]:
+        store: EventStore = app.state.store
+        if store.get_session(session_id) is None:
+            raise HTTPException(status_code=404, detail="session not found")
+        policy = ckpt.set_resume_policy(store, session_id, body.policy)
+        return {"ok": True, "session_id": session_id, "policy": policy}
 
     @app.get("/api/sessions/{session_id}/events", dependencies=[Depends(auth)])
     async def list_events(
@@ -1909,6 +2208,15 @@ def create_app(
             app.state.runtime.bus.publish(session_id, event)
             if body.action in {"start", "resume"}:
                 runtime._goal_continuations[session_id] = 0
+                ckpt.set_goal_continuation(
+                    store,
+                    session_id,
+                    goal_id=str(goal.get("goal_id") or ""),
+                    revision=int(event["seq"]),
+                    armed=True,
+                    rounds=0,
+                    budget=int(runtime.settings.max_goal_continuations),
+                )
                 if store.active_run(session_id) is None:
                     await runtime._start_run_locked(
                         session_id,

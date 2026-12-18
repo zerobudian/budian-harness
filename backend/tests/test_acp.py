@@ -8,6 +8,7 @@ from pathlib import Path
 
 from budian_harness.acp import AcpServer
 from budian_harness.config import Settings
+from budian_harness.permission_rules import list_rules
 from budian_harness.providers.base import Chunk
 
 PNG_B64 = (
@@ -30,6 +31,17 @@ def _last_user_text(request) -> str:
         if text and "<context-reminder>" not in text:
             return text
     return ""
+
+
+def _assert_turn_result(result: dict, stop_reason: str) -> dict:
+    assert result["stopReason"] == stop_reason
+    assert isinstance(result.get("usage"), dict)
+    meta = result["_meta"]["budian/turn"]
+    assert meta["schemaVersion"] == 1
+    assert meta["turnId"].startswith("turn_")
+    assert isinstance(meta["events"], list)
+    assert meta["status"] == ("cancelled" if stop_reason == "cancelled" else "completed")
+    return meta
 
 
 class TextProvider:
@@ -256,7 +268,7 @@ async def test_prompt_streams_agent_chunks_and_persists(tmp_path):
             "sessionId": session_id,
             "prompt": [{"type": "text", "text": "你好"}],
         })
-        assert response["result"] == {"stopReason": "end_turn"}
+        _assert_turn_result(response["result"], "end_turn")
         chunks = []
         while True:
             try:
@@ -344,9 +356,15 @@ async def test_tool_call_permission_allow_always_and_file_write(tmp_path):
         result = await client.wait_for(
             lambda m: m.get("id") == prompt_id and "method" not in m,
         )
-        assert result["result"] == {"stopReason": "end_turn"}
+        _assert_turn_result(result["result"], "end_turn")
         assert (tmp_path / "out.txt").read_text() == "hi"
-        assert client.server.store.is_tool_remembered(session_id, "write_file")
+        assert client.server.store.is_tool_remembered(session_id, "write_file") is False
+        rules = list_rules(client.server.store, session_id)
+        assert len(rules) == 1
+        assert rules[0]["tool"] == "write_file"
+        assert rules[0]["scope_type"] == "file_path"
+        assert rules[0]["scope"] == str((tmp_path / "out.txt").resolve())
+        assert rules[0]["effect"] == "allow"
         updates = [
             m["params"]["update"] for m in client.backlog
             if m.get("method") == "session/update"
@@ -358,7 +376,7 @@ async def test_tool_call_permission_allow_always_and_file_write(tmp_path):
             "sessionId": session_id,
             "prompt": [{"type": "text", "text": "再写一次"}],
         })
-        assert second["result"] == {"stopReason": "end_turn"}
+        _assert_turn_result(second["result"], "end_turn")
         assert not any(
             m.get("method") == "session/request_permission"
             for m in client.backlog
@@ -384,7 +402,7 @@ async def test_tool_call_permission_deny_blocks_write(tmp_path):
         result = await client.wait_for(
             lambda m: m.get("id") == prompt_id and "method" not in m,
         )
-        assert result["result"] == {"stopReason": "end_turn"}
+        _assert_turn_result(result["result"], "end_turn")
         assert not (tmp_path / "out.txt").exists()
         events = client.server.store.all_events(session_id)
         tool_result = next(e for e in events if e["type"] == "tool.result")
@@ -414,9 +432,54 @@ async def test_session_cancel_returns_cancelled_stop_reason(tmp_path):
             lambda m: m.get("id") == prompt_id and "method" not in m,
             timeout=5,
         )
-        assert result["result"] == {"stopReason": "cancelled"}
+        _assert_turn_result(result["result"], "cancelled")
         types = [event["type"] for event in client.server.store.all_events(session_id)]
         assert "run.cancelled" in types
+    finally:
+        await client.close()
+
+
+async def test_session_cancel_completes_pending_tool_call_exactly_once(tmp_path):
+    client, session_id = await _ready_client(tmp_path, ToolProvider())
+    try:
+        prompt_id = await client.request("session/prompt", {
+            "sessionId": session_id,
+            "prompt": [{"type": "text", "text": "写文件"}],
+        })
+        permission = await client.wait_for(
+            lambda m: m.get("method") == "session/request_permission",
+        )
+        assert permission["params"]["toolCall"]["toolCallId"] == "call_write_1"
+        await client.send({
+            "jsonrpc": "2.0",
+            "method": "session/cancel",
+            "params": {"sessionId": session_id},
+        })
+        result = await client.wait_for(
+            lambda m: m.get("id") == prompt_id and "method" not in m,
+        )
+        meta = _assert_turn_result(result["result"], "cancelled")
+        updates = [
+            message["params"]["update"]
+            for message in client.backlog
+            if message.get("method") == "session/update"
+            and message["params"]["update"].get("sessionUpdate") == "tool_call_update"
+            and message["params"]["update"].get("toolCallId") == "call_write_1"
+        ]
+        assert len(updates) == 1
+        assert updates[0]["status"] == "failed"
+        text = updates[0]["content"][0]["content"]["text"]
+        assert "run_cancelled" in text
+        synthetic = [
+            item for item in meta["events"]
+            if item.get("type") == "item.completed"
+            and item["data"].get("itemType") == "tool_call"
+            and item["data"].get("synthetic")
+        ]
+        assert len(synthetic) == 1
+        assert synthetic[0]["data"]["itemId"] == "call_write_1"
+        assert synthetic[0]["data"]["status"] == "cancelled"
+        assert not (tmp_path / "out.txt").exists()
     finally:
         await client.close()
 
@@ -824,7 +887,7 @@ async def test_stdio_subprocess_smoke(tmp_path):
             message = json.loads(line)
             if message.get("id") == 3:
                 final = message
-        assert final["result"] == {"stopReason": "end_turn"}
+        _assert_turn_result(final["result"], "end_turn")
     finally:
         try:
             proc.stdin.close()

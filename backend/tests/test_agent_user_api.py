@@ -45,7 +45,7 @@ class AgentProvider:
             })
         elif "用户插话" in content:
             yield Chunk(type="text", text="子代理收到用户消息")
-        elif content == "子任务：完成":
+        elif "子任务：完成" in content:
             # 留出用户消息注入窗口
             await asyncio.sleep(1.5)
             yield Chunk(type="text", text="子代理完成")

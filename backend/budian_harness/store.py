@@ -233,6 +233,9 @@ class EventStore:
         agent_name: str | None = None,
         agent_permission: str | None = None,
         agent_status: str | None = None,
+        project_id: str | None = None,
+        project_workspace_id: str | None = None,
+        run_location: str = "current",
     ) -> dict[str, Any]:
         session_id = session_id or new_id("ses")
         now = utc_now()
@@ -241,11 +244,13 @@ class EventStore:
             with conn:
                 conn.execute(
                     "INSERT INTO sessions(id, title, workspace, model, effort, mode, created_at, updated_at, "
-                    "parent_session_id, agent_name, agent_permission, agent_status) "
-                    "VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
+                    "parent_session_id, agent_name, agent_permission, agent_status, "
+                    "project_id, project_workspace_id, run_location) "
+                    "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                     (
                         session_id, title, workspace, model, effort, mode, now, now,
                         parent_session_id, agent_name, agent_permission, agent_status,
+                        project_id, project_workspace_id, run_location,
                     ),
                 )
         finally:
@@ -256,6 +261,9 @@ class EventStore:
             "model": model,
             "effort": effort,
             "mode": mode,
+            "project_id": project_id,
+            "project_workspace_id": project_workspace_id,
+            "run_location": run_location,
         })
         return self.get_session(session_id)  # type: ignore[return-value]
 
@@ -326,7 +334,7 @@ class EventStore:
     def update_session(self, session_id: str, **fields: Any) -> dict[str, Any] | None:
         allowed = {
             "title", "workspace", "model", "effort", "mode", "archived", "pinned",
-            "agent_status",
+            "agent_status", "project_id", "project_workspace_id", "run_location",
         }
         updates = {key: value for key, value in fields.items() if key in allowed}
         if not updates:

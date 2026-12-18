@@ -147,7 +147,7 @@ def test_persistent_budget_reminder_formats_deadline_and_refresh():
     assert PERSISTENT_REFRESH_SECONDS == 12 * 60 * 60
 
 
-def test_child_prompt_is_task_scoped_and_cannot_spawn(tmp_path: Path):
+def test_child_prompt_is_task_scoped_and_owns_its_gate_and_subteam(tmp_path: Path):
     prompt = build_system_prompt(
         tmp_path,
         agent_name="审计员",
@@ -156,7 +156,9 @@ def test_child_prompt_is_task_scoped_and_cannot_spawn(tmp_path: Path):
     )
     assert "## Subagent responsibilities" in prompt
     assert "goes only to parent" in prompt
-    assert "do not start new subagents" in prompt
+    assert "# Ultra Agents Team contract" in prompt
+    assert "supervisor and gate" in prompt
+    assert "may form your own subteam" in prompt
     # 用户 2026-12-05：子代理没有输入框，todo 清单是它的进度面板，必须明确教它用。
     assert "update_plan" in prompt and "todo" in prompt
     assert "Proactively delegate complex work" not in prompt

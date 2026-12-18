@@ -7,6 +7,7 @@ import pytest
 
 from budian_harness.permissions import PermissionManager
 from budian_harness.store import EventStore
+from budian_harness.tools.files import WriteFileTool
 
 
 def _manager(tmp_path, timeout: float = 5) -> tuple[PermissionManager, list[dict[str, Any]]]:
@@ -48,6 +49,8 @@ async def test_write_file_still_requires_approval(tmp_path):
         tool="write_file",
         arguments={"path": "a.txt", "content": "x"},
         mode="approval",
+        tool_spec=WriteFileTool().spec,
+        workspace=tmp_path,
     ))
 
     for _ in range(100):
@@ -60,7 +63,19 @@ async def test_write_file_still_requires_approval(tmp_path):
     assert manager.resolve(approval_id, "allow") is True
     allowed, detail = await asyncio.wait_for(task, timeout=1)
     assert allowed is True
-    assert detail == "allow"
+    requested = events[0]["data"]
+    assert detail == f"allow:{requested['argument_hash']}"
+    assert len(requested["argument_hash"]) == 64
+    assert requested["scope_type"] == "file_path"
+    assert requested["scope"] == str((tmp_path / "a.txt").resolve())
+    assert requested["scope_display"]
+    assert requested["rememberable"] is True
+    resolved = events[1]["data"]
+    assert resolved["decision"] == "allow"
+    assert resolved["remembered"] is False
+    assert resolved["rule_id"] is None
+    assert resolved["scope"] == requested["scope"]
+    assert resolved["argument_hash"] == requested["argument_hash"]
     assert [event["type"] for event in events] == ["approval.requested", "approval.resolved"]
 
 

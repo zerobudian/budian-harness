@@ -80,6 +80,21 @@ class Settings:
     # 默认 100 轮（比旧默认 20 更接近 PRD 语义），可用环境变量调整；
     # 触顶时发 goal.continuation.stopped 事件说明原因，不静默。
     max_goal_continuations: int = field(default_factory=lambda: _env_int("BUDIAN_MAX_GOAL_CONTINUATIONS", 100))
+    # 长任务稳态：进程重启后的自动恢复策略与上限。
+    resume_policy: str = field(default_factory=lambda: (
+        os.getenv("BUDIAN_RESUME_POLICY", "resume").strip().lower() or "resume"
+    ))
+    max_resume_attempts: int = field(default_factory=lambda: _env_int("BUDIAN_MAX_RESUME_ATTEMPTS", 3))
+    # finish_reason=length 时的隐藏续写次数；到顶后为止输出截断。
+    max_length_continuations: int = field(default_factory=lambda: _env_int("BUDIAN_MAX_LENGTH_CONTINUATIONS", 3))
+    # 上下文超限后的强制压缩重试次数（仅无可见正文时）。
+    max_overflow_retries: int = field(default_factory=lambda: _env_int("BUDIAN_MAX_OVERFLOW_RETRIES", 1))
+    # 同一工具+规范化参数+结果指纹连续出现：第 N 次提醒，第 M 次终止。
+    tool_loop_reminder_at: int = field(default_factory=lambda: _env_int("BUDIAN_TOOL_LOOP_REMINDER_AT", 3))
+    tool_loop_abort_at: int = field(default_factory=lambda: _env_int("BUDIAN_TOOL_LOOP_ABORT_AT", 5))
+    # 子代理 assignment 的返工次数和嵌套深度上限。
+    max_rework_rounds: int = field(default_factory=lambda: _env_int("BUDIAN_MAX_REWORK_ROUNDS", 3))
+    max_assignment_depth: int = field(default_factory=lambda: _env_int("BUDIAN_MAX_ASSIGNMENT_DEPTH", 3))
     tool_output_limit: int = field(default_factory=lambda: _env_int("BUDIAN_TOOL_OUTPUT_LIMIT", 50_000))
     # 工具结果落库上限：PRD 要求原始轨迹可完整回读，默认放宽到 2M 字符。
     max_stored_tool_chars: int = field(default_factory=lambda: _env_int("BUDIAN_STORED_TOOL_LIMIT", 2_000_000))

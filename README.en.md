@@ -6,11 +6,11 @@
 
 A lightweight local runtime that optimizes the agent and the substrate together.
 
-Current UI version: **1.1.5-1218**
+Current UI version: **1.2.0-1219**
 
 - **Model efficiency** — delta-only prompt updates, handoff compaction and per-model 384K economy mode.
 - **Tool safety** — real execution, approvals, interruption and replay.
-- **Agent teams** — up to 8 parallel sub-agents by default.
+- **Agent teams** — up to 8 parallel sub-agents by default, with five-field dispatch, supervisor/gate acceptance, and worktree isolation.
 
 Quick start · Capabilities · Performance · Changelog · Docs · Known limits · [简体中文](README.md)
 
@@ -69,6 +69,16 @@ Supports model/effort selection, session management, streaming, approvals/questi
 Source: [`docs/optimization-report.md`](docs/optimization-report.md); verification record: [`docs/ui-qa/final-qa-report.md`](docs/ui-qa/final-qa-report.md).
 
 ## Changelog
+
+### 1.2.0-1219
+
+- Added Ultra Agents Team: every dispatch states background, role, required context, work, and delivery conditions; sub-agents are supervisors and gates and may form subteams within depth/concurrency limits.
+- Added the Assignment workflow: sub-agents auto-report on completion; parents accept or request rework (rework wakes the original agent), with cancel and worktree diff/merge support.
+- Added project roots, session bind/rebind, and isolated git worktrees; startup reconciliation and automatic worktree escalation for concurrent full sub-agents.
+- Recovery and limits: startup recovery/manual resume, structured terminal states and error codes, length continuation, emergency compaction, tool-loop detection, and max steps.
+- Permissions: narrow remembered grants (path, argv/cwd, URL origin, argument hash) and a plan-mode hard gate.
+- Added non-interactive JSONL `exec` and a Python SDK; TurnProjection unifies public events; ACP completes pending tool calls exactly once on cancel/failure and returns usage and turn meta.
+- Added the 12-task eval suite, offline self-test, and deterministic CI checks; docs updated.
 
 ### 1.1.5-1218
 

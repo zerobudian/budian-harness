@@ -36,11 +36,11 @@
 ### B. 智能与 Token
 - [x] B1 提示分层：MCP 冷索引 + 指令按需；工具描述精简 −9.8% schema 字节（能力 A/B 2/2）
 - [ ] B2 工具结果压缩：结构化摘要 + 原始 trace 回读（不丢精度）
-- [ ] B3 重复调用检测与短路（同一命令/同一读文件）
+- [ ] B3 重复调用检测与短路（同一命令/同一读文件）：已做连续重复调用提醒/中止（默认第 3 次提醒、第 5 次中止；`_tool_repeat_signature` + `tool_loop_reminder_at/tool_loop_abort_at`）；尚未做相同命令/读文件的复用短路，G3 仍打开
 - [ ] B4 上下文压缩改为增量摘要，降低成本
-- [ ] B5 子代理结果只回摘要 + 指针
+- [x] B5 子代理结果只回摘要 + 指针：长输出截断并附事件 ID，父代理可用 `read_history` 回读；短输出直通。证据：`backend/tests/test_child_summary.py`
 - [ ] B6 模型路由：按任务难度选档位，低档位优先
-- [ ] B7 失败恢复：结构化错误回灌，减少无效重试
+- [ ] B7 失败恢复：结构化错误回灌，减少无效重试：已有 `run.failed` 的 `error/retryable/error_code/limit_exceeded`、启动检查点恢复/续跑与缺省恢复策略（`checkpoints.py`、`tests/test_runtime_recovery_limits.py`、`tests/test_startup_recovery.py`）；尚未把失败原因作为结构化消息回灌到同一 run 的下一模型步，也没有统一自动重试决策矩阵
 
 ### G. 工具调用速度（2026-12-12）
 - [x] G1 只读工具同轮并行（结果顺序保持不变；含写入/shell 的轮次仍串行）
@@ -65,9 +65,9 @@
 - [ ] C5 ZCode UI 参考下的原创视觉重构（间距/字号/密度）
 
 ### D. 质量保障
-- [x] D1 固定任务集基线（`backend/scripts/eval_suite.py`，结果 `docs/capability-baseline.json`）
-- [ ] D2 全量回归每次合并前跑
-- [ ] D3 性能回归门槛（超过基线 10% 即失败）
+- [x] D1 固定任务集：`backend/scripts/eval_suite.py` 已扩到 12 题（修复/实现/多文件重构/文档分析/长上下文 5 类），支持 `--list`、`--dry-run`、`--self-test` 离线校验；真实模型 12 题基线待复测（`docs/capability-baseline.json` 仍是 2026-12-12 的 2 题历史结果，说明见 `docs/eval-suite.md`）
+- [ ] D2 全量回归每次合并前跑：新增 `.github/workflows/ci.yml`，只跑确定性测试子集与离线自检，不是全量回归（真实模型/浏览器/GUI/已知失败项明确排除）
+- [ ] D3 性能回归门槛（超过基线 10% 即失败）：评测脚本已输出 success/失败原因/token/缓存 token/耗时/轮次/工具调用/压缩次数，但尚无自动阈值比较；计划在 12 题真实基线可重复后加入基线与容差对比
 
 ## 3. 真实基线（2026-12-12，本机 proot aarch64）
 
@@ -126,6 +126,10 @@
 工具：`backend/scripts/eval_suite.py`。每个任务在独立临时工作区里跑，验收用真实 pytest
 或断言，不看模型自述。
 
+> 2026-12-18 更新：任务集已扩到 12 题、5 类（修复/实现/多文件重构/文档分析/长上下文），
+> 并新增离线 `--list` / `--dry-run` / `--self-test` 与完整指标字段；见 `docs/eval-suite.md`。
+> 下表保留为历史 2 题实测结果，12 题真实模型基线需重新测量，不能把旧数字沿用为新口径。
+
 | 任务 | 结果 | 耗时 | prompt tokens | completion | 工具调用 |
 | --- | --- | --- | --- | --- | --- |
 | fix_add（定位失败测试并修源码） | ✅ 验证通过 | 29.0s | 32,560 | 573 | 6 |
@@ -178,3 +182,46 @@
 
 **已回滚的尝试**：一次工具调用内的事件批量提交（把 tool.call/approval 事件推迟到 flush，
 导致审批请求对 UI/测试不可见）。正确性优先于 1ms。
+
+## 13. 2026-12-18 能力恢复边界（本轮）
+
+本轮补齐恢复、权限、工作区/工作树、Ultra Agents Team assignment、exec/SDK、ACP 投影与评测/文档。以下按「已完成（有代码/测试证据）」与「未完成边界」记录，不把规划当完成。
+
+| 能力 | 已完成（证据） | 未完成边界 |
+| --- | --- | --- |
+| 恢复 | 检查点落盘与启动恢复/续跑策略；`run.failed` 带 `error/retryable/error_code/limit_exceeded`；`tests/test_runtime_recovery_limits.py`、`tests/test_startup_recovery.py`、`tests/test_injection_recovery.py` | 失败原因未结构化回灌到同一 run 的下一个模型步；没有统一自动重试决策矩阵；未做完整会话 fork/rewind |
+| 权限 | 窄范围记忆授权（文件路径、无 shell 元字符的精确 argv+cwd、URL origin、参数哈希）；审批事件与 AI 审计；`tests/test_permissions.py`、`tests/test_permission_rules.py`、`tests/test_acceptance_approvals.py` | 不做 hooks/插件 SPI；不改变现有审批默认安全边界 |
+| 工作区 | 项目根目录规范化与禁止目录校验、会话工作区绑定/重绑、隔离 git worktree（快照/diff/显式 merge）；`tests/test_workspaces.py`、`tests/test_worktrees.py`、`tests/test_workspace_integration.py` | 不做完整会话 fork/rewind；worktree 不自动解决冲突/不自动提交 |
+| Ultra Agents Team / assignment | 系统提示注入无条件团队契约；`spawn_agent` 接收 background/role/context/delivery_conditions 并支持 shared/worktree/root；子代理完成自动提交报告、父代理验收/打回/取消，打回会唤醒原代理；`tests/test_assignments.py`、`tests/test_assignment_runtime.py`、`tests/test_workspace_integration.py` | 合并不自动执行；跨项目团队、全局并发配额与更细粒度的门控策略未做 |
+| 执行（exec/shell） | `budian-harness exec` 非交互 JSONL（唯一 `exec.completed`，退出码 0/2/3/4/5/6/130）；`turn_projection.py` 公共事件投影；`tests/test_turn_projection.py`、`tests/test_exec_cli.py` | 交互式审批/提问仍需 ACP 或 HTTP UI；不做 PTC/`run_code`；不把 shell 说成独立 SDK |
+| SDK | 独立 Python SDK `sdk/python/budian_harness_sdk`（Client/Thread/RunResult/stream/cancel/resume）；`tests/test_sdk.py` | 没有独立 TypeScript SDK 包；SDK 不处理双向审批协议 |
+| ACP | `SessionBridge` 使用 `TurnProjection`；取消/失败补齐 pending tool call 恰好一次；prompt 返回 `usage` 与 `_meta["budian/turn"]`；`tests/test_acp.py` | 历史 load/replay 仍走原有映射，不额外重放公开 turn 事件流 |
+| 评测 | 12 题/5 类固定任务集；确定性工作区 fixture；指标 success/失败原因/prompt+completion+total token/缓存 token/耗时/轮次/工具调用次数/压缩次数；`--self-test` 离线校验；`tests/test_eval_suite_contract.py`（8 项）；新增 CI 确定性检查 | 真实模型调用仍走现有 live HTTP，必须由人手动在已配置 Key 的后端运行；CI 不调真实模型；12 题真实基线、中位数与 D3 10% 门槛尚未完成；`docs/capability-baseline.json` 仍是历史 2 题结果 |
+
+### 本周明确不做
+
+- hooks / 插件 SPI
+- PTC / `run_code`
+- MCP Streamable HTTP / OAuth
+- 完整会话 fork / rewind
+- Anthropic `cache_control` / `microcompact`
+- Bunny AI Chief
+- 独立目标验证器
+
+### 评测与 CI 复验
+
+```sh
+cd backend
+python3 scripts/eval_suite.py --list
+python3 scripts/eval_suite.py --dry-run
+python3 scripts/eval_suite.py --self-test
+python3 -m pytest -q tests/test_eval_suite_contract.py
+python3 -m ruff check scripts/eval_suite.py tests/test_eval_suite_contract.py
+python3 -m py_compile scripts/eval_suite.py tests/test_eval_suite_contract.py
+```
+
+CI（`.github/workflows/ci.yml`）使用 Python 3.12，安装 backend 依赖与本机同版本
+`pytest==9.2.0` / `pytest-asyncio==1.5.0`（`pyproject.toml` 的 `[dev]` 仍写
+`pytest>=8,<9` 与 `pytest-asyncio>=0.24,<1`，本变更未改约束），运行上述离线自检、
+ruff/compile 与 8 个确定性测试文件。
+**该 workflow 尚未在 GitHub 上实际运行过**；本地已验证同一测试子集 100 passed。

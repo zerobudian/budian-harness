@@ -6,11 +6,11 @@
 
 轻量、把 Agent 与底层一起优化到极致的本地运行时。
 
-当前界面版本：**1.1.5-1218**
+当前界面版本：**1.2.0-1219**
 
 - **模型效率** — 提示差量更新、压缩交接、按模型 384K 模式。
 - **工具安全** — 真实执行、可审批、可中断、可回放。
-- **子代理团队** — 默认最多 8 个并行。
+- **子代理团队** — 默认最多 8 个并行，支持五要素派发、监工/验收与工作树隔离。
 
 快速开始 · 能力 · 性能 · 更新日志 · 文档 · 已知边界 · [English](README.en.md)
 
@@ -83,6 +83,16 @@ BUDIAN_HTTPS=1 ./start.sh
 数据来源：[`docs/optimization-report.md`](docs/optimization-report.md)；验收记录见 [`docs/ui-qa/final-qa-report.md`](docs/ui-qa/final-qa-report.md)。
 
 ## 更新日志
+
+### 1.2.0-1219
+
+- 新增 Ultra Agents Team：派发必须交代背景、角色、所需上下文、干活内容与交付条件；子代理是监工/门控，可在深度/并发上限内自组队。
+- 新增 Assignment 工作流：子代理完成自动提交报告，父代理用 `accept_assignment` / `rework_assignment` 验收；打回会唤醒原代理返工，支持取消与 worktree diff/merge。
+- 新增项目根、会话绑定/重绑与隔离 git worktree；启动时对账失效工作区，并发 full 子代理自动升级工作树。
+- 恢复与限制：启动恢复/手动续跑、结构化终态与错误码、length 截断续写、溢出紧急压缩、工具循环熔断与 max steps。
+- 权限：窄范围记忆授权（路径、命令参数、URL origin、参数哈希）与 plan 模式硬闸。
+- 新增非交互 JSONL `exec` 与 Python SDK；TurnProjection 统一公共事件，ACP 补齐取消/失败工具终态并返回 usage 与 turn meta。
+- 新增 12 题评测套件、离线自检与 CI 确定性测试；文档同步。
 
 ### 1.1.5-1218
 

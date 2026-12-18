@@ -1,0 +1,83 @@
+name: ci
+
+# Deterministic backend checks for pull requests and pushes.
+# No real model/provider calls, no GUI/browser tests, no server on port 8787.
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  backend:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install backend dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -e ./backend
+          # backend/pyproject.toml still declares pytest>=8,<9 and
+          # pytest-asyncio>=0.24,<1 under [dev], while the current development
+          # environment uses pytest 9.2.0 / pytest-asyncio 1.5.0. Pin the
+          # environment versions here instead of changing the package
+          # constraints in this change; revisit the bounds separately.
+          python -m pip install "pytest==9.2.0" "pytest-asyncio==1.5.0"
+
+      - name: Ruff and compile checks
+        run: |
+          python -m pip install "ruff==0.17.7"
+          python -m ruff check \
+            backend/scripts/eval_suite.py \
+            backend/tests/test_eval_suite_contract.py
+          python -m py_compile \
+            backend/scripts/eval_suite.py \
+            backend/tests/test_eval_suite_contract.py
+
+      # Ensures the eval task fixtures and metric projection stay valid without
+      # a live backend, API key, network request, or model call.
+      - name: Eval suite offline self-test
+        run: python backend/scripts/eval_suite.py --self-test
+
+      # Explicit deterministic subset: mocked/scripted providers only. Real
+      # model evals, browser/GUI checks and known-flaky full-suite runs are
+      # intentionally excluded.
+      - name: Deterministic backend tests
+        working-directory: backend
+        run: |
+          python -m pytest -q -p no:cacheprovider \
+            tests/test_eval_suite_contract.py \
+            tests/test_prompt_guidance.py \
+            tests/test_child_summary.py \
+            tests/test_permission_rules.py \
+            tests/test_workspaces.py \
+            tests/test_worktrees.py \
+            tests/test_workspace_integration.py \
+            tests/test_assignments.py \
+            tests/test_assignment_runtime.py \
+            tests/test_assignment_api.py \
+            tests/test_agent_user_api.py \
+            tests/test_startup_recovery.py \
+            tests/test_runtime_recovery_limits.py \
+            tests/test_acp.py \
+            tests/test_turn_projection.py \
+            tests/test_exec_cli.py \
+            tests/test_sdk.py \
+            tests/test_token_stats.py \
+            tests/test_parallel_tools.py

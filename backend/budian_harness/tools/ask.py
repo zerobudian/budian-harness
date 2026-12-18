@@ -24,6 +24,7 @@ class AskUserTool:
             f"0-{MAX_OPTIONS} 个预设选项（A/B/C），allow_custom 允许自定义补充。"
             "调用立即返回，回答下一轮注入。"
         ),
+        allowed_in_plan=True,
         parameters={
             "type": "object",
             "properties": {

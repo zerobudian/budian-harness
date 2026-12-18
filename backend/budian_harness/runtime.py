@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import contextvars
+import hashlib
 import json
 import platform
 from datetime import datetime, timedelta, timezone
@@ -9,6 +10,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 from .approval_rules import classify as classify_by_rule
+from . import checkpoints as ckpt
 from .config import Settings
 from .context import compact_events, estimate_tokens, summarize_trajectory
 from .directives import (
@@ -33,7 +35,7 @@ from .prompt_guidance import (
     build_guidance,
     persistent_budget_reminder,
 )
-from .providers.base import ChatRequest, Message, Provider
+from .providers.base import ChatRequest, Message, Provider, ProviderError
 from .providers.catalog import PRESETS
 from .providers.retry import RetryingProvider
 from .providers.router import ProviderRouter, RouterError
@@ -47,6 +49,8 @@ from .summary_memory import (
     build_rewrite_messages,
     clean_summary,
 )
+from .workspaces import WorkspaceError, WorkspaceService
+from .worktrees import WorktreeManager
 from .tools import ToolContext, ToolRegistry, ToolResult, default_registry, openai_tool_spec
 from .tools.base import (
     TOOL_OUTPUTS_DIRNAME,
@@ -56,6 +60,7 @@ from .tools.base import (
 from .tools.mentions import resolve_mentions
 from .tools.shell import ShellManager
 from .updates import read_app_version
+from .assignments import AssignmentError, AssignmentService
 
 
 class QueuePromoteError(RuntimeError):
@@ -70,6 +75,45 @@ class ActiveRunError(RuntimeError):
     def __init__(self, run_id: str):
         super().__init__(f"session already has an active run: {run_id}")
         self.run_id = run_id
+
+
+class LimitExceededError(RuntimeError):
+    """A run stopped at a configured safety limit (structured terminal reason)."""
+
+    def __init__(self, kind: str, message: str):
+        super().__init__(message)
+        self.kind = kind
+
+
+class ToolLoopError(LimitExceededError):
+    pass
+
+
+_LENGTH_FINISH_REASONS = frozenset({"length", "max_tokens", "max_output_tokens"})
+_OVERFLOW_PATTERNS = (
+    "context_length_exceeded",
+    "context length",
+    "context window",
+    "maximum context",
+    "prompt is too long",
+    "too many tokens",
+    "request too large",
+    "input length",
+    "max_tokens",
+)
+
+
+def _is_length_finish(value: str | None) -> bool:
+    return str(value or "").strip().lower() in _LENGTH_FINISH_REASONS
+
+
+def _is_overflow_error(exc: BaseException) -> bool:
+    if not isinstance(exc, ProviderError):
+        return False
+    text = str(exc).lower()
+    if exc.status_code not in {400, 413, None}:
+        return False
+    return any(pattern in text for pattern in _OVERFLOW_PATTERNS)
 
 
 # PRD:111：只读子代理「只能读文件」。纯读取 + 会话内通信/等待；
@@ -557,6 +601,16 @@ class Runtime:
         self.server_tool_models = set(server_tool_models or ())
         self.search_client = search_client
         self.settings = settings
+        self.workspaces = WorkspaceService(store, data_dir=settings.data_dir)
+        self.worktrees = WorktreeManager(store, self.workspaces)
+        self.assignments = AssignmentService(
+            store,
+            self.workspaces,
+            self.worktrees,
+            data_dir=settings.data_dir,
+            max_rework_rounds=settings.max_rework_rounds,
+            max_assignment_depth=settings.max_assignment_depth,
+        )
         self.app_version = read_app_version(settings.ui_dir)
         self.default_model = default_model
         self.model_contexts = dict(model_contexts or {})
@@ -1500,6 +1554,57 @@ class Runtime:
             "summary_source": payload["summary_source"],
         }
 
+    async def _emergency_compact(self, session_id: str, model: str) -> bool:
+        """Deterministic compaction used by the overflow retry path.
+
+        Unlike ``compact_session`` this never asks a model to rewrite the
+        summary: we are already recovering from a context-length rejection and
+        another provider call could fail for the same reason.
+        """
+
+        limit = self.model_contexts.get(model)
+        if not limit:
+            return False
+        latest = self._latest_compaction(session_id) or {}
+        compaction_seq = int(latest.get("seq") or 0)
+        events = [
+            event
+            for event in self.store.all_events(session_id)
+            if event.get("type") != "context.compacted"
+        ]
+        result = compact_events(
+            events,
+            context_limit=limit,
+            threshold=0.0,
+            rebuild_after_seq=compaction_seq or None,
+            measure_after=False,
+        )
+        if not result.triggered:
+            return False
+        summary = result.summary[: self.COMPACTION_SUMMARY_CHARS]
+        after_tokens = self._compaction_after_tokens(result.messages, summary)
+        replay_after_seq = self._replay_after_seq(
+            events,
+            result.kept_event_ids,
+            self.store.last_event_seq(session_id),
+            getattr(result, "boundary_seq", None),
+        )
+        self._last_compaction_summaries[session_id] = summary
+        self._rebuild_pending.add(session_id)
+        self._append(session_id, "context.compacted", {
+            "model": model,
+            "before_tokens": result.before_tokens,
+            "after_tokens": after_tokens,
+            "threshold": self.settings.compact_threshold,
+            "kept_events": len(result.kept_event_ids),
+            "compacted_events": len(result.compacted_event_ids),
+            "summary": summary,
+            "replay_after_seq": replay_after_seq,
+            "reason": "context_overflow",
+        })
+        self._history_cache.pop(session_id, None)
+        return True
+
     async def start_run(
         self,
         session_id: str,
@@ -1514,6 +1619,9 @@ class Runtime:
         injection: bool = False,
         language: str | None = None,
         queue_id: str | None = None,
+        resume_count: int = 0,
+        resume_of: str | None = None,
+        forced_plan_mode: bool | None = None,
     ) -> dict[str, Any]:
         if not text.strip():
             raise ValueError("message text is empty")
@@ -1522,6 +1630,8 @@ class Runtime:
                 session_id, text=text, model=model, effort=effort, mode=mode,
                 images=images, synthetic=synthetic, goal_continuation=goal_continuation,
                 injection=injection, language=language, queue_id=queue_id,
+                resume_count=resume_count, resume_of=resume_of,
+                forced_plan_mode=forced_plan_mode,
             )
 
     async def _start_run_locked(
@@ -1530,6 +1640,8 @@ class Runtime:
         images: list[str] | None = None, synthetic: bool = False,
         goal_continuation: bool = False, injection: bool = False,
         language: str | None = None, queue_id: str | None = None,
+        resume_count: int = 0, resume_of: str | None = None,
+        forced_plan_mode: bool | None = None,
     ) -> dict[str, Any]:
         # Caller holds the session lock, including any goal state checks.
         session = self.store.get_session(session_id)
@@ -1538,6 +1650,9 @@ class Runtime:
         active = self.store.active_run(session_id)
         if active is not None:
             raise ActiveRunError(active["id"])
+        self.workspaces.validate_session_workspace(
+            session_id, str(session.get("workspace") or Path.cwd())
+        )
         # Validate before any goal, user-message, or run events are written.
         build_content(text, [Path(path) for path in (images or [])])
         if not synthetic:
@@ -1545,7 +1660,7 @@ class Runtime:
 
         command: str | None = None
         command_arg = ""
-        plan_mode = False
+        plan_mode = bool(forced_plan_mode)
         raw = text.strip()
         if raw.startswith("/plan"):
             command = "plan"
@@ -1616,10 +1731,33 @@ class Runtime:
             "injection": injection,
             "mentions": mentions,
         }
+        if resume_of:
+            user_payload["resume_of"] = resume_of
+            user_payload["recovery"] = True
         # 队列投递的确定性关联：启动对账据此精确判断“这行 sent 是否真的变成了
         # user.message”，不再依赖文本/ LIKE 猜测。
         if queue_id:
             user_payload["queue_id"] = queue_id
+        if not synthetic:
+            goal_event = self.store.latest_event(session_id, "goal.updated")
+            goal_data = (goal_event or {}).get("data") or {}
+            if goal_data.get("status") == "active" and goal_data.get("goal_id"):
+                existing_goal = ckpt.get_goal_continuation(self.store, session_id)
+                revision = int((goal_event or {}).get("seq") or 0)
+                reset_rounds = bool(
+                    existing_goal is None
+                    or existing_goal.get("goal_id") != goal_data.get("goal_id")
+                    or int(existing_goal.get("revision") or 0) != revision
+                )
+                ckpt.set_goal_continuation(
+                    self.store,
+                    session_id,
+                    goal_id=str(goal_data.get("goal_id")),
+                    revision=revision,
+                    armed=True,
+                    rounds=0 if reset_rounds else int(existing_goal.get("rounds") or 0),
+                    budget=int(self.settings.max_goal_continuations),
+                )
         user_event = self._append(session_id, "user.message", user_payload)
         if not synthetic and language in {"zh", "en"}:
             self.set_session_language(session_id, language)
@@ -1633,6 +1771,7 @@ class Runtime:
                 session_id, session=session, run=run, message_id=message_id,
                 user_event=user_event, command=command, plan_mode=plan_mode,
                 model=selected_model, effort=selected_effort, mode=selected_mode,
+                resume_count=resume_count, resume_of=resume_of,
             )
         except Exception as exc:  # noqa: BLE001 - 必须收尾，否则会话永久锁死
             # 这个 run 可能已经自己收尾（同步 /compact 在 append 完成后抛错），
@@ -1894,6 +2033,7 @@ class Runtime:
         self, session_id: str, *, session: dict[str, Any], run: dict[str, Any],
         message_id: str, user_event: dict[str, Any], command: str | None,
         plan_mode: bool, model: str, effort: str | None, mode: str | None,
+        resume_count: int = 0, resume_of: str | None = None,
     ) -> dict[str, Any]:
         # 调用方持有会话锁，且 run 行已创建；本方法只负责发出 run.started 与起 task。
         self._append(session_id, "run.started", {
@@ -1904,7 +2044,18 @@ class Runtime:
             "user_message_id": message_id,
             "command": command,
             "plan_mode": plan_mode,
+            "resume_count": int(resume_count),
+            "resume_of": resume_of,
         })
+        ckpt.save_checkpoint(
+            self.store,
+            run_id=run["id"],
+            session_id=session_id,
+            phase="preparing",
+            resume_count=int(resume_count),
+            plan_mode=bool(plan_mode),
+            mode=str(mode or "approval"),
+        )
         if model != session.get("model") or effort != session.get("effort"):
             self.store.update_session(session_id, model=model, effort=effort)
         if command == "compact":
@@ -1919,6 +2070,10 @@ class Runtime:
                 "usage": {},
             })
             self.store.finish_run(run["id"], status="completed", usage={})
+            ckpt.save_checkpoint(
+                self.store, run_id=run["id"], session_id=session_id,
+                phase="completed", open_call_ids=[],
+            )
             return {
                 "run": self.store.get_run(run["id"]),
                 "user_event": user_event,
@@ -1934,6 +2089,10 @@ class Runtime:
                 effort=effort,
                 mode=mode,
                 plan_mode=plan_mode,
+                resume_count=int(resume_count),
+                user_synthetic=bool(
+                    ((user_event.get("data") or {}).get("synthetic"))
+                ),
             ),
             name=f"run:{run['id']}",
         )
@@ -1950,6 +2109,8 @@ class Runtime:
         effort: str | None,
         mode: str,
         plan_mode: bool = False,
+        resume_count: int = 0,
+        user_synthetic: bool = False,
     ) -> None:
         started = asyncio.get_running_loop().time()
         usage_total: dict[str, Any] = {}
@@ -1963,10 +2124,19 @@ class Runtime:
         parent_session_id: str | None = None
         session: dict[str, Any] = {}
         step = 0
+        length_continuations = 0
+        overflow_retries = 0
+        terminal_limit: str | None = None
+        last_tool_signature: str | None = None
+        repeat_count = 0
+        last_finish_reason: str | None = None
         try:
             session = self.store.get_session(session_id) or {}
             workspace_value = session.get("workspace")
             workspace = Path(workspace_value).expanduser() if workspace_value else Path.cwd()
+            workspace = Path(
+                self.workspaces.validate_session_workspace(session_id, str(workspace))
+            )
             parent_session_id = session.get("parent_session_id")
             agent_permission = session.get("agent_permission")
             # Persistent mode's 24h budget is anchored at the start of this root
@@ -2269,10 +2439,32 @@ class Runtime:
                         "reasoning_tokens"
                     ) or 0
                 )
+                ckpt.save_checkpoint(
+                    self.store,
+                    run_id=run_id,
+                    session_id=session_id,
+                    phase="model_request",
+                    open_call_ids=[],
+                    resume_count=resume_count,
+                    plan_mode=plan_mode,
+                    mode=mode,
+                )
                 # 审计（2026-12-14）：finish_reason 一直由适配器产出却没人消费，
                 # max_tokens 截断/内容过滤对用户完全静默（只看到半截答案）。
                 finish_reason: str | None = None
-                async for chunk in provider.stream(request):
+                overflow_error: list[ProviderError] = []
+
+                async def _tracked_stream():
+                    try:
+                        async for chunk in provider.stream(request):
+                            yield chunk
+                    except ProviderError as exc:
+                        if _is_overflow_error(exc):
+                            overflow_error.append(exc)
+                            return
+                        raise
+
+                async for chunk in _tracked_stream():
                     if chunk.type == "text" and chunk.text:
                         current_text += chunk.text
                         self.bus.publish(session_id, {
@@ -2326,6 +2518,23 @@ class Runtime:
                         # message_delta 各发一次**累计** usage，直接相加会让
                         # prompt_tokens 翻倍（实测 4500 → 9000）。
                         self._merge_usage(usage_total, step_usage, applied_step_usage)
+                if overflow_error:
+                    if (
+                        not current_text
+                        and overflow_retries < int(self.settings.max_overflow_retries)
+                    ):
+                        overflow_retries += 1
+                        compacted = await self._emergency_compact(session_id, model)
+                        if compacted:
+                            self._append(session_id, "context.overflow_retry", {
+                                "run_id": run_id,
+                                "step": step,
+                                "attempt": overflow_retries,
+                                "error": str(overflow_error[0])[:500],
+                            })
+                            messages = self._history_messages(session_id, model)
+                            continue
+                    raise overflow_error[0]
                 # 国模（DeepSeek/GLM/Kimi/MiniMax 等）常返回 CoT 却不上报
                 # completion_tokens_details.reasoning_tokens。流结束后用同一套
                 # CJK 加权估算补进 step_usage，再并进总用量，保证统计/日志不为 0。
@@ -2377,11 +2586,16 @@ class Runtime:
                     if tool_states[index]["function"]["name"]
                 ]
 
+                last_finish_reason = finish_reason
                 if not tool_calls:
-                    if not current_text and not reasoning_summary and not current_provider_state:
+                    if (
+                        not current_text
+                        and not reasoning_summary
+                        and not current_provider_state
+                        and not _is_length_finish(finish_reason)
+                    ):
                         # 供应商矩阵 P2：空流曾被伪装成正常完成——UI 空白、无解释、
                         # 不重试。现在如实失败并标记可重试（5xx 路径同款）。
-                        from .providers.base import ProviderError
                         raise ProviderError(
                             "供应商返回空响应（无文本、无工具调用、无推理）", retryable=True,
                         )
@@ -2404,6 +2618,50 @@ class Runtime:
                     current_persisted = True
                     last_assistant_id = current_assistant_id
                     final_text = current_text
+                    if _is_length_finish(finish_reason):
+                        if length_continuations < int(self.settings.max_length_continuations):
+                            length_continuations += 1
+                            reminder = (
+                                "The previous assistant response was cut off by the output limit. "
+                                "Continue seamlessly from the exact point where it stopped. "
+                                "Do not repeat already-written content or restart the answer."
+                            )
+                            self._append(session_id, "context.reminder", {
+                                "text": reminder,
+                                "hidden": True,
+                                "reason": "length_continuation",
+                                "attempt": length_continuations,
+                                "run_id": run_id,
+                            })
+                            messages.append(Message(role="assistant", content=current_text))
+                            messages.append(Message(role="user", content=reminder))
+                            continue
+                        terminal_limit = "output_limit"
+                    break
+
+                if _is_length_finish(finish_reason):
+                    # 截断的工具参数不能执行。只落可见正文，不写 tool_calls，
+                    # 否则历史里会留下永远没有 tool.result 的悬空配对。
+                    self._append(session_id, "assistant.message", {
+                        "message_id": current_assistant_id,
+                        "run_id": run_id,
+                        "text": current_text,
+                        "model": model,
+                        "effort": effort,
+                        "step": step,
+                        "usage": step_usage,
+                        "thinking_ms": int((asyncio.get_running_loop().time() - step_started) * 1000),
+                        "reasoning": reasoning_summary or None,
+                        "reasoning_tokens": step_reasoning_tokens,
+                        "finish_reason": finish_reason,
+                        "truncated_tool_calls": len(tool_calls),
+                        "provider_state": current_provider_state,
+                        **reasoning_order,
+                    })
+                    current_persisted = True
+                    last_assistant_id = current_assistant_id
+                    final_text = current_text
+                    terminal_limit = "output_limit"
                     break
 
                 self._append(session_id, "assistant.message", {
@@ -2431,6 +2689,16 @@ class Runtime:
                     reasoning_content="".join(reasoning_parts) or None,
                     provider_state=current_provider_state,
                 ))
+                ckpt.save_checkpoint(
+                    self.store,
+                    run_id=run_id,
+                    session_id=session_id,
+                    phase="tool",
+                    open_call_ids=[str(call.get("id")) for call in tool_calls],
+                    resume_count=resume_count,
+                    plan_mode=plan_mode,
+                    mode=mode,
+                )
                 tool_results = await self._execute_tool_calls(
                     tool_calls,
                     session_id=session_id,
@@ -2439,6 +2707,17 @@ class Runtime:
                     mode=mode,
                     step=step,
                     allowed_tools=allowed_tools,
+                    plan_mode=plan_mode,
+                )
+                ckpt.save_checkpoint(
+                    self.store,
+                    run_id=run_id,
+                    session_id=session_id,
+                    phase="after_tool",
+                    open_call_ids=[],
+                    resume_count=resume_count,
+                    plan_mode=plan_mode,
+                    mode=mode,
                 )
                 for call, tool_content in zip(tool_calls, tool_results):
                     messages.append(Message(
@@ -2446,29 +2725,67 @@ class Runtime:
                         content=tool_content,
                         tool_call_id=call["id"],
                     ))
+                    signature = self._tool_repeat_signature(call, tool_content)
+                    if signature == last_tool_signature:
+                        repeat_count += 1
+                    else:
+                        last_tool_signature = signature
+                        repeat_count = 1
+                    if repeat_count >= int(self.settings.tool_loop_abort_at):
+                        raise ToolLoopError(
+                            "tool_loop",
+                            "the same tool call returned the same result "
+                            f"{repeat_count} consecutive times; stopping the run",
+                        )
+                    if repeat_count == int(self.settings.tool_loop_reminder_at):
+                        reminder = (
+                            "You have called the same tool with the same arguments and received "
+                            "the same result several times in a row. Do not repeat this call; "
+                            "change strategy, inspect a different piece of evidence, or explain "
+                            "the blocker."
+                        )
+                        self._append(session_id, "context.reminder", {
+                            "text": reminder,
+                            "hidden": True,
+                            "reason": "tool_loop",
+                            "count": repeat_count,
+                            "run_id": run_id,
+                        })
+                        messages.append(Message(role="user", content=reminder))
                 # PRD §12：任务未结束时追加的消息，在当前工具执行后发出（不等到整轮结束）。
                 model, effort, mode = self._deliver_queued_midrun(
                     session_id, messages, model=model, effort=effort, mode=mode,
                 )
                 last_assistant_id = current_assistant_id
             else:
-                raise RuntimeError(
-                    f"max tool steps exceeded ({self.settings.max_tool_steps}); stopping run"
+                raise LimitExceededError(
+                    "max_tool_steps",
+                    f"max tool steps exceeded ({self.settings.max_tool_steps}); stopping run",
                 )
 
             # 注意：这里【不要】清 questions——非阻塞契约（C9/PRD:247）要求问题在
             # run 结束后仍可回答，答案在下一轮工具调用时注入（三个既有测试锁定此行为）。
             # 取消/失败路径的 cancel_run 保留：那两种终态下答案已无处可注入。
             duration_ms = int((asyncio.get_running_loop().time() - started) * 1000)
-            self._append(session_id, "run.completed", {
+            completed_payload: dict[str, Any] = {
                 "run_id": run_id,
                 "message_id": last_assistant_id,
                 "user_message_id": user_message_id,
                 "steps": step,
                 "duration_ms": duration_ms,
                 "usage": usage_total,
-            })
+                "finish_reason": last_finish_reason,
+                "stop_reason": terminal_limit or "completed",
+            }
+            if terminal_limit:
+                completed_payload["limit_exceeded"] = {"kind": terminal_limit}
+            self._append(session_id, "run.completed", completed_payload)
             self.store.finish_run(run_id, status="completed", usage=usage_total)
+            ckpt.save_checkpoint(
+                self.store, run_id=run_id, session_id=session_id,
+                phase="completed", open_call_ids=[], resume_count=resume_count,
+                plan_mode=plan_mode, mode=mode,
+            )
             context_usage = dict(usage_total)
             context_usage["prompt_tokens"] = last_prompt_tokens
             self._publish_context(session_id, model, context_usage, duration_ms)
@@ -2492,12 +2809,13 @@ class Runtime:
                         model=model,
                         effort=effort,
                     )
-                else:
+                elif not terminal_limit:
                     await self._maybe_continue_goal(
                         session_id=session_id,
                         model=model,
                         effort=effort,
                         mode=mode,
+                        arm_if_missing=not user_synthetic,
                     )
         except asyncio.CancelledError:
             self.permissions.cancel_run(run_id)
@@ -2521,6 +2839,11 @@ class Runtime:
                 })
             self._append(session_id, "run.cancelled", {"run_id": run_id})
             self.store.finish_run(run_id, status="cancelled")
+            ckpt.save_checkpoint(
+                self.store, run_id=run_id, session_id=session_id,
+                phase="cancelled", open_call_ids=[], resume_count=resume_count,
+                plan_mode=plan_mode, mode=mode,
+            )
             raise
         except Exception as exc:  # noqa: BLE001 - run boundary: persist every failure
             self.permissions.cancel_run(run_id)
@@ -2545,14 +2868,27 @@ class Runtime:
                     )
                 except Exception:
                     pass
-            self._append(session_id, "run.failed", {
+            failed_payload: dict[str, Any] = {
                 "run_id": run_id,
                 "error": message[:2000],
                 "retryable": bool(getattr(exc, "retryable", False)),
-            })
+            }
+            if isinstance(exc, LimitExceededError):
+                failed_payload["retryable"] = False
+                failed_payload["error_code"] = exc.kind
+                failed_payload["limit_exceeded"] = {"kind": exc.kind}
+            elif isinstance(exc, WorkspaceError):
+                failed_payload["retryable"] = False
+                failed_payload["error_code"] = exc.code
+            self._append(session_id, "run.failed", failed_payload)
             # 供应商矩阵 P2：失败的 run 也落 usage——此前失败路径从不带 usage，
             # token 统计漏计每一次失败。
             self.store.finish_run(run_id, status="failed", error=message[:2000], usage=usage_total)
+            ckpt.save_checkpoint(
+                self.store, run_id=run_id, session_id=session_id,
+                phase="failed", open_call_ids=[], resume_count=resume_count,
+                plan_mode=plan_mode, mode=mode,
+            )
         finally:
             self._tasks.pop(run_id, None)
 
@@ -2736,6 +3072,37 @@ class Runtime:
             return
         key = (str(workspace), str(target), int(args.get("offset") or 0), int(args.get("limit") or 0))
         self._read_cache[key] = ((stat.st_mtime_ns, stat.st_size), result)
+
+    @staticmethod
+    def _tool_repeat_signature(call: dict[str, Any], result_content: Any) -> str:
+        function = call.get("function") or {}
+        name = str(function.get("name") or "")
+        raw_args = function.get("arguments")
+        try:
+            parsed_args = json.loads(raw_args) if isinstance(raw_args, str) else raw_args
+            arguments_key = json.dumps(
+                parsed_args, ensure_ascii=False, sort_keys=True, separators=(",", ":")
+            )
+        except (TypeError, ValueError):
+            arguments_key = str(raw_args)
+        if isinstance(result_content, str):
+            result_text = result_content
+        else:
+            try:
+                result_text = json.dumps(
+                    result_content, ensure_ascii=False, sort_keys=True, separators=(",", ":")
+                )
+            except (TypeError, ValueError):
+                result_text = str(result_content)
+        if name == "read_file" and result_text.startswith(
+            "[File unchanged since the last read; reusing the previous result]\n"
+        ):
+            # The read cache annotates an otherwise identical result; treat the
+            # cached and first reads as the same observation for loop detection.
+            result_text = result_text.split("\n", 1)[1]
+        args_hash = hashlib.sha256(arguments_key.encode("utf-8")).hexdigest()
+        result_hash = hashlib.sha256(result_text.encode("utf-8")).hexdigest()
+        return f"{name}:{args_hash}:{result_hash}"
 
     def _tool_call_arguments(self, call: dict[str, Any]) -> dict[str, Any] | None:
         """解析 tool_call 的 arguments；解析失败返回 None（保守地不并行）。"""
@@ -2934,6 +3301,7 @@ class Runtime:
         allowed_tools: set[str] | None = None,
         call_id: str | None = None,
         emit_tool_call_event: bool = True,
+        plan_mode: bool = False,
     ) -> str | list[dict[str, Any]]:
         started = asyncio.get_running_loop().time()
         call_id = call_id or str(call.get("id") or new_id("call"))
@@ -2977,6 +3345,9 @@ class Runtime:
                 arguments=parsed,
                 mode=mode,
                 sensitive=bool(tool.spec.sensitive),
+                tool_spec=tool.spec,
+                workspace=workspace,
+                plan_mode=plan_mode,
             )
             if not allowed:
                 result = ToolResult(f"用户未允许该工具调用（{detail}）。", is_error=True)
@@ -3274,6 +3645,354 @@ class Runtime:
             "cost": usage.get("cost", 0),
         })
 
+    def _has_running_background_shell(self, session_id: str) -> bool:
+        for job in self.shells.jobs.values():
+            if (
+                getattr(job, "session_id", "") == session_id
+                and getattr(job, "status", "") == "running"
+            ):
+                return True
+        return False
+
+    def _recovery_blockers(self, session_id: str, run_id: str) -> list[str]:
+        events = self.store.all_events(session_id)
+        called: set[str] = set()
+        completed: set[str] = set()
+        approvals_requested: set[str] = set()
+        approvals_resolved: set[str] = set()
+        for event in events:
+            data = event.get("data") if isinstance(event.get("data"), dict) else {}
+            if data.get("run_id") != run_id:
+                continue
+            event_type = event.get("type")
+            if event_type == "tool.call":
+                called.add(str(data.get("tool_call_id") or ""))
+            elif event_type == "tool.result":
+                completed.add(str(data.get("tool_call_id") or ""))
+            elif event_type == "approval.requested":
+                approvals_requested.add(str(data.get("approval_id") or ""))
+            elif event_type == "approval.resolved":
+                approvals_resolved.add(str(data.get("approval_id") or ""))
+        blockers: list[str] = []
+        if called - completed:
+            blockers.append("dangling_tool_call")
+        if approvals_requested - approvals_resolved:
+            blockers.append("pending_approval")
+        return blockers
+
+    @staticmethod
+    def _short_crash_window(checkpoint: dict[str, Any], seconds: float = 30.0) -> bool:
+        if int(checkpoint.get("resume_count") or 0) < 1:
+            return False
+        started = checkpoint.get("run_started_at") or checkpoint.get("run_created_at")
+        updated = checkpoint.get("updated_at")
+        if not started or not updated:
+            return False
+        try:
+            started_at = datetime.fromisoformat(str(started).replace("Z", "+00:00"))
+            updated_at = datetime.fromisoformat(str(updated).replace("Z", "+00:00"))
+            if started_at.tzinfo is None:
+                started_at = started_at.replace(tzinfo=timezone.utc)
+            if updated_at.tzinfo is None:
+                updated_at = updated_at.replace(tzinfo=timezone.utc)
+            return 0 <= (updated_at - started_at).total_seconds() < seconds
+        except (TypeError, ValueError):
+            return False
+
+    @staticmethod
+    def _recovery_prompt(previous_run_id: str) -> str:
+        return (
+            "This run was interrupted before it finished. Resume from the current workspace "
+            "and conversation history, not from a blind replay of side-effecting tool calls. "
+            "First inspect the latest files, tool results, and any pending plan, then continue "
+            f"the unfinished work for run {previous_run_id}. Do not repeat an operation whose "
+            "effect is already present; verify its result instead."
+        )
+
+    def _mark_recovery_required(
+        self, checkpoint: dict[str, Any], reasons: list[str]
+    ) -> None:
+        session_id = str(checkpoint["session_id"])
+        run_id = str(checkpoint["run_id"])
+        ckpt.save_checkpoint(
+            self.store,
+            run_id=run_id,
+            session_id=session_id,
+            phase="recovery_required",
+            open_call_ids=list(checkpoint.get("open_call_ids") or []),
+            resume_count=int(checkpoint.get("resume_count") or 0),
+            plan_mode=bool(checkpoint.get("plan_mode")),
+            mode=str(checkpoint.get("mode") or "approval"),
+        )
+        self._append(session_id, "run.recovery_required", {
+            "run_id": run_id,
+            "reasons": reasons,
+        })
+
+    def _mark_recovery_skipped(
+        self, checkpoint: dict[str, Any], reason: str
+    ) -> None:
+        session_id = str(checkpoint["session_id"])
+        run_id = str(checkpoint["run_id"])
+        ckpt.save_checkpoint(
+            self.store,
+            run_id=run_id,
+            session_id=session_id,
+            phase="recovery_skipped",
+            open_call_ids=list(checkpoint.get("open_call_ids") or []),
+            resume_count=int(checkpoint.get("resume_count") or 0),
+            plan_mode=bool(checkpoint.get("plan_mode")),
+            mode=str(checkpoint.get("mode") or "approval"),
+        )
+        self._append(session_id, "run.recovery_skipped", {
+            "run_id": run_id,
+            "reason": reason,
+        })
+
+    async def recover_interrupted_runs(
+        self, session_id: str | None = None
+    ) -> dict[str, Any]:
+        """Handle interrupted runs after startup using each session's policy."""
+
+        ckpt.reset_goal_arming_on_restart(self.store)
+        report: dict[str, Any] = {
+            "resumed": [],
+            "required": [],
+            "skipped": [],
+            "busy": [],
+            "failed": [],
+        }
+        for checkpoint in ckpt.list_recoverable_checkpoints(self.store):
+            sid = str(checkpoint["session_id"])
+            old_run_id = str(checkpoint["run_id"])
+            if session_id is not None and sid != session_id:
+                continue
+            session = self.store.get_session(sid)
+            if session is None:
+                continue
+            if session.get("parent_session_id"):
+                self._mark_recovery_skipped(checkpoint, "subagent")
+                try:
+                    assignment = self.assignments.get_by_child(sid)
+                    if assignment.get("state") in {"queued", "running", "needs_rework"}:
+                        self.assignments.fail(
+                            assignment["id"],
+                            error="子代理运行在重启时中断，未完成交付",
+                        )
+                except AssignmentError:
+                    pass
+                report["skipped"].append({"session_id": sid, "run_id": old_run_id, "reason": "subagent"})
+                continue
+            async with self._lock_for(sid):
+                if self.store.get_session(sid) is None:
+                    continue
+                if self.store.active_run(sid) is not None:
+                    report["busy"].append({"session_id": sid, "run_id": old_run_id})
+                    continue
+                policy = ckpt.get_resume_policy(
+                    self.store, sid, default=self.settings.resume_policy
+                )
+                if policy == "off":
+                    self._mark_recovery_skipped(checkpoint, "policy_off")
+                    report["skipped"].append({"session_id": sid, "run_id": old_run_id, "reason": "policy_off"})
+                    continue
+                if self.queues.get(sid).list("queued"):
+                    self._mark_recovery_skipped(checkpoint, "pending_user_message")
+                    report["skipped"].append({"session_id": sid, "run_id": old_run_id, "reason": "pending_user_message"})
+                    continue
+                blockers = self._recovery_blockers(sid, old_run_id)
+                if self._has_running_background_shell(sid):
+                    blockers.append("background_shell")
+                safe_phase = (
+                    str(checkpoint.get("phase")) in ckpt.SAFE_PHASES
+                    and not checkpoint.get("open_call_ids")
+                )
+                if not safe_phase or blockers:
+                    reasons = blockers or ["unsafe_phase"]
+                    self._mark_recovery_required(checkpoint, reasons)
+                    report["required"].append({"session_id": sid, "run_id": old_run_id, "reasons": reasons})
+                    continue
+                if policy == "ask":
+                    self._mark_recovery_required(checkpoint, ["policy_ask"])
+                    report["required"].append({"session_id": sid, "run_id": old_run_id, "reasons": ["policy_ask"]})
+                    continue
+                resume_count = int(checkpoint.get("resume_count") or 0)
+                if resume_count >= int(self.settings.max_resume_attempts):
+                    self._mark_recovery_required(checkpoint, ["max_resumes"])
+                    report["required"].append({"session_id": sid, "run_id": old_run_id, "reasons": ["max_resumes"]})
+                    continue
+                if self._short_crash_window(checkpoint):
+                    self._mark_recovery_required(checkpoint, ["crash_loop"])
+                    report["required"].append({"session_id": sid, "run_id": old_run_id, "reasons": ["crash_loop"]})
+                    continue
+                try:
+                    self._append(sid, "run.recovery.started", {
+                        "run_id": old_run_id,
+                        "session_id": sid,
+                        "reason": "resume",
+                        "resume_count": resume_count + 1,
+                    })
+                    await self._start_run_locked(
+                        sid,
+                        text=self._recovery_prompt(old_run_id),
+                        model=session.get("model"),
+                        effort=session.get("effort"),
+                        mode=str(checkpoint.get("mode") or "approval"),
+                        synthetic=True,
+                        resume_count=resume_count + 1,
+                        resume_of=old_run_id,
+                        forced_plan_mode=bool(checkpoint.get("plan_mode")),
+                    )
+                except Exception as exc:  # noqa: BLE001 - keep startup alive
+                    self._mark_recovery_required(checkpoint, ["resume_start_failed"])
+                    self._append(sid, "run.recovery.failed", {
+                        "run_id": old_run_id,
+                        "error": str(exc)[:500],
+                    })
+                    report["failed"].append({
+                        "session_id": sid, "run_id": old_run_id, "error": str(exc)[:500],
+                    })
+                    continue
+                ckpt.save_checkpoint(
+                    self.store,
+                    run_id=old_run_id,
+                    session_id=sid,
+                    phase="resumed",
+                    open_call_ids=[],
+                    resume_count=resume_count,
+                    plan_mode=bool(checkpoint.get("plan_mode")),
+                    mode=str(checkpoint.get("mode") or "approval"),
+                )
+                report["resumed"].append({
+                    "session_id": sid,
+                    "run_id": old_run_id,
+                    "resume_count": resume_count + 1,
+                })
+        return report
+
+    async def resume_interrupted(
+        self, session_id: str, run_id: str | None = None
+    ) -> dict[str, Any]:
+        """Manually resume the newest interrupted run (or a named one)."""
+
+        session = self.store.get_session(session_id)
+        if session is None:
+            raise KeyError(session_id)
+        if session.get("parent_session_id"):
+            raise RuntimeError("子代理会话不支持手动恢复，请由父代理重新派发")
+        async with self._lock_for(session_id):
+            active = self.store.active_run(session_id)
+            if active is not None:
+                raise ActiveRunError(active["id"])
+            checkpoint: dict[str, Any] | None = None
+            if run_id:
+                checkpoint = ckpt.get_checkpoint(self.store, run_id)
+                if checkpoint is not None and checkpoint.get("session_id") != session_id:
+                    checkpoint = None
+            else:
+                checkpoint = ckpt.latest_interrupted_checkpoint(self.store, session_id)
+            target_run = self.store.get_run(run_id) if run_id else None
+            if checkpoint is None:
+                candidates = [
+                    run for run in self.store.list_runs(status="interrupted")
+                    if run.get("session_id") == session_id
+                    and (run_id is None or run.get("id") == run_id)
+                ]
+                if not candidates:
+                    raise LookupError("no interrupted run to resume")
+                target_run = max(candidates, key=lambda run: str(run.get("created_at") or ""))
+                checkpoint = ckpt.save_checkpoint(
+                    self.store,
+                    run_id=str(target_run["id"]),
+                    session_id=session_id,
+                    phase="recovery_required",
+                    resume_count=0,
+                    plan_mode=False,
+                    mode="approval",
+                )
+            target_run = target_run or self.store.get_run(str(checkpoint["run_id"]))
+            if target_run is None or target_run.get("status") != "interrupted":
+                raise RuntimeError("target run is not interrupted")
+            if checkpoint.get("phase") in {"resumed", "resumed_manual"}:
+                raise RuntimeError("target run was already resumed")
+            old_run_id = str(checkpoint["run_id"])
+            resume_count = int(checkpoint.get("resume_count") or 0) + 1
+            blockers = self._recovery_blockers(session_id, old_run_id)
+            self._append(session_id, "run.recovery.started", {
+                "run_id": old_run_id,
+                "session_id": session_id,
+                "reason": "manual",
+                "resume_count": resume_count,
+                "blockers": blockers,
+            })
+            try:
+                result = await self._start_run_locked(
+                    session_id,
+                    text=self._recovery_prompt(old_run_id),
+                    model=session.get("model"),
+                    effort=session.get("effort"),
+                    mode=str(checkpoint.get("mode") or "approval"),
+                    synthetic=True,
+                    resume_count=resume_count,
+                    resume_of=old_run_id,
+                    forced_plan_mode=bool(checkpoint.get("plan_mode")),
+                )
+            except Exception as exc:
+                self._mark_recovery_required(checkpoint, ["manual_resume_failed"])
+                self._append(session_id, "run.recovery.failed", {
+                    "run_id": old_run_id,
+                    "error": str(exc)[:500],
+                })
+                raise
+            ckpt.save_checkpoint(
+                self.store,
+                run_id=old_run_id,
+                session_id=session_id,
+                phase="resumed_manual",
+                open_call_ids=[],
+                resume_count=int(checkpoint.get("resume_count") or 0),
+                plan_mode=bool(checkpoint.get("plan_mode")),
+                mode=str(checkpoint.get("mode") or "approval"),
+            )
+            return {
+                "old_run_id": old_run_id,
+                "resume_count": resume_count,
+                "run": result.get("run"),
+                "message_id": result.get("message_id"),
+            }
+
+    def recovery_status(self, session_id: str) -> dict[str, Any]:
+        session = self.store.get_session(session_id)
+        policy = ckpt.get_resume_policy(
+            self.store, session_id, default=self.settings.resume_policy
+        )
+        checkpoint = ckpt.latest_interrupted_checkpoint(self.store, session_id)
+        latest = checkpoint or ckpt.latest_checkpoint(self.store, session_id)
+        result: dict[str, Any] = {
+            "session_id": session_id,
+            "policy": policy,
+            "latest_checkpoint": latest,
+            "recoverable": checkpoint is not None,
+            "safe": False,
+            "blockers": [],
+            "can_resume": False,
+            "goal_continuation": ckpt.get_goal_continuation(self.store, session_id),
+        }
+        if checkpoint is not None:
+            blockers = self._recovery_blockers(session_id, str(checkpoint["run_id"]))
+            if self._has_running_background_shell(session_id):
+                blockers.append("background_shell")
+            safe_phase = (
+                str(checkpoint.get("phase")) in ckpt.SAFE_PHASES
+                and not checkpoint.get("open_call_ids")
+            )
+            result["safe"] = safe_phase and not blockers
+            result["blockers"] = blockers
+            result["can_resume"] = bool(
+                session is not None and not session.get("parent_session_id")
+            )
+        return result
+
     async def _maybe_continue_goal(
         self,
         *,
@@ -3281,6 +4000,7 @@ class Runtime:
         model: str,
         effort: str | None,
         mode: str,
+        arm_if_missing: bool = False,
     ) -> None:
         async with self._lock_for(session_id):
             if not self.settings.goal_auto_continue:
@@ -3288,13 +4008,54 @@ class Runtime:
             goal_event = self.store.latest_event(session_id, "goal.updated")
             if goal_event is None or goal_event["data"].get("status") != "active":
                 self._goal_continuations.pop(session_id, None)
+                existing = ckpt.get_goal_continuation(self.store, session_id)
+                if existing is not None and existing.get("armed"):
+                    ckpt.set_goal_continuation(
+                        self.store, session_id,
+                        goal_id=str(existing["goal_id"]),
+                        revision=int(existing["revision"]),
+                        armed=False, rounds=int(existing["rounds"]),
+                        budget=int(existing["budget"]),
+                    )
                 return
             if self.store.active_run(session_id) is not None:
                 return
-            count = self._goal_continuations.get(session_id, 0)
-            if count >= self.settings.max_goal_continuations:
+            goal_data = goal_event["data"]
+            goal_id = str(goal_data.get("goal_id") or "")
+            revision = int(goal_event.get("seq") or 0)
+            budget = int(self.settings.max_goal_continuations)
+            existing = ckpt.get_goal_continuation(self.store, session_id)
+            if existing is None:
+                # No live revision was armed by a user turn in this process.
+                existing = ckpt.set_goal_continuation(
+                    self.store, session_id, goal_id=goal_id, revision=revision,
+                    armed=bool(arm_if_missing), rounds=0, budget=budget,
+                )
+            elif (
+                existing.get("goal_id") != goal_id
+                or int(existing.get("revision") or 0) != revision
+            ):
+                # A new goal revision may be armed again; an old revision that is
+                # only being observed after a restart stays disarmed.
+                existing = ckpt.set_goal_continuation(
+                    self.store, session_id, goal_id=goal_id, revision=revision,
+                    armed=True, rounds=0, budget=budget,
+                )
+            if not existing.get("armed"):
                 self._append(session_id, "goal.continuation.stopped", {
-                    "goal_id": goal_event["data"].get("goal_id"),
+                    "goal_id": goal_id,
+                    "reason": "not_armed_after_restart",
+                    "count": int(existing.get("rounds") or 0),
+                })
+                return
+            # Queued user messages win over automatic goal continuation.
+            if self.queues.get(session_id).list("queued"):
+                return
+            count = int(existing.get("rounds") or 0)
+            budget = int(existing.get("budget") or budget)
+            if count >= budget:
+                self._append(session_id, "goal.continuation.stopped", {
+                    "goal_id": goal_id,
                     "reason": "max_continuations",
                     "count": count,
                 })
@@ -3309,10 +4070,18 @@ class Runtime:
                     paused["source"] = "system"
                     paused["reason"] = "max_continuations"
                     self._append(session_id, "goal.updated", paused)
+                ckpt.set_goal_continuation(
+                    self.store, session_id, goal_id=goal_id, revision=revision,
+                    armed=False, rounds=count, budget=budget,
+                )
                 return
+            ckpt.set_goal_continuation(
+                self.store, session_id, goal_id=goal_id, revision=revision,
+                armed=True, rounds=count + 1, budget=budget,
+            )
             self._goal_continuations[session_id] = count + 1
             self._append(session_id, "goal.continued", {
-                "goal_id": goal_event["data"].get("goal_id"),
+                "goal_id": goal_id,
                 "count": count + 1,
             })
             await self._start_run_locked(
@@ -3662,6 +4431,46 @@ class Runtime:
         if not parent_id:
             return
         name = child_session.get("agent_name") or child_session.get("title") or "子代理"
+        assignment: dict[str, Any] | None = None
+        report_error: str | None = None
+        try:
+            assignment = self.assignments.get_by_child(child_session["id"])
+        except AssignmentError:
+            assignment = None
+        if assignment is not None:
+            state = assignment.get("state")
+            if failed:
+                if state not in {"accepted", "failed", "cancelled"}:
+                    try:
+                        assignment = self.assignments.fail(
+                            assignment["id"],
+                            error=(final_text or "子代理执行失败")[:1000],
+                        )
+                    except Exception:
+                        pass
+            elif state in {"running", "queued"}:
+                try:
+                    if state == "queued":
+                        assignment = self.assignments.start(assignment["id"])
+                    assignment = self.assignments.report(
+                        assignment["id"],
+                        summary=(
+                            final_text.strip()
+                            or "子代理已完成执行，但没有提交文本报告。"
+                        ),
+                        include_diff=True,
+                    )
+                except Exception as exc:  # noqa: BLE001 - report failure must not hang parent
+                    report_error = str(exc)
+                    try:
+                        assignment = self.assignments.fail(
+                            assignment["id"],
+                            error=f"报告提交失败：{report_error}"[:1000],
+                        )
+                    except Exception:
+                        pass
+        assignment_id = assignment["id"] if assignment is not None else None
+        assignment_state = assignment.get("state") if assignment is not None else None
         event = self._append(parent_id, "agent.failed" if failed else "agent.completed", {
             "agent_id": child_session["id"],
             "name": name,
@@ -3669,6 +4478,9 @@ class Runtime:
             "output": final_text[:20_000],
             "usage": usage,
             "failed": failed,
+            "assignment_id": assignment_id,
+            "assignment_state": assignment_state,
+            **({"report_error": report_error[:1000]} if report_error else {}),
         })
         # 长输出不整段灌进父上下文：给摘要 + 事件 ID，需要细节时用 read_history 回读。
         limit = 4000
@@ -3680,13 +4492,74 @@ class Runtime:
             )
         else:
             summary = final_text
+        gate_note = ""
+        if report_error:
+            gate_note = (
+                f"[assignment {assignment_id} 报告提交失败：{report_error}；"
+                f"当前状态：{assignment_state}]\n"
+            )
+        elif assignment_state == "reported":
+            gate_note = (
+                f"[assignment {assignment_id} 状态：reported，报告等待你验收。"
+                "请先调用 accept_assignment 验收，或 rework_assignment 打回；"
+                "验收前不要整合或合并。]\n"
+            )
         text = (
             f"[子代理「{name}」{'执行失败' if failed else '已完成'}]\n"
-            f"{summary or '（没有文本输出）'}"
+            f"{gate_note}{summary or '（没有文本输出）'}"
         )
         # 唤醒父会话用父会话自己的 model/effort：透传子代理的会把父会话静默改回旧模型；
         # 抢不到锁时进注入账本，不再静默丢弃。
         await self._wake_or_inject(parent_id, text, source="child")
+
+    def _session_depth(self, session_id: str) -> int:
+        depth = 0
+        current = session_id
+        seen: set[str] = set()
+        while current and current not in seen:
+            seen.add(current)
+            session = self.store.get_session(current)
+            if session is None:
+                break
+            parent = session.get("parent_session_id")
+            if not parent:
+                break
+            depth += 1
+            current = parent
+        return depth
+
+    def _has_active_full_child_in_workspace(
+        self, parent_session_id: str, workspace: str | None
+    ) -> bool:
+        if not workspace:
+            return False
+        try:
+            target = str(Path(workspace).expanduser().resolve())
+        except OSError:
+            target = workspace
+        ancestors: set[str] = set()
+        current: str | None = parent_session_id
+        while current and current not in ancestors:
+            ancestors.add(current)
+            session = self.store.get_session(current)
+            current = session.get("parent_session_id") if session else None
+        for child in self.store.list_sessions(include_archived=True):
+            if child.get("id") in ancestors:
+                continue
+            if child.get("agent_permission") != "full":
+                continue
+            if child.get("agent_status") not in {"running", "idle"}:
+                continue
+            other = child.get("workspace")
+            if not other:
+                continue
+            try:
+                other_path = str(Path(other).expanduser().resolve())
+            except OSError:
+                other_path = other
+            if other_path == target:
+                return True
+        return False
 
     async def spawn_agent(
         self,
@@ -3697,6 +4570,13 @@ class Runtime:
         prompt: str,
         permission: str,
         mode: str | None = None,
+        background: str = "",
+        role: str = "",
+        context: str = "",
+        delivery_conditions: str = "",
+        workspace_mode: str = "shared",
+        root_id: str | None = None,
+        done_when: list[str] | None = None,
     ) -> dict[str, Any]:
         parent = self.store.get_session(parent_session_id)
         if parent is None:
@@ -3706,6 +4586,13 @@ class Runtime:
             raise ValueError("子代理名字不能为空")
         if permission not in {"read-only", "full"}:
             raise ValueError("permission 必须是 read-only 或 full")
+        if workspace_mode not in {"shared", "worktree", "root"}:
+            raise ValueError("workspace_mode 必须是 shared、worktree 或 root")
+        child_depth = self._session_depth(parent_session_id) + 1
+        if child_depth > int(self.settings.max_assignment_depth):
+            raise RuntimeError(
+                f"子代理嵌套深度超过上限 {self.settings.max_assignment_depth}"
+            )
         children = self.store.list_children(parent_session_id)
         if any(
             child.get("agent_name") == name
@@ -3720,25 +4607,167 @@ class Runtime:
         if self.store.count_active_children(parent_session_id) >= limit:
             raise RuntimeError(f"最多同时运行 {limit} 个子代理")
         child_mode = mode or self._continuation_mode(parent_session_id)
-        child = self.store.create_session(
-            title=name,
-            workspace=parent.get("workspace"),
-            model=parent.get("model"),
-            effort=parent.get("effort"),
-            mode=child_mode,
-            parent_session_id=parent_session_id,
-            agent_name=name,
-            agent_permission=permission,
-            agent_status="running",
-        )
+        parent_workspace = parent.get("workspace")
+        project_id = parent.get("project_id")
+        parent_root_id = parent.get("project_workspace_id")
+        if (
+            workspace_mode == "shared"
+            and permission == "full"
+            and self._has_active_full_child_in_workspace(parent_session_id, parent_workspace)
+        ):
+            workspace_mode = "worktree"
+        if workspace_mode == "worktree" and (not project_id or not parent_root_id):
+            raise WorkspaceError(
+                "session_not_bound",
+                "父会话未绑定项目根，不能创建工作树隔离；请先绑定项目",
+                409,
+            )
+        if workspace_mode == "root" and not project_id:
+            raise WorkspaceError(
+                "session_not_bound", "父会话未绑定项目，不能切换项目根", 409
+            )
+        child_id = new_id("ses")
+        root_row: dict[str, Any] | None = None
+        worktree_row: dict[str, Any] | None = None
+        child: dict[str, Any] | None = None
+        try:
+            if workspace_mode == "worktree":
+                root_row = self.workspaces.resolve_root(project_id, parent_root_id)
+                worktree_row = self.worktrees.create(
+                    root_row["id"], parent_session_id, session_id=child_id
+                )
+                child = self.store.create_session(
+                    session_id=child_id,
+                    title=name,
+                    workspace=worktree_row["path"],
+                    model=parent.get("model"),
+                    effort=parent.get("effort"),
+                    mode=child_mode,
+                    parent_session_id=parent_session_id,
+                    agent_name=name,
+                    agent_permission=permission,
+                    agent_status="running",
+                    project_id=root_row["project_id"],
+                    project_workspace_id=root_row["id"],
+                    run_location="worktree",
+                )
+                worktree_row = self.worktrees.activate(worktree_row["id"])
+            elif workspace_mode == "root":
+                root_row = self.workspaces.resolve_root(project_id, root_id or None)
+                child = self.store.create_session(
+                    session_id=child_id,
+                    title=name,
+                    workspace=root_row["path"],
+                    model=parent.get("model"),
+                    effort=parent.get("effort"),
+                    mode=child_mode,
+                    parent_session_id=parent_session_id,
+                    agent_name=name,
+                    agent_permission=permission,
+                    agent_status="running",
+                    project_id=root_row["project_id"],
+                    project_workspace_id=root_row["id"],
+                    run_location="current",
+                )
+            else:
+                child = self.store.create_session(
+                    session_id=child_id,
+                    title=name,
+                    workspace=parent_workspace,
+                    model=parent.get("model"),
+                    effort=parent.get("effort"),
+                    mode=child_mode,
+                    parent_session_id=parent_session_id,
+                    agent_name=name,
+                    agent_permission=permission,
+                    agent_status="running",
+                    project_id=project_id,
+                    project_workspace_id=parent_root_id,
+                    run_location="current",
+                )
+        except Exception:
+            if child is not None:
+                self.store.update_session(child_id, agent_status="failed")
+            if worktree_row is not None:
+                try:
+                    self.worktrees.abort(worktree_row["id"])
+                except Exception:
+                    pass
+            raise
+        assignment: dict[str, Any] | None = None
+        try:
+            assignment = self.assignments.create(
+                parent_session_id,
+                child["id"],
+                prompt,
+                done_when=done_when,
+                project_id=child.get("project_id"),
+                project_root_id=child.get("project_workspace_id"),
+                workspace_mode=workspace_mode,
+                worktree_id=worktree_row["id"] if worktree_row is not None else None,
+            )
+            assignment = self.assignments.start(assignment["id"])
+        except Exception as exc:
+            if assignment is not None:
+                try:
+                    self.assignments.fail(assignment["id"], error=str(exc))
+                except Exception:
+                    pass
+            self.store.update_session(child_id, agent_status="failed")
+            if worktree_row is not None:
+                try:
+                    self.worktrees.abort(worktree_row["id"])
+                except Exception:
+                    pass
+            raise
         # 子代理继承主会话的界面语言，最终回复语言与主对话一致。
         self.set_session_language(child["id"], self._session_language(parent_session_id))
+        background_text = (
+            background.strip()
+            or description.strip()
+            or "No background was supplied; infer it from the parent conversation."
+        )
+        role_text = role.strip() or "Own the assigned scope as supervisor and gate."
+        context_text = context.strip() or description.strip() or "Use the parent conversation and workspace files as context."
+        delivery_text = (
+            delivery_conditions.strip()
+            or "Return a concise evidence-backed report: files changed, checks run, evidence, and any unverified items."
+        )
+        gate_text = (
+            "You are the supervisor and gate for this scope: inspect evidence, reject "
+            "incomplete work, request rework when needed, and approve only after the "
+            "delivery conditions are met. You may form a subteam within remaining depth "
+            "and concurrency limits; you own its dispatch contract and integration."
+        )
+        dispatch_prompt = (
+            "[Ultra Agents Team assignment]\n"
+            f"Background: {background_text}\n"
+            f"Role: {role_text}\n"
+            f"Required context: {context_text}\n"
+            f"Work: {prompt}\n"
+            f"Delivery conditions: {delivery_text}\n"
+            f"Gate: {gate_text}\n"
+            f"Team depth: {child_depth}/{self.settings.max_assignment_depth}\n"
+        )
         self._append(parent_session_id, "agent.spawned", {
             "agent_id": child["id"],
             "name": name,
             "description": description,
             "prompt": prompt[:20_000],
+            "background": background_text[:10_000],
+            "role": role_text[:4_000],
+            "context": context_text[:20_000],
+            "delivery_conditions": delivery_text[:10_000],
+            "done_when": list(done_when or []),
+            "supervisor": True,
+            "depth": child_depth,
             "permission": permission,
+            "workspace_mode": workspace_mode,
+            "workspace": child.get("workspace"),
+            "project_id": child.get("project_id"),
+            "root_id": child.get("project_workspace_id"),
+            "worktree_id": worktree_row["id"] if worktree_row is not None else None,
+            "assignment_id": assignment["id"],
             # 带上真实开始时间：否则前端回放时只能用 Date.now()，重开页面后
             # 运行时长会变成「从打开页面开始算」（审计 P1）。
             "started_at": utc_now(),
@@ -3746,14 +4775,23 @@ class Runtime:
         try:
             await self.start_run(
                 child["id"],
-                text=prompt,
+                text=dispatch_prompt,
                 model=parent.get("model"),
                 effort=parent.get("effort"),
                 mode=child_mode,
                 synthetic=True,
             )
-        except Exception:
+        except Exception as exc:
+            try:
+                self.assignments.fail(assignment["id"], error=str(exc))
+            except Exception:
+                pass
             self.store.update_session(child["id"], agent_status="failed")
+            if worktree_row is not None:
+                try:
+                    self.worktrees.abort(worktree_row["id"])
+                except Exception:
+                    pass
             raise
         return {
             "agent_id": child["id"],
@@ -3761,7 +4799,114 @@ class Runtime:
             "description": description,
             "permission": permission,
             "status": "running",
+            "role": role_text,
+            "background": background_text,
+            "delivery_conditions": delivery_text,
+            "supervisor": True,
+            "depth": child_depth,
+            "workspace_mode": workspace_mode,
+            "workspace": child.get("workspace"),
+            "root_id": child.get("project_workspace_id"),
+            "worktree_id": worktree_row["id"] if worktree_row is not None else None,
+            "assignment_id": assignment["id"],
         }
+
+    def _require_assignment_parent(
+        self, assignment_id: str, actor_session_id: str | None
+    ) -> dict[str, Any]:
+        assignment = self.assignments.get(assignment_id)
+        if actor_session_id is not None and assignment["parent_session_id"] != actor_session_id:
+            raise AssignmentError(
+                "not_assignment_parent",
+                "只有派发该 assignment 的父会话可以执行此验收操作",
+                403,
+            )
+        return assignment
+
+    async def accept_assignment(
+        self,
+        assignment_id: str,
+        *,
+        review: Any = None,
+        actor_session_id: str | None = None,
+    ) -> dict[str, Any]:
+        self._require_assignment_parent(assignment_id, actor_session_id)
+        return self.assignments.accept(assignment_id, review=review)
+
+    async def rework_assignment(
+        self,
+        assignment_id: str,
+        *,
+        feedback: str | None = None,
+        review: Any = None,
+        actor_session_id: str | None = None,
+    ) -> dict[str, Any]:
+        assignment = self._require_assignment_parent(assignment_id, actor_session_id)
+        child = self.store.get_session(assignment["child_session_id"])
+        if child is None:
+            raise AssignmentError("session_not_found", "子会话不存在", 404)
+        active = self.store.active_run(child["id"])
+        if active is not None:
+            raise AssignmentError("child_busy", "子代理仍在运行，不能打回", 409)
+        assignment = self.assignments.request_rework(
+            assignment_id, feedback=feedback, review=review
+        )
+        assignment = self.assignments.start(assignment["id"])
+        self.store.update_session(child["id"], agent_status="running")
+        note = (feedback or "").strip() or "未提供具体反馈，请按验收意见修正并重新提交完整证据和报告。"
+        try:
+            await self.start_run(
+                child["id"],
+                text=(
+                    "[验收打回 / needs_rework]\n"
+                    f"{note}\n\n"
+                    "请逐项修正后重新提交完整报告、证据与交付物；不要只回复一句完成。"
+                ),
+                model=child.get("model"),
+                effort=child.get("effort"),
+                mode=child.get("mode") or "approval",
+                synthetic=True,
+            )
+        except Exception as exc:
+            try:
+                self.assignments.fail(assignment["id"], error=f"返工启动失败：{exc}")
+            except Exception:
+                pass
+            self.store.update_session(child["id"], agent_status="failed")
+            raise
+        return self.assignments.get(assignment["id"])
+
+    async def cancel_assignment(
+        self,
+        assignment_id: str,
+        *,
+        reason: str | None = None,
+        actor_session_id: str | None = None,
+    ) -> dict[str, Any]:
+        assignment = self._require_assignment_parent(assignment_id, actor_session_id)
+        child = self.store.get_session(assignment["child_session_id"])
+        assignment = self.assignments.cancel(assignment_id, reason=reason)
+        if child is not None and child.get("agent_status") in {"running", "idle"}:
+            active = self.store.active_run(child["id"])
+            if active is not None:
+                await self.cancel(active["id"])
+            self.store.update_session(child["id"], agent_status="killed")
+            self._append(assignment["parent_session_id"], "agent.killed", {
+                "agent_id": child["id"],
+                "name": child.get("agent_name") or child.get("title"),
+                "assignment_id": assignment["id"],
+                "reason": reason,
+            })
+        return self.assignments.get(assignment["id"])
+
+    async def merge_assignment(
+        self,
+        assignment_id: str,
+        *,
+        actor_session_id: str | None = None,
+    ) -> dict[str, Any]:
+        self._require_assignment_parent(assignment_id, actor_session_id)
+        return self.assignments.merge(assignment_id)
 
     def _session_family(self, session_id: str) -> set[str]:
         """Sessions in the same agent tree: the session, its ancestors, its descendants."""
@@ -4070,6 +5215,17 @@ class Runtime:
         if active is not None:
             await self.cancel(active["id"])
         self.store.update_session(child["id"], agent_status="killed")
+        try:
+            assignment = self.assignments.get_by_child(child["id"])
+        except AssignmentError:
+            assignment = None
+        if assignment is not None and assignment.get("state") not in {
+            "accepted", "failed", "cancelled"
+        }:
+            try:
+                self.assignments.cancel(assignment["id"], reason="agent killed")
+            except Exception:
+                pass
         self._append(root_id, "agent.killed", {
             "agent_id": child["id"],
             "name": child.get("agent_name") or child.get("title"),
@@ -4086,6 +5242,15 @@ class Runtime:
             await task
         except asyncio.CancelledError:
             pass
+        # 任务可能在真正进入 _execute 前就被取消：此时它的 except 分支不会
+        # 执行，run 行会永远停在 running。取消 API 的契约是返回后终态已落库，
+        # 所以这里补一次幂等的终态收尾。
+        current = self.store.get_run(run_id)
+        if current is not None and not is_terminal_run_status(current["status"]):
+            self._append(current["session_id"], "run.cancelled", {"run_id": run_id})
+            self.store.finish_run(run_id, status="cancelled")
+            self.permissions.cancel_run(run_id)
+            self.questions.cancel_run(run_id)
         return True
 
     async def shutdown(self) -> None:

@@ -10,6 +10,12 @@ from .agents import (
     SendAgentMessageTool,
     SpawnAgentTool,
 )
+from .assignments import (
+    AcceptAssignmentTool,
+    CancelAssignmentTool,
+    ListAssignmentsTool,
+    ReworkAssignmentTool,
+)
 from .ask import AskUserTool
 from .browser import BrowserTool
 from .directives import UpdateDirectivesTool
@@ -99,6 +105,10 @@ def default_registry(shells: ShellManager, mcp_manager=None) -> ToolRegistry:
         BroadcastAgentMessageTool(),
         ListAgentsTool(),
         KillAgentTool(),
+        ListAssignmentsTool(),
+        AcceptAssignmentTool(),
+        ReworkAssignmentTool(),
+        CancelAssignmentTool(),
         SearchHistoryTool(),
         ReadHistoryTool(),
         ReadSkillTool(),

@@ -32,6 +32,10 @@ def main() -> None:
         "--parent-pid", type=int, default=None,
         help="exit when this process disappears (used by the desktop sidecar)",
     )
+    subparsers = parser.add_subparsers(dest="command")
+    from .exec import add_exec_parser
+
+    add_exec_parser(subparsers)
     args = parser.parse_args()
 
     settings = Settings()
@@ -46,6 +50,10 @@ def main() -> None:
         settings.mock_only = True
     if args.no_ui:
         settings.serve_ui = False
+    if getattr(args, "command", None) == "exec":
+        from .exec import run_exec_cli
+
+        raise SystemExit(run_exec_cli(args, settings))
     if args.acp:
         from .acp import run_acp_stdio
 

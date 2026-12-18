@@ -1,0 +1,1029 @@
+"""Isolated git worktrees for delegated child sessions.
+
+Design goals
+------------
+* A child worktree is created from a *snapshot* of the parent's current state:
+  HEAD plus tracked working-tree changes become a dangling commit, while
+  untracked files are left out.  The parent's HEAD and real index are never
+  touched.
+* The child works in a separate directory/branch and is not required to commit.
+* ``diff`` builds a tree from the child's working tree (including its untracked
+  non-ignored files) and produces a patch against the base tree.
+* ``merge`` only applies that patch to the parent when the parent's current
+  tracked snapshot still matches ``base_tree``.  It never commits, never
+  resolves conflicts, and never modifies the child worktree.
+* Worktrees are retained after merge for audit; removal is explicit.
+"""
+
+from __future__ import annotations
+
+import os
+import re
+import shutil
+import sqlite3
+import subprocess
+import tempfile
+from contextlib import suppress
+from pathlib import Path
+from typing import Any
+
+from .db import connect
+from .ids import new_id
+from .store import EventStore, utc_now
+from .workspaces import WorkspaceError
+
+# Patches larger than this are truncated in ``diff()`` output.  ``merge()``
+# always uses the full patch internally.
+MAX_PATCH_CHARS = 2_000_000
+DEFAULT_GIT_TIMEOUT = 120
+GIT_ERROR_LIMIT = 2000
+
+
+class WorktreeError(WorkspaceError):
+    """Worktree failure with a structured ``code`` and HTTP-like status."""
+
+
+def _within(path: str, parent: str) -> bool:
+    if path == parent:
+        return True
+    if parent == os.sep:
+        return True
+    return path.startswith(parent + os.sep)
+
+
+def _sanitize_component(value: Any, *, fallback: str = "x", max_len: int = 80) -> str:
+    text = re.sub(r"[^A-Za-z0-9_-]+", "-", str(value)).strip("-")
+    if not text:
+        text = fallback
+    return text[:max_len]
+
+
+def _parse_name_status(text: str) -> list[dict[str, Any]]:
+    """Parse ``git diff-tree -z --name-status --no-renames`` output."""
+
+    tokens = text.split("\0")
+    files: list[dict[str, Any]] = []
+    index = 0
+    while index < len(tokens):
+        status = tokens[index]
+        if not status:
+            index += 1
+            continue
+        if status[0] in ("R", "C"):
+            if index + 2 >= len(tokens):
+                break
+            files.append(
+                {
+                    "status": status,
+                    "path": tokens[index + 2],
+                    "old_path": tokens[index + 1],
+                }
+            )
+            index += 3
+        else:
+            if index + 1 >= len(tokens):
+                break
+            files.append({"status": status, "path": tokens[index + 1]})
+            index += 2
+    return files
+
+
+def _parse_worktree_list(text: str) -> list[dict[str, Any]]:
+    entries: list[dict[str, Any]] = []
+    current: dict[str, Any] = {}
+    for line in text.splitlines():
+        if not line.strip():
+            if current:
+                entries.append(current)
+                current = {}
+            continue
+        if line.startswith("worktree "):
+            if current:
+                entries.append(current)
+            current = {"path": line[len("worktree "):]}
+        elif line.startswith("branch "):
+            current["branch_ref"] = line[len("branch "):]
+        elif line.startswith("detached"):
+            current["detached"] = True
+        elif line.startswith("bare"):
+            current["bare"] = True
+        elif line.startswith("prunable"):
+            current["prunable"] = True
+    if current:
+        entries.append(current)
+    return entries
+
+
+class WorktreeManager:
+    """Create, inspect, merge and clean up child worktrees."""
+
+    def __init__(
+        self,
+        store: EventStore,
+        workspace_service: Any = None,
+        *,
+        worktree_base: Path | None = None,
+    ) -> None:
+        self.store = store
+        self.workspace_service = workspace_service
+        self.worktree_base = (
+            Path(worktree_base).expanduser() if worktree_base is not None else None
+        )
+        self.timeout = DEFAULT_GIT_TIMEOUT
+
+    # -- git helpers -------------------------------------------------------
+    @staticmethod
+    def _git_env(**overrides: Any) -> dict[str, str]:
+        env = os.environ.copy()
+        for key in (
+            "GIT_DIR",
+            "GIT_WORK_TREE",
+            "GIT_INDEX_FILE",
+            "GIT_OBJECT_DIRECTORY",
+            "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+            "GIT_COMMON_DIR",
+        ):
+            env.pop(key, None)
+        env.setdefault("GIT_TERMINAL_PROMPT", "0")
+        for key, value in overrides.items():
+            env[key] = str(value)
+        return env
+
+    @staticmethod
+    def _git_error_detail(completed: subprocess.CompletedProcess) -> str:
+        detail = (
+            (completed.stderr or "").strip()
+            or (completed.stdout or "").strip()
+            or f"exit {completed.returncode}"
+        )
+        return detail[:GIT_ERROR_LIMIT]
+
+    def _run_git(
+        self,
+        args: list[str],
+        *,
+        env: dict[str, str] | None = None,
+        input_text: str | None = None,
+        check: bool = True,
+        error_code: str = "git_failed",
+        status_code: int = 500,
+        error_message: str | None = None,
+    ) -> subprocess.CompletedProcess:
+        run_env = env if env is not None else self._git_env()
+        try:
+            completed = subprocess.run(
+                ["git", *args],
+                env=run_env,
+                input=input_text,
+                check=False,
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="surrogateescape",
+                timeout=self.timeout,
+            )
+        except subprocess.TimeoutExpired as exc:
+            raise WorktreeError(
+                error_code,
+                f"{error_message or 'git 命令超时'}：{' '.join(args[:3])}（{self.timeout}s）",
+                status_code,
+            ) from exc
+        except OSError as exc:
+            raise WorktreeError(
+                error_code,
+                f"{error_message or '无法执行 git'}：{exc}",
+                status_code,
+            ) from exc
+        if check and completed.returncode != 0:
+            raise WorktreeError(
+                error_code,
+                f"{error_message or 'git 命令失败'}：{self._git_error_detail(completed)}",
+                status_code,
+            )
+        return completed
+
+    def is_git_root(self, path: Any) -> bool:
+        try:
+            path_text = os.fspath(path)
+        except TypeError:
+            return False
+        try:
+            completed = self._run_git(
+                ["-C", path_text, "rev-parse", "--show-toplevel"], check=False
+            )
+        except Exception:  # noqa: BLE001 - probe must never raise
+            return False
+        if completed.returncode != 0:
+            return False
+        toplevel = (completed.stdout or "").strip()
+        if not toplevel:
+            return False
+        return os.path.realpath(toplevel) == os.path.realpath(path_text)
+
+    # -- snapshots ---------------------------------------------------------
+    def snapshot_tree(self, workspace: Any) -> tuple[str, str]:
+        """Return ``(commit, tree)`` for HEAD + tracked working-tree changes.
+
+        A temporary index file is used, so the repository's real index, HEAD
+        and branches are untouched.  Untracked files are not included.
+        """
+
+        ws = Path(workspace)
+        if not ws.exists() or not ws.is_dir():
+            raise WorktreeError("not_git_repo", f"工作区不存在或不是目录：{ws}", 400)
+        probe = self._run_git(["-C", str(ws), "rev-parse", "--git-dir"], check=False)
+        if probe.returncode != 0:
+            raise WorktreeError("not_git_repo", f"不是 git 仓库：{ws}", 400)
+        head = self._run_git(["-C", str(ws), "rev-parse", "--verify", "HEAD"], check=False)
+        if head.returncode != 0 or not (head.stdout or "").strip():
+            raise WorktreeError("no_head", f"仓库没有 HEAD（尚无提交）：{ws}", 400)
+
+        identity = {
+            "GIT_AUTHOR_NAME": "Budian",
+            "GIT_AUTHOR_EMAIL": "budian@localhost",
+            "GIT_COMMITTER_NAME": "Budian",
+            "GIT_COMMITTER_EMAIL": "budian@localhost",
+        }
+        with tempfile.TemporaryDirectory(prefix="budian-snapshot-") as tmp:
+            index_path = os.path.join(tmp, "index")
+            env = self._git_env(GIT_INDEX_FILE=index_path, **identity)
+            self._run_git(["-C", str(ws), "read-tree", "HEAD"], env=env)
+            self._run_git(["-C", str(ws), "add", "-u", "--", "."], env=env)
+            tree = (self._run_git(["-C", str(ws), "write-tree"], env=env).stdout or "").strip()
+            if not tree:
+                raise WorktreeError("git_failed", "git write-tree 未返回 tree", 500)
+            commit = (
+                self._run_git(
+                    [
+                        "-C",
+                        str(ws),
+                        "commit-tree",
+                        tree,
+                        "-p",
+                        "HEAD",
+                        "-m",
+                        "budian snapshot",
+                    ],
+                    env=env,
+                ).stdout
+                or ""
+            ).strip()
+            if not commit:
+                raise WorktreeError("git_failed", "git commit-tree 未返回 commit", 500)
+        return commit, tree
+
+    # -- database helpers --------------------------------------------------
+    def _open(self):
+        return connect(self.store.db_path)
+
+    def _all_rows(self) -> list[dict[str, Any]]:
+        conn = self._open()
+        try:
+            rows = conn.execute(
+                "SELECT * FROM workspace_worktrees ORDER BY created_at ASC, id ASC"
+            ).fetchall()
+            return [dict(row) for row in rows]
+        finally:
+            conn.close()
+
+    def _insert_creating_row(
+        self,
+        *,
+        project_id: str,
+        project_root_id: str,
+        session_id: str,
+        parent_session_id: str,
+        repo_root: str,
+        path: str,
+        branch: str,
+        base_commit: str,
+        base_tree: str,
+    ) -> str:
+        worktree_id = new_id("wt")
+        now = utc_now()
+        conn = self._open()
+        try:
+            with conn:
+                conn.execute(
+                    "INSERT INTO workspace_worktrees"
+                    "(id, project_id, project_root_id, session_id, parent_session_id, "
+                    "repo_root, path, branch, base_commit, base_tree, status, "
+                    "created_at, updated_at) "
+                    "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                    (
+                        worktree_id,
+                        project_id,
+                        project_root_id,
+                        session_id,
+                        parent_session_id,
+                        repo_root,
+                        path,
+                        branch,
+                        base_commit,
+                        base_tree,
+                        "creating",
+                        now,
+                        now,
+                    ),
+                )
+        except sqlite3.IntegrityError as exc:
+            raise WorktreeError(
+                "path_exists", f"工作树路径已存在：{path}", 409
+            ) from exc
+        finally:
+            conn.close()
+        return worktree_id
+
+    def _set_status(
+        self,
+        worktree_id: str,
+        status: str,
+        *,
+        removed: bool = False,
+    ) -> dict[str, Any]:
+        now = utc_now()
+        conn = self._open()
+        try:
+            with conn:
+                if removed:
+                    conn.execute(
+                        "UPDATE workspace_worktrees SET status=?, removed_at=?, updated_at=? "
+                        "WHERE id=?",
+                        (status, now, now, worktree_id),
+                    )
+                else:
+                    conn.execute(
+                        "UPDATE workspace_worktrees SET status=?, updated_at=? WHERE id=?",
+                        (status, now, worktree_id),
+                    )
+        finally:
+            conn.close()
+        return self.get(worktree_id)
+
+    def get(self, worktree_id: str) -> dict[str, Any]:
+        conn = self._open()
+        try:
+            row = conn.execute(
+                "SELECT * FROM workspace_worktrees WHERE id=?", (worktree_id,)
+            ).fetchone()
+        finally:
+            conn.close()
+        if row is None:
+            raise WorktreeError("worktree_not_found", f"工作树不存在：{worktree_id}", 404)
+        return dict(row)
+
+    def list_for_parent(self, parent_session_id: str) -> list[dict[str, Any]]:
+        conn = self._open()
+        try:
+            rows = conn.execute(
+                "SELECT * FROM workspace_worktrees WHERE parent_session_id=? "
+                "ORDER BY created_at ASC, id ASC",
+                (parent_session_id,),
+            ).fetchall()
+            return [dict(row) for row in rows]
+        finally:
+            conn.close()
+
+    def list_for_session(self, session_id: str) -> list[dict[str, Any]]:
+        conn = self._open()
+        try:
+            rows = conn.execute(
+                "SELECT * FROM workspace_worktrees WHERE session_id=? "
+                "ORDER BY created_at ASC, id ASC",
+                (session_id,),
+            ).fetchall()
+            return [dict(row) for row in rows]
+        finally:
+            conn.close()
+
+    # -- cleanup helpers ---------------------------------------------------
+    def _base_for(self, repo_root: Path) -> Path:
+        if self.worktree_base is not None:
+            return self.worktree_base
+        return repo_root.parent / ".budian-worktrees"
+
+    @staticmethod
+    def _best_effort_path_remove(path: Path) -> None:
+        try:
+            if path.is_symlink() or path.is_file():
+                path.unlink(missing_ok=True)
+            elif path.is_dir():
+                shutil.rmtree(path, ignore_errors=True)
+        except OSError:
+            pass
+
+    def _remove_worktree_git(
+        self,
+        repo: Path,
+        path: Path,
+        branch: str | None,
+        *,
+        force: bool,
+    ) -> None:
+        repo_text = str(repo)
+        path_text = str(path)
+        if path.exists() or path.is_symlink():
+            args = ["-C", repo_text, "worktree", "remove"]
+            if force:
+                args.append("--force")
+            args.append(path_text)
+            completed = self._run_git(args, check=False)
+            if completed.returncode != 0:
+                raise WorktreeError(
+                    "git_failed",
+                    "git worktree remove 失败："
+                    + self._git_error_detail(completed),
+                    500,
+                )
+        else:
+            self._run_git(["-C", repo_text, "worktree", "prune"], check=False)
+        if branch:
+            self._run_git(["-C", repo_text, "branch", "-D", branch], check=False)
+
+    def _best_effort_remove(
+        self, repo: Path, path: Path, branch: str | None
+    ) -> None:
+        with suppress(Exception):
+            self._remove_worktree_git(repo, path, branch, force=True)
+        if path.exists() or path.is_symlink():
+            self._best_effort_path_remove(path)
+
+    def _cleanliness(self, path: Path) -> tuple[str, str | None]:
+        """Return (clean|dirty|error, detail)."""
+
+        if not path.exists():
+            return "clean", None
+        try:
+            completed = self._run_git(
+                ["-C", str(path), "status", "--porcelain"], check=False
+            )
+        except Exception as exc:  # noqa: BLE001 - reconcile must not raise
+            return "error", str(exc)
+        if completed.returncode != 0:
+            return "error", self._git_error_detail(completed)
+        if (completed.stdout or "").strip():
+            return "dirty", None
+        return "clean", None
+
+    # -- creation ----------------------------------------------------------
+    def create(
+        self,
+        project_root_id: str,
+        parent_session_id: str,
+        *,
+        session_id: str,
+        worktree_base: Path | None = None,
+    ) -> dict[str, Any]:
+        if not isinstance(session_id, str) or not session_id.strip():
+            raise WorktreeError("invalid_session_id", "session_id 不能为空", 400)
+
+        conn = self._open()
+        try:
+            root_row = conn.execute(
+                "SELECT * FROM project_roots WHERE id=?", (project_root_id,)
+            ).fetchone()
+        finally:
+            conn.close()
+        if root_row is None:
+            raise WorkspaceError(
+                "root_not_found", f"项目根不存在：{project_root_id}", 404
+            )
+        root = dict(root_row)
+        project_root = Path(root["path"])
+        repo_root = os.path.realpath(str(project_root))
+
+        if not self.is_git_root(repo_root):
+            raise WorktreeError("not_git_repo", f"项目根不是 git 仓库根：{repo_root}", 400)
+
+        parent = self.store.get_session(parent_session_id)
+        if parent is None:
+            raise WorktreeError(
+                "session_not_found", f"父会话不存在：{parent_session_id}", 404
+            )
+        parent_workspace = parent.get("workspace")
+        workspace_matches = bool(
+            parent_workspace
+            and os.path.isdir(parent_workspace)
+            and os.path.realpath(parent_workspace) == repo_root
+        )
+        parent_in_child_worktree = (
+            parent.get("run_location") == "worktree"
+            and parent.get("project_id") == root["project_id"]
+        )
+        if not (workspace_matches or parent_in_child_worktree):
+            raise WorktreeError(
+                "parent_mismatch",
+                "父会话的工作目录不在该项目根（或其 worktree）中",
+                400,
+            )
+
+        base_commit, base_tree = self.snapshot_tree(repo_root)
+
+        if worktree_base is not None:
+            base_dir = Path(worktree_base).expanduser()
+        elif self.worktree_base is not None:
+            base_dir = self.worktree_base
+        else:
+            base_dir = self._base_for(Path(repo_root))
+        try:
+            base_dir.mkdir(parents=True, exist_ok=True)
+        except OSError as exc:
+            raise WorktreeError(
+                "git_failed", f"无法创建工作树基目录：{base_dir}：{exc}", 500
+            ) from exc
+        base_dir = Path(os.path.realpath(str(base_dir)))
+
+        repo_name = _sanitize_component(Path(repo_root).name, fallback="repo")
+        safe_session = _sanitize_component(session_id, fallback="session")
+        path = base_dir / f"{repo_name}-{safe_session}"
+        branch = f"budian/wt/{safe_session}"
+
+        branch_check = self._run_git(
+            [
+                "-C",
+                repo_root,
+                "show-ref",
+                "--verify",
+                "--quiet",
+                f"refs/heads/{branch}",
+            ],
+            check=False,
+        )
+        if branch_check.returncode == 0:
+            raise WorktreeError(
+                "branch_exists", f"工作树分支已存在：{branch}", 409
+            )
+        if path.exists() or path.is_symlink():
+            raise WorktreeError("path_exists", f"工作树路径已存在：{path}", 409)
+
+        worktree_id = self._insert_creating_row(
+            project_id=root["project_id"],
+            project_root_id=project_root_id,
+            session_id=session_id,
+            parent_session_id=parent_session_id,
+            repo_root=repo_root,
+            path=str(path),
+            branch=branch,
+            base_commit=base_commit,
+            base_tree=base_tree,
+        )
+
+        try:
+            self._run_git(
+                [
+                    "-C",
+                    repo_root,
+                    "worktree",
+                    "add",
+                    "-b",
+                    branch,
+                    str(path),
+                    base_commit,
+                ],
+                error_code="git_failed",
+                status_code=500,
+                error_message="git worktree add 失败",
+            )
+        except WorktreeError:
+            self._best_effort_remove(Path(repo_root), path, branch)
+            conn = self._open()
+            try:
+                with suppress(Exception), conn:
+                    conn.execute(
+                        "DELETE FROM workspace_worktrees WHERE id=?",
+                        (worktree_id,),
+                    )
+            finally:
+                conn.close()
+            raise
+
+        return self.get(worktree_id)
+
+    def activate(self, worktree_id: str) -> dict[str, Any]:
+        row = self.get(worktree_id)
+        if row["status"] == "active":
+            return row
+        if row["status"] != "creating":
+            raise WorktreeError(
+                "invalid_state",
+                f"工作树状态是 {row['status']}，不能激活",
+                409,
+            )
+        return self._set_status(worktree_id, "active")
+
+    def abort(self, worktree_id: str) -> dict[str, Any]:
+        row = self.get(worktree_id)
+        if row["status"] == "removed":
+            return row
+        path = Path(row["path"])
+        state, detail = self._cleanliness(path)
+        if state == "error":
+            raise WorktreeError(
+                "git_failed", f"无法检查工作树状态：{detail}", 500
+            )
+        if state == "dirty":
+            raise WorktreeError(
+                "worktree_dirty", "工作树有未提交修改，不能中止清理", 409
+            )
+        self._remove_worktree_git(
+            Path(row["repo_root"]), path, row["branch"], force=True
+        )
+        return self._set_status(worktree_id, "removed", removed=True)
+
+    # -- diff / merge ------------------------------------------------------
+    def _diff_data(self, row: dict[str, Any]) -> dict[str, Any]:
+        worktree_path = Path(row["path"])
+        repo = Path(row["repo_root"])
+        if not worktree_path.is_dir():
+            raise WorktreeError(
+                "worktree_missing", f"工作树目录已丢失：{worktree_path}", 409
+            )
+        base_tree = row["base_tree"]
+        with tempfile.TemporaryDirectory(prefix="budian-diff-") as tmp:
+            index_path = os.path.join(tmp, "index")
+            env = self._git_env(
+                GIT_INDEX_FILE=index_path, GIT_WORK_TREE=str(worktree_path)
+            )
+            self._run_git(
+                ["-C", str(worktree_path), "read-tree", base_tree], env=env
+            )
+            self._run_git(
+                ["-C", str(worktree_path), "add", "-A", "--", "."], env=env
+            )
+            child_tree = (
+                self._run_git(
+                    ["-C", str(worktree_path), "write-tree"], env=env
+                ).stdout
+                or ""
+            ).strip()
+        if not child_tree:
+            raise WorktreeError("git_failed", "git write-tree 未返回 tree", 500)
+
+        patch = (
+            self._run_git(
+                [
+                    "-C",
+                    str(repo),
+                    "diff-tree",
+                    "-r",
+                    "-p",
+                    "--binary",
+                    "--no-renames",
+                    "--full-index",
+                    "--no-ext-diff",
+                    "--no-textconv",
+                    base_tree,
+                    child_tree,
+                ]
+            ).stdout
+            or ""
+        )
+        name_status = (
+            self._run_git(
+                [
+                    "-C",
+                    str(repo),
+                    "diff-tree",
+                    "-r",
+                    "-z",
+                    "--name-status",
+                    "--no-renames",
+                    base_tree,
+                    child_tree,
+                ]
+            ).stdout
+            or ""
+        )
+        files = _parse_name_status(name_status)
+        return {
+            "base_tree": base_tree,
+            "base_commit": row["base_commit"],
+            "child_tree": child_tree,
+            "files": files,
+            "patch": patch,
+            "dirty": child_tree != base_tree,
+            "patch_chars": len(patch),
+        }
+
+    def diff(self, worktree_id: str) -> dict[str, Any]:
+        row = self.get(worktree_id)
+        data = self._diff_data(row)
+        limit = int(MAX_PATCH_CHARS)
+        patch = data["patch"]
+        truncated = len(patch) > limit
+        result = dict(data)
+        result["patch"] = patch[:limit] if truncated else patch
+        result["truncated"] = truncated
+        return result
+
+    def merge(
+        self,
+        worktree_id: str,
+        *,
+        parent_session_id: str | None = None,
+    ) -> dict[str, Any]:
+        row = self.get(worktree_id)
+        if row["status"] not in ("active", "merged"):
+            raise WorktreeError(
+                "invalid_state",
+                f"工作树状态是 {row['status']}，不能合并",
+                409,
+            )
+        parent_id = parent_session_id or row.get("parent_session_id")
+        if not parent_id:
+            raise WorktreeError("session_not_found", "未找到父会话", 404)
+        parent = self.store.get_session(parent_id)
+        if parent is None:
+            raise WorktreeError("session_not_found", f"父会话不存在：{parent_id}", 404)
+        if self.store.active_run(parent_id) is not None:
+            raise WorktreeError("parent_busy", "父会话正在运行，不能合并", 409)
+
+        parent_workspace = parent.get("workspace")
+        if not parent_workspace or not os.path.isdir(parent_workspace):
+            raise WorktreeError(
+                "parent_mismatch",
+                f"父会话的工作目录不可用：{parent_workspace}",
+                400,
+            )
+
+        parent_commit, parent_tree = self.snapshot_tree(parent_workspace)
+        if parent_tree != row["base_tree"]:
+            raise WorktreeError(
+                "parent_drift",
+                "父工作区自快照后已发生变化，拒绝合并",
+                409,
+            )
+
+        child = self._diff_data(row)
+        if not child["patch"] or not child["files"]:
+            raise WorktreeError("nothing_to_merge", "子工作树没有可合并的修改", 409)
+
+        check = self._run_git(
+            ["-C", parent_workspace, "apply", "--check", "-"],
+            input_text=child["patch"],
+            check=False,
+        )
+        if check.returncode != 0:
+            raise WorktreeError(
+                "merge_conflict",
+                "补丁无法干净地应用到父工作区："
+                + self._git_error_detail(check),
+                409,
+            )
+        applied = self._run_git(
+            ["-C", parent_workspace, "apply", "-"],
+            input_text=child["patch"],
+            check=False,
+        )
+        if applied.returncode != 0:
+            raise WorktreeError(
+                "merge_conflict",
+                "应用补丁失败："
+                + self._git_error_detail(applied),
+                409,
+            )
+
+        now = utc_now()
+        conn = self._open()
+        try:
+            with conn:
+                conn.execute(
+                    "UPDATE workspace_worktrees SET status='merged', updated_at=? "
+                    "WHERE id=?",
+                    (now, worktree_id),
+                )
+        finally:
+            conn.close()
+        return {
+            "worktree_id": worktree_id,
+            "status": "merged",
+            "files": child["files"],
+            "base_tree": row["base_tree"],
+            "base_commit": row["base_commit"],
+            "parent_tree": parent_tree,
+            "parent_commit": parent_commit,
+            "child_tree": child["child_tree"],
+            "merged_at": now,
+        }
+
+    # -- removal / reconciliation -----------------------------------------
+    def remove(self, worktree_id: str, *, force: bool = False) -> dict[str, Any]:
+        row = self.get(worktree_id)
+        if row["status"] == "removed":
+            return row
+        path = Path(row["path"])
+        state, detail = self._cleanliness(path)
+        if state == "error":
+            raise WorktreeError(
+                "git_failed", f"无法检查工作树状态：{detail}", 500
+            )
+        if state == "dirty" and not force:
+            raise WorktreeError(
+                "worktree_dirty",
+                "工作树有未提交修改，不能删除（确需删除请显式 force=True）",
+                409,
+            )
+        self._remove_worktree_git(
+            Path(row["repo_root"]),
+            path,
+            row["branch"],
+            force=bool(force) or state == "dirty",
+        )
+        return self._set_status(worktree_id, "removed", removed=True)
+
+    def _reconcile_managed_repos(self, rows: list[dict[str, Any]]) -> list[str]:
+        repos: set[str] = set()
+        for row in rows:
+            repo_root = row.get("repo_root")
+            if repo_root:
+                repos.add(os.path.realpath(repo_root))
+        conn = self._open()
+        try:
+            roots = conn.execute("SELECT path FROM project_roots").fetchall()
+        finally:
+            conn.close()
+        for root in roots:
+            path = root["path"]
+            if path and os.path.isdir(path) and self.is_git_root(path):
+                repos.add(os.path.realpath(path))
+        return sorted(repos)
+
+    def reconcile(self) -> dict[str, list[dict[str, Any]]]:
+        """Best-effort cleanup of half-created and orphaned worktrees.
+
+        Never raises: failures are reported in ``errors``.
+        """
+
+        report: dict[str, list[dict[str, Any]]] = {
+            "removed": [],
+            "skipped": [],
+            "errors": [],
+        }
+        try:
+            rows = self._all_rows()
+        except Exception as exc:  # noqa: BLE001
+            report["errors"].append({"id": None, "path": None, "error": str(exc)})
+            return report
+
+        known_paths: set[str] = set()
+        for row in rows:
+            try:
+                known_paths.add(os.path.realpath(row["path"]))
+            except Exception:  # noqa: BLE001
+                known_paths.add(str(row.get("path")))
+
+        for row in rows:
+            row_id = row.get("id")
+            row_path = row.get("path")
+            try:
+                if row["status"] == "creating":
+                    session = None
+                    if row.get("session_id"):
+                        session = self.store.get_session(row["session_id"])
+                    workspace_match = bool(
+                        session
+                        and session.get("workspace")
+                        and row_path
+                        and os.path.realpath(session["workspace"])
+                        == os.path.realpath(row_path)
+                        and os.path.isdir(row_path)
+                    )
+                    if workspace_match:
+                        self._set_status(row_id, "active")
+                        continue
+                    state, detail = self._cleanliness(Path(row_path or ""))
+                    if state == "clean":
+                        self._remove_worktree_git(
+                            Path(row["repo_root"]),
+                            Path(row_path),
+                            row.get("branch"),
+                            force=True,
+                        )
+                        self._set_status(row_id, "removed", removed=True)
+                        report["removed"].append(
+                            {
+                                "id": row_id,
+                                "path": row_path,
+                                "reason": "creating_without_session",
+                            }
+                        )
+                    elif state == "dirty":
+                        report["skipped"].append(
+                            {"id": row_id, "path": row_path, "reason": "dirty"}
+                        )
+                    else:
+                        report["errors"].append(
+                            {
+                                "id": row_id,
+                                "path": row_path,
+                                "error": detail or "无法检查工作树状态",
+                            }
+                        )
+                elif row["status"] == "active":
+                    if row.get("session_id") and self.store.get_session(
+                        row["session_id"]
+                    ) is not None:
+                        continue
+                    state, detail = self._cleanliness(Path(row_path or ""))
+                    if state == "clean":
+                        self._remove_worktree_git(
+                            Path(row["repo_root"]),
+                            Path(row_path),
+                            row.get("branch"),
+                            force=True,
+                        )
+                        self._set_status(row_id, "removed", removed=True)
+                        report["removed"].append(
+                            {
+                                "id": row_id,
+                                "path": row_path,
+                                "reason": "session_missing",
+                            }
+                        )
+                    elif state == "dirty":
+                        report["skipped"].append(
+                            {"id": row_id, "path": row_path, "reason": "dirty"}
+                        )
+                    else:
+                        report["errors"].append(
+                            {
+                                "id": row_id,
+                                "path": row_path,
+                                "error": detail or "无法检查工作树状态",
+                            }
+                        )
+            except Exception as exc:  # noqa: BLE001 - reconcile must not raise
+                report["errors"].append(
+                    {"id": row_id, "path": row_path, "error": str(exc)}
+                )
+
+        try:
+            repos = self._reconcile_managed_repos(rows)
+        except Exception as exc:  # noqa: BLE001
+            report["errors"].append({"id": None, "path": None, "error": str(exc)})
+            return report
+
+        for repo_text in repos:
+            repo = Path(repo_text)
+            try:
+                listed = self._run_git(
+                    ["-C", repo_text, "worktree", "list", "--porcelain"], check=False
+                )
+                if listed.returncode != 0:
+                    report["errors"].append(
+                        {
+                            "id": None,
+                            "path": repo_text,
+                            "error": self._git_error_detail(listed),
+                        }
+                    )
+                    continue
+                base = self._base_for(repo)
+                base_real = os.path.realpath(str(base))
+                repo_real = os.path.realpath(repo_text)
+                for entry in _parse_worktree_list(listed.stdout or ""):
+                    wt_path = entry.get("path")
+                    if not wt_path:
+                        continue
+                    wt_real = os.path.realpath(wt_path)
+                    if wt_real == repo_real:
+                        continue
+                    if not _within(wt_real, base_real):
+                        continue
+                    if wt_real in known_paths:
+                        continue
+                    branch_ref = entry.get("branch_ref") or ""
+                    branch = (
+                        branch_ref[len("refs/heads/"):]
+                        if branch_ref.startswith("refs/heads/")
+                        else None
+                    )
+                    state, detail = self._cleanliness(Path(wt_path))
+                    if state == "clean":
+                        self._remove_worktree_git(
+                            repo,
+                            Path(wt_path),
+                            branch if branch and branch.startswith("budian/wt/") else None,
+                            force=True,
+                        )
+                        report["removed"].append(
+                            {"id": None, "path": wt_path, "reason": "orphan"}
+                        )
+                    elif state == "dirty":
+                        report["skipped"].append(
+                            {"id": None, "path": wt_path, "reason": "dirty"}
+                        )
+                    else:
+                        report["errors"].append(
+                            {
+                                "id": None,
+                                "path": wt_path,
+                                "error": detail or "无法检查工作树状态",
+                            }
+                        )
+            except Exception as exc:  # noqa: BLE001 - reconcile must not raise
+                report["errors"].append(
+                    {"id": None, "path": repo_text, "error": str(exc)}
+                )
+
+        return report

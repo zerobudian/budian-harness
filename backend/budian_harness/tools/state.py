@@ -20,6 +20,7 @@ class UpdatePlanTool:
     spec = ToolSpec(
         name="update_plan",
         description="整体替换计划并推送 plan.updated；id 缺省自动生成 p1、p2……",
+        allowed_in_plan=True,
         parameters={
             "type": "object",
             "properties": {

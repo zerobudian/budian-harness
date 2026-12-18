@@ -14,6 +14,7 @@ from fastapi.testclient import TestClient
 
 from budian_harness.app import create_app
 from budian_harness.config import Settings
+from budian_harness.permission_rules import list_rules
 from budian_harness.providers.base import ChatRequest, Chunk
 
 
@@ -129,6 +130,7 @@ def test_rest_allow_is_single_use_and_not_remembered(tmp_path):
         _wait_count(client, session_id, "run.completed")
         assert (tmp_path / "allow.txt").read_text() == "one"
         assert client.app.state.store.is_tool_remembered(session_id, "write_file") is False
+        assert list_rules(client.app.state.store, session_id) == []
 
         resolved_event = _wait_count(client, session_id, "approval.resolved")[-1]["data"]
         assert resolved_event["decision"] == "allow"
@@ -147,7 +149,8 @@ def test_rest_allow_always_is_remembered_and_skips_later_prompts(tmp_path):
     provider = ScriptedProvider([
         [_tool_call("write_file", {"path": "always.txt", "content": "one"})],
         [("text", "已写入。")],
-        [_tool_call("write_file", {"path": "always2.txt", "content": "two"}, "call_2")],
+        # 同一文件、同一参数：命中窄规则，不再询问。
+        [_tool_call("write_file", {"path": "always.txt", "content": "one"}, "call_2")],
         [("text", "再次写入。")],
     ])
     with _client(tmp_path, provider) as client:
@@ -160,19 +163,74 @@ def test_rest_allow_always_is_remembered_and_skips_later_prompts(tmp_path):
         _wait_count(client, session_id, "run.completed")
         assert (tmp_path / "always.txt").read_text() == "one"
 
+        expected_scope = str((tmp_path / "always.txt").resolve())
+        requested_payload = approval["data"]
+        assert requested_payload["rememberable"] is True
+        assert requested_payload["scope_type"] == "file_path"
+        assert requested_payload["scope"] == expected_scope
+        assert len(requested_payload["argument_hash"]) == 64
+
         store = client.app.state.store
-        assert store.is_tool_remembered(session_id, "write_file") is True
+        # 旧 auto_approvals 不再写入；窄规则落在 permission_rules。
+        assert store.is_tool_remembered(session_id, "write_file") is False
+        rules = list_rules(store, session_id)
+        assert len(rules) == 1
+        rule = rules[0]
+        assert rule["id"].startswith("pmr_")
+        assert rule["tool"] == "write_file"
+        assert rule["scope_type"] == "file_path"
+        assert rule["scope"] == expected_scope
+        assert rule["effect"] == "allow"
+
         resolved_event = _wait_count(client, session_id, "approval.resolved")[-1]["data"]
         assert resolved_event["decision"] == "allow_always"
         assert resolved_event["remembered"] is True
+        assert resolved_event["rule_id"] == rule["id"]
+        assert resolved_event["scope"] == expected_scope
+        assert resolved_event["scope_display"] == expected_scope
+        assert resolved_event["argument_hash"] == requested_payload["argument_hash"]
+        assert resolved_event["remember_error"] is None
 
         client.post(f"/api/sessions/{session_id}/messages", json={"text": "写第二个文件"})
         _wait_count(client, session_id, "run.completed", count=2)
-        assert (tmp_path / "always2.txt").read_text() == "two"
-        # The remembered tool never prompted again.
+        # The narrow rule matched the same call; the tool never prompted again.
         assert len([
             e for e in _events(client, session_id) if e["type"] == "approval.requested"
         ]) == 1
+        used = list_rules(store, session_id)[0]
+        assert used["last_used_at"] is not None
+
+
+def test_rest_allow_always_does_not_skip_different_file(tmp_path):
+    """allow_always 只记窄范围：写另一个文件仍必须重新审批。"""
+    provider = ScriptedProvider([
+        [_tool_call("write_file", {"path": "scoped.txt", "content": "one"})],
+        [("text", "已写入。")],
+        [_tool_call("write_file", {"path": "other.txt", "content": "two"}, "call_2")],
+        [("text", "再次写入。")],
+    ])
+    with _client(tmp_path, provider) as client:
+        session_id = _new_session(client, tmp_path)
+        client.post(f"/api/sessions/{session_id}/messages", json={"text": "写第一个文件"})
+
+        approval = _wait_count(client, session_id, "approval.requested")[-1]
+        _resolve(client, approval["data"]["approval_id"], "allow_always")
+        _wait_count(client, session_id, "run.completed")
+        store = client.app.state.store
+        rules = list_rules(store, session_id)
+        assert len(rules) == 1
+        assert rules[0]["scope"] == str((tmp_path / "scoped.txt").resolve())
+
+        client.post(f"/api/sessions/{session_id}/messages", json={"text": "写另一个文件"})
+        second = _wait_count(client, session_id, "approval.requested", count=2)[-1]
+        assert second["data"]["scope"] == str((tmp_path / "other.txt").resolve())
+        assert second["data"]["scope"] != approval["data"]["scope"]
+        assert second["data"]["rememberable"] is True
+        _resolve(client, second["data"]["approval_id"], "allow")
+        _wait_count(client, session_id, "run.completed", count=2)
+        assert (tmp_path / "other.txt").read_text() == "two"
+        # 单次 allow 不新增规则。
+        assert len(list_rules(store, session_id)) == 1
 
 
 def test_rest_deny_blocks_the_tool_and_is_not_remembered(tmp_path):
@@ -194,6 +252,7 @@ def test_rest_deny_blocks_the_tool_and_is_not_remembered(tmp_path):
 
         assert not (tmp_path / "denied.txt").exists()
         assert client.app.state.store.is_tool_remembered(session_id, "write_file") is False
+        assert list_rules(client.app.state.store, session_id) == []
         resolved_event = _wait_count(client, session_id, "approval.resolved")[-1]["data"]
         assert resolved_event["decision"] == "deny"
         assert resolved_event["remembered"] is False

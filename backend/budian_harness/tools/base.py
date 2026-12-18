@@ -14,6 +14,8 @@ class ToolSpec:
     parameters: dict[str, Any]
     sensitive: bool = False
     read_only: bool = False
+    # None 表示按 read_only 推导；False 是显式禁止（包括计划模式硬闸）。
+    allowed_in_plan: bool | None = None
 
 
 @dataclass(slots=True)
