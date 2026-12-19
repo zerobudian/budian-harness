@@ -1,9 +1,11 @@
 # 桌面客户端（Tauri 2）
 
-budian harness 的桌面客户端是一个 **薄壳**：单一主窗口加载本机后端
-`http://127.0.0.1:8787`，UI 仍然是仓库里那套零依赖静态 Web UI。除主窗口外，
-Tauri 壳只提供小蓝桌宠所需的少量自定义命令（不引入 Tauri 插件）。脚手架位于 [`src-tauri/`](../src-tauri/)，
-构建产物为三平台安装包（Linux deb/AppImage、Windows msi/nsis、macOS dmg）。
+budian harness 的桌面客户端是一个 **薄壳**：启动本机后端后，在系统默认浏览器中
+打开 `http://127.0.0.1:8787` 的 Web UI（仓库里那套零依赖静态 Web UI）；桌面窗口
+保留为启动/运行状态页。Tauri 壳只提供小蓝桌宠与「在浏览器打开」所需的少量自定义
+命令（不引入 Tauri 插件）。脚手架位于 [`src-tauri/`](../src-tauri/)，
+构建产物为三平台安装包（Linux deb、Windows msi/nsis、macOS dmg；AppImage 暂未
+启用——GitHub Actions runner 缺 FUSE，`linuxdeploy` 无法运行）。
 
 ## 现状与诚实边界
 
@@ -101,8 +103,8 @@ cargo install tauri-cli --version '^2'   # 一次性；或用 cargo-binstall
 cargo tauri build
 ```
 
-产物在 `src-tauri/target/release/bundle/` 下（Linux `deb/`+`appimage/`，
-Windows `msi/`+`nsis/`，macOS `dmg/`）。
+产物在 `src-tauri/target/release/bundle/` 下（Linux `deb/`，
+Windows `msi/`+`nsis/`，macOS `dmg/`；AppImage 因 CI runner 缺 FUSE 暂未启用）。
 
 ## 验收清单
 
@@ -114,8 +116,8 @@ Windows `msi/`+`nsis/`，macOS `dmg/`）。
 | 0 | `tauri.conf.json` / capabilities JSON 语法 | python json 解析 | ✅ 已做 |
 | 0 | `desktop-build.yml` YAML 语法 | python yaml 解析 | ✅ 已做 |
 | 0 | 图标文件有效（PNG/ICO/ICNS） | PIL 回读 + icns 结构校验 | ✅ 已做（外观未人工复核） |
-| 1 | **可编译** | CI 三平台 matrix 或桌面机 `cargo tauri build` 全绿 | ✅ macOS x86_64 本机已实测（2026-12-19）；Linux/Windows 待 CI |
-| 2 | **安装与启动** | 三平台各自安装 deb/AppImage/msi 或 nsis/dmg，启动出现主窗口 | ❌ |
+| 1 | **可编译** | CI 三平台 matrix 或桌面机 `cargo tauri build` 全绿 | ✅ macOS x86_64 本机已实测（2026-12-19）；arm64 / Linux / Windows 由 CI 验证（Linux 仅 deb） |
+| 2 | **安装与启动** | 三平台各自安装 deb/msi 或 nsis/dmg，启动出现主窗口 | ❌ |
 | 3 | **后端先行契约** | 不启后端→窗口显示连接失败页；启后端→刷新后正常加载 | ❌ |
 | 4 | **WS 流式** | 发一条消息，观察逐 token 流式渲染与中断/续传表现 | ❌（后端 WS 本身已有 E2E，桌面 webview 内的实测必须真机） |
 | 5 | **10MB 上传** | 拖入/粘贴一个 ≥10MB 文件，确认上传进度与图片理解正常 | ❌ |
