@@ -2,18 +2,27 @@
   "schema": 1,
   "product": "budian-harness",
   "channel": "stable",
-  "version": "1.2.0-1219",
-  "released_at": "2026-12-20T00:02:39+08:00",
-  "commit": "72ac534e8577898882837021eea7d0a49c8929f7",
+  "version": "1.2.1-1220",
+  "released_at": "2026-12-20T02:36:12+08:00",
+  "commit": "3f2b2da22c31da655a9e5d3e0efb722283a3abfd",
   "source": {
     "type": "github-archive",
     "repo": "https://github.com/zerobudian/budian-harness",
-    "url": "https://github.com/zerobudian/budian-harness/archive/72ac534e8577898882837021eea7d0a49c8929f7.tar.gz",
+    "url": "https://github.com/zerobudian/budian-harness/archive/3f2b2da22c31da655a9e5d3e0efb722283a3abfd.tar.gz",
     "branch": "main",
-    "commit": "72ac534e8577898882837021eea7d0a49c8929f7",
-    "sha256": "e604106f282383562d9e84ea7bc1129ffbefa9ea6c8ecfecba70273b7b1a417b"
+    "commit": "3f2b2da22c31da655a9e5d3e0efb722283a3abfd",
+    "sha256": "6344da56c525899fd72007115e7b0862fc411e8e736080b376be634b9fcabda4"
   },
   "changelog": [
+    {
+      "version": "1.2.1-1220",
+      "date": "2026-12-20",
+      "changes": [
+        "桌面版发现新版本时改为显示「前往 GitHub 下载」，在新标签页打开 GitHub Releases 获取对应安装包；源码运行方式仍校验 sha256 并自动更新",
+        "macOS 安装包启用免费 ad-hoc 签名，覆盖 Apple Silicon（arm64）与 Intel（x64）；修复 PyInstaller Python.framework 重签导致的 CI 失败",
+        "GitHub Actions 升级为四端构建：macOS arm64、macOS Intel、Windows、Linux deb，全部使用同一版本并上传 Release"
+      ]
+    },
     {
       "version": "1.2.0-1219",
       "date": "2026-12-18",
