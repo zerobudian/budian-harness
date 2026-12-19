@@ -1,9 +1,10 @@
-"""Z-54（PRD:62 自述未验证 → 定量实测）：压缩率与恢复准确率。
+"""压缩率与恢复准确率的高保真验收。
 
 构造带已知事实的合成历史（goal/plan/file.changed/30 对用户-助手标记句/
 20 条 30KB 工具结果/思考时长），强制触发压缩，然后量化验收：
 1. 压缩率：after_tokens 明显小于 before_tokens（阈值 0.6）；
-2. 恢复准确率：永久保留区的全部用户/助手句子逐字保留（一个都不能少）；
+2. 恢复准确率：摘要保留较早用户轮和最近 12 条旧助手结论，最近 4 轮原文
+   留在 messages（不重复塞进摘要）；
    goal/plan/文件 +N/−N/思考时长在摘要里可回读；
 3. 被截断的工具结果带 [trace:] 可回读标记。
 """
@@ -47,11 +48,13 @@ def test_compaction_keeps_image_paths_in_the_handoff():
     ]
     result = compact_events(events, context_limit=1, threshold=0.0)
     assert result.triggered
-    # 当前用户消息及其图片原样保留；更旧的图片只留路径，模型需要时可以 read_image。
+    # 最近 4 轮用户消息及其图片原样保留；更旧的图片只留路径，模型需要时可以 read_image。
     assert result.messages == [
-        {"role": "user", "content": "turn 7", "images": ["/tmp/image-7.png"]}
+        {"role": "user", "content": f"turn {i}", "images": [f"/tmp/image-{i}.png"]}
+        for i in range(4, 8)
     ]
-    assert '[Image reference] "/tmp/image-7.png"' not in result.summary
+    for i in range(4, 8):
+        assert f'[Image reference] "/tmp/image-{i}.png"' not in result.summary
     assert '[Image reference] "/tmp/image-0.png"' in result.summary
 
 
@@ -64,20 +67,23 @@ def test_compaction_ratio_and_recovery_accuracy():
     print(f"before={result.before_tokens} after={result.after_tokens} ratio={ratio:.3f}")
     assert ratio < 0.6, f"压缩率不足：ratio={ratio:.3f}"
 
-    # --- 2) 恢复准确率：旧需求逐字保留，当前轮原文保留在 messages ---
+    # --- 2) 恢复准确率：旧历史在摘要，最近 4 轮原文在 messages ---
     projected = result.summary
-    for index in range(TURNS - 1):
+    recent_start = TURNS - 4
+    for index in range(recent_start):
         assert f"MARK-U-{index:02d}" in projected, f"用户第 {index} 轮句子丢失"
-    for index in range(TURNS - 12, TURNS - 1):
+    for index in range(TURNS - 12, recent_start):
         assert f"MARK-A-{index:02d}" in projected, f"助手第 {index} 轮结论丢失"
-    assert f"MARK-U-{TURNS - 1:02d}" not in projected
     contents = [str(message.get("content", "")) for message in result.messages]
-    assert any(
-        f"MARK-U-{TURNS - 1:02d}" in content for content in contents
-    ), "当前用户轮未原样保留"
-    assert any(
-        f"MARK-A-{TURNS - 1:02d}" in content for content in contents
-    ), "当前助手轮未原样保留"
+    for index in range(recent_start, TURNS):
+        assert f"MARK-U-{index:02d}" not in projected
+        assert f"MARK-A-{index:02d}" not in projected
+        assert any(
+            content.startswith(f"MARK-U-{index:02d}") for content in contents
+        ), f"最近用户第 {index} 轮未原样保留"
+        assert any(
+            content.startswith(f"MARK-A-{index:02d}") for content in contents
+        ), f"最近助手第 {index} 轮未原样保留"
 
     # --- 3) 摘要可回读关键事实 ---
     summary = result.summary
@@ -91,13 +97,18 @@ def test_compaction_ratio_and_recovery_accuracy():
 
 
 def test_compaction_summarizes_large_tool_results_with_trace():
-    """30KB 工具结果不再整段重放，只保留可回读的片段与 trace。"""
+    """30KB 工具结果不再整段重放；最近 4 轮原文保留，旧结果只留可回读片段与 trace。"""
     events = _history()
     result = compact_events(events, context_limit=40_000, threshold=0.85)
 
-    assert [message["role"] for message in result.messages] == ["user", "assistant"]
-    assert str(result.messages[0]["content"]).startswith("MARK-U-29")
-    assert str(result.messages[1]["content"]).startswith("MARK-A-29")
+    assert [message["role"] for message in result.messages] == ["user", "assistant"] * 4
+    for offset, index in enumerate(range(TURNS - 4, TURNS)):
+        assert str(result.messages[offset * 2]["content"]).startswith(
+            f"MARK-U-{index:02d}"
+        )
+        assert str(result.messages[offset * 2 + 1]["content"]).startswith(
+            f"MARK-A-{index:02d}"
+        )
     # 只保留片段，不整段重放 30KB。
     assert "X" * 1000 not in result.summary
     assert len(result.summary) < 20_000

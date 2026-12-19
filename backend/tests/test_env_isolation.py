@@ -20,8 +20,8 @@ def test_no_ambient_budian_env_leaks_into_tests():
         assert "budian-data" in os.environ["BUDIAN_DATA_DIR"]
 
 
-def test_settings_default_to_mock_without_env():
+def test_settings_default_to_router_without_env():
     settings = Settings()
-    assert settings.provider == "mock"
+    assert settings.provider == "router"
     assert settings.opencode_api_key is None
     assert settings.deepseek_api_key is None

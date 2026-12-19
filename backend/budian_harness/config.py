@@ -54,7 +54,8 @@ class Settings:
     # （否则「离线体验」会悄悄产生真实计费请求）。
     mock_only: bool = field(default_factory=lambda: _env_bool("BUDIAN_MOCK_ONLY", False))
 
-    provider: str = field(default_factory=lambda: os.getenv("BUDIAN_PROVIDER", "mock"))
+    # 默认按设置页保存的供应商路由；只有显式 --mock / BUDIAN_PROVIDER=mock 才离线。
+    provider: str = field(default_factory=lambda: os.getenv("BUDIAN_PROVIDER", "router"))
     opencode_api_key: str | None = field(default_factory=lambda: os.getenv("BUDIAN_OPENCODE_API_KEY") or None)
     opencode_base_url: str = field(default_factory=lambda: os.getenv(
         "BUDIAN_OPENCODE_BASE_URL", "https://opencode.ai/inference/go"

@@ -1,12 +1,13 @@
 #!/usr/bin/env sh
 # One-command launcher. First run creates the venv and installs the package.
-#   ./start.sh          offline mock provider (no API key needed)
-#   ./start.sh real     router mode; configure providers in the web onboarding
+#   ./start.sh          router mode (default); configure providers in the web onboarding
+#   ./start.sh mock     offline mock provider (no API key needed)
+#   ./start.sh real     explicit router mode (same as default)
 #   BUDIAN_HTTPS=1 ./start.sh   serve LAN sharing over HTTPS with an internal CA
 set -eu
 cd "$(dirname "$0")"
 
-MODE="${1:-mock}"
+MODE="${1:-real}"
 if [ -n "${PYTHON:-}" ]; then PY="$PYTHON"
 elif command -v python3.12 >/dev/null 2>&1; then PY=python3.12
 else PY=python3; fi

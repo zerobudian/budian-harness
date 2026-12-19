@@ -6,8 +6,9 @@
   composer、状态区和模型菜单的截图 + 计算样式 + bbox + 溢出，并输出自动 parity checks。
 - `slow_turn_mock.py`：仅供 harness 使用的临时 mock 服务。只有 prompt 包含
   `慢速界面测试` 时才产生固定的 reasoning → text → tool → text 流，其它 prompt 走原 mock。
-- `baseline/`：2026-12-15 对 `ui-fix-qa2` 基线 `622c17d` 的当前证据（约 3.1MB，44 张 PNG +
-  `metrics.json`）。
+- `baseline/`：2026-12-15 对 `ui-fix-qa2` 基线 `622c17d` 的度量证据（`metrics.json`，含四组
+  case 与截图相对路径）。原 44 张 PNG 截图已于 2026-12-18 从仓库移除；需要复核时用下方的
+  harness 命令重新生成。
 - `border-check/`：2026-12-15 修复 composer border 判定后，对 integration `27f86a8` 的
   四组复跑证据（44 张 PNG + `metrics.json`）。
 - `final-verify/`：2026-12-15 最终候选 integration `177d826`（含 composer border、模型触发器

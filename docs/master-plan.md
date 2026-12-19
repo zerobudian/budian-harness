@@ -66,7 +66,7 @@
 
 ### D. 质量保障
 - [x] D1 固定任务集：`backend/scripts/eval_suite.py` 已扩到 12 题（修复/实现/多文件重构/文档分析/长上下文 5 类），支持 `--list`、`--dry-run`、`--self-test` 离线校验；真实模型 12 题基线待复测（`docs/capability-baseline.json` 仍是 2026-12-12 的 2 题历史结果，说明见 `docs/eval-suite.md`）
-- [ ] D2 全量回归每次合并前跑：新增 `.github/workflows/ci.yml`，只跑确定性测试子集与离线自检，不是全量回归（真实模型/浏览器/GUI/已知失败项明确排除）
+- [ ] D2 全量回归每次合并前跑：新增 `.github/workflows/ci.yml`，只跑确定性测试子集与离线自检，不是全量回归（真实模型/浏览器/GUI 明确排除）
 - [ ] D3 性能回归门槛（超过基线 10% 即失败）：评测脚本已输出 success/失败原因/token/缓存 token/耗时/轮次/工具调用/压缩次数，但尚无自动阈值比较；计划在 12 题真实基线可重复后加入基线与容差对比
 
 ## 3. 真实基线（2026-12-12，本机 proot aarch64）
@@ -220,8 +220,8 @@ python3 -m ruff check scripts/eval_suite.py tests/test_eval_suite_contract.py
 python3 -m py_compile scripts/eval_suite.py tests/test_eval_suite_contract.py
 ```
 
-CI（`.github/workflows/ci.yml`）使用 Python 3.12，安装 backend 依赖与本机同版本
-`pytest==9.2.0` / `pytest-asyncio==1.5.0`（`pyproject.toml` 的 `[dev]` 仍写
-`pytest>=8,<9` 与 `pytest-asyncio>=0.24,<1`，本变更未改约束），运行上述离线自检、
-ruff/compile 与 8 个确定性测试文件。
-**该 workflow 尚未在 GitHub 上实际运行过**；本地已验证同一测试子集 100 passed。
+CI（`.github/workflows/ci.yml`）使用 Python 3.12，通过 `pip install -e './backend[dev]'`
+统一安装测试工具（当前 `pytest==9.2.0`、`pytest-asyncio==1.5.0`、`ruff==0.17.7`，
+由 `backend/pyproject.toml` 的 `[dev]` 约束），运行上述离线自检、ruff/compile 与
+确定性测试子集。
+**该 workflow 尚未在 GitHub 上实际运行过**；本地已验证同一测试子集 **257 passed**。

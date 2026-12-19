@@ -89,10 +89,9 @@ CI 不运行它。
 
 ## CI 与复验
 
-新增 `.github/workflows/ci.yml`（Python 3.12）：安装 backend 依赖，固定
-`pytest==9.2.0` / `pytest-asyncio==1.5.0` 以匹配当前开发环境（`backend/pyproject.toml`
-的 `[dev]` 仍声明 `pytest>=8,<9` 与 `pytest-asyncio>=0.24,<1`，本次未改约束），运行
-ruff + compile、离线自检和
+`.github/workflows/ci.yml`（Python 3.12）：通过 `python -m pip install -e './backend[dev]'`
+安装 backend 与测试工具，版本统一由 `backend/pyproject.toml` 的 `[dev]` 约束（当前
+`pytest==9.2.0`、`pytest-asyncio==1.5.0`、`ruff==0.17.7`），运行 ruff + compile、离线自检和
 明确确定性测试子集：
 
 ```
@@ -109,14 +108,17 @@ tests/test_assignment_api.py
 tests/test_agent_user_api.py
 tests/test_startup_recovery.py
 tests/test_runtime_recovery_limits.py
+tests/test_cli.py
+tests/test_env_isolation.py
 tests/test_acp.py
 tests/test_turn_projection.py
 tests/test_exec_cli.py
 tests/test_sdk.py
 tests/test_token_stats.py
 tests/test_parallel_tools.py
+tests/test_compaction_quality.py
+tests/test_ui_zcode_parity_contract.py
 ```
 
-本地同一子集已验证为 **237 passed**（pytest 9.2.0 / pytest-asyncio 1.5.0）。
-**GitHub Actions 上的 ci.yml 尚未实际运行过**；真实模型、浏览器/GUI、已知失败项不在
-CI 范围。
+本地同一子集已验证为 **257 passed**（pytest 9.2.0 / pytest-asyncio 1.5.0）。
+**GitHub Actions 上的 ci.yml 尚未实际运行过**；真实模型、浏览器/GUI 不在 CI 范围。

@@ -13,6 +13,9 @@ cd backend
 python3.12 -m venv .venv
 .venv/bin/pip install -e ".[dev]"
 
+# 默认 router 模式：按设置页保存的供应商/模型路由
+.venv/bin/budian-harness --data-dir .runtime
+
 # 离线 mock（无需 Key）
 .venv/bin/budian-harness --mock --data-dir .runtime
 
@@ -73,7 +76,7 @@ sh scripts/test.sh -k goal       # 追加参数透传给 pytest
 | `BUDIAN_HOST` / `BUDIAN_PORT` | `127.0.0.1` / `8787` | 直接 CLI 默认只绑本机；`start.sh` 默认 `0.0.0.0`，可用 `BUDIAN_HOST` 覆盖 |
 | `BUDIAN_HTTPS` | `0` | `1` 时 `start.sh` 加 `--https`；直接 CLI 用 `--https` |
 | `BUDIAN_API_TOKEN` | 无 | 浏览器登录后使用同源会话；REST 和非浏览器 WS 支持 Bearer |
-| `BUDIAN_PROVIDER` | `mock` | `mock`、`deepseek`、`opencode-go`、`router` |
+| `BUDIAN_PROVIDER` | `router` | `mock`、`deepseek`、`opencode-go`、`router` |
 | `BUDIAN_DEEPSEEK_API_KEY` | 无 | DeepSeek Key |
 | `BUDIAN_DEEPSEEK_BASE_URL` | `https://api.deepseek.com` | DeepSeek 根地址 |
 | `BUDIAN_OPENCODE_API_KEY` | 无 | OpenCode Go Key |

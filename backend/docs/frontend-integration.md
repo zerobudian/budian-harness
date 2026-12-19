@@ -760,7 +760,7 @@ Content-Type: application/json
 - `DELETE /api/providers/{id}` 会删除配置并清理对应 Key。
 - `PATCH /api/providers/{id}/enabled` 请求体是 `{"enabled": true}`。
 - `GET /api/providers/{id}/key` 返回 `{"provider_id":"...","api_key":"..."}`；**只供本机设置页使用，不要写日志或持久化到前端。**
-- 这些配置只有在后端以 `BUDIAN_PROVIDER=router` 启动时才参与实际路由；`mock`/`deepseek`/`opencode-go` 模式仍使用环境变量指定的供应商。前端应把这一点提示给用户。
+- 这些配置在默认的 `router` 模式（或 `BUDIAN_PROVIDER=router` 显式指定）下参与实际路由；`mock`/`deepseek`/`opencode-go` 模式仍使用环境变量指定的供应商。前端应把这一点提示给用户。
 
 ### 3.12 Usage
 

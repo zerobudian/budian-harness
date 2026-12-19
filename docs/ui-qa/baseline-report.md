@@ -7,7 +7,8 @@
 - 浏览器：Playwright Chromium，headless，DPR 1
 - 视口/主题：390×844 light、390×844 dark、1440×900 light、1440×900 dark
 - Prompt：`慢速界面测试`
-- 原始数据：[metrics.json](baseline/metrics.json)
+- 原始数据：[metrics.json](baseline/metrics.json)（原 `baseline/` 的 44 张 PNG 已于 2026-12-18
+  从仓库移除，下文截图链接仅作历史索引；需要时按 README 的命令重新采集）
 
 ## 结果总览
 

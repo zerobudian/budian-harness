@@ -196,8 +196,8 @@ python3 docs/ui-qa/zcode_parity_capture.py \
   model-menu 状态，以及每个关键元素的计算样式和 bbox。
 - 自动检查共 23 项；基线结果为移动端 8/23、桌面 11/23。检查失败表示“与 ZCode 目标不一致”，
   不表示脚本异常；`metrics.json` 记录了所有 `actual/expected/ok`。
-- 证据：`docs/ui-qa/baseline/metrics.json` 及四组目录的 PNG；更详细的逐项差异、截图索引和
-  限制见 `docs/ui-qa/baseline-report.md`。
+- 证据：`docs/ui-qa/baseline/metrics.json`（四组 case 与检查记录）；原 PNG 截图已从仓库移除，
+  复核时重新采集。更详细的逐项差异、截图索引和限制见 `docs/ui-qa/baseline-report.md`。
 - 方法限制：使用确定性慢流 mock，不代表真实模型时延；未做像素级截图 diff；只验证了
   浅/深主题和两种视口；未验证字号设置、缩放 200%、Safari/WKWebView 字体、真机键盘安全区、
   屏幕阅读器和动画中间帧。

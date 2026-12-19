@@ -19,12 +19,12 @@ Quick start · Capabilities · Performance · Changelog · Docs · Known limits 
 ```sh
 git clone https://github.com/zerobudian/budian-harness.git
 cd budian-harness
-./start.sh          # offline mock (default); first run creates the venv and installs
-# or for real models:
-./start.sh real     # router mode; configure providers and keys in the web onboarding
+./start.sh          # router mode (default); first run creates the venv and installs
+# for offline mock:
+./start.sh mock     # explicit offline; no API key needed
 ```
 
-One script installs on first run, prepares the built-in browser CLI, starts the backend and opens the browser (default `http://127.0.0.1:8787`). `mock` stays offline explicitly even when keys exist; `real` uses the providers configured in the page. Override the data directory and listener with `BUDIAN_DATA_DIR` (default `backend/.runtime`), `BUDIAN_HOST` and `BUDIAN_PORT`; `start.sh` binds `0.0.0.0` by default, while the CLI alone binds only `127.0.0.1`.
+One script installs on first run, prepares the built-in browser CLI, starts the backend and opens the browser (default `http://127.0.0.1:8787`). Router is the default and uses the providers configured in the page (configure providers and keys in the onboarding first); `real` is an explicit alias for the default; `mock` stays offline explicitly even when keys exist. Override the data directory and listener with `BUDIAN_DATA_DIR` (default `backend/.runtime`), `BUDIAN_HOST` and `BUDIAN_PORT`; `start.sh` binds `0.0.0.0` by default, while the CLI alone binds only `127.0.0.1`.
 
 ## Capabilities
 

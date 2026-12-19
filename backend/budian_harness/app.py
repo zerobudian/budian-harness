@@ -595,8 +595,9 @@ def create_app(
             user_agent=settings.user_agent,
             timeout=settings.request_timeout,
         )
-        # P1-01：设置页保存的供应商不能与运行时断链。默认 mock 仅为无 Key 的开箱演示；
-        # 一旦存在「已启用且已存 Key」的供应商，自动升级为 router，无需手动环境变量。
+        # P1-01：兼容显式 mock（或 BUDIAN_PROVIDER=mock）启动：一旦存在「已启用且
+        # 已存 Key」的供应商，自动升级为 router；--mock 由 mock_only 阻止升级。
+        # 默认启动现在直接是 router。
         effective_provider = settings.provider
         if (
             provider is None

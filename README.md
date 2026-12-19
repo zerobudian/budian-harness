@@ -19,14 +19,14 @@
 ```sh
 git clone https://github.com/zerobudian/budian-harness.git
 cd budian-harness
-./start.sh          # 默认离线 mock，首次运行会创建 venv 并安装
-# 需要真实模型时：
-./start.sh real     # router 模式，在网页引导里配置供应商和 Key
+./start.sh          # 默认 router 模式，首次运行会创建 venv 并安装
+# 需要离线 mock 时：
+./start.sh mock     # 显式离线，不需要 API Key
 # 需要局域网 HTTPS 时：
 BUDIAN_HTTPS=1 ./start.sh
 ```
 
-一个脚本完成首次环境安装、准备内置浏览器 CLI、启动后端并自动打开浏览器（默认 `http://127.0.0.1:8787`）。`mock` 显式离线，即使本机已存 Key 也不会切到真实 API；`real` 使用页面里配置的供应商。`BUDIAN_DATA_DIR`（默认 `backend/.runtime`）、`BUDIAN_HOST`、`BUDIAN_PORT` 可覆盖数据目录和监听地址；`BUDIAN_HTTPS=1` 启用内网 CA 的 HTTPS（服务器仍监听同一端口，协议整体切换为 HTTPS）；`start.sh` 默认监听 `0.0.0.0`，直接运行 CLI 默认只监听 `127.0.0.1`。
+一个脚本完成首次环境安装、准备内置浏览器 CLI、启动后端并自动打开浏览器（默认 `http://127.0.0.1:8787`）。默认使用页面里配置的供应商（router 模式，首次请按引导配置供应商和 Key）；`real` 与默认相同，仍可显式指定；`mock` 显式离线，即使本机已存 Key 也不会切到真实 API。`BUDIAN_DATA_DIR`（默认 `backend/.runtime`）、`BUDIAN_HOST`、`BUDIAN_PORT` 可覆盖数据目录和监听地址；`BUDIAN_HTTPS=1` 启用内网 CA 的 HTTPS（服务器仍监听同一端口，协议整体切换为 HTTPS）；`start.sh` 默认监听 `0.0.0.0`，直接运行 CLI 默认只监听 `127.0.0.1`。
 
 ## 能力
 

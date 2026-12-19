@@ -152,9 +152,15 @@ def test_parity_docs_and_baseline_evidence_are_present():
         }
         for phase in ("empty", "running", "completed", "statusRunning", "modelMenu"):
             assert phase in case
-        assert case["shots"], f"no screenshots recorded for {case['label']}-{case['theme']}"
-        for relative in case["shots"].values():
-            assert (baseline / relative).is_file(), f"missing baseline screenshot: {relative}"
+        # 原始 baseline PNG 截图已从仓库移除；metrics.json 仍保留每张截图的
+        # 历史相对路径。这里只校验记录结构，不要求已删除的图片文件存在。
+        shots = case["shots"]
+        assert shots, f"no screenshots recorded for {case['label']}-{case['theme']}"
+        for relative in shots.values():
+            assert relative.endswith(".png"), f"unexpected screenshot name: {relative}"
+            assert relative.startswith(
+                f"{case['label']}-{case['theme']}/"
+            ), f"screenshot path outside its case directory: {relative}"
 
 
 def _load_harness_module():

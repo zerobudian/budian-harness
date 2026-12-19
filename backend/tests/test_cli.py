@@ -5,7 +5,6 @@ import sys
 import types
 from pathlib import Path
 
-import pytest
 from fastapi.testclient import TestClient
 
 from budian_harness import main as cli
@@ -59,6 +58,33 @@ def test_cli_open_flag_only_when_ui_served(monkeypatch, tmp_path):
     assert captured.get("open_scheme") == "http"
 
 
+def test_cli_defaults_to_router_without_mock_flag(monkeypatch, tmp_path):
+    captured = _run_cli(
+        monkeypatch, ["--data-dir", str(tmp_path / "data"), "--no-ui"]
+    )
+    settings = captured["app"].state.settings
+    assert settings.provider == "router"
+    assert settings.mock_only is False
+
+
+def test_start_script_defaults_to_router():
+    script = (Path(__file__).resolve().parents[2] / "start.sh").read_text(
+        encoding="utf-8"
+    )
+    assert 'MODE="${1:-real}"' in script
+    assert 'real) exec env BUDIAN_PROVIDER=router' in script
+    assert "mock) exec" in script and "--mock" in script
+
+
+def test_default_settings_health_reports_router(tmp_path):
+    settings = Settings(data_dir=tmp_path / "data", serve_ui=False)
+    assert settings.provider == "router"
+    with TestClient(create_app(settings)) as client:
+        body = client.get("/api/health").json()
+    assert body["provider"] == "router"
+    assert body["api_key_configured"] is False
+
+
 def test_cli_https_uses_internal_ca_and_opens_https(monkeypatch, tmp_path):
     fake_tls = types.SimpleNamespace(
         server_cert=tmp_path / "lan-server.crt",
@@ -103,7 +129,7 @@ def test_mock_only_stays_offline_even_with_configured_keys(tmp_path):
 
 
 def test_mock_upgrades_to_router_without_mock_only(tmp_path):
-    """不带 --mock 时保留原有行为：有可用 Key 就自动升级 router（P1-01）。"""
+    """显式 mock 且非 --mock 启动时，有可用 Key 仍自动升级 router（兼容旧环境变量）。"""
     _seed_provider_with_key(tmp_path)
     settings = Settings(data_dir=tmp_path, provider="mock", serve_ui=False)
     app = create_app(settings)
