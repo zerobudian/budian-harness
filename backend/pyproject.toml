@@ -18,6 +18,9 @@ dev = [
   "pytest==9.2.0",
   "pytest-asyncio==1.5.0",
   "ruff==0.17.7",
+  # docs/ui-qa/zcode_parity_capture.py imports playwright at module top-level;
+  # the parity contract tests only import its pure helpers (no browser launch).
+  "playwright==1.66.1",
 ]
 
 [project.scripts]
