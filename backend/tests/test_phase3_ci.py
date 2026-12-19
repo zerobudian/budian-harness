@@ -1,9 +1,9 @@
-"""M29 桌面打包链契约：workflow 在 Tauri 构建前按平台产出带三元组的 sidecar。
+"""M29 桌面打包链契约：workflow 在 Tauri 构建前按平台产出 onedir sidecar。
 
 真实脚本执行需要 PyInstaller/网络，这里用静态契约 + bash 语法检查兜底：
 * workflow 必须安装 Python 3.12，并在 `tauri-action` 之前运行 sidecar 脚本；
 * 脚本必须用平台对应的 venv python 调 `-m pip` / `-m PyInstaller`；
-* 必须校验 `<name>-<triple>` 产物，缺三元组或产物时非零退出。
+* 必须用 `--onedir` 产出可执行文件 + `_internal/`，产物缺失时非零退出。
 """
 from __future__ import annotations
 
@@ -20,7 +20,7 @@ def test_workflow_builds_sidecar_before_tauri_on_each_platform():
     workflow = (ROOT / ".github/workflows/desktop-build.yml").read_text(encoding="utf-8")
     sidecar_at = workflow.index("- name: Build sidecar")
     tauri_at = workflow.index("- name: Build Tauri bundles")
-    assert sidecar_at < tauri_at, "sidecar must be built before tauri-action packages externalBin"
+    assert sidecar_at < tauri_at, "sidecar must be built before tauri-action bundles the sidecar resources"
     step = workflow[sidecar_at:tauri_at]
     assert "shell: bash" in step
     assert "PYTHON: python" in step
@@ -38,19 +38,19 @@ def test_sidecar_script_uses_cross_platform_python_and_module_invocations():
     assert "venv/bin/pip" not in script
 
 
-def test_sidecar_script_requires_target_triple_and_validates_artifacts():
+def test_sidecar_script_builds_onedir_and_validates_artifacts():
     script = (ROOT / "desktop/build-sidecar.sh").read_text(encoding="utf-8")
-    assert "TAURI_TARGET_TRIPLE" in script and "rustc -vV" in script
-    assert 'triple_name="budian-harness-sidecar-${triple}${exe_suffix}"' in script
-    assert 'cp "$out_dir/$built_name" "$triple_target"' in script
+    assert "--onedir" in script and "--onefile" not in script
+    assert 'bundle_dir="$out_dir/budian-harness-sidecar"' in script
+    assert 'cp -RL "$built_dir" "$bundle_dir"' in script
+    # macOS: Tauri 解引用符号链接会让 _internal/Python 的 rpath 失效，构建时展开并补 rpath。
+    assert "install_name_tool -add_rpath" in script and "@loader_path" in script
+    assert "codesign --force --sign -" in script
     assert "缺少 sidecar 产物" in script
-    assert "找不到目标三元组" in script
-    # 缺三元组时必须失败，而不是只打印警告后继续产出无法打包的文件。
-    triple_start = script.index('找不到目标三元组')
-    triple_branch = script[triple_start:script.index("fi", triple_start)]
-    assert "exit 1" in script[triple_start:triple_start + 400]
-    assert triple_branch
-    self_check = script.rsplit('"$triple_target" --help', 1)[1]
+    # 缺可执行文件或 _internal 时必须失败，而不是静默产出无法打包的目录。
+    missing_start = script.index("缺少 sidecar 产物")
+    assert "exit 1" in script[missing_start:missing_start + 400]
+    self_check = script.rsplit('"$built" --help', 1)[1]
     assert "exit 1" in self_check
 
 

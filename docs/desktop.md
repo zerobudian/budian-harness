@@ -7,27 +7,30 @@ Tauri 壳只提供小蓝桌宠所需的少量自定义命令（不引入 Tauri �
 
 ## 现状与诚实边界
 
-- **本仓库的开发环境（手机 proot Ubuntu）没有 Rust 工具链**，本脚手架从未在本机
-  `cargo build` 过。它能被 CI 或任意装好 Rust 的桌面机构建，但"可编译"目前是
-  基于对官方模板的最小改写 + 人工复查，**不是**本机实测结论。
-- 本机已做的验证只有：`tauri.conf.json` / capabilities JSON 语法解析、workflow
-  YAML 语法解析、图标文件 PIL 回读、Rust 源码肉眼复查（见下文验收清单）。
-- 安装包**不由本仓库开发环境产出**，一律走 CI 或用户桌面机。
+- 2026-12-19 已在 macOS x86_64 本机实测 `cargo build --release` 与
+  `tauri build` 全链路通过（生成 `.app` + `.dmg`）；Linux/Windows 仍由 CI 三平台
+  矩阵验证。（此前"手机 proot 开发环境没有 Rust 工具链、从未本机 cargo build"
+  的历史说明保留在验收清单中。）
+- 安装包主要由 CI 或用户桌面机构建；本机也可直接构建。
 - 应用未签名：Windows SmartScreen 与 macOS Gatekeeper 首次运行会弹警告
   （处理方式见"验收清单"）。
 
-## 启动契约：splash → 后端 → 主界面
+## 启动契约：splash → 后端 → 浏览器
 
-窗口先加载仓库内的 `dist/desktop-splash.html`：它每 600ms 探测
-`http://127.0.0.1:8787/api/health`，就绪后跳到后端首页；超过 4 秒会显示手动启动
-命令。启动时若端口已开，桌面端不重复拉起；否则尝试启动安装包旁边的
-`budian-harness-sidecar`（可用 `BUDIAN_BACKEND_BIN` 显式指定）。没有 sidecar 的
-开发构建保持"后端先启动"的契约。
+窗口先加载仓库内的 `dist/desktop-splash.html`：视觉与网页端启动 loading 相同
+（小蓝 `.budian` 动画 + `BUDIAN HARNESS` + spinner + `loading`），小蓝眼神/眨眼由
+`dist/assets/xiaolan-ui.js` 驱动。它每 600ms 探测
+`http://127.0.0.1:8787/api/health`；就绪后通过 Tauri 命令 `open_in_browser` 在
+**系统默认浏览器**打开 `http://127.0.0.1:8787/`（不再把网页端嵌进 Tauri 窗口，
+浏览器自带的返回/前进可用）。窗口保留为「已在浏览器中打开」状态页，并提供
+「再次在浏览器中打开」按钮；关闭窗口会停止 sidecar，浏览器里的页面随之失效。
 
-打包时需要把后端做成名为 `budian-harness-sidecar` 的可执行文件放到主程序同目录
-（Windows 加 `.exe`），参数为 `--host 127.0.0.1 --port 8787`。仓库已提供
-`desktop/build-sidecar.sh`（见文末「Sidecar 打包」）；本机未编译过 Rust，
-Rust 侧只经 CI 校验。
+启动时若端口已开，桌面端不重复拉起；否则等约 1.2 秒后启动随包携带的 onedir
+sidecar（可用 `BUDIAN_BACKEND_BIN` 显式指定可执行文件）。桌面端默认以**完整模式**
+启动 sidecar：未显式设置 `BUDIAN_PROVIDER` 时注入 `BUDIAN_PROVIDER=router`
+（等同 `./start.sh real` 的真实供应商路由）；显式设置了 `BUDIAN_PROVIDER`
+则尊重外部值。首次使用会走页面内的供应商配置引导。没有 sidecar 的开发构建保持
+"后端先启动"的契约。
 
 ```sh
 # 先起后端（任选一种，详见根 README）
@@ -36,9 +39,8 @@ cd backend
 # 或 BUDIAN_PROVIDER=router .venv/bin/budian-harness --data-dir .runtime
 ```
 
-后续项（不做任何承诺）：连接等待页 / 自动重试、tray 菜单。sidecar 打包脚本
-已存在，但 `tauri.conf.json` 还没有把 sidecar 声明成 `externalBin`、也没把
-`dist/` 打进可执行文件（见 `docs/code-index/04-shell-and-tests.md` 的待办）。
+后续项（不做任何承诺）：tray 菜单、失败自动重试。sidecar 现以 onedir 资源形式
+随包携带（见文末「Sidecar 打包」）。
 
 ## 小蓝桌宠（设置 → 基础 → 外观）
 
@@ -112,7 +114,7 @@ Windows `msi/`+`nsis/`，macOS `dmg/`）。
 | 0 | `tauri.conf.json` / capabilities JSON 语法 | python json 解析 | ✅ 已做 |
 | 0 | `desktop-build.yml` YAML 语法 | python yaml 解析 | ✅ 已做 |
 | 0 | 图标文件有效（PNG/ICO/ICNS） | PIL 回读 + icns 结构校验 | ✅ 已做（外观未人工复核） |
-| 1 | **可编译** | CI 三平台 matrix 或桌面机 `cargo tauri build` 全绿 | ❌ 首次构建即验证 |
+| 1 | **可编译** | CI 三平台 matrix 或桌面机 `cargo tauri build` 全绿 | ✅ macOS x86_64 本机已实测（2026-12-19）；Linux/Windows 待 CI |
 | 2 | **安装与启动** | 三平台各自安装 deb/AppImage/msi 或 nsis/dmg，启动出现主窗口 | ❌ |
 | 3 | **后端先行契约** | 不启后端→窗口显示连接失败页；启后端→刷新后正常加载 | ❌ |
 | 4 | **WS 流式** | 发一条消息，观察逐 token 流式渲染与中断/续传表现 | ❌（后端 WS 本身已有 E2E，桌面 webview 内的实测必须真机） |
@@ -135,21 +137,31 @@ Windows `msi/`+`nsis/`，macOS `dmg/`）。
 
 ## Sidecar 打包
 
-`desktop/build-sidecar.sh [输出目录]` 在本机把后端打成单文件可执行程序
-`budian-harness-sidecar`（PyInstaller，Python 3.12+），默认输出到
-`src-tauri/binaries/`。桌面壳会在启动时于主程序同目录查找该文件（也接受带
-target triple 后缀的名字），或用 `BUDIAN_BACKEND_BIN` 指定路径。
+`desktop/build-sidecar.sh [输出目录]` 在本机把后端打成 **PyInstaller onedir**
+目录 `src-tauri/binaries/budian-harness-sidecar/`（可执行文件 + `_internal/`），
+Tauri 通过 `bundle.resources`（`binaries/budian-harness-sidecar/` → `sidecar/`）
+把它复制到应用资源目录；桌面壳用 `app.path().resource_dir()/sidecar/` 定位并
+启动它。`tauri.conf.json` 不再使用 `externalBin`，也不需要 target-triple 后缀。
+
+为什么不用 onefile：macOS 会对首次加载的新路径二进制逐个做安全评估。onefile
+每次启动都解包到全新的 `_MEI*` 临时目录（240 个文件、85 个原生库），实测每次
+冷启动要 35–45 秒；onedir 放在固定的应用资源路径后只需评估一次，之后冷启动约
+1–3 秒（源码直接运行约 1 秒）。**安装/更新后的第一次启动仍可能慢一次**（约
+30–45 秒，视机器安全扫描而定），之后恢复正常；本机构建后可以先运行一次
+`<app>/Contents/Resources/sidecar/budian-harness-sidecar --help` 预热。
 
 - 打包机需要 Python 3.12+；PyInstaller 与后端依赖在打包时安装，不进仓库。
-- **Linux 打包机还需要 `objdump`**（`apt-get install binutils`）：PyInstaller 6.x 用它
+- 脚本用 `--add-data "<repo>/dist:dist"` 把前端一并塞进 onedir 的 `_internal/`；
+  `sidecar_entry.py` 会把 `BUDIAN_UI_DIR` 指向解包目录里的 `dist/`，
+  `config.resolve_ui_dir()` 也会在读不到环境变量时回退到 `sys._MEIPASS/dist`。
+  缺这一步的表现是：后端起来了，但窗口一片空白、`GET /` 返回 404。
+- 内置的 `agent-browser` CLI 同样打在 sidecar 目录里。
+- macOS 上构建脚本会先用 `cp -RL` 展开 PyInstaller onedir 的符号链接，并给
+  展开后的 `_internal/Python` 补 `@loader_path` rpath + ad-hoc 重签：Tauri
+  复制 `bundle.resources` 时会解引用符号链接，否则启动报
+  `Library not loaded: @rpath/libintl.8.dylib`。
+- Linux 打包机还需要 `objdump`（`apt-get install binutils`）：PyInstaller 6.x 用它
   分析二进制依赖，缺失会直接报 `On Linux, objdump is required` 并中断构建。
-- 脚本用 `--add-data "<repo>/dist:dist"` 把前端一并塞进可执行文件；冻结后
-  `sidecar_entry.py` 会把 `BUDIAN_UI_DIR` 指向解包目录里的 `dist/`，`config.resolve_ui_dir()`
-  也会在读不到环境变量时回退到 `sys._MEIPASS/dist`。缺这一步的表现是：后端起来了，
-  但窗口一片空白、`GET /` 返回 404。
-- 若本机有 `rustc`，脚本会额外复制一份带目标三元组后缀的名字
-  （`budian-harness-sidecar-x86_64-unknown-linux-gnu`），这是 Tauri `externalBin`
-  打包时找的文件名；没有 `rustc` 时脚本会提示手工改名。
 - 必须在目标平台各自构建（macOS 上出 macOS 二进制）。
-- 尚未在本仓库开发容器验证（无 Rust、也无目标平台环境）；脚本只做了
-  `bash -n` 与入口文件 `py_compile` 检查。
+- 首次构建/打包的实测记录：macOS x86_64，PyInstaller 6.22.3，Python 3.12.15；
+  onedir 打包产物可独立 `--help`，启动健康检查与首页正常。

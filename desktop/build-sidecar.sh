@@ -1,17 +1,20 @@
 #!/usr/bin/env bash
-# Build the desktop sidecar: a single-file backend binary named
-# budian-harness-sidecar, placed next to the Tauri app executable.
+# Build the desktop sidecar: a PyInstaller onedir bundle
+# (`budian-harness-sidecar/` with the executable + `_internal/`) that Tauri
+# ships as a bundled resource (`bundle.resources` → resources/sidecar/).
+#
+# Why onedir instead of onefile: macOS validates freshly extracted binaries on
+# first load. A onefile build extracts ~240 files to a new `_MEI` temp dir on
+# every launch, so every start pays that cost (~35-45s on the dev machine).
+# An onedir inside the stable app bundle is validated once, then starts in
+# ~1-3s. See docs/desktop.md.
 #
 # Run this on each packaging platform (macOS on a Mac, Windows on Windows,
 # Linux on Linux). It is intentionally not part of `cargo tauri build`: the
 # sidecar is a separate artifact that the Tauri bundle ships.
 #
-# Tauri's externalBin requires a target-triple suffixed copy
-# (budian-harness-sidecar-<triple>[.exe]) in src-tauri/binaries. This script
-# derives the triple from rustc (or TAURI_TARGET_TRIPLE/TARGET_TRIPLE) and
-# fails if any required artifact is missing.
-#
 # Usage:  ./desktop/build-sidecar.sh [output-dir]
+# Output: <output-dir>/budian-harness-sidecar/ (default: src-tauri/binaries)
 set -euo pipefail
 
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -110,13 +113,13 @@ if ! "$browser_bin/$bundle_browser_name" --version >/dev/null 2>&1; then
 fi
 echo "==> 内置 CLI：$browser_cli"
 
-echo "==> 构建单文件 sidecar（内嵌 dist/，否则冻结后 / 会 404 白屏）"
+echo "==> 构建 onedir sidecar（内嵌 dist/，否则冻结后 / 会 404 白屏）"
 # 在 $work 里构建而不是 $repo/backend：当工作目录里存在同名目录 budian_harness/ 时，
 # PyInstaller 会优先解析它，导致分析树不完整。
 cd "$work"
 browser_bundle_native="$(native_path "$browser_bin")"
 "$venv_python" -m PyInstaller \
-  --noconfirm --clean --onefile \
+  --noconfirm --clean --onedir \
   --name budian-harness-sidecar \
   --collect-all budian_harness \
   --add-data "$repo_dist${add_data_sep}dist" \
@@ -127,46 +130,48 @@ browser_bundle_native="$(native_path "$browser_bin")"
   "$entry_native"
 
 mkdir -p "$out_dir"
-built_name="budian-harness-sidecar${exe_suffix}"
-built="$work/dist/$built_name"
-if [[ ! -s "$built" ]]; then
-  echo "!! PyInstaller 未产出 $built" >&2
+bundle_dir="$out_dir/budian-harness-sidecar"
+built_dir="$work/dist/budian-harness-sidecar"
+built="$bundle_dir/budian-harness-sidecar${exe_suffix}"
+if [[ ! -d "$built_dir" ]]; then
+  echo "!! PyInstaller 未产出 $built_dir" >&2
   ls -la "$work/dist" >&2 || true
   exit 1
 fi
-cp "$built" "$out_dir/$built_name"
-chmod +x "$out_dir/$built_name" 2>/dev/null || true
-
-# Tauri 的 externalBin 在打包时要求带目标三元组后缀的文件
-# （如 budian-harness-sidecar-x86_64-unknown-linux-gnu）。CI 若交叉编译可显式传
-# TAURI_TARGET_TRIPLE；否则从本机 rustc host 推导。缺少三元组时直接失败，
-# 不再生成无法被 Tauri 打包的产物。
-triple="${TAURI_TARGET_TRIPLE:-${TARGET_TRIPLE:-}}"
-if [[ -z "$triple" ]] && command -v rustc >/dev/null 2>&1; then
-  triple="$(rustc -vV | awk '/^host:/ {print $2}')"
+# 稳定路径重装：先清掉旧目录（或旧版单文件产物），再整体复制。
+# macOS 上用 cp -RL 主动展开符号链接：Tauri 复制 bundle.resources 时同样会
+# 解引用符号链接，而 PyInstaller 6 的 macOS onedir 用 _internal/Python 符号
+# 链接指向 Python.framework 内层二进制；解引用后它的 @rpath(../../..) 会失效，
+# 启动时报 `Library not loaded: @rpath/libintl.8.dylib`。先生成「无符号链接」
+# 布局并给 _internal/Python 补 @loader_path rpath + ad-hoc 重签，自检也直接
+# 验证这份最终会被 Tauri 原样复制的产物。
+rm -rf "$bundle_dir"
+if [[ "$(uname -s 2>/dev/null || true)" == "Darwin" ]]; then
+  if ! command -v install_name_tool >/dev/null 2>&1 || ! command -v codesign >/dev/null 2>&1; then
+    echo "!! macOS 需要 Xcode Command Line Tools（install_name_tool / codesign）" >&2
+    exit 1
+  fi
+  cp -RL "$built_dir" "$bundle_dir"
+  python_dylib="$bundle_dir/_internal/Python"
+  if [[ ! -f "$python_dylib" || -L "$python_dylib" ]]; then
+    echo "!! 找不到展开后的 _internal/Python，无法修正 rpath" >&2
+    exit 1
+  fi
+  install_name_tool -add_rpath "@loader_path" "$python_dylib"
+  codesign --force --sign - "$python_dylib" >/dev/null 2>&1
+else
+  cp -R "$built_dir" "$bundle_dir"
 fi
-if [[ -z "$triple" ]]; then
-  echo "!! 找不到目标三元组：需要 rustc host 或 TAURI_TARGET_TRIPLE/TARGET_TRIPLE；Tauri externalBin 需要 ${built_name%.exe}-<triple>${exe_suffix}" >&2
+chmod +x "$built" 2>/dev/null || true
+if [[ ! -s "$built" || ! -d "$bundle_dir/_internal" ]]; then
+  echo "!! 缺少 sidecar 产物：$bundle_dir（需要可执行文件与 _internal/）" >&2
+  ls -la "$bundle_dir" >&2 || true
   exit 1
 fi
 
-triple_name="budian-harness-sidecar-${triple}${exe_suffix}"
-triple_target="$out_dir/$triple_name"
-rm -f "$triple_target"
-cp "$out_dir/$built_name" "$triple_target"
-chmod +x "$triple_target" 2>/dev/null || true
-
-for artifact in "$out_dir/$built_name" "$triple_target"; do
-  if [[ ! -s "$artifact" ]]; then
-    echo "!! 缺少 sidecar 产物：$artifact" >&2
-    exit 1
-  fi
-done
-
-echo "==> 产物：$out_dir/$built_name"
-echo "==> Tauri 侧车产物：$triple_target"
-if ! "$triple_target" --help >/dev/null 2>&1; then
-  echo "!! 自检失败：$triple_target 无法执行 --help" >&2
+echo "==> 产物：$bundle_dir"
+if ! "$built" --help >/dev/null 2>&1; then
+  echo "!! 自检失败：$built 无法执行 --help（检查符号链接/rpath 是否正常）" >&2
   exit 1
 fi
 echo "==> 自检通过（--help 可执行）"

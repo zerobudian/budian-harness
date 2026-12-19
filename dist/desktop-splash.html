@@ -5,75 +5,198 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>BUDIAN HARNESS</title>
 <style>
-  :root { color-scheme: light dark; }
-  html, body { height: 100%; margin: 0; }
-  body {
-    display: grid; place-items: center; gap: 18px;
-    font: 14px/1.6 -apple-system, "Segoe UI", "PingFang SC", "Noto Sans SC", sans-serif;
-    background: #f6f7f9; color: #26303c;
+  /* 与网页端启动 loading 同款：复用 web onboarding 的系统主题 token、字体与
+     .startup-loading 排版；小蓝动画由 assets/xiaolan-ui.js 挂载。 */
+  @font-face {
+    font-family: "Inter Bundled";
+    font-style: normal;
+    font-weight: 100 900;
+    font-display: swap;
+    src: url("assets/fonts/inter-latin-wght-normal.woff2") format("woff2-variations");
+  }
+  :root {
+    color-scheme: light;
+    --bg: #f5f7fb;
+    --ink: #20252d;
+    --muted: #747d8d;
+    --accent: #3479e3;
+    --accent-bg: #dce8fc;
+    --font: "Inter Bundled", Inter, "PingFang SC", "Microsoft YaHei", "Noto Sans CJK SC", system-ui, sans-serif;
   }
   @media (prefers-color-scheme: dark) {
-    body { background: #14171b; color: #e6e9ee; }
-    .muted { color: #8b93a1; }
-    .card { background: #1c2026; border-color: #2a3038; }
+    :root {
+      color-scheme: dark;
+      --bg: #14171c;
+      --ink: #edf1f7;
+      --muted: #9da6b4;
+      --accent: #8cb4f5;
+      --accent-bg: #29394f;
+    }
   }
-  .card {
-    width: min(420px, calc(100vw - 48px));
-    padding: 26px 26px 22px; border: 1px solid #e3e6ea; border-radius: 14px;
-    background: #fff; box-shadow: 0 1px 2px rgba(38,48,60,.05);
+  [hidden] { display: none !important; }
+  html, body { height: 100%; margin: 0; }
+  body {
+    display: grid;
+    place-items: center;
+    background: var(--bg);
+    color: var(--ink);
+    font: 13px/1.5 var(--font);
+    -webkit-font-smoothing: antialiased;
+    user-select: none;
+    -webkit-user-select: none;
   }
-  .brand { display: flex; align-items: center; gap: 9px; font-weight: 650; letter-spacing: -.01em; }
-  .dot {
-    width: 18px; height: 18px; border-radius: 50%;
-    background: conic-gradient(from 210deg, #2f6bff, #7aa2ff, #2f6bff);
-    animation: spin 1.6s linear infinite;
+  .startup-loading {
+    width: min(400px, calc(100% - 40px));
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 24px;
+    text-align: center;
   }
-  @keyframes spin { to { transform: rotate(1turn); } }
-  h1 { margin: 16px 0 6px; font-size: 17px; font-weight: 650; }
-  p { margin: 0; }
-  .muted { color: #6b7480; font-size: 13px; }
-  code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; }
-  .hint { margin-top: 14px; padding-top: 14px; border-top: 1px solid #e8eaee; display: none; }
-  .hint.show { display: block; }
-  @media (prefers-color-scheme: dark) { .hint { border-color: #2a3038; } }
+  .budian {
+    position: relative;
+    display: inline-block;
+    flex: none;
+    width: 56px;
+    height: 56px;
+    background: transparent url("assets/xiaolan.svg") center/contain no-repeat;
+    vertical-align: middle;
+  }
+  .budian.xiaolan-ready { background-image: none !important; }
+  .budian.xiaolan-ready > svg { display: block; width: 100%; height: 100%; overflow: hidden; touch-action: none; }
+  .startup-name {
+    font-size: 20px;
+    font-weight: 650;
+    letter-spacing: .12em;
+    line-height: 1.3;
+  }
+  .startup-status {
+    display: flex;
+    align-items: center;
+    gap: 9px;
+    color: var(--muted);
+    font-size: 14px;
+    letter-spacing: .04em;
+  }
+  .spinner {
+    flex: none;
+    width: 14px;
+    height: 14px;
+    border: 2px solid var(--accent-bg);
+    border-top-color: var(--accent);
+    border-radius: 50%;
+    animation: spin 1s linear infinite;
+  }
+  @keyframes spin { to { transform: rotate(360deg); } }
+  .launcher-open {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-height: 38px;
+    padding: 8px 20px;
+    border: 0;
+    border-radius: 10px;
+    background: var(--accent);
+    color: #fff;
+    font: 600 13.5px/1.2 var(--font);
+    cursor: pointer;
+    box-shadow: 0 4px 12px rgba(52, 121, 227, .22);
+  }
+  .launcher-open:hover { filter: brightness(1.04); }
+  .launcher-open:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
+  .startup-note {
+    margin: 0;
+    max-width: 100%;
+    color: var(--muted);
+    font-size: 12.5px;
+    line-height: 1.6;
+    letter-spacing: 0;
+    text-wrap: balance;
+  }
+  @media (prefers-color-scheme: dark) {
+    .launcher-open { color: #0f1720; box-shadow: none; }
+  }
+  @media (max-width: 650px) { .startup-name { font-size: 15px; } }
+  @media (prefers-reduced-motion: reduce) { .spinner { animation-duration: 2.4s; } }
 </style>
 </head>
 <body>
-  <div class="card">
-    <div class="brand"><span class="dot" aria-hidden="true"></span> BUDIAN HARNESS</div>
-    <h1 id="title">正在连接本地后端…</h1>
-    <p class="muted" id="sub">首次启动需要几秒钟。</p>
-    <div class="hint" id="hint">
-      <p class="muted">后端还没有就绪。可以在终端手动启动：</p>
-      <p class="muted" style="margin-top:6px"><code>budian-harness --mock --data-dir .runtime</code></p>
+  <main class="startup-loading">
+    <span class="budian startup-mascot" aria-hidden="true"></span>
+    <div class="startup-name">BUDIAN HARNESS</div>
+    <div class="startup-status" role="status" aria-live="polite">
+      <span class="spinner" id="spinner" aria-hidden="true"></span>
+      <span id="status">loading</span>
     </div>
-  </div>
+    <button type="button" class="launcher-open" id="reopen" hidden>再次在浏览器中打开</button>
+    <p class="startup-note" id="note" hidden></p>
+  </main>
+<script src="assets/xiaolan-ui.js"></script>
 <script>
-  const BACKEND = 'http://127.0.0.1:8787';
-  const started = Date.now();
-  const title = document.getElementById('title');
-  const sub = document.getElementById('sub');
-  const hint = document.getElementById('hint');
-  let attempts = 0;
+  (() => {
+    const BACKEND = 'http://127.0.0.1:8787';
+    const started = Date.now();
+    const spinner = document.getElementById('spinner');
+    const status = document.getElementById('status');
+    const reopen = document.getElementById('reopen');
+    const note = document.getElementById('note');
+    let noteMode = '';
 
-  async function probe() {
-    attempts += 1;
-    try {
-      const res = await fetch(BACKEND + '/api/health', { cache: 'no-store' });
-      if (res.ok) {
-        title.textContent = '已连接，正在打开…';
-        location.replace(BACKEND + '/');
+    function setNote(text, mode) {
+      if (mode === noteMode) return;
+      noteMode = mode;
+      if (!text) {
+        note.hidden = true;
+        note.textContent = '';
         return;
       }
-    } catch (_) { /* backend not up yet */ }
-    const waited = Date.now() - started;
-    if (waited > 4000) {
-      sub.textContent = `已等待 ${Math.round(waited / 1000)} 秒（第 ${attempts} 次探测）。`;
-      hint.classList.add('show');
+      note.hidden = false;
+      note.textContent = text;
     }
-    setTimeout(probe, 600);
-  }
-  probe();
+
+    function markOpened() {
+      spinner.hidden = true;
+      status.textContent = '已在浏览器中打开';
+      reopen.hidden = false;
+      setNote('本地后台服务运行中；关闭本窗口会停止服务。', 'opened');
+    }
+
+    async function openInBrowser() {
+      const tauri = window.__TAURI__;
+      if (!tauri || !tauri.core || typeof tauri.core.invoke !== 'function') return false;
+      try {
+        await tauri.core.invoke('open_in_browser');
+        markOpened();
+      } catch (error) {
+        reopen.hidden = false;
+        setNote('无法打开浏览器：' + (error && error.message ? error.message : String(error)) + '。请点击按钮重试。', 'error');
+      }
+      return true;
+    }
+
+    reopen.addEventListener('click', () => { openInBrowser(); });
+
+    async function probe() {
+      try {
+        const res = await fetch(BACKEND + '/api/health', { cache: 'no-store' });
+        if (res.ok) {
+          if (await openInBrowser()) return;
+          // 非 Tauri 环境（直接预览页面）保持原行为：直接进入网页端。
+          location.replace(BACKEND + '/');
+          return;
+        }
+      } catch (_) { /* backend not up yet */ }
+      const waited = Date.now() - started;
+      if (waited >= 4500) {
+        setNote('正在启动本地后台服务，首次启动约需 1 分钟，请稍候…', 'waiting');
+      }
+      if (waited >= 90000) {
+        setNote('后台服务仍未就绪。可在 budian-harness 仓库目录运行 ./start.sh real 手动启动后重试。', 'timeout');
+      }
+      setTimeout(probe, 600);
+    }
+    probe();
+  })();
 </script>
 </body>
 </html>

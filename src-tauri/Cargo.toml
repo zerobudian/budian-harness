@@ -1,6 +1,6 @@
 [package]
 name = "budian-harness"
-version = "0.1.0"
+version = "1.2.0-1219"
 description = "budian harness desktop client (loads the local backend at http://127.0.0.1:8787)"
 edition = "2021"
 

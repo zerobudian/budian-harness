@@ -87,15 +87,22 @@ def _read(path: str) -> str:
     return (ROOT / path).read_text(encoding="utf-8")
 
 
-def test_tauri_bundle_declares_external_bin():
+def test_tauri_bundle_ships_onedir_sidecar_as_resource():
     config = json.loads(_read("src-tauri/tauri.conf.json"))
-    assert config["bundle"]["externalBin"] == ["binaries/budian-harness-sidecar"]
+    assert "externalBin" not in config["bundle"]
+    assert config["bundle"]["resources"] == {"binaries/budian-harness-sidecar/": "sidecar/"}
+    assert config["app"]["withGlobalTauri"] is True
 
 
-def test_build_script_bundles_ui_and_triple_name():
+def test_build_script_builds_onedir_bundle_with_ui():
     script = _read("desktop/build-sidecar.sh")
+    assert "--onedir" in script and "--onefile" not in script
     assert "--add-data" in script and "dist${add_data_sep}dist" in script
-    assert "budian-harness-sidecar-${triple}" in script
+    assert 'bundle_dir="$out_dir/budian-harness-sidecar"' in script
+    assert "缺少 sidecar 产物" in script
+    # Tauri bundle.resources 会解引用符号链接；macOS 侧必须先展开并修 rpath。
+    assert 'cp -RL "$built_dir" "$bundle_dir"' in script
+    assert "install_name_tool -add_rpath" in script
     entry = _read("desktop/sidecar_entry.py")
     assert "BUDIAN_UI_DIR" in entry
 
@@ -118,3 +125,51 @@ def test_tauri_shell_passes_parent_pid():
     source = _read("src-tauri/src/lib.rs")
     assert 'arg("--parent-pid")' in source
     assert "std::process::id()" in source
+
+
+def test_tauri_shell_defaults_to_full_mode_and_resolves_resource_sidecar():
+    source = _read("src-tauri/src/lib.rs")
+    assert 'command.env("BUDIAN_PROVIDER", "router")' in source
+    assert "resource_dir()" in source
+    assert 'join("sidecar")' in source
+    assert "BUDIAN_BACKEND_BIN" in source
+
+
+def test_tauri_shell_opens_browser_instead_of_embedding_web_ui():
+    source = _read("src-tauri/src/lib.rs")
+    assert "fn open_in_browser" in source
+    assert "open_in_browser," in source
+    assert 'Command::new("open")' in source and "xdg-open" in source
+    splash = _read("dist/desktop-splash.html")
+    assert "open_in_browser" in splash
+    assert "location.replace(BACKEND + '/')" in splash  # non-Tauri preview fallback
+
+
+def test_splash_uses_web_loading_and_xiaolan_animation():
+    splash = _read("dist/desktop-splash.html")
+    for token in (
+        "startup-loading",
+        "startup-mascot",
+        "BUDIAN HARNESS",
+        "assets/xiaolan-ui.js",
+        "assets/xiaolan.svg",
+    ):
+        assert token in splash
+    assert "--mock" not in splash
+
+
+def test_app_icons_are_xiaolan():
+    from PIL import Image
+
+    icon = Image.open(ROOT / "src-tauri/icons/icon.png").convert("RGBA")
+    assert icon.size == (512, 512)
+    # between the eyes: brand blue #3479E3
+    r, g, b, a = icon.getpixel((256, 256))
+    assert a == 255 and abs(r - 52) <= 3 and abs(g - 121) <= 3 and abs(b - 227) <= 3
+    # inside the left eye: white
+    r, g, b, a = icon.getpixel((200, 200))
+    assert a == 255 and r > 240 and g > 240 and b > 240
+    # rounded corner: transparent
+    assert icon.getpixel((2, 2))[3] == 0
+    gen = _read("src-tauri/icons/gen_icons.py")
+    assert "xiaolan.svg" in gen and "3479E3" in gen

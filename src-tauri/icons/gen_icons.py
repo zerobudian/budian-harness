@@ -1,5 +1,8 @@
 #!/usr/bin/env python3
-"""One-off icon generator for the budian harness Tauri desktop client.
+"""Icon generator for the budian harness Tauri desktop client.
+
+The app icon is the Xiaolan mascot — same geometry as ``dist/assets/xiaolan.svg``:
+a brand-blue (#3479E3) rounded square with two white vertical eyes.
 
 Regeneration is deterministic; run it only when the design changes:
 
@@ -24,50 +27,37 @@ from PIL import Image, ImageDraw
 
 OUT = Path(__file__).resolve().parent
 
-# Brand: deep navy -> teal gradient with a light terminal-prompt glyph "❯ _"
-TOP = (14, 42, 71)      # deep navy
-BOTTOM = (17, 122, 139)  # teal
-GLYPH = (232, 244, 248)  # near-white
+# Xiaolan: dist/assets/xiaolan.svg uses viewBox 0 0 190 190.
+BLUE = (52, 121, 227)   # #3479E3
+EYE = (255, 255, 255)
+VIEW = 190.0
 SS = 1024  # supersampled master size
 
 
 def _master() -> Image.Image:
     """Draw the 1024x1024 master once; everything else is a resize."""
-    # vertical gradient via a 1px column, then resize
-    col = Image.new("RGB", (1, SS))
-    for y in range(SS):
-        t = y / (SS - 1)
-        col.putpixel(
-            (0, y),
-            tuple(round(a + (b - a) * t) for a, b in zip(TOP, BOTTOM)),
-        )
-    img = col.resize((SS, SS))
-
+    scale = SS / VIEW
+    img = Image.new("RGBA", (SS, SS), (0, 0, 0, 0))
     d = ImageDraw.Draw(img)
-    lw = round(SS * 0.075)
-    # chevron "❯" as one jointed line (joint=curve smooths the elbow)
-    x0 = SS * 0.28
-    d.line(
-        [(x0, SS * 0.33), (x0 + SS * 0.18, SS * 0.5), (x0, SS * 0.67)],
-        fill=GLYPH,
-        width=lw,
-        joint="curve",
-    )
-    # underscore bar "_"
+    # rounded square: rect 190x190 rx=45.6
     d.rounded_rectangle(
-        [SS * 0.56, SS * 0.595, SS * 0.78, SS * 0.595 + lw],
-        radius=lw // 2,
-        fill=GLYPH,
+        [0, 0, SS - 1, SS - 1],
+        radius=round(45.6 * scale),
+        fill=BLUE + (255,),
     )
-
-    # rounded-corner alpha mask
-    mask = Image.new("L", (SS, SS), 0)
-    ImageDraw.Draw(mask).rounded_rectangle(
-        [0, 0, SS - 1, SS - 1], radius=round(SS * 0.18), fill=255
-    )
-    base = Image.new("RGBA", (SS, SS), (0, 0, 0, 0))
-    base.paste(img, (0, 0), mask)
-    return base
+    # eyes: (x=64, y=47.5) and (x=103, y=47.5), each 23x54 rx=11.5
+    for x in (64.0, 103.0):
+        d.rounded_rectangle(
+            [
+                round(x * scale),
+                round(47.5 * scale),
+                round((x + 23.0) * scale) - 1,
+                round((47.5 + 54.0) * scale) - 1,
+            ],
+            radius=round(11.5 * scale),
+            fill=EYE + (255,),
+        )
+    return img
 
 
 _MASTER = _master()

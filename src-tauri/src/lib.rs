@@ -1,15 +1,16 @@
 //! budian harness desktop client.
 //!
-//! The window boots a local splash page that waits for the backend, then
-//! navigates to it. A packaged sidecar (``budian-harness-sidecar`` next to the
-//! executable, or the path in ``BUDIAN_BACKEND_BIN``) is started automatically
-//! when nothing is listening on the backend port yet. The sidecar is only
-//! started when the app bundle actually ships one, so a plain `cargo tauri dev`
-//! keeps the "backend first" contract.
+//! The window boots a local splash page (same loading look as the web UI) that
+//! waits for the backend, then opens the web UI in the system default browser.
+//! The window itself stays alive as the backend host and shows a compact
+//! "opened in browser" page. A packaged sidecar (``budian-harness-sidecar`` next
+//! to the executable, or the path in ``BUDIAN_BACKEND_BIN``) is started
+//! automatically when nothing is listening on the backend port yet, in full
+//! mode by default (``BUDIAN_PROVIDER=router``, like ``./start.sh real``). The
+//! sidecar is only started when the app bundle actually ships one, so a plain
+//! `cargo tauri dev` keeps the "backend first" contract.
 //!
-//! NOTE: this file has not been compiled in the development container (no Rust
-//! toolchain there). CI's desktop-build workflow is the compile gate; see
-//! docs/desktop.md.
+//! See docs/desktop.md for build and acceptance details.
 
 use std::net::{SocketAddr, TcpStream};
 use std::path::PathBuf;
@@ -18,6 +19,7 @@ use std::time::{Duration, Instant};
 use tauri::{AppHandle, LogicalSize, Manager, PhysicalPosition, WebviewUrl, WebviewWindowBuilder};
 
 const BACKEND_ADDR: &str = "127.0.0.1:8787";
+const BACKEND_URL: &str = "http://127.0.0.1:8787/";
 const SIDECAR_NAME: &str = "budian-harness-sidecar";
 const PET_LABEL: &str = "xiaolan";
 const PET_MARGIN: i32 = 24;
@@ -29,22 +31,33 @@ fn port_is_open(addr: &str) -> bool {
     }
 }
 
-fn sidecar_path() -> Option<PathBuf> {
+fn sidecar_path(app: &AppHandle) -> Option<PathBuf> {
     if let Ok(explicit) = std::env::var("BUDIAN_BACKEND_BIN") {
         let path = PathBuf::from(explicit);
         if path.is_file() {
             return Some(path);
         }
     }
-    let exe = std::env::current_exe().ok()?;
-    let dir = exe.parent()?;
-    // Tauri may suffix bundled sidecars with the target triple
-    // (budian-harness-sidecar-aarch64-apple-darwin); accept both spellings.
-    let exact = dir.join(if cfg!(windows) {
+    let file_name = if cfg!(windows) {
         format!("{SIDECAR_NAME}.exe")
     } else {
         SIDECAR_NAME.to_string()
-    });
+    };
+    // Packaged layout: onedir sidecar shipped via `bundle.resources`
+    // (`binaries/budian-harness-sidecar/` → `$RESOURCES/sidecar/`). The stable
+    // resource path lets macOS validate the binaries once instead of on every
+    // launch (a onefile sidecar re-extracts to a fresh temp dir every time).
+    if let Ok(resources) = app.path().resource_dir() {
+        let bundled = resources.join("sidecar").join(&file_name);
+        if bundled.is_file() {
+            return Some(bundled);
+        }
+    }
+    // Fallback: legacy externalBin layout next to the executable (or a manual
+    // placement for `tauri dev`). Accept target-triple suffixed names too.
+    let exe = std::env::current_exe().ok()?;
+    let dir = exe.parent()?;
+    let exact = dir.join(&file_name);
     if exact.is_file() {
         return Some(exact);
     }
@@ -59,18 +72,19 @@ fn sidecar_path() -> Option<PathBuf> {
 }
 
 /// Start the packaged backend once, without blocking app startup.
-fn ensure_backend() {
+fn ensure_backend(app: &AppHandle) {
     if port_is_open(BACKEND_ADDR) {
         return;
     }
-    let Some(binary) = sidecar_path() else {
+    let Some(binary) = sidecar_path(app) else {
         // No sidecar in this build: the splash page explains how to start one.
         return;
     };
     // 把父进程 pid 交给 sidecar：桌面端崩溃/强退时由它的看门狗自杀，
     // 避免留下一个占着 8787 的孤儿后端（审计 2026-12-14）。
     // 同一 8787 服务监听所有网卡；局域网访问由应用内共享开关 + 配对门禁控制。
-    let _ = Command::new(binary)
+    let mut command = Command::new(binary);
+    command
         .arg("--host")
         .arg("0.0.0.0")
         .arg("--port")
@@ -79,8 +93,47 @@ fn ensure_backend() {
         .arg(std::process::id().to_string())
         .stdin(Stdio::null())
         .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    // 桌面端默认以「完整模式」启动（真实供应商路由，等同 ./start.sh real）。
+    // 显式设置了 BUDIAN_PROVIDER 时尊重外部环境，便于调试 mock。
+    if std::env::var_os("BUDIAN_PROVIDER").is_none() {
+        command.env("BUDIAN_PROVIDER", "router");
+    }
+    let _ = command.spawn();
+}
+
+/// Open the local web UI in the system default browser.
+///
+/// The desktop window no longer embeds the web UI (the webview had no browser
+/// back/forward navigation), it stays open as the backend host and shows a
+/// compact "opened in browser" status page.
+#[tauri::command]
+fn open_in_browser() -> Result<(), String> {
+    let mut command = if cfg!(target_os = "macos") {
+        Command::new("open")
+    } else if cfg!(target_os = "windows") {
+        let mut command = Command::new("cmd");
+        command.args(["/C", "start", "", BACKEND_URL]);
+        command
+    } else {
+        Command::new("xdg-open")
+    };
+    if !cfg!(target_os = "windows") {
+        command.arg(BACKEND_URL);
+    }
+    command
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
         .stderr(Stdio::null())
-        .spawn();
+        .status()
+        .map_err(|error| error.to_string())
+        .and_then(|status| {
+            if status.success() {
+                Ok(())
+            } else {
+                Err(format!("browser launcher exited with {status}"))
+            }
+        })
 }
 
 fn primary_bounds(app: &AppHandle) -> (i32, i32, i32, i32) {
@@ -247,20 +300,24 @@ fn xiaolan_drag_start(window: tauri::WebviewWindow) -> Result<(), String> {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    std::thread::spawn(|| {
-        // Give a manually started backend a moment, then launch the packaged one.
-        let deadline = Instant::now() + Duration::from_millis(1200);
-        while Instant::now() < deadline {
-            if port_is_open(BACKEND_ADDR) {
-                return;
-            }
-            std::thread::sleep(Duration::from_millis(150));
-        }
-        ensure_backend();
-    });
-
     tauri::Builder::default()
+        .setup(|app| {
+            let handle = app.handle().clone();
+            std::thread::spawn(move || {
+                // Give a manually started backend a moment, then launch the packaged one.
+                let deadline = Instant::now() + Duration::from_millis(1200);
+                while Instant::now() < deadline {
+                    if port_is_open(BACKEND_ADDR) {
+                        return;
+                    }
+                    std::thread::sleep(Duration::from_millis(150));
+                }
+                ensure_backend(&handle);
+            });
+            Ok(())
+        })
         .invoke_handler(tauri::generate_handler![
+            open_in_browser,
             xiaolan_open,
             xiaolan_close,
             xiaolan_set_size,
