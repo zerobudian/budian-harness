@@ -13,6 +13,8 @@ if (typeof i18nRegister === 'function') i18nRegister({
   '更新日志':'Changelog','暂无更新说明':'No release notes','更新':'Update','跳过此版本':'Skip this version',
   '此版本已被跳过；你仍可手动更新。':'This version was skipped; you can still update manually.',
   '更新会下载源码并校验 sha256，随后重启本地服务；当前对话页面会短暂断开。':'The update downloads source and verifies sha256, then restarts the local service; this page will disconnect briefly.',
+  '前往 GitHub 下载':'Download from GitHub',
+  '当前运行方式无法自动更新；请前往 GitHub Releases 下载并安装新版本。':'This build cannot update itself; download and install the new version from GitHub Releases.',
   '正在更新':'Updating','正在启动更新维护进程…':'Starting the update maintenance process…',
   '正在拉取源码并校验 sha256…':'Pulling source and verifying sha256…','校验通过，正在应用更新…':'Verified; applying the update…',
   '更新已应用，正在重启服务…':'Update applied; restarting the service…',
@@ -147,7 +149,7 @@ if (typeof i18nRegister === 'function') i18nRegister({
 });
 
 // 版本号只从这里读取，设置页与关于页共用同一份展示文案。
-const APP_VERSION='1.2.0-1219';
+const APP_VERSION='1.2.1-1220';
 function releaseVersionText(){return t('正式版 · 版本 {version}',{version:APP_VERSION});}
 
 // 语言触发器显示当前界面语言（简体中文 / English 是菜单专有名词，不进词典）。
@@ -688,20 +690,29 @@ function updateNotesMarkup(latest){
   if(!changes.length)return '<p class="settings-note">'+t('暂无更新说明')+'</p>';
   return '<ul class="update-notes">'+changes.map(change=>'<li>'+escapeHTML(String(change))+'</li>').join('')+'</ul>';
 }
+function updateReleaseUrl(data){
+  const fallback='https://github.com/zerobudian/budian-harness/releases/latest';
+  const url=data&&typeof data.release_url==='string'?data.release_url:fallback;
+  return /^https:\/\/github\.com\/zerobudian\/budian-harness\/releases(?:\/|$)/.test(url)?url:fallback;
+}
 function openUpdateDialog(data){
   const latest=data&&data.latest?data.latest:{};
   const current=data&&data.current_version?data.current_version:APP_VERSION;
   const version=latest.version||'';
   const released=latest.released_at?String(latest.released_at).slice(0,10):'';
+  const canApply=!(data&&data.can_apply===false);
+  const releaseUrl=updateReleaseUrl(data);
   const content='<div class="update-dialog">'+
     '<p class="update-summary">'+t('当前版本：{current} → {latest}',{current:escapeHTML(current),latest:escapeHTML(version)})+'</p>'+
     (released?'<p class="meta">'+t('发布日期：{date}',{date:escapeHTML(released)})+'</p>':'')+
     (data&&data.skipped?'<p class="settings-note">'+t('此版本已被跳过；你仍可手动更新。')+'</p>':'')+
     '<h3>'+t('更新日志')+'</h3>'+updateNotesMarkup(latest)+
-    '<p class="settings-note">'+t('更新会下载源码并校验 sha256，随后重启本地服务；当前对话页面会短暂断开。')+'</p>'+
+    '<p class="settings-note">'+t(canApply?'更新会下载源码并校验 sha256，随后重启本地服务；当前对话页面会短暂断开。':'当前运行方式无法自动更新；请前往 GitHub Releases 下载并安装新版本。')+'</p>'+
     '<div class="actions update-dialog-actions">'+
     '<button type="button" class="secondary" data-do="update-skip" data-value="'+escapeHTML(version)+'">'+t('跳过此版本')+'</button>'+
-    '<button type="button" class="primary" data-do="update-apply" data-value="'+escapeHTML(version)+'">'+t('更新')+'</button>'+
+    (canApply
+      ? '<button type="button" class="primary" data-do="update-apply" data-value="'+escapeHTML(version)+'">'+t('更新')+'</button>'
+      : '<button type="button" class="primary" data-do="update-release" data-value="'+escapeHTML(releaseUrl)+'">'+t('前往 GitHub 下载')+'</button>')+
     '</div></div>';
   dialog(t('发现新版本 {version}',{version:escapeHTML(version)}),content);
 }
@@ -757,7 +768,7 @@ async function runUpdateCheck(manual){
     const result=await updateFetch('/api/update/check',{method:'POST',body:{force:true}});
     updateStatusLine(result);
     if(!(result.update_available&&result.latest)){toast(t('已是最新版本'));return;}
-    if(manual){await applyUpdate(result.latest.version);return;}
+    if(manual&&result.can_apply!==false){await applyUpdate(result.latest.version);return;}
     openUpdateDialog(result);
   }catch(error){
     const detail=error&&error.message?error.message:t('无法连接更新服务，请稍后重试');
@@ -1012,6 +1023,11 @@ function handleSettingsPageAction(action,value,element) {
   if(action==='update-manual'){if(!updateActionBusy){updateActionBusy=true;runUpdateCheck(true).finally(()=>{updateActionBusy=false;});}return true;}
   if(action==='update-skip'){skipUpdateVersion(value);return true;}
   if(action==='update-apply'){applyUpdate(value);return true;}
+  if(action==='update-release'){
+    closeDialog();
+    window.open(updateReleaseUrl({release_url:value}),'_blank','noopener,noreferrer');
+    return true;
+  }
   if(action==='confirm-provider-rebind'||action==='cancel-provider-rebind'){
     const resolve=providerRebindResolver;providerRebindResolver=null;
     closeDialog();

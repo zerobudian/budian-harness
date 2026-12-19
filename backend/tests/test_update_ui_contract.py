@@ -39,3 +39,15 @@ def test_startup_auto_check_is_wired_and_24h_throttle_is_server_side():
     assert "if(result.checked&&result.update_available&&!result.skipped&&result.should_prompt&&result.latest)" in settings
     assert "body:{force:true}" in settings
     assert "CHECK_INTERVAL_SECONDS = 24 * 60 * 60" in (DIST.parent / "backend" / "budian_harness" / "updates.py").read_text(encoding="utf-8")
+
+
+def test_desktop_update_prompt_links_to_github_release():
+    settings = _read("settings-page.js")
+    assert "function updateReleaseUrl(" in settings
+    assert "data&&data.can_apply===false" in settings
+    assert 'data-do="update-release"' in settings
+    assert "t('前往 GitHub 下载')" in settings
+    assert "当前运行方式无法自动更新；请前往 GitHub Releases 下载并安装新版本。" in settings
+    assert "if(manual&&result.can_apply!==false)" in settings
+    assert "window.open(updateReleaseUrl({release_url:value}),'_blank','noopener,noreferrer')" in settings
+    assert "https://github.com/zerobudian/budian-harness/releases/latest" in settings

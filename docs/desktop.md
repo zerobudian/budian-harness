@@ -4,14 +4,14 @@ budian harness 的桌面客户端是一个 **薄壳**：启动本机后端后，
 打开 `http://127.0.0.1:8787` 的 Web UI（仓库里那套零依赖静态 Web UI）；桌面窗口
 保留为启动/运行状态页。Tauri 壳只提供小蓝桌宠与「在浏览器打开」所需的少量自定义
 命令（不引入 Tauri 插件）。脚手架位于 [`src-tauri/`](../src-tauri/)，
-构建产物为三平台安装包（Linux deb、Windows msi/nsis、macOS dmg；AppImage 暂未
-启用——GitHub Actions runner 缺 FUSE，`linuxdeploy` 无法运行）。
+构建产物覆盖 macOS（arm64 / x64 双架构 dmg）、Windows（msi/nsis）与 Linux
+（deb；AppImage 暂未启用——GitHub Actions runner 缺 FUSE，`linuxdeploy` 无法运行）。
 
 ## 现状与诚实边界
 
 - 2026-12-19 已在 macOS x86_64 本机实测 `cargo build --release` 与
-  `tauri build` 全链路通过（生成 `.app` + `.dmg`）；Linux/Windows 仍由 CI 三平台
-  矩阵验证。（此前"手机 proot 开发环境没有 Rust 工具链、从未本机 cargo build"
+  `tauri build` 全链路通过（生成 `.app` + `.dmg`）；macOS arm64 / x64、Linux、
+  Windows 由 CI 四端矩阵验证。（此前"手机 proot 开发环境没有 Rust 工具链、从未本机 cargo build"
   的历史说明保留在验收清单中。）
 - 安装包主要由 CI 或用户桌面机构建；本机也可直接构建。
 - macOS 包使用免费 ad-hoc 签名（`bundle.macOS.signingIdentity: "-"`）：满足
@@ -73,11 +73,11 @@ cd backend
 
 ## 构建路径 A：GitHub Actions 一键（推荐）
 
-`.github/workflows/desktop-build.yml`，matrix 三平台：
+`.github/workflows/desktop-build.yml`，matrix 四端（macOS arm64、macOS Intel、Windows、Linux）：
 
 | 触发方式 | 行为 |
 | --- | --- |
-| `workflow_dispatch`（Actions 页手动 Run workflow） | 三平台构建，产物上传为 artifact（`budian-harness-linux` / `-windows` / `-macos`） |
+| `workflow_dispatch`（Actions 页手动 Run workflow） | 四端构建，产物上传为 artifact（`budian-harness-linux` / `-windows` / `-macos-arm64` / `-macos-x64`） |
 | 推送 `v*` tag | 同上，另外自动创建 **draft Release** 并附上全部安装包 |
 
 步骤：
@@ -86,7 +86,7 @@ cd backend
    push 本目录后自动出现）。
 2. 手动场景：Actions → desktop-build → Run workflow → 选分支 → 运行。
 3. 约 10–20 分钟后（首次无缓存偏慢），在该 run 页底部 Artifacts 区下载
-   `budian-harness-{linux,windows,macos}`。
+   `budian-harness-{linux,windows,macos-arm64,macos-x64}`。
 4. 发版场景：`git tag v0.1.0 && git push origin v0.1.0`，跑完后在 Releases 页
    把 draft 改成 publish。
 
@@ -117,7 +117,7 @@ Windows `msi/`+`nsis/`，macOS `dmg/`；AppImage 因 CI runner 缺 FUSE 暂未�
 | 0 | `tauri.conf.json` / capabilities JSON 语法 | python json 解析 | ✅ 已做 |
 | 0 | `desktop-build.yml` YAML 语法 | python yaml 解析 | ✅ 已做 |
 | 0 | 图标文件有效（PNG/ICO/ICNS） | PIL 回读 + icns 结构校验 | ✅ 已做（外观未人工复核） |
-| 1 | **可编译** | CI 三平台 matrix 或桌面机 `cargo tauri build` 全绿 | ✅ macOS x86_64 本机已实测（2026-12-19）；arm64 / Linux / Windows 由 CI 验证（Linux 仅 deb） |
+| 1 | **可编译** | CI 四端 matrix 或桌面机 `cargo tauri build` 全绿 | ✅ macOS x86_64 本机已实测（2026-12-19）；macOS arm64 / x64、Linux、Windows 由 CI 四端验证（Linux 仅 deb） |
 | 2 | **安装与启动** | 三平台各自安装 deb/msi 或 nsis/dmg，启动出现主窗口 | ❌ |
 | 3 | **后端先行契约** | 不启后端→窗口显示连接失败页；启后端→刷新后正常加载 | ❌ |
 | 4 | **WS 流式** | 发一条消息，观察逐 token 流式渲染与中断/续传表现 | ❌（后端 WS 本身已有 E2E，桌面 webview 内的实测必须真机） |
@@ -132,7 +132,7 @@ Windows `msi/`+`nsis/`，macOS `dmg/`；AppImage 因 CI runner 缺 FUSE 暂未�
 
 1. 桌面端文件已在仓库内；改动后照常 commit+push 即可。
 2. Actions 页确认 `desktop-build` 出现，先手动 Run workflow 跑一次 dispatch，
-   看三平台是否全绿；红了把日志贴回来修。
+   看四端是否全绿；红了把日志贴回来修。
 3. 全绿后按上面的验收清单 2–7 在三台真机上过一遍。
 4. 想发版：推 `v*` tag，检查 draft Release 内容后 publish。
 5. 当前只配置了 macOS 免费 ad-hoc 签名；后续若要消除 Gatekeeper 提示，需要

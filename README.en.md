@@ -6,7 +6,7 @@
 
 A lightweight local runtime that optimizes the agent and the substrate together.
 
-Current UI version: **1.2.0-1219**
+Current UI version: **1.2.1-1220**
 
 - **Model efficiency** — delta-only prompt updates, handoff compaction and per-model 384K economy mode.
 - **Tool safety** — real execution, approvals, interruption and replay.
@@ -69,6 +69,12 @@ Supports model/effort selection, session management, streaming, approvals/questi
 Source: [`docs/optimization-report.md`](docs/optimization-report.md); verification record: [`docs/ui-qa/final-qa-report.md`](docs/ui-qa/final-qa-report.md).
 
 ## Changelog
+
+### 1.2.1-1220
+
+- Desktop builds now show "Download from GitHub" when an update exists, opening the GitHub Releases page in a new tab; source checkouts keep sha256-verified self-update.
+- macOS bundles use free ad-hoc signing for both Apple Silicon (arm64) and Intel (x64); fixed the PyInstaller `Python.framework` re-signing failure.
+- GitHub Actions now builds four targets from the same version: macOS arm64, macOS Intel, Windows, and Linux deb, all attached to the Release.
 
 ### 1.2.0-1219
 

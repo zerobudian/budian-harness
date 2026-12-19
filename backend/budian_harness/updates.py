@@ -25,6 +25,7 @@ from urllib.parse import urlsplit
 
 DEFAULT_MANIFEST_URL = "https://budian-updates.pages.dev/latest.json"
 PINNED_REPO_URL = "https://github.com/zerobudian/budian-harness"
+RELEASES_URL = f"{PINNED_REPO_URL}/releases/latest"
 CHECK_INTERVAL_SECONDS = 24 * 60 * 60
 MAX_MANIFEST_BYTES = 256 * 1024
 MAX_CHANGELOG_ENTRIES = 20
@@ -319,6 +320,7 @@ class UpdateManager:
             "last_check_at": state.get("last_check_at"),
             "last_check_epoch": state.get("last_check_epoch"),
             "can_apply": self.can_apply(),
+            "release_url": RELEASES_URL,
         }
 
     def snapshot(self) -> dict[str, Any]:

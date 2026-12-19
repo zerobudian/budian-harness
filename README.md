@@ -6,7 +6,7 @@
 
 轻量、把 Agent 与底层一起优化到极致的本地运行时。
 
-当前界面版本：**1.2.0-1219**
+当前界面版本：**1.2.1-1220**
 
 - **模型效率** — 提示差量更新、压缩交接、按模型 384K 模式。
 - **工具安全** — 真实执行、可审批、可中断、可回放。
@@ -83,6 +83,12 @@ BUDIAN_HTTPS=1 ./start.sh
 数据来源：[`docs/optimization-report.md`](docs/optimization-report.md)；验收记录见 [`docs/ui-qa/final-qa-report.md`](docs/ui-qa/final-qa-report.md)。
 
 ## 更新日志
+
+### 1.2.1-1220
+
+- 桌面版发现新版本时改为显示「前往 GitHub 下载」，在新标签页打开 GitHub Releases 获取对应安装包；源码运行方式仍校验 sha256 并自动更新。
+- macOS 安装包启用免费 ad-hoc 签名，覆盖 Apple Silicon（arm64）与 Intel（x64）；修复 PyInstaller `Python.framework` 重签导致的 CI 失败。
+- GitHub Actions 升级为四端构建：macOS arm64、macOS Intel、Windows、Linux deb，全部使用同一版本并上传 Release。
 
 ### 1.2.0-1219
 

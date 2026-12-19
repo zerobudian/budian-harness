@@ -147,6 +147,20 @@ def test_check_only_offers_strictly_newer_version_and_24h_throttle(tmp_path):
     assert len(calls) == 3
 
 
+def test_packaged_desktop_check_points_to_github_releases(tmp_path):
+    ui = _ui(tmp_path)
+    manager = UpdateManager(
+        data_dir=tmp_path / "data",
+        ui_dir=ui,
+        now=lambda: 1_000_000.0,
+        fetcher=lambda _url: _normalized(VERSION),
+    )
+    result = manager.check(force=True)
+    assert result["update_available"] is True
+    assert result["can_apply"] is False
+    assert result["release_url"] == f"{PINNED_REPO_URL}/releases/latest"
+
+
 def test_local_checkout_ahead_of_manifest_is_not_an_update(tmp_path):
     repo = tmp_path / "repo"
     _init_repo(repo)

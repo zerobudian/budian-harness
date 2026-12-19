@@ -162,7 +162,7 @@ dependencies = [
 
 [[package]]
 name = "budian-harness"
-version = "1.2.0-1219"
+version = "1.2.1-1220"
 dependencies = [
  "tauri",
  "tauri-build",

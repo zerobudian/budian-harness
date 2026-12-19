@@ -1,6 +1,6 @@
 name: desktop-build
 
-# Desktop client (Tauri 2) — three-platform bundle builds.
+# Desktop client (Tauri 2) — four bundle targets: macOS arm64/x64, Windows, Linux.
 # Artifacts land in the workflow run (downloadable); pushing a tag (v*)
 # additionally creates a draft GitHub Release with the bundles attached.
 # Note: macOS bundles use free ad-hoc signing (signingIdentity "-"), which
@@ -21,10 +21,17 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        platform:
-          - ubuntu-22.04
-          - windows-latest
-          - macos-latest
+        include:
+          - platform: ubuntu-22.04
+            artifact: budian-harness-linux
+          - platform: windows-latest
+            artifact: budian-harness-windows
+          - platform: macos-latest
+            artifact: budian-harness-macos-arm64
+            mac_arch: arm64
+          - platform: macos-26-intel
+            artifact: budian-harness-macos-x64
+            mac_arch: x86_64
     runs-on: ${{ matrix.platform }}
     steps:
       - name: Checkout
@@ -101,19 +108,24 @@ jobs:
           main="$(find "$app/Contents/MacOS" -maxdepth 1 -type f -perm -111 -print -quit)"
           test -n "$main"
           echo "main=$main"
-          lipo -archs "$main"
+          expected_arch='${{ matrix.mac_arch }}'
+          main_archs="$(lipo -archs "$main")"
+          echo "main arches: $main_archs (expected $expected_arch)"
+          case " $main_archs " in *" $expected_arch "*) ;; *) echo "!! unexpected main architecture"; exit 1;; esac
           codesign --verify --deep --strict --verbose=2 "$app"
           codesign -dv --verbose=4 "$app" 2>&1 | sed -n '1,30p'
           sidecar="$app/Contents/Resources/sidecar/budian-harness-sidecar"
           test -x "$sidecar"
-          lipo -archs "$sidecar"
+          sidecar_archs="$(lipo -archs "$sidecar")"
+          echo "sidecar arches: $sidecar_archs (expected $expected_arch)"
+          case " $sidecar_archs " in *" $expected_arch "*) ;; *) echo "!! unexpected sidecar architecture"; exit 1;; esac
           "$sidecar" --help >/dev/null
 
       - name: Upload artifacts (Linux)
         if: runner.os == 'Linux'
         uses: actions/upload-artifact@v4
         with:
-          name: budian-harness-linux
+          name: ${{ matrix.artifact }}
           path: |
             src-tauri/target/release/bundle/deb/*.deb
             src-tauri/target/release/bundle/appimage/*.AppImage
@@ -123,7 +135,7 @@ jobs:
         if: runner.os == 'Windows'
         uses: actions/upload-artifact@v4
         with:
-          name: budian-harness-windows
+          name: ${{ matrix.artifact }}
           path: |
             src-tauri/target/release/bundle/msi/*.msi
             src-tauri/target/release/bundle/nsis/*.exe
@@ -133,6 +145,6 @@ jobs:
         if: runner.os == 'macOS'
         uses: actions/upload-artifact@v4
         with:
-          name: budian-harness-macos
+          name: ${{ matrix.artifact }}
           path: src-tauri/target/release/bundle/dmg/*.dmg
           if-no-files-found: error
