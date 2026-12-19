@@ -59,15 +59,15 @@ jobs:
           python-version: "3.12"
 
       # build-sidecar.sh installs the pinned agent-browser npm package and
-      # embeds its native binary in the onedir sidecar.
+      # embeds its native binary in the sidecar.
       - name: Setup Node 22 (agent-browser CLI)
         uses: actions/setup-node@v4
         with:
           node-version: "22"
 
-      # tauri.conf.json 的 bundle.resources 要求在 Tauri 打包前已有
-      # src-tauri/binaries/budian-harness-sidecar/（onedir：可执行文件 + _internal/）。
-      # 每个平台在本机构建自己的 PyInstaller sidecar，不跨平台复用。
+      # tauri.conf.json 的 externalBin 要求在 Tauri 打包前已有
+      # src-tauri/binaries/budian-harness-sidecar-<target-triple>（Windows 带 .exe）。
+      # 每个平台在本机构建自己的 PyInstaller 单文件 sidecar，不跨平台复用。
       - name: Build sidecar
         shell: bash
         env:
