@@ -48,7 +48,6 @@ def test_sidecar_script_builds_onedir_and_validates_artifacts():
     # macOS: Tauri 解引用符号链接会让 _internal/Python 的 rpath 失效，构建时展开并补 rpath。
     assert "install_name_tool -add_rpath" in script and "@loader_path" in script
     assert "codesign --force --sign -" in script
-    assert "Mach-O" in script and "macho_count" in script
     assert "缺少 sidecar 产物" in script
     # 缺可执行文件或 _internal 时必须失败，而不是静默产出无法打包的目录。
     missing_start = script.index("缺少 sidecar 产物")

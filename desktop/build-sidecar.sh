@@ -159,23 +159,6 @@ if [[ "$(uname -s 2>/dev/null || true)" == "Darwin" ]]; then
   fi
   install_name_tool -add_rpath "@loader_path" "$python_dylib"
   codesign --force --sign - "$python_dylib" >/dev/null 2>&1
-  # sidecar 以资源目录随 app 分发，不会像 externalBin 那样被逐个重签。
-  # 给 onedir 里所有 Mach-O 做 ad-hoc 签名，避免 arm64 的 .app 校验遇到
-  # 未签名或签名失效的嵌套 Python/PyInstaller 二进制。
-  macho_count=0
-  while IFS= read -r -d '' macho; do
-    if file -b "$macho" | grep -q 'Mach-O'; then
-      if ! codesign --force --sign - "$macho" >/dev/null 2>&1; then
-        echo "!! ad-hoc 签名失败：$macho" >&2
-        exit 1
-      fi
-      macho_count=$((macho_count + 1))
-    fi
-  done < <(find "$bundle_dir" -type f -print0)
-  if [[ "$macho_count" -eq 0 ]]; then
-    echo "!! 没有找到可签名的 Mach-O 文件：$bundle_dir" >&2
-    exit 1
-  fi
 else
   cp -R "$built_dir" "$bundle_dir"
 fi

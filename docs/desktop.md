@@ -164,8 +164,6 @@ Tauri 通过 `bundle.resources`（`binaries/budian-harness-sidecar/` → `sideca
   展开后的 `_internal/Python` 补 `@loader_path` rpath + ad-hoc 重签：Tauri
   复制 `bundle.resources` 时会解引用符号链接，否则启动报
   `Library not loaded: @rpath/libintl.8.dylib`。
-- 同一脚本还会把 sidecar 目录里所有 Mach-O 二进制逐个 ad-hoc 重签；资源目录
-  里的 sidecar 不会像 `externalBin` 一样由 Tauri 单独重签。
 - Linux 打包机还需要 `objdump`（`apt-get install binutils`）：PyInstaller 6.x 用它
   分析二进制依赖，缺失会直接报 `On Linux, objdump is required` 并中断构建。
 - 必须在目标平台各自构建（macOS 上出 macOS 二进制）。
