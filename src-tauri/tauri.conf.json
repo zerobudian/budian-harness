@@ -42,6 +42,9 @@
     ],
     "resources": {
       "binaries/budian-harness-sidecar/": "sidecar/"
+    },
+    "macOS": {
+      "signingIdentity": "-"
     }
   }
 }

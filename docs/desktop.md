@@ -14,8 +14,9 @@ budian harness 的桌面客户端是一个 **薄壳**：启动本机后端后，
   矩阵验证。（此前"手机 proot 开发环境没有 Rust 工具链、从未本机 cargo build"
   的历史说明保留在验收清单中。）
 - 安装包主要由 CI 或用户桌面机构建；本机也可直接构建。
-- 应用未签名：Windows SmartScreen 与 macOS Gatekeeper 首次运行会弹警告
-  （处理方式见"验收清单"）。
+- macOS 包使用免费 ad-hoc 签名（`bundle.macOS.signingIdentity: "-"`）：满足
+  arm64 的基础签名要求，但未做 Apple 公证，Gatekeeper 首次运行仍会提示未验证
+  开发者；Windows 包未签名，SmartScreen 会提示（处理方式见"验收清单"）。
 
 ## 启动契约：splash → 后端 → 浏览器
 
@@ -134,8 +135,9 @@ Windows `msi/`+`nsis/`，macOS `dmg/`；AppImage 因 CI runner 缺 FUSE 暂未�
    看三平台是否全绿；红了把日志贴回来修。
 3. 全绿后按上面的验收清单 2–7 在三台真机上过一遍。
 4. 想发版：推 `v*` tag，检查 draft Release 内容后 publish。
-5. 后续若要签名/公证：Windows 需要代码签名证书，macOS 需要 Apple Developer
-   账号（`APPLE_CERTIFICATE` 等 secret），本 workflow 未包含这部分。
+5. 当前只配置了 macOS 免费 ad-hoc 签名；后续若要消除 Gatekeeper 提示，需要
+   Apple Developer 账号（Developer ID Application 证书 + 公证，
+   `APPLE_CERTIFICATE` 等 secret）。Windows 签名需要另配代码签名证书。
 
 ## Sidecar 打包
 
@@ -162,6 +164,8 @@ Tauri 通过 `bundle.resources`（`binaries/budian-harness-sidecar/` → `sideca
   展开后的 `_internal/Python` 补 `@loader_path` rpath + ad-hoc 重签：Tauri
   复制 `bundle.resources` 时会解引用符号链接，否则启动报
   `Library not loaded: @rpath/libintl.8.dylib`。
+- 同一脚本还会把 sidecar 目录里所有 Mach-O 二进制逐个 ad-hoc 重签；资源目录
+  里的 sidecar 不会像 `externalBin` 一样由 Tauri 单独重签。
 - Linux 打包机还需要 `objdump`（`apt-get install binutils`）：PyInstaller 6.x 用它
   分析二进制依赖，缺失会直接报 `On Linux, objdump is required` 并中断构建。
 - 必须在目标平台各自构建（macOS 上出 macOS 二进制）。

@@ -91,6 +91,7 @@ def test_tauri_bundle_ships_onedir_sidecar_as_resource():
     config = json.loads(_read("src-tauri/tauri.conf.json"))
     assert "externalBin" not in config["bundle"]
     assert config["bundle"]["resources"] == {"binaries/budian-harness-sidecar/": "sidecar/"}
+    assert config["bundle"]["macOS"]["signingIdentity"] == "-"
     assert config["app"]["withGlobalTauri"] is True
 
 

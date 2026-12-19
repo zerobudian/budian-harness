@@ -28,6 +28,8 @@ def test_workflow_builds_sidecar_before_tauri_on_each_platform():
     assert "actions/setup-python@v5" in workflow
     assert 'python-version: "3.12"' in workflow
     assert "matrix.platform" in workflow  # runs on ubuntu/windows/macos runners
+    assert "Verify macOS ad-hoc signature" in workflow
+    assert "codesign --verify --deep --strict --verbose=2" in workflow
 
 
 def test_sidecar_script_uses_cross_platform_python_and_module_invocations():
@@ -46,6 +48,7 @@ def test_sidecar_script_builds_onedir_and_validates_artifacts():
     # macOS: Tauri 解引用符号链接会让 _internal/Python 的 rpath 失效，构建时展开并补 rpath。
     assert "install_name_tool -add_rpath" in script and "@loader_path" in script
     assert "codesign --force --sign -" in script
+    assert "Mach-O" in script and "macho_count" in script
     assert "缺少 sidecar 产物" in script
     # 缺可执行文件或 _internal 时必须失败，而不是静默产出无法打包的目录。
     missing_start = script.index("缺少 sidecar 产物")
