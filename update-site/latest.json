@@ -3,15 +3,15 @@
   "product": "budian-harness",
   "channel": "stable",
   "version": "1.2.3-1220",
-  "released_at": "2026-12-20T16:25:00+08:00",
-  "commit": "8490a61fffc2862954b8d028dd26fcffba3ab433",
+  "released_at": "2026-12-20T16:22:52+08:00",
+  "commit": "562482b8b9615ee82aa8d6cf004241b5f175e2bc",
   "source": {
     "type": "github-archive",
     "repo": "https://github.com/zerobudian/budian-harness",
-    "url": "https://github.com/zerobudian/budian-harness/archive/8490a61fffc2862954b8d028dd26fcffba3ab433.tar.gz",
+    "url": "https://github.com/zerobudian/budian-harness/archive/562482b8b9615ee82aa8d6cf004241b5f175e2bc.tar.gz",
     "branch": "main",
-    "commit": "8490a61fffc2862954b8d028dd26fcffba3ab433",
-    "sha256": "fcc03daa18f02658b8dd22a85036724de10e105c7f70a41e85c55596490b827d"
+    "commit": "562482b8b9615ee82aa8d6cf004241b5f175e2bc",
+    "sha256": "758c0f407633993a2fdf8030dfa99aa195e3e753327324700064fc5398f23101"
   },
   "changelog": [
     {
