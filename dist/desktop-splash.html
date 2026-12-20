@@ -88,22 +88,6 @@
     animation: spin 1s linear infinite;
   }
   @keyframes spin { to { transform: rotate(360deg); } }
-  .launcher-open {
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    min-height: 38px;
-    padding: 8px 20px;
-    border: 0;
-    border-radius: 10px;
-    background: var(--accent);
-    color: #fff;
-    font: 600 13.5px/1.2 var(--font);
-    cursor: pointer;
-    box-shadow: 0 4px 12px rgba(52, 121, 227, .22);
-  }
-  .launcher-open:hover { filter: brightness(1.04); }
-  .launcher-open:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
   .startup-note {
     margin: 0;
     max-width: 100%;
@@ -112,9 +96,6 @@
     line-height: 1.6;
     letter-spacing: 0;
     text-wrap: balance;
-  }
-  @media (prefers-color-scheme: dark) {
-    .launcher-open { color: #0f1720; box-shadow: none; }
   }
   @media (max-width: 650px) { .startup-name { font-size: 15px; } }
   @media (prefers-reduced-motion: reduce) { .spinner { animation-duration: 2.4s; } }
@@ -128,7 +109,6 @@
       <span class="spinner" id="spinner" aria-hidden="true"></span>
       <span id="status">loading</span>
     </div>
-    <button type="button" class="launcher-open" id="reopen" hidden>再次在浏览器中打开</button>
     <p class="startup-note" id="note" hidden></p>
   </main>
 <script src="assets/xiaolan-ui.js"></script>
@@ -136,9 +116,6 @@
   (() => {
     const BACKEND = 'http://127.0.0.1:8787';
     const started = Date.now();
-    const spinner = document.getElementById('spinner');
-    const status = document.getElementById('status');
-    const reopen = document.getElementById('reopen');
     const note = document.getElementById('note');
     let noteMode = '';
 
@@ -154,34 +131,11 @@
       note.textContent = text;
     }
 
-    function markOpened() {
-      spinner.hidden = true;
-      status.textContent = '已在浏览器中打开';
-      reopen.hidden = false;
-      setNote('本地后台服务运行中；关闭本窗口会停止服务。', 'opened');
-    }
-
-    async function openInBrowser() {
-      const tauri = window.__TAURI__;
-      if (!tauri || !tauri.core || typeof tauri.core.invoke !== 'function') return false;
-      try {
-        await tauri.core.invoke('open_in_browser');
-        markOpened();
-      } catch (error) {
-        reopen.hidden = false;
-        setNote('无法打开浏览器：' + (error && error.message ? error.message : String(error)) + '。请点击按钮重试。', 'error');
-      }
-      return true;
-    }
-
-    reopen.addEventListener('click', () => { openInBrowser(); });
-
     async function probe() {
       try {
         const res = await fetch(BACKEND + '/api/health', { cache: 'no-store' });
         if (res.ok) {
-          if (await openInBrowser()) return;
-          // 非 Tauri 环境（直接预览页面）保持原行为：直接进入网页端。
+          // 在桌面窗口内进入本地 Web UI；外部页面由 external-links.js 交给系统浏览器。
           location.replace(BACKEND + '/');
           return;
         }

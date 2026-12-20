@@ -1,10 +1,12 @@
 //! budian harness desktop client.
 //!
 //! The window boots a local splash page (same loading look as the web UI) that
-//! waits for the backend, then opens the web UI in the system default browser.
-//! The window itself stays alive as the backend host and shows a compact
-//! "opened in browser" page. A packaged sidecar (``budian-harness-sidecar`` next
-//! to the executable, or the path in ``BUDIAN_BACKEND_BIN``) is started
+//! waits for the backend, then navigates in place to the local web UI
+//! (``http://127.0.0.1:8787/``). The desktop window keeps rendering the web UI;
+//! links that leave the local app origin are opened in the system default
+//! browser via the ``open_external_url`` command (driven by
+//! ``dist/external-links.js``). A packaged sidecar (``budian-harness-sidecar``
+//! next to the executable, or the path in ``BUDIAN_BACKEND_BIN``) is started
 //! automatically when nothing is listening on the backend port yet, in full
 //! mode by default (``BUDIAN_PROVIDER=router``, like ``./start.sh real``). The
 //! sidecar is only started when the app bundle actually ships one, so a plain
@@ -19,7 +21,6 @@ use std::time::{Duration, Instant};
 use tauri::{AppHandle, LogicalSize, Manager, PhysicalPosition, WebviewUrl, WebviewWindowBuilder};
 
 const BACKEND_ADDR: &str = "127.0.0.1:8787";
-const BACKEND_URL: &str = "http://127.0.0.1:8787/";
 const SIDECAR_NAME: &str = "budian-harness-sidecar";
 const PET_LABEL: &str = "xiaolan";
 const PET_MARGIN: i32 = 24;
@@ -102,26 +103,34 @@ fn ensure_backend(app: &AppHandle) {
     let _ = command.spawn();
 }
 
-/// Open the local web UI in the system default browser.
+/// Open an external http(s) URL in the system default browser.
 ///
-/// The desktop window no longer embeds the web UI (the webview had no browser
-/// back/forward navigation), it stays open as the backend host and shows a
-/// compact "opened in browser" status page.
+/// The desktop window keeps rendering the local web UI in place; only links
+/// that leave the local app origin (markdown links, provider key pages,
+/// GitHub Releases, the about page) are handed to the system browser by
+/// ``dist/external-links.js``.
 #[tauri::command]
-fn open_in_browser() -> Result<(), String> {
+fn open_external_url(url: String) -> Result<(), String> {
+    let parsed = url
+        .trim()
+        .parse::<tauri::Url>()
+        .map_err(|error| format!("invalid external url: {error}"))?;
+    match parsed.scheme() {
+        "http" | "https" => {}
+        scheme => return Err(format!("unsupported external url scheme: {scheme}")),
+    }
+    let target = parsed.as_str();
     let mut command = if cfg!(target_os = "macos") {
         Command::new("open")
     } else if cfg!(target_os = "windows") {
         let mut command = Command::new("cmd");
-        command.args(["/C", "start", "", BACKEND_URL]);
+        command.args(["/C", "start", ""]);
         command
     } else {
         Command::new("xdg-open")
     };
-    if !cfg!(target_os = "windows") {
-        command.arg(BACKEND_URL);
-    }
     command
+        .arg(target)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
@@ -317,7 +326,7 @@ pub fn run() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
-            open_in_browser,
+            open_external_url,
             xiaolan_open,
             xiaolan_close,
             xiaolan_set_size,

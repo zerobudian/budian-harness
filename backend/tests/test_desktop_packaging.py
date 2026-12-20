@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 import subprocess
 import sys
 import time
@@ -136,14 +137,43 @@ def test_tauri_shell_defaults_to_full_mode_and_resolves_resource_sidecar():
     assert "BUDIAN_BACKEND_BIN" in source
 
 
-def test_tauri_shell_opens_browser_instead_of_embedding_web_ui():
+def test_desktop_window_embeds_web_ui_and_opens_external_links_in_browser():
     source = _read("src-tauri/src/lib.rs")
-    assert "fn open_in_browser" in source
-    assert "open_in_browser," in source
+    assert "fn open_external_url(url: String)" in source
+    assert "open_external_url," in source
+    assert "open_in_browser" not in source
     assert 'Command::new("open")' in source and "xdg-open" in source
+    assert '"http" | "https"' in source
     splash = _read("dist/desktop-splash.html")
-    assert "open_in_browser" in splash
-    assert "location.replace(BACKEND + '/')" in splash  # non-Tauri preview fallback
+    assert "open_in_browser" not in splash and "open_external_url" not in splash
+    # 就绪后留在桌面窗口内进入本地 Web UI。
+    assert "location.replace(BACKEND + '/')" in splash
+    ext = _read("dist/external-links.js")
+    assert 'invoke("open_external_url", { url })' in ext
+    assert "window.open = function" in ext
+    assert 'closest("a[href]")' in ext
+    assert '"about:blank"' in ext
+    assert 'src="external-links.js' in _read("dist/index.html")
+
+
+def test_tauri_window_default_size_is_compact():
+    config = json.loads(_read("src-tauri/tauri.conf.json"))
+    window = config["app"]["windows"][0]
+    assert (window["width"], window["height"]) == (1080, 720)
+    assert (window["minWidth"], window["minHeight"]) == (900, 600)
+
+
+def test_desktop_shell_external_link_and_splash_node_contract():
+    node = shutil.which("node")
+    if node is None:
+        pytest.skip("node is not installed")
+    completed = subprocess.run(
+        [node, str(ROOT / "backend" / "scripts" / "test-desktop-shell.mjs")],
+        capture_output=True,
+        text=True,
+        timeout=40,
+    )
+    assert completed.returncode == 0, completed.stdout + completed.stderr
 
 
 def test_splash_uses_web_loading_and_xiaolan_animation():

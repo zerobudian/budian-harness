@@ -1188,7 +1188,7 @@ startupSystemTheme.addEventListener?.('change',()=>{updateStartupTheme();if(sele
 
 function renderSetupProvider(){
   const previousKey=$('providerKey'),previousProvider=$('providerForm')?.dataset.providerId;
-  const choices=[['deepseek','DeepSeek'],['opencode-go','OpenCode Go'],['custom',t('自定义供应商')]];
+  const choices=[['deepseek','DeepSeek'],['opencode-go','OpenCode Go'],['glm','GLM'],['minimax','MiniMax'],['minimax-mplan','MiniMax M Plan'],['custom',t('自定义供应商')]];
   $('onboardingContent').innerHTML='<div class="api-setup setup-provider-page">'+button('setup-back',t('返回'),undefined,'setup-back')+
     '<h2>'+escapeHTML(t('选择供应商'))+'</h2><div class="setup-provider-choices">'+
     choices.map(([id,name])=>button('setup-preset',escapeHTML(name),id,'setup-provider-choice')).join('')+'</div>'+

@@ -79,6 +79,17 @@ def test_preset_site_menu_anchors_to_stable_add_provider_trigger():
     assert "beginProviderPreset(value,document.querySelector('[data-do=\"add-provider\"]'))" in page
 
 
+def test_onboarding_setup_offers_all_provider_presets():
+    """首次配置向导的“选择供应商”页必须能选 GLM、MiniMax（按量）与 MiniMax M Plan。"""
+    page = _read("settings-page.js")
+    choices = (
+        "const choices=[['deepseek','DeepSeek'],['opencode-go','OpenCode Go'],"
+        "['glm','GLM'],['minimax','MiniMax'],['minimax-mplan','MiniMax M Plan'],"
+        "['custom',t('自定义供应商')]];"
+    )
+    assert choices in page
+
+
 def test_preset_site_selection_resolves_base_url():
     page = _read("settings-page.js")
     assert "function startProviderPresetDraft(kind,siteId)" in page

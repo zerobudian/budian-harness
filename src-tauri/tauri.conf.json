@@ -12,9 +12,9 @@
         "label": "main",
         "title": "BUDIAN HARNESS",
         "url": "desktop-splash.html",
-        "width": 1280,
-        "height": 800,
-        "minWidth": 960,
+        "width": 1080,
+        "height": 720,
+        "minWidth": 900,
         "minHeight": 600,
         "resizable": true
       }

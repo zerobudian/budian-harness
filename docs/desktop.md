@@ -1,9 +1,10 @@
 # 桌面客户端（Tauri 2）
 
-budian harness 的桌面客户端是一个 **薄壳**：启动本机后端后，在系统默认浏览器中
-打开 `http://127.0.0.1:8787` 的 Web UI（仓库里那套零依赖静态 Web UI）；桌面窗口
-保留为启动/运行状态页。Tauri 壳只提供小蓝桌宠与「在浏览器打开」所需的少量自定义
-命令（不引入 Tauri 插件）。脚手架位于 [`src-tauri/`](../src-tauri/)，
+budian harness 的桌面客户端是一个 **薄壳**：启动本机后端后，在桌面窗口内显示
+`http://127.0.0.1:8787` 的 Web UI（仓库里那套零依赖静态 Web UI）；只有跳转到
+**外部页面**（非本地应用源）时才交给系统默认浏览器打开。Tauri 壳只提供小蓝桌宠与
+「打开外部链接」所需的少量自定义命令（不引入 Tauri 插件）。脚手架位于
+[`src-tauri/`](../src-tauri/)，
 构建产物覆盖 macOS（arm64 / x64 双架构 dmg）、Windows（msi/nsis）与 Linux
 （deb；AppImage 暂未启用——GitHub Actions runner 缺 FUSE，`linuxdeploy` 无法运行）。
 
@@ -18,15 +19,19 @@ budian harness 的桌面客户端是一个 **薄壳**：启动本机后端后，
   arm64 的基础签名要求，但未做 Apple 公证，Gatekeeper 首次运行仍会提示未验证
   开发者；Windows 包未签名，SmartScreen 会提示（处理方式见"验收清单"）。
 
-## 启动契约：splash → 后端 → 浏览器
+## 启动契约：splash → 后端 → 窗口内 Web UI
 
 窗口先加载仓库内的 `dist/desktop-splash.html`：视觉与网页端启动 loading 相同
 （小蓝 `.budian` 动画 + `BUDIAN HARNESS` + spinner + `loading`），小蓝眼神/眨眼由
 `dist/assets/xiaolan-ui.js` 驱动。它每 600ms 探测
-`http://127.0.0.1:8787/api/health`；就绪后通过 Tauri 命令 `open_in_browser` 在
-**系统默认浏览器**打开 `http://127.0.0.1:8787/`（不再把网页端嵌进 Tauri 窗口，
-浏览器自带的返回/前进可用）。窗口保留为「已在浏览器中打开」状态页，并提供
-「再次在浏览器中打开」按钮；关闭窗口会停止 sidecar，浏览器里的页面随之失效。
+`http://127.0.0.1:8787/api/health`；就绪后在**当前桌面窗口内**跳转到
+`http://127.0.0.1:8787/`，窗口继续显示 Web UI（启动时不自动拉起系统浏览器）。
+
+外链由 `dist/external-links.js` 接管（仅在桌面端 `__TAURI__` 环境生效）：普通/中键
+点击外部链接、`window.open(外链)`、以及「先开 about:blank 再 replace 到目标」的官网
+跳转，都会调用 Tauri 命令 `open_external_url`（只接受 http/https）交给系统默认浏览器；
+同源链接（相对路径、`#` 锚点、下载链接）留在窗口内。首次启动窗口默认 **1080×720**
+（最小 **900×600**），可在 `src-tauri/tauri.conf.json` 调整。
 
 启动时若端口已开，桌面端不重复拉起；否则等约 1.2 秒后启动随包携带的 onedir
 sidecar（可用 `BUDIAN_BACKEND_BIN` 显式指定可执行文件）。桌面端默认以**完整模式**
