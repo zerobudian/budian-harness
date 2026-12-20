@@ -3,15 +3,15 @@
   "product": "budian-harness",
   "channel": "stable",
   "version": "1.2.2-1220",
-  "released_at": "2026-12-20T02:45:00+08:00",
-  "commit": "3f2b2da22c31da655a9e5d3e0efb722283a3abfd",
+  "released_at": "2026-12-20T15:46:02+08:00",
+  "commit": "8490a61fffc2862954b8d028dd26fcffba3ab433",
   "source": {
     "type": "github-archive",
     "repo": "https://github.com/zerobudian/budian-harness",
-    "url": "https://github.com/zerobudian/budian-harness/archive/3f2b2da22c31da655a9e5d3e0efb722283a3abfd.tar.gz",
+    "url": "https://github.com/zerobudian/budian-harness/archive/8490a61fffc2862954b8d028dd26fcffba3ab433.tar.gz",
     "branch": "main",
-    "commit": "3f2b2da22c31da655a9e5d3e0efb722283a3abfd",
-    "sha256": "6344da56c525899fd72007115e7b0862fc411e8e736080b376be634b9fcabda4"
+    "commit": "8490a61fffc2862954b8d028dd26fcffba3ab433",
+    "sha256": "fcc03daa18f02658b8dd22a85036724de10e105c7f70a41e85c55596490b827d"
   },
   "changelog": [
     {
@@ -22,8 +22,10 @@
         "右侧检查器内部卡片（diff、待办、目标、空面板、追踪/思考行悬停）同步改用主题色；保留发送按钮、开关、进度、Ultra 渐变等强调色",
         "版本号统一为 1.2.2-1220：设置页、后端健康检查、桌面配置、更新清单与 SDK 对齐；修改过的样式资源缓存版本号同步提升",
         "修复前端契约测试在 Node 沙箱缺少 window 的既有失败",
-        "桌面端默认启动窗口尺寸调优，打开时窗口大小更合适",
-        "侧边栏布局与宽度调优，导航更紧凑顺手",
+        "桌面端默认窗口调整为 1080×720（最小 900×600），启动页就绪后在窗口内嵌进入 Web UI；仅外部页面（API Key 获取链接、GitHub Releases、官网等）交给系统默认浏览器打开",
+        "补齐桌面端远程页面调用 Tauri 命令的 ACL 授权（外链、系统文件夹选择器、小蓝桌宠 `xiaolan_*`）；「添加工作区」改为拉起系统文件夹选择窗口（浏览器回退手动输入），文件拖入支持整窗浮层（文件或图片拖动到此处即可添加；图片最多 8 张、每张 10MB）",
+        "修复重复供应商遮蔽带 Key 供应商导致的「无法解析模型供应商」运行失败：路由优先选带可用 API Key 的同模型供应商，预设添加复用已有默认项不再建重复项；无 Key 时启动自动引导、发送前拦截并保留输入草稿",
+        "隐藏 macOS 原生标题栏文字；侧边栏品牌大写 BUDIAN HARNESS，新建对话改为填充主按钮，导航与底部按钮比例对齐 DeepSeek Harness",
         "整体体验优化：细节交互与视觉一致性打磨",
         "许可证由 Apache-2.0 变更为 Apache 2.0 + NO CLAUDE（ApacheNC-1.0）：保留完整 Apache 2.0 条款（含专利授权），新增第 10 条排除 Anthropic, PBC 及其关联方、代理与自动化系统；普通用户与开发者用法不变，第三方组件许可不变"
       ]
