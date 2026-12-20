@@ -183,7 +183,20 @@ def test_tauri_window_and_permissions_contract():
         assert token in lib
     assert "xiaolan" in caps["windows"] and "main" in caps["windows"]
     assert caps["remote"]["urls"] == ["http://127.0.0.1:8787/*", "http://localhost:8787/*"]
-    assert caps["permissions"] == ["core:default"]
+    # 内嵌 Web UI / 桌宠窗口来自远程源（127.0.0.1:8787），自定义命令需在 app manifest
+    # 声明并由 capability 授予 allow-* 权限，否则被 IPC 以 "not allowed by ACL" 拒绝。
+    assert caps["permissions"][0] == "core:default"
+    for permission in (
+        "allow-open-external-url",
+        "allow-pick-folder",
+        "allow-xiaolan-open",
+        "allow-xiaolan-close",
+        "allow-xiaolan-set-size",
+        "allow-xiaolan-reset-position",
+        "allow-xiaolan-position",
+        "allow-xiaolan-drag-start",
+    ):
+        assert permission in caps["permissions"]
 
 
 HOST_BEHAVIOR = r"""

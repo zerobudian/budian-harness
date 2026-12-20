@@ -567,7 +567,7 @@ def create_app(
     @asynccontextmanager
     async def lifespan(app: FastAPI):
         from .providers import DeepSeekCatalog, MockProvider, ModelCatalog
-        from .providers.router import ProviderRouter
+        from .providers.router import ProviderRouter, preferred_model_routes
         from .search import SearchClient
 
         settings.ensure_dirs()
@@ -613,16 +613,14 @@ def create_app(
             effective_provider = "router"
         router_mode = provider is None and effective_provider == "router"
         if router_mode:
-            configured = []
-            seen_model_ids: set[str] = set()
-            for configured_provider in settings_store.list_providers():
-                if not configured_provider.enabled:
-                    continue
-                for model in configured_provider.models:
-                    if not model.enabled or model.id in seen_model_ids:
-                        continue
-                    seen_model_ids.add(model.id)
-                    configured.append(model)
+            # 同一模型可能同时被无 Key 内置默认项与用户带 Key 供应商提供：
+            # 元数据以路由会选中的（带 Key）供应商为准，模型顺序仍按首次出现。
+            configured = [
+                model
+                for _configured_provider, model in preferred_model_routes(
+                    settings_store.list_providers(), settings_store.secrets
+                )
+            ]
             presets = [
                 {
                     "id": model.id,
@@ -672,13 +670,14 @@ def create_app(
         elif effective_provider == "router":
             # P1-01 同源坑：--mock 启动会自动升级为 router，门控必须看升级后的值，
             # 否则设置页保存的 DeepSeek 原生搜索永远不生效。
+            # 同模型重复供应商时，只按路由会选中的那家供应商的元数据判定。
             server_tool_models = {
                 model.id
-                for configured_provider in settings_store.list_providers()
-                if configured_provider.enabled
-                and urlsplit(configured_provider.base_url).hostname == "api.deepseek.com"
-                for model in configured_provider.models
-                if model.native_search and model.enabled
+                for configured_provider, model in preferred_model_routes(
+                    settings_store.list_providers(), settings_store.secrets
+                )
+                if urlsplit(configured_provider.base_url).hostname == "api.deepseek.com"
+                and model.native_search
             }
         else:
             server_tool_models = set()
@@ -2528,13 +2527,14 @@ def create_app(
         runtime = getattr(app.state, "runtime", None)
         if runtime is not None and getattr(app.state, "router_mode", False):
             # 保存后立刻让节约开关影响实际请求，而不是等下次重启。
-            for configured in store.list_providers():
-                if not configured.enabled:
-                    continue
-                for model in configured.models:
-                    runtime.model_contexts[model.id] = effective_context(
-                        model.context, model.economy_context
-                    )
+            from .providers.router import preferred_model_routes
+
+            for _configured, model in preferred_model_routes(
+                store.list_providers(), store.secrets
+            ):
+                runtime.model_contexts[model.id] = effective_context(
+                    model.context, model.economy_context
+                )
         payload = _provider_payload(stored, store.secrets)
         # Z-20（安全 F-05）：换了 base_url 却没重填 Key 时，已存 Key 会随请求发往新地址。
         # 不阻止（改地址换网关是合法操作），但必须显式告知，不能静默外发。

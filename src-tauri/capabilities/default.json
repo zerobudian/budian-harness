@@ -1,10 +1,20 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
-  "description": "Minimal permission set for the main window and optional Xiaolan pet window; remote API access is limited to the local loopback backend.",
+  "description": "Minimal permission set for the main window and optional Xiaolan pet window; grants the app's custom commands (external links, workspace folder picker, Xiaolan pet) and limits remote API access to the local loopback backend.",
   "windows": ["main", "xiaolan"],
   "remote": {
     "urls": ["http://127.0.0.1:8787/*", "http://localhost:8787/*"]
   },
-  "permissions": ["core:default"]
+  "permissions": [
+    "core:default",
+    "allow-open-external-url",
+    "allow-pick-folder",
+    "allow-xiaolan-open",
+    "allow-xiaolan-close",
+    "allow-xiaolan-set-size",
+    "allow-xiaolan-reset-position",
+    "allow-xiaolan-position",
+    "allow-xiaolan-drag-start"
+  ]
 }

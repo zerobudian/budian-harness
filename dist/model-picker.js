@@ -113,6 +113,98 @@ async function providerApi(path,options={}) {
   return {ok:response.ok,status:response.status,data};
 }
 
+// 供应商 Key 引导（2026-12-20）：router 模式下如果没有任何「已启用 + 已配置 Key + 有模型」
+// 的供应商，真实发送必然失败（无法解析模型供应商）。首页空闲时自动打开供应商设置步骤，
+// 让用户先配置再聊天；首次启动流程、设置页、mock/preview 模式不受影响，且每次页面加载只引导一次。
+let providerSetupAutoSettled=false;
+let providerSetupAutoAttempts=0;
+let providerSetupAutoTimer=null;
+let providerSetupAutoGuardsInstalled=false;
+const PROVIDER_SETUP_AUTO_DELAY=100;
+const PROVIDER_SETUP_AUTO_MAX_ATTEMPTS=35;
+
+function providerHasUsableKeyedProvider(){
+  if(providerData.mode!=='router'||!Array.isArray(providerData.configured))return false;
+  return providerData.configured.some(provider=>provider&&provider.enabled!==false&&provider.api_key_configured===true&&Array.isArray(provider.models)&&provider.models.length>0);
+}
+
+function markProviderSetupAutoSettled(){
+  providerSetupAutoSettled=true;
+  if(providerSetupAutoTimer){clearTimeout(providerSetupAutoTimer);providerSetupAutoTimer=null;}
+}
+
+// 用户主动打开设置/完成或跳过引导后，不再自动弹出引导（避免关闭设置后又被“复活”）。
+function installProviderSetupAutoSettleGuards(){
+  if(providerSetupAutoGuardsInstalled)return;
+  if(typeof document==='undefined'||typeof document.addEventListener!=='function')return;
+  providerSetupAutoGuardsInstalled=true;
+  const selector='[data-do="settings"],[data-do="picker-settings"],[data-do="finish-api-setup"]';
+  try{
+    document.addEventListener('click',event=>{
+      try{
+        const target=event&&event.target&&typeof event.target.closest==='function'?event.target.closest(selector):null;
+        if(target)markProviderSetupAutoSettled();
+      }catch(_){/* ignore */}
+    },true);
+  }catch(_){/* ignore */}
+  try{
+    window.addEventListener('hashchange',()=>{
+      try{if(location.hash==='#settings')markProviderSetupAutoSettled();}catch(_){/* ignore */}
+    });
+  }catch(_){/* ignore */}
+}
+
+function scheduleProviderSetupAutoRetry(){
+  if(providerSetupAutoSettled||providerSetupAutoTimer)return;
+  if(providerSetupAutoAttempts>=PROVIDER_SETUP_AUTO_MAX_ATTEMPTS){markProviderSetupAutoSettled();return;}
+  providerSetupAutoAttempts+=1;
+  providerSetupAutoTimer=setTimeout(()=>{
+    providerSetupAutoTimer=null;
+    try{attemptAutoOpenProviderSetup();}catch(_){/* ignore */}
+  },PROVIDER_SETUP_AUTO_DELAY);
+}
+
+function attemptAutoOpenProviderSetup(){
+  if(providerSetupAutoSettled)return;
+  // 只在真实后端 router 模式引导；mock/preview/unavailable 等模式保持原样。
+  if(providerData.mode!=='router'||!Array.isArray(providerData.configured))return;
+  if(providerHasUsableKeyedProvider()){markProviderSetupAutoSettled();return;}
+  // 最小无头测试沙箱可能缺少 DOM / 应用脚本全局：安静跳过，不报错、不残留定时器。
+  const hasDom=typeof document!=='undefined'&&typeof document.getElementById==='function';
+  const onboardingEl=hasDom?document.getElementById('onboarding'):null;
+  if(!hasDom||!onboardingEl||typeof onboardingStep==='undefined'||typeof showApiSetup!=='function'){
+    markProviderSetupAutoSettled();return;
+  }
+  // 启动加载动画进行中：稍后重试（加载结束会进入 welcome 或清空 onboardingStep）。
+  if(onboardingStep==='loading'){scheduleProviderSetupAutoRetry();return;}
+  // 设置页已打开：用户已在配置入口，不再弹引导，也不在其关闭后复活。
+  const settingsEl=document.getElementById('settingsPage');
+  if(settingsEl&&settingsEl.hidden===false){markProviderSetupAutoSettled();return;}
+  // 引导已激活（welcome/provider）或 onboarding 可见：交给首次启动/已有引导，不重复弹。
+  if(onboardingStep!==''||onboardingEl.hidden===false){markProviderSetupAutoSettled();return;}
+  // 仅首页空闲时引导：会话中或运行中不打断用户。
+  if(typeof isHome!=='undefined'&&isHome!==true){markProviderSetupAutoSettled();return;}
+  if(typeof busy!=='undefined'&&busy===true){markProviderSetupAutoSettled();return;}
+  markProviderSetupAutoSettled();
+  try{onboardingStep='provider';}catch(_){/* ignore */}
+  try{
+    showApiSetup();
+  }catch(_){
+    // onboarding 渲染失败时退回设置页的供应商/模型页。
+    try{
+      if(typeof settingsTab!=='undefined')settingsTab='模型';
+      if(typeof renderSettings==='function')renderSettings();
+    }catch(_){/* ignore */}
+  }
+}
+
+function maybeAutoOpenProviderSetup(){
+  if(providerSetupAutoSettled)return;
+  if(providerData.mode!=='router'||!Array.isArray(providerData.configured))return;
+  if(providerHasUsableKeyedProvider()){markProviderSetupAutoSettled();return;}
+  attemptAutoOpenProviderSetup();
+}
+
 function loadProviderData(retry=false) {
   if(providerData.request)return providerData.request;
   if(providerData.mode!=='loading'&&!retry)return Promise.resolve();
@@ -135,7 +227,12 @@ function loadProviderData(retry=false) {
       }
       if(configured.value?.ok&&Array.isArray(configured.value.data?.providers))providerData.configured=configured.value.data.providers;
     }catch{providerData.mode='unavailable';}
-  })().finally(()=>{providerData.request=null;renderStrip();});
+  })().finally(()=>{
+    providerData.request=null;
+    renderStrip();
+    // 数据加载完成后再决定是否引导配置 Key（不阻塞加载，也不抛出到调用方）。
+    try{maybeAutoOpenProviderSetup();}catch(_){/* ignore */}
+  });
   return providerData.request;
 }
 
@@ -564,6 +661,7 @@ function handleModelPickerAction(action,value,element) {
   return true;
 }
 
+installProviderSetupAutoSettleGuards();
 loadProviderData();
 
 document.addEventListener('input',event=>{

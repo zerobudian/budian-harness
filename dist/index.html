@@ -11,23 +11,24 @@
   <link rel="stylesheet" href="session-stats.css?v=20261214c">
   <link rel="stylesheet" href="usage-page.css?v=20261216b">
   <link rel="stylesheet" href="zd-tokens.css?v=20261216c">
-<link rel="stylesheet" href="zd-home-shell.css?v=20261218d">
+<link rel="stylesheet" href="zd-home-shell.css?v=20261220d">
   <link rel="stylesheet" href="zd-conversation.css?v=20261216e">
   <link rel="stylesheet" href="zd-composer.css?v=20261217f">
   <link rel="stylesheet" href="feedback.css?v=20261220a">
   <link rel="stylesheet" href="remote-control.css?v=20261217d">
+  <link rel="stylesheet" href="file-drop.css?v=20261220d">
   <script defer src="i18n.js?v=20261214d"></script>
   <script defer src="slash-commands.js?v=20261214c"></script>
   <script defer src="session-stats.js?v=20261214c"></script>
   <script defer src="client-store.js?v=20261218c"></script>
   <script defer src="client-router.js?v=20261218c"></script>
-  <script defer src="app.js?v=20261218d"></script>
-  <script defer src="api-bridge.js?v=20261218c"></script>
+  <script defer src="app.js?v=20261220d"></script>
+  <script defer src="api-bridge.js?v=20261220d"></script>
   <script defer src="xiaolan.js?v=20261218c"></script>
-  <script defer src="model-picker.js?v=20261218c"></script>
+  <script defer src="model-picker.js?v=20261220d"></script>
   <script defer src="greeting.js?v=20261214d"></script>
   <script defer src="external-links.js?v=20261220b"></script>
-  <script defer src="settings-page.js?v=20261220b"></script>
+  <script defer src="settings-page.js?v=20261220d"></script>
   <script defer src="usage-page.js?v=20261218c"></script>
   <script defer src="remote-control.js?v=20261217d"></script>
   <script defer src="assets/xiaolan-ui.js?v=1.2"></script>
@@ -118,6 +119,18 @@
 <!-- 仅供读屏：视觉反馈走 toastStack，但「回复完成」这类状态不该弹窗，放进这个隐藏的 live region。 -->
 <div id="liveNote" class="sr-only" role="status" aria-live="polite"></div>
 <dialog id="dialog" aria-labelledby="dialogTitle"><div id="dialogBody"></div></dialog>
+<!-- 全窗口文件拖放浮层：默认隐藏，仅当 app.js 在拖入文件时标记 html[data-file-drop] 才显示。 -->
+<div class="file-drop-overlay" id="fileDropOverlay" aria-hidden="true">
+  <div class="file-drop-card">
+    <div class="file-drop-tiles" aria-hidden="true">
+      <span class="file-drop-tile file-drop-tile-image"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="3"/><circle cx="8.5" cy="9.5" r="1.5"/><path d="m3.5 17 5-5 4 4 2.5-2.5L20.5 19"/></svg></span>
+      <span class="file-drop-tile file-drop-tile-file"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z"/><path d="M14 3v5h5"/><path d="M9 13h6M9 17h4"/></svg></span>
+      <span class="file-drop-tile file-drop-tile-add"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 5v14M5 12h14"/></svg></span>
+    </div>
+    <strong class="file-drop-title" data-i18n="Drag files or images here to add them">文件或图片拖动到此处即可添加</strong>
+    <span class="file-drop-hint" data-i18n="Image limit: up to 8 images, 10 MB each">图片限制：最多 8 张，每张 10MB</span>
+  </div>
+</div>
 <noscript><div class="noscript" data-i18n="budian harness needs JavaScript to run.">budian harness 原型需要 JavaScript 来演示交互。</div></noscript>
 </body>
 </html>

@@ -44,6 +44,7 @@
     "已加入队列": "Queued for the current run",
     "发送失败：{detail}": "Send failed: {detail}",
     "发送失败：网络错误": "Send failed: network error",
+    "当前模型没有可用的 API Key，请先在供应商设置中配置后再发送。": "No API key is available for the current model. Configure one in provider settings before sending.",
     "已撤回排队消息": "Queued message withdrawn",
     "消息已开始执行或已被撤回": "The message already started or was withdrawn",
     "撤回失败：网络错误": "Withdraw failed: network error",
@@ -961,6 +962,8 @@
   }
 
   async function sendQueuedNow(sid, queueId) {
+    // 队列“立即发送”（promote）也是真实发送路径：缺 Key 时拦截并引导，不提升队列项。
+    if (blockSendForMissingProviderKey()) return;
     // 原子提升：后端用 CAS 把队列项抢占为 sent 再起运行；失败会自动回滚，
     // 所以这里绝不做"先删本地、再取消、再重发文本"那种会丢消息的动作。
     const result = await api(
@@ -1107,8 +1110,105 @@
    * 发送 / 新建 / 压缩 / 停止
    * ------------------------------------------------------------------ */
 
+  /* ------------------------------------------------------------------ *
+   * 发送前供应商 Key 预检（2026-12-20）
+   *
+   * 真实 router 模式下，用户配置了供应商但没有任何已启用的 Key 时，后端会在运行阶段
+   * 报「无法解析模型供应商」。这里在创建会话 / POST /messages 之前拦截，保留输入框
+   * 草稿、不进入忙碌态，并打开供应商设置引导。
+   * 规则（与后端“优先带 Key 的同模型供应商”一致）：
+   *   - 选中模型可运行 ⇔ 任一「已启用 + 含该模型 + api_key_configured===true」的供应商；
+   *     Key 副本排在无 Key 默认项之后也照样放行。
+   *   - 选中模型没有任何带 Key 的供应商，或所有已启用供应商都没有 Key → 拦截。
+   *   - providerData 未加载 / 非 router（loading/preview/mock/deepseek/opencode）→ 放行。
+   * ------------------------------------------------------------------ */
+
+  function currentProviderData() {
+    try {
+      if (typeof providerData === "undefined" || !providerData) return null;
+      if (providerData.mode !== "router" || !Array.isArray(providerData.configured)) return null;
+      return providerData;
+    } catch (_) { return null; }
+  }
+
+  function providerServesModel(provider, modelId) {
+    if (!provider || provider.enabled === false || !modelId || !Array.isArray(provider.models)) return false;
+    return provider.models.some(item => item === modelId || (item && typeof item === "object" && String(item.id || item.model || "") === modelId));
+  }
+
+  // 返回 null 表示放行；否则返回 { model, providerId, reason } 说明拦截原因。
+  function providerKeyBlock() {
+    const data = currentProviderData();
+    if (!data) return null;
+    const enabled = data.configured.filter(provider => provider && provider.enabled !== false);
+    const keyed = enabled.filter(provider => provider.api_key_configured === true);
+    const selected = String(A.model || "").trim();
+    const effective = String(resolveModel() || "").trim();
+    let target = effective || selected;
+    if (!target) return keyed.length ? null : { model: "", providerId: "", reason: "no-key" };
+    let serving = enabled.filter(provider => providerServesModel(provider, target));
+    // /api/models 首项（bridge.defaultModel）与当前可见模型不同步时：请求实际携带的模型若
+    // 不在任何已配置供应商里，再按可见选择核对，避免默认模型缓存差异造成误拦截。
+    if (!serving.length && selected && effective && selected !== effective) {
+      const fallback = enabled.filter(provider => providerServesModel(provider, selected));
+      if (fallback.length) { target = selected; serving = fallback; }
+    }
+    if (serving.some(provider => provider.api_key_configured === true)) return null;
+    if (serving.length) return { model: target, providerId: serving[0].id || "", reason: "provider-no-key" };
+    return { model: target, providerId: "", reason: keyed.length ? "model-no-keyed-provider" : "no-key" };
+  }
+
+  function elementById(id) {
+    try {
+      if (typeof document === "undefined" || typeof document.getElementById !== "function") return null;
+      return document.getElementById(id) || null;
+    } catch (_) { return null; }
+  }
+
+  // 打开供应商配置入口：优先 onboarding 供应商步骤；已在该步骤时不重渲染（保住正在输入的 Key），
+  // 设置页已打开时保持用户当前位置；onboarding 不可用时退回设置页的供应商/模型页。
+  function openProviderSetupForMissingKey() {
+    let providerStep = false;
+    try { providerStep = typeof onboardingStep !== "undefined" && onboardingStep === "provider"; } catch (_) { /* ignore */ }
+    if (providerStep) {
+      const onboardingEl = elementById("onboarding");
+      if (!onboardingEl || onboardingEl.hidden === false) return true;
+    }
+    if (!providerStep) {
+      const settingsEl = elementById("settingsPage");
+      if (settingsEl && settingsEl.hidden === false) return true;
+    }
+    try {
+      if (typeof showApiSetup === "function") {
+        if (typeof onboardingStep !== "undefined") onboardingStep = "provider";
+        showApiSetup();
+        return true;
+      }
+    } catch (e) { warn("show provider setup", e); }
+    try {
+      if (typeof settingsTab !== "undefined") settingsTab = "模型";
+      if (typeof renderSettings === "function") { renderSettings(); return true; }
+      if (typeof window.renderSettings === "function") { window.renderSettings(); return true; }
+    } catch (e) { warn("open provider settings", e); }
+    return false;
+  }
+
+  // 拦截本次真实发送：不创建会话、不 POST、不清空 #prompt、不置忙碌；提示并打开配置引导。
+  function blockSendForMissingProviderKey() {
+    const block = providerKeyBlock();
+    if (!block) return false;
+    // 已忙碌说明有运行在进行：不清掉运行态；空闲时确保发送控件不停在加载态。
+    if (!A.busy) { try { setBusy(false); stopClock(); } catch (e) { warn("reset send state", e); } }
+    say(t("当前模型没有可用的 API Key，请先在供应商设置中配置后再发送。"));
+    openProviderSetupForMissingKey();
+    try { if (typeof window.updateSendControl === "function") window.updateSendControl(); } catch (e) { warn("updateSendControl", e); }
+    return true;
+  }
+
   function installOverrides() {
     window.send = async function bridgeSend(queuedText) {
+      // 真实 router 模式下缺 Key：在创建会话/发送前拦截并引导（保留 prompt 草稿）。
+      if (blockSendForMissingProviderKey()) return;
       const origin = draftContext();
       try {
         return await sendImpl(queuedText);
@@ -1387,6 +1487,8 @@
   }
 
   async function enqueueMessage(sid, text, selected = []) {
+    // 忙碌时追加消息（POST /messages 入队）同样走 Key 预检，避免绕过引导。
+    if (blockSendForMissingProviderKey()) return false;
     let result;
     try {
       result = await api("/api/sessions/" + encodeURIComponent(sid) + "/messages", { method: "POST", body: messageBody(text, selected) });

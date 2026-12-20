@@ -145,6 +145,137 @@ fn open_external_url(url: String) -> Result<(), String> {
         })
 }
 
+/// Open the native system folder picker for the web UI.
+///
+/// The web UI is served from the remote `http://127.0.0.1:8787` origin, where
+/// the browser's own folder picker cannot hand back an absolute directory
+/// path. This command delegates to the OS-native dialog and returns the
+/// selected absolute directory, or `None` when the user cancels.
+#[tauri::command]
+fn pick_folder() -> Result<Option<String>, String> {
+    #[cfg(target_os = "macos")]
+    {
+        pick_folder_macos()
+    }
+    #[cfg(target_os = "windows")]
+    {
+        pick_folder_windows()
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        pick_folder_linux()
+    }
+}
+
+/// Trim picker output; drop trailing path separators except for the root `/`.
+fn normalize_folder_path(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    #[cfg(unix)]
+    let trimmed = {
+        let without_slash = trimmed.trim_end_matches('/');
+        if without_slash.is_empty() {
+            return Some("/".to_string());
+        }
+        without_slash
+    };
+    Some(trimmed.to_string())
+}
+
+#[cfg(target_os = "macos")]
+fn pick_folder_macos() -> Result<Option<String>, String> {
+    let output = Command::new("osascript")
+        .arg("-e")
+        .arg(r#"POSIX path of (choose folder with prompt "选择工作区文件夹")"#)
+        .stdin(Stdio::null())
+        .output()
+        .map_err(|error| format!("failed to launch folder picker: {error}"))?;
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    if !output.status.success() {
+        let combined = format!("{stdout}\n{stderr}");
+        // AppleScript reports a user cancel as error -128 ("User canceled").
+        if combined.contains("-128")
+            || combined.contains("User canceled")
+            || combined.contains("用户已取消")
+        {
+            return Ok(None);
+        }
+        return Err(format!("folder picker failed: {}", combined.trim()));
+    }
+    Ok(normalize_folder_path(&stdout))
+}
+
+#[cfg(target_os = "windows")]
+fn pick_folder_windows() -> Result<Option<String>, String> {
+    let script = r#"
+Add-Type -AssemblyName System.Windows.Forms
+[Console]::OutputEncoding = [System.Text.Encoding]::UTF8
+$dialog = New-Object System.Windows.Forms.FolderBrowserDialog
+$dialog.Description = '选择工作区文件夹'
+$dialog.ShowNewFolderButton = $true
+if ($dialog.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) {
+    [Console]::Out.Write($dialog.SelectedPath)
+}
+"#;
+    let output = Command::new("powershell")
+        .args(["-NoProfile", "-STA", "-Command", script])
+        .stdin(Stdio::null())
+        .output()
+        .map_err(|error| format!("failed to launch folder picker: {error}"))?;
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        return Err(format!("folder picker failed: {}", stderr.trim()));
+    }
+    Ok(normalize_folder_path(&String::from_utf8_lossy(
+        &output.stdout,
+    )))
+}
+
+#[cfg(all(unix, not(target_os = "macos")))]
+fn pick_folder_linux() -> Result<Option<String>, String> {
+    let zenity = Command::new("zenity")
+        .args(["--file-selection", "--directory", "--title=选择工作区文件夹"])
+        .stdin(Stdio::null())
+        .output();
+    match zenity {
+        Ok(output) => return parse_linux_folder_picker("zenity", output),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => return Err(format!("failed to launch zenity: {error}")),
+    }
+    let kdialog = Command::new("kdialog")
+        .args(["--getexistingdirectory", "--title", "选择工作区文件夹"])
+        .stdin(Stdio::null())
+        .output();
+    match kdialog {
+        Ok(output) => parse_linux_folder_picker("kdialog", output),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Err(
+            "no folder picker available: install zenity or kdialog".to_string(),
+        ),
+        Err(error) => Err(format!("failed to launch kdialog: {error}")),
+    }
+}
+
+#[cfg(all(unix, not(target_os = "macos")))]
+fn parse_linux_folder_picker(
+    name: &str,
+    output: std::process::Output,
+) -> Result<Option<String>, String> {
+    if output.status.success() {
+        return Ok(normalize_folder_path(&String::from_utf8_lossy(
+            &output.stdout,
+        )));
+    }
+    // zenity and kdialog exit with status 1 when the user cancels.
+    if output.status.code() == Some(1) {
+        return Ok(None);
+    }
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    Err(format!("{name} folder picker failed: {}", stderr.trim()))
+}
+
 fn primary_bounds(app: &AppHandle) -> (i32, i32, i32, i32) {
     match app.primary_monitor() {
         Ok(Some(monitor)) => {
@@ -327,6 +458,7 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             open_external_url,
+            pick_folder,
             xiaolan_open,
             xiaolan_close,
             xiaolan_set_size,

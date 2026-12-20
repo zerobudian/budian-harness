@@ -257,12 +257,67 @@ function startProviderPresetDraft(kind,siteId){
   if(!preset)return;
   stashProviderForm();
   const site=(preset.sites||[]).find(item=>item.id===siteId)||null;
+  // 先复用已有供应商（内置默认项 / 同站点 / 同预设身份），再到没有匹配时新建 provider-<uuid>；
+  // 否则用户每次点预设都会多出一份同名供应商（曾出现 Key 副本与无 Key 默认项并存）。
+  const existing=findExistingProviderForPreset(kind,site);
+  closeMenu();
+  if(existing){
+    selectSettingsProvider(existing.id);
+    if(settingsDraft){
+      // 保留原 id / api_key_configured / 名称 / 已配置模型，只让用户补充或更新 Key；
+      // 保存走 PUT /api/providers/<原 id>，不产生重复供应商。
+      settingsDraft.preset=settingsDraft.preset||kind;
+      renderSettings();
+      const form=$('providerForm');
+      const field=form&&form.elements?form.elements.key:null;
+      if(field&&typeof field.focus==='function')field.focus();
+      return;
+    }
+  }
   const id='provider-'+randomUUID();
   settingsSelectedProviderId=id;
   settingsDraft={id,preset:kind,name:preset.name,base_url:site?site.base_url:preset.base_url,protocol:preset.protocol||'openai-chat',enabled:true,
     models:preset.models.map(model=>({id:model,name:model,economy_context:false,...presetModelCapability(kind,model)}))};
   closeMenu();renderSettings();
-  $('providerForm').elements[kind==='custom'?'name':'key'].focus();
+  const form=$('providerForm');
+  const field=form&&form.elements?(kind==='custom'?form.elements.name:form.elements.key):null;
+  if(field&&typeof field.focus==='function')field.focus();
+}
+
+// 预设草稿去重：按「内置 id → 同 base_url/站点 → 预设身份（域名/协议/preset 字段）」找已有供应商。
+// 找不到返回 null，调用方仍创建 provider-<uuid>（自定义供应商不参与去重）。
+function providerPresetBaseUrl(provider){
+  return String(provider?.base_url||provider?.url||'').trim().replace(/\/+$/,'').toLowerCase();
+}
+
+function providerMatchesPresetIdentity(kind,provider){
+  if(!provider||!kind||kind==='custom')return false;
+  const id=String(provider.id||''),preset=String(provider.preset||'');
+  const url=providerPresetBaseUrl(provider);
+  if(kind==='deepseek')return id==='deepseek'||preset==='deepseek'||url==='https://api.deepseek.com'||(typeof providerHostname==='function'&&providerHostname(url)==='api.deepseek.com');
+  if(kind==='opencode-go')return id==='opencode-go'||id==='opencode'||preset==='opencode-go'||(typeof isGoProvider==='function'&&isGoProvider(provider));
+  if(kind==='glm')return preset==='glm'||(typeof isGlmProvider==='function'&&isGlmProvider(provider));
+  if(kind==='minimax-mplan')return preset==='minimax-mplan'||(typeof isMiniMaxProvider==='function'&&isMiniMaxProvider(provider)&&url.includes('/anthropic'));
+  if(kind==='minimax')return preset==='minimax'||(typeof isMiniMaxProvider==='function'&&isMiniMaxProvider(provider)&&!url.includes('/anthropic'));
+  return false;
+}
+
+function findExistingProviderForPreset(kind,site){
+  const preset=providerPresetDefinitions[kind];
+  const list=Array.isArray(providerData?.configured)?providerData.configured:[];
+  if(!preset||!list.length)return null;
+  // 1) 预设 id 与已有供应商 id 完全相同：内置 deepseek / opencode-go 默认项直接编辑原 id。
+  const byId=list.find(provider=>provider&&provider.id===kind);
+  if(byId)return byId;
+  // 2) 同 base_url / 同站点视为同一供应商（GLM、MiniMax 的国内站/国外站各算一份）。
+  const target=providerPresetBaseUrl({base_url:site?site.base_url:preset.base_url});
+  if(target){
+    const sameSite=list.filter(provider=>provider&&providerPresetBaseUrl(provider)===target);
+    if(sameSite.length)return sameSite.find(provider=>provider.api_key_configured===true)||sameSite[0];
+  }
+  // 3) 历史副本（provider-<uuid>）按域名/协议/preset 身份认回预设，优先带 Key 的那份。
+  const sameIdentity=list.filter(provider=>providerMatchesPresetIdentity(kind,provider));
+  return sameIdentity.find(provider=>provider.api_key_configured===true)||sameIdentity[0]||null;
 }
 
 function selectSettingsProvider(id){

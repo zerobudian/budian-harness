@@ -38,7 +38,12 @@ from .prompt_guidance import (
 from .providers.base import ChatRequest, Message, Provider, ProviderError
 from .providers.catalog import PRESETS
 from .providers.retry import RetryingProvider
-from .providers.router import ProviderRouter, RouterError
+from .providers.router import (
+    ProviderRouter,
+    RouterError,
+    preferred_model_provider,
+    preferred_model_routes,
+)
 from .questions import QuestionManager
 from .queue import QueueError, QueueRegistry
 from .session_stats import format_tokens
@@ -2188,14 +2193,16 @@ class Runtime:
                     transport_effort = effort
                     if effort in SYNTHETIC_EFFORTS:
                         supported: list[str] = []
-                        for provider_config in (self.provider_router.store.list_providers()
-                                                if self.provider_router is not None else []):
-                            for model_cfg in provider_config.models:
-                                if model_cfg.id == model and model_cfg.efforts:
-                                    supported = list(model_cfg.efforts)
-                                    break
-                            if supported:
-                                break
+                        if self.provider_router is not None:
+                            # 同模型多供应商（默认无 Key + 用户带 Key）时，档位以真正
+                            # 被路由选中的供应商的模型配置为准，避免无 Key 默认项遮住带 Key 项。
+                            preferred = preferred_model_provider(
+                                self.provider_router.store.list_providers(),
+                                model,
+                                getattr(self.provider_router, "secrets", None),
+                            )
+                            if preferred is not None and preferred[1].efforts:
+                                supported = list(preferred[1].efforts)
                         # 行为档的 wire 映射由 model_capabilities 统一决定：
                         # Ultra → high；Persistent → max（缺省退回最高支持档/high）。
                         transport_effort = wire_effort(effort, supported)
@@ -2963,24 +2970,23 @@ class Runtime:
         def label(model: Any) -> str:
             return f"{model.id} {getattr(model, 'name', '') or ''}".lower()
 
-        current_provider = None
-        current_model = None
-        for provider in providers:
-            for model in provider.models:
-                if model.id == current:
-                    current_provider, current_model = provider, model
-                    break
-            if current_model is not None:
-                break
-        if current_model is None:
+        secrets = getattr(router, "secrets", None)
+        # 同模型多供应商时，与路由一致地优先带 Key 供应商，保证「同组」判断落在
+        # 实际提供服务的供应商上（无 Key 默认项不抢占分组）。
+        current_pair = preferred_model_provider(
+            providers, current, secrets, require_enabled=False
+        )
+        if current_pair is None:
             return current
+        current_provider, current_model = current_pair
         if self.UNAUDITED_MODEL_MARKER not in label(current_model):
             return current
 
         candidates = [
             (provider, model)
-            for provider in providers
-            for model in provider.models
+            for provider, model in preferred_model_routes(
+                providers, secrets, require_enabled=False
+            )
             if model.id != current and self.UNAUDITED_MODEL_MARKER not in label(model)
         ]
         if not candidates:

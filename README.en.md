@@ -76,8 +76,11 @@ Source: [`docs/optimization-report.md`](docs/optimization-report.md); verificati
 - Inspector cards (diff, todo, goal, empty-panel actions, trace/thinking hover) now follow theme tokens; intentional accents (send button, switches, progress, Ultra gradient) are kept.
 - Version unified to 1.2.2-1220 across the settings UI, backend health, desktop config, update manifest and SDK; bumped cache versions for the modified stylesheets.
 - Fixed the pre-existing frontend contract test failure caused by the missing `window` in the Node sandbox.
-- Tuned the desktop app's default startup window size to fit screens better.
-- Tuned sidebar layout and width for a tighter, smoother navigation experience.
+- Desktop window now embeds the web UI: the splash page navigates in-window once the backend is ready; only external pages (API key links, GitHub Releases, the website, etc.) open in the system browser.
+- Granted ACL permissions for desktop remote commands (external links, native folder picker, Xiaolan pet); "Add workspace" now launches the system folder picker (manual absolute-path fallback in browsers), and dragging files anywhere shows a full-window overlay (up to 8 images, 10 MB each).
+- Fixed "无法解析模型供应商 / provider has no API key reference configured" runs when duplicate providers exist: routing now prefers the enabled provider with a usable API key for the same model, presets reuse existing providers instead of creating duplicates, and the app guides setup automatically when no key exists (send is intercepted with the draft preserved).
+- Hid the native macOS titlebar text; the sidebar brand is now uppercase BUDIAN HARNESS, the new-chat action is a filled primary button, and nav/footer button proportions follow DeepSeek Harness.
+- Default desktop window is now 1080×720 (min 900×600).
 - Overall experience polish: interaction details and visual consistency.
 - License changed from Apache-2.0 to the Apache 2.0 + NO CLAUDE License (ApacheNC-1.0): keeps the full Apache 2.0 terms (including the patent grant) and adds Section 10 excluding Anthropic, PBC, its affiliates, agents and automated systems it operates; ordinary users and developers are unaffected, and third-party components keep their own licenses.
 

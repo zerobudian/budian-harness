@@ -7,6 +7,7 @@ request; the runtime calls :meth:`Provider.stream` on the resolved adapter.
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Iterable
 from dataclasses import dataclass
 from typing import Any
 from urllib.parse import urlsplit
@@ -41,8 +42,115 @@ def _is_deepseek(provider: ProviderConfig) -> bool:
     return urlsplit(provider.base_url).hostname == DEEPSEEK_HOST
 
 
+def _key_priority(provider: ProviderConfig, secrets: SecretStore | None) -> int:
+    """Rank a duplicate-model candidate by how usable its API key is.
+
+    2 — ``api_key_ref`` is set and a truthy secret is retrievable;
+    1 — ``api_key_ref`` is set but the secret is missing (keep the provider so
+        the regular "API key ... is not configured" error is still raised
+        instead of silently falling back to a keyless provider);
+    0 — no ``api_key_ref`` (e.g. built-in keyless defaults).
+    """
+    ref = getattr(provider, "api_key_ref", None)
+    if not ref:
+        return 0
+    if secrets is not None:
+        try:
+            if secrets.get(ref):
+                return 2
+        except Exception:
+            # A failing secret backend is not a retrievable key; keep the
+            # provider eligible so the normal API-key error can still surface.
+            pass
+    return 1
+
+
+def preferred_model_provider(
+    providers: Iterable[ProviderConfig],
+    model_id: str,
+    secrets: SecretStore | None = None,
+    *,
+    require_enabled: bool = True,
+) -> tuple[ProviderConfig, Any] | None:
+    """Pick which provider should serve ``model_id`` when duplicates exist.
+
+    Built-in keyless defaults and user-added keyed providers can both list the
+    same model id; taking the first match would route to the keyless default
+    and fail with "has no API key reference configured". Preference order:
+
+    1. provider with a non-empty ``api_key_ref`` whose secret is retrievable;
+    2. provider with a non-empty ``api_key_ref`` (missing/blank secret still
+       surfaces the API-key error);
+    3. first match in configuration order.
+
+    With ``secrets=None`` only ``api_key_ref`` presence is considered.
+    Returns ``(provider, model)`` or ``None`` when nothing matches.
+    """
+    best: tuple[ProviderConfig, Any] | None = None
+    best_priority = -1
+    for provider in providers:
+        if require_enabled and not getattr(provider, "enabled", True):
+            continue
+        for model in getattr(provider, "models", ()) or ():
+            if getattr(model, "id", None) != model_id:
+                continue
+            if require_enabled and not getattr(model, "enabled", True):
+                continue
+            priority = _key_priority(provider, secrets)
+            if priority > best_priority:
+                best = (provider, model)
+                best_priority = priority
+                if priority == 2:
+                    # Highest possible priority; ties keep the first match.
+                    return best
+    return best
+
+
+def preferred_model_routes(
+    providers: Iterable[ProviderConfig],
+    secrets: SecretStore | None = None,
+    *,
+    require_enabled: bool = True,
+) -> list[tuple[ProviderConfig, Any]]:
+    """Return one preferred ``(provider, model)`` per model id.
+
+    Model ids keep their first-seen configuration order so listings/catalogs
+    built from this stay stable, while each model's metadata comes from the
+    provider that :func:`preferred_model_provider` would route it to.
+    """
+    available = [
+        provider
+        for provider in providers
+        if not require_enabled or getattr(provider, "enabled", True)
+    ]
+    model_ids: list[str] = []
+    seen: set[str] = set()
+    for provider in available:
+        for model in getattr(provider, "models", ()) or ():
+            if require_enabled and not getattr(model, "enabled", True):
+                continue
+            model_id = getattr(model, "id", None)
+            if not model_id or model_id in seen:
+                continue
+            seen.add(model_id)
+            model_ids.append(model_id)
+    routes: list[tuple[ProviderConfig, Any]] = []
+    for model_id in model_ids:
+        picked = preferred_model_provider(
+            available, model_id, secrets, require_enabled=require_enabled
+        )
+        if picked is not None:
+            routes.append(picked)
+    return routes
+
+
 class ProviderRouter:
-    """Select the first enabled provider that serves an exact model id."""
+    """Select the enabled provider that serves an exact model id.
+
+    When several providers serve the same model (for example a keyless built-in
+    default plus a user-added keyed provider), the keyed provider wins; see
+    :func:`preferred_model_provider`.
+    """
 
     def __init__(
         self,
@@ -121,22 +229,18 @@ class ProviderRouter:
 
     def output_limit(self, model_id: str) -> int | None:
         """Configured output token ceiling for a model, if any (P2-06)."""
-        for provider in self.store.list_providers():
-            if not provider.enabled:
-                continue
-            for model in provider.models:
-                if model.id == model_id and model.enabled:
-                    return model.output
-        return None
+        candidate = preferred_model_provider(
+            self.store.list_providers(), model_id, self.secrets
+        )
+        return candidate[1].output if candidate is not None else None
 
     def _find_route(self, model_id: str):
-        for provider in self.store.list_providers():
-            if not provider.enabled:
-                continue
-            for model in provider.models:
-                if model.id == model_id and model.enabled:
-                    return provider, model
-        raise RouterError(f"No enabled provider serves model: {model_id}")
+        candidate = preferred_model_provider(
+            self.store.list_providers(), model_id, self.secrets
+        )
+        if candidate is None:
+            raise RouterError(f"No enabled provider serves model: {model_id}")
+        return candidate
 
     def _api_key(self, provider: ProviderConfig) -> str:
         ref = provider.api_key_ref

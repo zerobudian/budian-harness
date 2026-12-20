@@ -725,3 +725,117 @@
     height: 28px;
   }
 }
+
+/* ---------- Sidebar proportions (DSH parity) ----------
+ * Appended last so these scoped rules beat the compact sidebar geometry above
+ * and the legacy home/chat-mode overrides in the other sheets: every selector
+ * carries #app > .sidebar and nothing relies on importance overrides. Flat
+ * token surfaces only; no glass, blur or translucent layers. The brand text
+ * stays lowercase in the markup and is presented uppercase by the stylesheet;
+ * the primary "new chat" action becomes a filled, centered, rounded button.
+ */
+#app > .sidebar .home-brand {
+  min-height: 52px;
+  padding: 0 12px;
+}
+#app > .sidebar .home-brand .brand {
+  gap: 10px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+#app > .sidebar .home-brand .budian {
+  width: 24px;
+  height: 24px;
+}
+
+#app > .sidebar .side-main {
+  padding: 10px 10px 12px;
+}
+
+#app > .sidebar .new-chat {
+  position: relative;
+  justify-content: center;
+  height: 40px;
+  min-height: 40px;
+  gap: 10px;
+  margin: 0 0 6px;
+  padding: 0 12px;
+  border: 0;
+  border-radius: var(--zd-radius-lg, 12px);
+  background: var(--zd-surface-hover, var(--zd-hover));
+  color: var(--zd-fg);
+  font-size: var(--zd-text-base, 14px);
+  font-weight: 500;
+  box-shadow: none;
+}
+#app > .sidebar .new-chat:hover,
+#app > .sidebar .new-chat:focus-visible {
+  border: 0;
+  background: var(--zd-selected, var(--zd-hover));
+  color: var(--zd-fg);
+  box-shadow: none;
+}
+#app > .sidebar .new-chat svg {
+  width: 17px;
+  height: 17px;
+  flex: none;
+}
+#app > .sidebar .new-chat kbd {
+  position: absolute;
+  right: 10px;
+  margin: 0;
+  color: var(--zd-fg-subtlest);
+  font-size: var(--zd-text-xs, 10px);
+  font-weight: 400;
+  white-space: nowrap;
+}
+
+#app > .sidebar .side-entry {
+  height: 36px;
+  min-height: 36px;
+  gap: 10px;
+  margin: 0 0 2px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: var(--zd-radius-sm, 8px);
+  background: transparent;
+  color: var(--zd-fg);
+  font-size: var(--zd-text-base, 14px);
+  font-weight: 400;
+}
+#app > .sidebar .side-entry:hover,
+#app > .sidebar .side-entry:focus-visible {
+  background: var(--zd-hover);
+  color: var(--zd-fg);
+}
+#app > .sidebar .side-entry svg {
+  width: 17px;
+  height: 17px;
+  flex: none;
+}
+
+#app > .sidebar .side-footer {
+  gap: 8px;
+  padding: 8px 10px;
+}
+#app > .sidebar .side-footer > button:first-child {
+  min-height: 36px;
+  gap: 10px;
+  padding: 0 10px;
+  font-size: var(--zd-text-base, 14px);
+}
+#app > .sidebar .side-footer > button:first-child svg {
+  width: 17px;
+  height: 17px;
+  flex: none;
+}
+
+/* Touch keeps the primary action comfortable at 44px; the compact 36px touch
+ * rows above (side-entry, nav-label, footer settings) already match DSH. */
+@media (hover: none) and (pointer: coarse) {
+  #app > .sidebar .new-chat {
+    height: 44px;
+    min-height: 44px;
+  }
+}

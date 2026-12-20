@@ -110,6 +110,8 @@ if (typeof i18nRegister === 'function') i18nRegister({
   '工具已获准':'Tool approved','工具请求已拒绝':'Tool request denied','已提交选择，代理继续工作':'Choice submitted; the agent continues',
   '工作区绝对路径':'Absolute workspace path','会话将在该目录下运行；路径需已存在。':'Sessions run in this directory; the path must already exist.','使用此工作区':'Use this workspace',
   '工作区已添加':'Workspace added','工作区已切换':'Workspace switched','工作区暂无可引用文件':'No files in this workspace yet','已保存':'Saved','模型配置已保存':'Model config saved','请输入绝对路径':'Enter an absolute path',
+  '文件或图片拖动到此处即可添加':'Drag files or images here to add them','图片限制：最多 8 张，每张 10MB':'Image limit: up to 8 images, 10 MB each',
+  '无法打开文件夹选择器，请手动输入路径':'Could not open the folder picker. Enter the path manually.',
   '创建失败：{detail}':'Create failed: {detail}','未知错误':'Unknown error','已创建：{path}':'Created: {path}','已选择：{path}':'Selected: {path}','创建失败：无法连接后端':'Create failed: cannot reach the backend',
   '无法创建会话以设定目标':'Could not create a session to set the goal','请按这个新目标继续：\n{goal}':'Continue with this new goal:\n{goal}',
   '消息已排队，子代理下一轮收到':'Message queued; the sub-agent gets it next turn','子代理已被唤醒':'Sub-agent woken up','发送失败：{message}':'Send failed: {message}',
@@ -3618,7 +3620,9 @@ function workspaceLabel(name){
   return raw;
 }
 function openWorkspaceDialog(){
-  const currentPath=String(homeWorkspace||'');
+  // 只有绝对路径才适合预填；「不点 AI」这类工作区别名不是路径，留空让用户输入。
+  const current=String(homeWorkspace||'').trim();
+  const currentPath=current.startsWith('/')?current:'';
   dialog(t('添加工作区'),'<form id="workspacePathForm" class="dialog-content"><label class="field">'+t('工作区绝对路径')+'<input id="workspacePath" name="path" type="text" required placeholder="/Users/you/project" value="'+escapeHTML(currentPath)+'" autocomplete="off" spellcheck="false"></label><p class="quiet">'+t('会话将在该目录下运行；路径需已存在。')+'</p><div class="actions"><button class="primary" type="submit">'+t('使用此工作区')+'</button></div></form>');
   setTimeout(()=>{const field=$('workspacePath');if(field){field.focus();field.select();}},30);
 }
@@ -3631,9 +3635,58 @@ function addWorkspaceName(name) {
   try{localStorage.setItem('budian-workspaces',JSON.stringify(workspaceNames));}catch{}
   renderFeed();toast(t('工作区已添加'));
 }
-function chooseWorkspaceFolder() {
-  // 浏览器只能拿到目录名，拿不到绝对路径；改为显式路径输入，交给后端校验。
-  openWorkspaceDialog();
+// 规整工作区路径：去空白；去掉末尾斜杠（根目录 '/'、'\\' 与 Windows 盘符根 'C:\\' 保留）。
+// 系统文件夹选择器返回的是 OS 路径（macOS/Linux 以 '/' 开头，Windows 可能是 'C:\\...'），
+// 这里不做 startsWith('/') 限制；该限制只用于浏览器手动输入框的回退校验。
+function normalizeWorkspacePath(raw){
+  let path=String(raw==null?'':raw).trim();
+  if(!path)return '';
+  if(path==='/'||path==='\\')return path;
+  if(/^[A-Za-z]:[\\/]$/.test(path))return path;
+  path=path.replace(/[\\/]+$/,'');
+  return path||'/';
+}
+// 切换工作区的共享落地逻辑：手动输入的绝对路径与桌面端原生选择器共用一套效果。
+function applyWorkspacePath(raw){
+  const path=normalizeWorkspacePath(raw);
+  if(!path)return '';
+  if(!workspaceNames.includes(path))workspaceNames.push(path);
+  homeWorkspace=path;
+  window.budianWorkspacePath=path;
+  textPreview=null;
+  notifyActiveSession();
+  try{localStorage.setItem('budian-workspaces',JSON.stringify(workspaceNames));}catch{}
+  // 同一工作区列表由后端共享给局域网设备；这里只记忆已存在的目录，失败不影响本地切换。
+  fetch('/api/workspaces',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({path,create:false})}).catch(()=>{});
+  closeDialog();renderStrip();renderSessions();renderFeed();toast(t('工作区已切换'));
+  return path;
+}
+// 桌面壳（Tauri）桥：与 dist/xiaolan.js、dist/external-links.js 使用同一探测方式。
+function tauriInvoke(){
+  try{
+    const internals=window.__TAURI_INTERNALS__;
+    if(internals&&typeof internals.invoke==='function')return (cmd,args)=>internals.invoke(cmd,args);
+    const legacy=window.__TAURI__&&window.__TAURI__.core;
+    if(legacy&&typeof legacy.invoke==='function')return (cmd,args)=>legacy.invoke(cmd,args);
+  }catch(_){}
+  return null;
+}
+async function chooseWorkspaceFolder() {
+  const invoke=tauriInvoke();
+  if(!invoke){
+    // 浏览器只能拿到目录名，拿不到绝对路径；改为显式路径输入，交给后端校验。
+    openWorkspaceDialog();
+    return;
+  }
+  try{
+    const picked=await invoke('pick_folder');
+    if(picked===null||picked===undefined||picked==='')return; // 用户取消选择：静默返回
+    applyWorkspacePath(picked);
+  }catch(_){
+    // 旧版桌面壳没有该命令等情况：提示并回退到手动输入，不让「添加工作区」无响应。
+    toast(t('无法打开文件夹选择器，请手动输入路径'));
+    openWorkspaceDialog();
+  }
 }
 function referenceName(ref) {
   if(typeof ref==='string')return ref;
@@ -3704,16 +3757,9 @@ document.addEventListener('submit',event=>{
     case 'modelForm': {const p=providers[providerIndex],index=Number(form.dataset.index),name=data.get('name');if(index===-1)p.models.push(name);else p.models[index]=name;Object.assign(configFor(name),{context:Number(data.get('context')),image:data.has('image'),search:data.has('search'),efforts:[...efforts]});renderSettings();toast(t('模型配置已保存'));break;}
     case 'workspacePathForm': {
       const raw=String(data.get('path')||'').trim();
+      // 浏览器回退的手动输入仍要求绝对路径（桌面端原生选择器返回的路径不经过这里）。
       if(!raw.startsWith('/')){toast(t('请输入绝对路径'));$('workspacePath')?.focus();break;}
-      if(!workspaceNames.includes(raw))workspaceNames.push(raw);
-      homeWorkspace=raw;
-      window.budianWorkspacePath=raw;
-      textPreview=null;
-      notifyActiveSession();
-      try{localStorage.setItem('budian-workspaces',JSON.stringify(workspaceNames));}catch{}
-      // 同一工作区列表由后端共享给局域网设备；这里只记忆已存在的目录，失败不影响本地切换。
-      fetch('/api/workspaces',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({path:raw,create:false})}).catch(()=>{});
-      closeDialog();renderStrip();renderSessions();renderFeed();toast(t('工作区已切换'));break;
+      applyWorkspacePath(raw);break;
     }
     case 'workspaceForm': current().workspace=data.get('name');$('workspaceStatus').textContent=data.get('name');textPreview=null;notifyActiveSession();closeDialog();renderFeed();break;
     case 'workspaceCreateForm': {
@@ -3935,34 +3981,68 @@ statusHost?.addEventListener('focusin',event=>{
   if(event.target.closest('.top-task')&&!document.querySelector('.top-task')?.hidden){statusPreviewOpen=true;renderStatusPreview('task');document.querySelector('.top-task')?.setAttribute('aria-expanded','true');}
 });
 let draggedEffort;
-document.addEventListener('dragstart',event=>{draggedEffort=event.target.dataset.effort;});
+let fileDragDepth=0;
+// 只有从系统/浏览器拖入文件时 dataTransfer.types 才包含 'Files'；档位重排是 text/plain，
+// 不能触发文件浮层，也不会被这里拦截。
+function isFileDrag(event){
+  const transfer=event&&event.dataTransfer;
+  if(!transfer)return false;
+  try{return Array.from(transfer.types||[]).includes('Files');}catch(_){return false;}
+}
+function closestTarget(event,selector){
+  const target=event&&event.target;
+  return target&&typeof target.closest==='function'?target.closest(selector):null;
+}
+function showFileDropOverlay(){
+  document.documentElement.dataset.fileDrop='true';
+  const overlay=$('fileDropOverlay');
+  if(overlay)overlay.setAttribute('aria-hidden','false');
+}
+function hideFileDropOverlay(){
+  fileDragDepth=0;
+  delete document.documentElement.dataset.fileDrop;
+  const overlay=$('fileDropOverlay');
+  if(overlay)overlay.setAttribute('aria-hidden','true');
+}
+document.addEventListener('dragstart',event=>{
+  const target=event&&event.target;
+  draggedEffort=target&&target.dataset?target.dataset.effort:undefined;
+});
+document.addEventListener('dragenter',event=>{
+  if(!isFileDrag(event))return;
+  fileDragDepth+=1;
+  showFileDropOverlay();
+});
 document.addEventListener('dragover',event=>{
-  const effortTarget=event.target.closest('[data-effort]');
+  const effortTarget=closestTarget(event,'[data-effort]');
   if(effortTarget){event.preventDefault();return;}
-  const dropZone=event.target.closest('#feed,#conversation,#prompt,#composerArea');
-  if(dropZone&&event.dataTransfer&&Array.from(event.dataTransfer.types||[]).includes('Files')){
-    event.preventDefault();
-    event.dataTransfer.dropEffect='copy';
-    document.documentElement.dataset.fileDrop='true';
-  }
+  if(!isFileDrag(event))return;
+  event.preventDefault();
+  try{if(event.dataTransfer)event.dataTransfer.dropEffect='copy';}catch(_){}
+  showFileDropOverlay();
 });
 document.addEventListener('dragleave',event=>{
-  if(event.target.closest('#feed,#conversation,#prompt,#composerArea')&&event.relatedTarget===null)delete document.documentElement.dataset.fileDrop;
+  // 离开窗口时 relatedTarget 为 null；其余情况靠进入/离开计数器判断是否真正离开。
+  const leavingWindow=!event||event.relatedTarget===null||event.relatedTarget===undefined;
+  fileDragDepth=Math.max(0,fileDragDepth-1);
+  if(leavingWindow||fileDragDepth===0)hideFileDropOverlay();
 });
+document.addEventListener('dragend',()=>{draggedEffort=undefined;hideFileDropOverlay();});
+window.addEventListener('blur',hideFileDropOverlay);
 document.addEventListener('drop',event=>{
-  const effortDrop=event.target.closest('[data-effort]');
-  if(effortDrop)return; // 交给下面的档位拖拽逻辑
-  const dropZone=event.target.closest('#feed,#conversation,#prompt,#composerArea');
+  const effortDrop=closestTarget(event,'[data-effort]');
+  if(effortDrop){hideFileDropOverlay();return;} // 交给下面的档位拖拽逻辑，不劫持
   const files=event.dataTransfer&&event.dataTransfer.files?Array.from(event.dataTransfer.files):[];
-  if(!dropZone||!files.length)return;
+  if(!files.length){hideFileDropOverlay();return;}
+  // 文件可以落在窗口任意位置（侧栏、右栏、设置页或弹窗内），统一加入输入框引用。
   event.preventDefault();
-  delete document.documentElement.dataset.fileDrop;
-  const input=$('prompt');
+  hideFileDropOverlay();
   document.dispatchEvent(new CustomEvent('budian-files',{detail:files}));
-  input.focus();
+  const input=$('prompt');
+  if(input&&typeof input.focus==='function')input.focus();
 });
 document.addEventListener('drop',event=>{
-  const target=event.target.closest('[data-effort]');if(!target||!draggedEffort)return;
+  const target=closestTarget(event,'[data-effort]');if(!target||!draggedEffort)return;
   event.preventDefault();const to=efforts.indexOf(target.dataset.effort);efforts.splice(efforts.indexOf(draggedEffort),1);efforts.splice(to,0,draggedEffort);
   const nodes=Array.from($('efforts').children);efforts.forEach(e=>$('efforts').append(nodes.find(n=>n.dataset.effort===e)));
 });
