@@ -15,7 +15,7 @@ let openedSettings=false;
 const ctx={t:s=>s,i18nRegister(){},renderStrip(){},escapeHTML:s=>String(s).replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;').replaceAll('"','&quot;'),
  icon:()=>'',button:(action,label)=>`<button data-do="${action}">${label}</button>`,
  model:'deepseek-flash',effort:'max',efforts:['low','high','max','ultra'],providers:[],providerIndex:0,
- document:{querySelector:selector=>selector==='.thinking-slider'?slider:null},$:id=>nodes[id],settingsTab:'',renderSettings(){openedSettings=true;}};
+ document:{querySelector:selector=>selector==='.thinking-slider'?slider:null},$:id=>nodes[id],settingsTab:'',renderSettings(){openedSettings=true;},window:{}};
 vm.createContext(ctx);
 const end=source.lastIndexOf('\nloadProviderData();');assert.ok(end>0);
 vm.runInContext(names+'\n'+source.slice(0,end)+'\nthis.api={pickerContents,updatePickerEffort,handleModelPickerAction,providerData,shortModelName};',ctx);

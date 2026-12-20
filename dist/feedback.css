@@ -56,7 +56,7 @@
   overflow: hidden;
   border: 1px solid color-mix(in srgb, var(--ink) 11%, transparent);
   border-radius: 14px;
-  background: var(--panel);
+  background: var(--overlay);
   color: var(--ink);
   box-shadow:
     0 1px 0 rgba(255, 255, 255, .62) inset,
@@ -68,7 +68,7 @@
 
 @supports (backdrop-filter: blur(1px)) {
   .toast-item {
-    background: color-mix(in srgb, var(--panel) 88%, transparent);
+    background: color-mix(in srgb, var(--overlay) 88%, transparent);
     -webkit-backdrop-filter: blur(18px) saturate(1.25);
     backdrop-filter: blur(18px) saturate(1.25);
   }
@@ -216,12 +216,12 @@ dialog#dialog {
   overflow: hidden;
   border: 1px solid color-mix(in srgb, var(--ink) 11%, transparent);
   border-radius: 22px;
-  background: var(--panel);
+  background: var(--overlay);
   color: var(--ink);
   box-shadow:
     0 1px 0 rgba(255, 255, 255, .56) inset,
-    0 32px 90px -24px rgba(13, 18, 34, .48),
-    0 12px 32px -12px rgba(13, 18, 34, .18);
+    0 32px 90px -24px rgba(0, 0, 0, .46),
+    0 12px 32px -12px rgba(0, 0, 0, .16);
 }
 
 dialog#dialog[open] {
@@ -235,15 +235,15 @@ dialog#dialog:has(.goal-edit-dialog) { width: min(720px, calc(100vw - 28px)); }
 dialog#dialog:has(.skill-install-dialog) { width: min(440px, calc(100vw - 28px)); }
 
 dialog#dialog::backdrop {
-  background: rgba(14, 18, 30, .44);
+  background: rgba(0, 0, 0, .42);
   -webkit-backdrop-filter: blur(7px) saturate(.94);
   backdrop-filter: blur(7px) saturate(.94);
   animation: dialog-backdrop-in 200ms ease-out both;
 }
 
 @supports not ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
-  dialog#dialog::backdrop { background: rgba(14, 18, 30, .56); }
-  .toast-item { background: var(--panel); }
+  dialog#dialog::backdrop { background: rgba(0, 0, 0, .52); }
+  .toast-item { background: var(--overlay); }
 }
 
 :root[data-theme="dark"] dialog#dialog {
@@ -254,7 +254,7 @@ dialog#dialog::backdrop {
     0 12px 32px -12px rgba(0, 0, 0, .42);
 }
 
-:root[data-theme="dark"] dialog#dialog::backdrop { background: rgba(4, 6, 12, .64); }
+:root[data-theme="dark"] dialog#dialog::backdrop { background: rgba(0, 0, 0, .64); }
 
 :root[data-theme="dark"] .toast-item {
   border-color: color-mix(in srgb, var(--ink) 15%, transparent);
@@ -446,7 +446,7 @@ dialog#dialog .field textarea,
 dialog#dialog .field-control {
   min-height: 38px;
   border-radius: 10px;
-  background: var(--panel);
+  background: var(--overlay);
 }
 
 dialog#dialog .field input:focus-visible,
