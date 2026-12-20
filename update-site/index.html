@@ -30,13 +30,25 @@
     <article>
       <h1>budian harness 更新检查</h1>
       <p>供客户端每日读取版本号与更新日志；机器可读清单位于 <a href="latest.json">latest.json</a>。</p>
-      <div class="version" id="version">1.2.1-1220</div>
+      <div class="version" id="version">1.2.2-1220</div>
       <h2>当前发布</h2>
       <p>发布日期：<code>2026-12-20</code></p>
       <p>源码提交：<code>3f2b2da22c31da655a9e5d3e0efb722283a3abfd</code></p>
       <p>源码包 sha256：<code>6344da56c525899fd72007115e7b0862fc411e8e736080b376be634b9fcabda4</code></p>
       <h2>更新日志</h2>
       <div id="changelog">
+        <div class="entry">
+          <strong>1.2.2-1220</strong> <span class="meta">2026-12-20</span>
+          <ul>
+            <li>统一浮层与弹窗配色：权限/工作区菜单、提问卡片、时间线预览、状态气泡、弹窗与 toast 改为中性浮层色（浅色白、深色中性灰），深色下不再发蓝</li>
+            <li>右侧检查器内部卡片（diff、待办、目标、空面板、追踪/思考行悬停）同步改用主题色；保留发送按钮、开关、进度、Ultra 渐变等强调色</li>
+            <li>版本号统一为 1.2.2-1220：设置页、后端健康检查、桌面配置、更新清单与 SDK 对齐；修改过的样式资源缓存版本号同步提升</li>
+            <li>修复前端契约测试在 Node 沙箱缺少 window 的既有失败</li>
+            <li>桌面端默认启动窗口尺寸调优，打开时窗口大小更合适</li>
+            <li>侧边栏布局与宽度调优，导航更紧凑顺手</li>
+            <li>整体体验优化：细节交互与视觉一致性打磨</li>
+          </ul>
+        </div>
         <div class="entry">
           <strong>1.2.1-1220</strong> <span class="meta">2026-12-20</span>
           <ul>

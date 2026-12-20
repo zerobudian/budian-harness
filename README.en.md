@@ -76,6 +76,9 @@ Source: [`docs/optimization-report.md`](docs/optimization-report.md); verificati
 - Inspector cards (diff, todo, goal, empty-panel actions, trace/thinking hover) now follow theme tokens; intentional accents (send button, switches, progress, Ultra gradient) are kept.
 - Version unified to 1.2.2-1220 across the settings UI, backend health, desktop config, update manifest and SDK; bumped cache versions for the modified stylesheets.
 - Fixed the pre-existing frontend contract test failure caused by the missing `window` in the Node sandbox.
+- Tuned the desktop app's default startup window size to fit screens better.
+- Tuned sidebar layout and width for a tighter, smoother navigation experience.
+- Overall experience polish: interaction details and visual consistency.
 
 ### 1.2.1-1220
 
