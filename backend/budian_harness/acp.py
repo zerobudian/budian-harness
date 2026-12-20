@@ -29,7 +29,7 @@ from .turn_projection import TurnProjection
 logger = logging.getLogger(__name__)
 
 PROTOCOL_VERSION = 1
-VERSION = "0.1.0"
+VERSION = "1.2.2-1220"
 MAX_TOOL_RESULT_CHARS = 20_000
 
 PARSE_ERROR = -32700

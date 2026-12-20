@@ -1,6 +1,6 @@
 [project]
 name = "budian-harness-backend"
-version = "0.1.0"
+version = "1.2.2-1220"
 description = "Budian Harness local runtime: sessions, streaming providers, tools and agents"
 license = { text = "Apache-2.0" }
 requires-python = ">=3.12"

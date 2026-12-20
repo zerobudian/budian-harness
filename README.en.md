@@ -6,7 +6,7 @@
 
 A lightweight local runtime that optimizes the agent and the substrate together.
 
-Current UI version: **1.2.1-1220**
+Current UI version: **1.2.2-1220**
 
 - **Model efficiency** — delta-only prompt updates, handoff compaction and per-model 384K economy mode.
 - **Tool safety** — real execution, approvals, interruption and replay.
@@ -69,6 +69,13 @@ Supports model/effort selection, session management, streaming, approvals/questi
 Source: [`docs/optimization-report.md`](docs/optimization-report.md); verification record: [`docs/ui-qa/final-qa-report.md`](docs/ui-qa/final-qa-report.md).
 
 ## Changelog
+
+### 1.2.2-1220
+
+- Unified overlay and dialog palette: permission/workspace menus, question cards, timeline previews, status popovers, dialogs and toasts now use neutral overlay tokens (white in light, neutral gray in dark) instead of the old blue-tinted surfaces.
+- Inspector cards (diff, todo, goal, empty-panel actions, trace/thinking hover) now follow theme tokens; intentional accents (send button, switches, progress, Ultra gradient) are kept.
+- Version unified to 1.2.2-1220 across the settings UI, backend health, desktop config, update manifest and SDK; bumped cache versions for the modified stylesheets.
+- Fixed the pre-existing frontend contract test failure caused by the missing `window` in the Node sandbox.
 
 ### 1.2.1-1220
 
