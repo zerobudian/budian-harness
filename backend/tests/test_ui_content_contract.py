@@ -105,7 +105,7 @@ def test_agreement_is_formal_and_preserves_existing_facts():
 
 def test_release_version_is_shared_by_settings_and_about():
     settings = _read("settings-page.js")
-    assert "const APP_VERSION='1.2.2-1220';" in settings
+    assert "const APP_VERSION='1.2.3-1220';" in settings
     assert "'正式版 · 版本 {version}'" in settings
 
     basic = _function_body(settings, "renderBasicSettings")
@@ -116,7 +116,7 @@ def test_release_version_is_shared_by_settings_and_about():
 
     # The version has one source in dist; no stale internal version display remains.
     text = _all_user_facing_text()
-    assert text.count("1.2.2-1220") == 1
+    assert text.count("1.2.3-1220") == 1
     for stale in (
         "0.1.0",
         "1.0.0",

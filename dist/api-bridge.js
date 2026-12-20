@@ -447,7 +447,10 @@
   function maybeScroll() {
     try {
       const feed = document.getElementById("feed");
-      if (feed) feed.scrollTop = feed.scrollHeight;
+      if (!feed) return;
+      // 用户手动上滑后不要再被拽回底部；只在接近底部时保持自动跟随。
+      if (feed.scrollHeight - feed.clientHeight - feed.scrollTop > 48) return;
+      feed.scrollTop = feed.scrollHeight;
     } catch (_) { /* noop */ }
   }
 

@@ -12,7 +12,7 @@
   <link rel="stylesheet" href="usage-page.css?v=20261216b">
   <link rel="stylesheet" href="zd-tokens.css?v=20261216c">
 <link rel="stylesheet" href="zd-home-shell.css?v=20261220d">
-  <link rel="stylesheet" href="zd-conversation.css?v=20261216e">
+  <link rel="stylesheet" href="zd-conversation.css?v=20261220a">
   <link rel="stylesheet" href="zd-composer.css?v=20261217f">
   <link rel="stylesheet" href="feedback.css?v=20261220a">
   <link rel="stylesheet" href="remote-control.css?v=20261217d">
@@ -22,8 +22,8 @@
   <script defer src="session-stats.js?v=20261214c"></script>
   <script defer src="client-store.js?v=20261218c"></script>
   <script defer src="client-router.js?v=20261218c"></script>
-  <script defer src="app.js?v=20261220d"></script>
-  <script defer src="api-bridge.js?v=20261220d"></script>
+  <script defer src="app.js?v=20261220e"></script>
+  <script defer src="api-bridge.js?v=20261220e"></script>
   <script defer src="xiaolan.js?v=20261218c"></script>
   <script defer src="model-picker.js?v=20261220d"></script>
   <script defer src="greeting.js?v=20261214d"></script>
@@ -57,7 +57,7 @@
       </div>
     </header>
     <div class="stage" id="stage">
-      <nav class="timeline" id="timeline" aria-label="快速定位" data-i18n-aria="Quick navigation"></nav><div class="feed" id="feed"><div id="conversation" class="conversation"></div></div>
+      <nav class="timeline" id="timeline" aria-label="快速定位" data-i18n-aria="Quick navigation"></nav><div class="feed" id="feed"><div id="conversation" class="conversation"></div></div><button type="button" id="scrollBottom" class="scroll-bottom" aria-label="回到底部" title="回到底部" data-i18n-aria="Back to bottom" data-i18n-title="Back to bottom" hidden><span data-icon="down"></span></button>
       <section id="home" class="home" hidden>
         <div class="home-intro"><span class="budian greeting-mascot" aria-hidden="true"></span><h1 id="greeting"><span class="greeting-measure" aria-hidden="true">今天要构建些什么呢？</span><span class="greeting-visible">今天要构建些什么呢？</span></h1></div>
       </section>

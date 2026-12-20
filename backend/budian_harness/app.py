@@ -98,7 +98,7 @@ from .tools.state import (
 if TYPE_CHECKING:  # pragma: no cover - typing only
     from .providers import Provider
 
-VERSION = "1.2.2-1220"
+VERSION = "1.2.3-1220"
 logger = logging.getLogger(__name__)
 
 

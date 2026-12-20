@@ -33,6 +33,7 @@ if command -v node >/dev/null 2>&1; then
   node scripts/test-desktop-ux.mjs
   node scripts/test-provider-key-guard.mjs
   node scripts/test-send-control.mjs
+  node scripts/test-scroll-follow.mjs
 else
   echo "SKIP: frontend contracts require node"
 fi

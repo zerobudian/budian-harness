@@ -1229,3 +1229,31 @@
 body.image-lightbox-open {
   overflow: hidden;
 }
+
+/* 2026-12-20 一键置底：向上翻阅对话时出现在输入区上方，点击回到最新内容。 */
+#app .scroll-bottom {
+  position: absolute;
+  right: 22px;
+  bottom: calc(var(--zd-composer-dock-height, 112px) + 14px);
+  z-index: 6;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 38px;
+  height: 38px;
+  padding: 0;
+  border: 1px solid var(--zd-border);
+  border-radius: 999px;
+  background: var(--zd-popover);
+  color: var(--zd-fg);
+  box-shadow: var(--zd-shadow-menu);
+  cursor: pointer;
+  transition: transform .15s ease, background .15s ease;
+}
+#app .scroll-bottom:hover { background: var(--zd-surface-hover); transform: translateY(-1px); }
+#app .scroll-bottom:focus-visible { outline: 2px solid var(--zd-focus-ring); outline-offset: 2px; }
+#app .scroll-bottom svg { width: 18px; height: 18px; }
+#app .scroll-bottom[hidden] { display: none; }
+@media (max-width: 650px) {
+  #app .scroll-bottom { right: 14px; bottom: calc(var(--zd-composer-dock-height, 126px) + 10px); width: 36px; height: 36px; }
+}

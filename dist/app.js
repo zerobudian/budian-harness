@@ -871,6 +871,21 @@ function notifyActiveSession(){
 function isNearScrollEnd(node,threshold=32) {
   return node.scrollHeight-node.clientHeight-node.scrollTop<=threshold;
 }
+// 2026-12-20 一键置底 + 自动跟随：用户停在底部时新内容自动跟随滚动；
+// 手动向上翻阅后暂停跟随并显示「回到底部」按钮，点按立即回到最新内容。
+const FEED_FOLLOW_THRESHOLD=48;
+function updateScrollBottomButton(){
+  const feed=$('feed'),button=$('scrollBottom');
+  if(!feed||!button)return;
+  const away=feed.scrollHeight-feed.clientHeight-feed.scrollTop;
+  button.hidden=isHome||away<=FEED_FOLLOW_THRESHOLD;
+}
+function scrollFeedToBottom(){
+  const feed=$('feed');
+  if(!feed)return;
+  feed.scrollTop=feed.scrollHeight;
+  updateScrollBottomButton();
+}
 function renderRunTrace(message,key,extraLive=false) {
   const steps=Array.isArray(message.tools)?message.tools:[];
   if(!steps.length)return '';
@@ -1991,11 +2006,13 @@ function renderFeed() {
     }
   };
   $('feed').onscroll=()=>{
+    updateScrollBottomButton();
     if($('feed').scrollTop<=80&&!window.__budianApiBridgeDebug?.state?.replaying)loadEarlierFeed();
   };
   if(!replaying)updateSendControl();
   if(!replaying){renderSessions();renderStrip();renderInspector();}
   if(!isHome&&!replaying)feed.scrollTop=follow?feed.scrollHeight:scrollTop;
+  updateScrollBottomButton();
 }
 // 快速索引预览取第一句：按句末标点截断，无标点时取整段（换行折叠为空格）。
 function firstSentence(text){
@@ -3949,6 +3966,7 @@ let statusPreviewPointerDownOpen=false;
   const sync=()=>{
     const height=dock.getBoundingClientRect().height;
     stage.style.setProperty('--zd-composer-dock-height',height.toFixed(1)+'px');
+    updateScrollBottomButton();
     if(isHome||!atBottom)return;
     if(feed.scrollHeight-feed.clientHeight-feed.scrollTop>1)feed.scrollTop=feed.scrollHeight;
   };
@@ -4104,6 +4122,13 @@ document.addEventListener('budian:session-stats-close',event=>{
   destroySessionStats();
   if(tab==='stats'){tab='task';renderInspector();}
 });
+(function initScrollBottomButton(){
+  const feed=$('feed'),button=$('scrollBottom');
+  if(!feed||!button)return;
+  feed.addEventListener('scroll',updateScrollBottomButton,{passive:true});
+  button.addEventListener('click',scrollFeedToBottom);
+  window.addEventListener('resize',updateScrollBottomButton);
+})();
 icons();renderFeed();updateDrawers();
 document.documentElement.dataset.motionReady="true";
 

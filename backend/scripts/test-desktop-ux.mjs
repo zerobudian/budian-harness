@@ -58,7 +58,7 @@ test('index.html ships the overlay markup, 3 icon tiles, copy and the stylesheet
   assert.match(html, /<link rel="stylesheet" href="file-drop\.css\?v=20261220d">/);
   assert.ok(html.indexOf('file-drop.css') < html.indexOf('</head>'), 'stylesheet link must be in <head>');
   assert.ok(exists('dist/file-drop.css'), 'dist/file-drop.css is missing');
-  assert.ok(html.includes('app.js?v=20261220d'), 'app.js cache-bust query should be bumped with the change');
+  assert.ok(html.includes('app.js?v=20261220e'), 'app.js cache-bust query should be bumped with the change');
   // Placed at the end of <body> so it sits above the app without affecting layout.
   assert.ok(html.indexOf('id="fileDropOverlay"') > html.indexOf('id="dialog"'), 'overlay should be near end of body');
   assert.ok(html.indexOf('id="fileDropOverlay"') < html.indexOf('</body>'));

@@ -6,7 +6,7 @@
 
 A lightweight local runtime that optimizes the agent and the substrate together.
 
-Current UI version: **1.2.2-1220**
+Current UI version: **1.2.3-1220**
 
 - **Model efficiency** — delta-only prompt updates, handoff compaction and per-model 384K economy mode.
 - **Tool safety** — real execution, approvals, interruption and replay.
@@ -69,6 +69,12 @@ Supports model/effort selection, session management, streaming, approvals/questi
 Source: [`docs/optimization-report.md`](docs/optimization-report.md); verification record: [`docs/ui-qa/final-qa-report.md`](docs/ui-qa/final-qa-report.md).
 
 ## Changelog
+
+### 1.2.3-1220
+
+- Polished some experience details and fixed known bugs.
+- Jump to bottom: a "Back to bottom" button appears while scrolling through earlier messages; click to jump to the latest message.
+- Auto-follow: new messages scroll down automatically while you stay at the bottom; scrolling up pauses it, and returning to the bottom resumes it (web and desktop).
 
 ### 1.2.2-1220
 

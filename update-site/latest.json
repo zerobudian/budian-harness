@@ -2,8 +2,8 @@
   "schema": 1,
   "product": "budian-harness",
   "channel": "stable",
-  "version": "1.2.2-1220",
-  "released_at": "2026-12-20T15:46:02+08:00",
+  "version": "1.2.3-1220",
+  "released_at": "2026-12-20T16:25:00+08:00",
   "commit": "8490a61fffc2862954b8d028dd26fcffba3ab433",
   "source": {
     "type": "github-archive",
@@ -14,6 +14,15 @@
     "sha256": "fcc03daa18f02658b8dd22a85036724de10e105c7f70a41e85c55596490b827d"
   },
   "changelog": [
+    {
+      "version": "1.2.3-1220",
+      "date": "2026-12-20",
+      "changes": [
+        "优化了一些体验，修复了已知 bug",
+        "一键置底：向上翻阅对话时出现「回到底部」按钮，点击立即回到最新消息",
+        "自动跟随：停留在底部时新消息自动向下滚动；手动上滑后暂停，回到最底部后恢复（网页端与桌面端一致）"
+      ]
+    },
     {
       "version": "1.2.2-1220",
       "date": "2026-12-20",
