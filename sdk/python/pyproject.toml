@@ -7,7 +7,7 @@ name = "budian-harness-sdk"
 version = "1.2.2-1220"
 description = "Thin Python SDK for the budian-harness exec JSONL interface"
 requires-python = ">=3.9"
-license = { text = "Apache-2.0" }
+license = { text = "ApacheNC-1.0 (Apache 2.0 + NO CLAUDE)" }
 dependencies = []
 
 [tool.setuptools.packages.find]

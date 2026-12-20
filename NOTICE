@@ -1,8 +1,14 @@
 budian harness
 Copyright 2026 zerobudian
 
-This product is licensed under the Apache License, Version 2.0.
+This product is licensed under the Apache 2.0 + NO CLAUDE License
+(ApacheNC-1.0; SPDX: LicenseRef-ApacheNC-1.0).
 See the LICENSE file for the full license text.
+
+ApacheNC-1.0 is the Apache License, Version 2.0 terms plus Section 10
+("Exclusion of Anthropic"): everyone except Anthropic, PBC and its affiliates
+and agents receives the Apache-2.0 grants. It is a modified license, not the
+Apache License 2.0, and is not OSI-approved.
 
 This product includes the following third-party components:
 
@@ -15,5 +21,13 @@ This product includes the following third-party components:
   Licensed under the SIL Open Font License, Version 1.1.
   License text: third_party/fonts/Inter-OFL.txt
 
+- ZCode UI (Apache License 2.0)
+  Portions of the web UI in dist/ are adapted from ZCode's UI source; see the
+  source notes in dist/ui.css, dist/model-picker.css, dist/zd-tokens.css,
+  dist/zd-home-shell.css, dist/zd-conversation.css and dist/zd-composer.css.
+  Those portions remain available under the Apache License, Version 2.0
+  (reproduced in LICENSE) to all recipients; Section 10 of ApacheNC-1.0 does
+  not restrict rights in those portions.
+
 Third-party components remain under their respective licenses. Nothing in this
-project's Apache-2.0 license alters the terms of those components.
+project's license alters the terms of those components.

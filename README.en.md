@@ -79,6 +79,7 @@ Source: [`docs/optimization-report.md`](docs/optimization-report.md); verificati
 - Tuned the desktop app's default startup window size to fit screens better.
 - Tuned sidebar layout and width for a tighter, smoother navigation experience.
 - Overall experience polish: interaction details and visual consistency.
+- License changed from Apache-2.0 to the Apache 2.0 + NO CLAUDE License (ApacheNC-1.0): keeps the full Apache 2.0 terms (including the patent grant) and adds Section 10 excluding Anthropic, PBC, its affiliates, agents and automated systems it operates; ordinary users and developers are unaffected, and third-party components keep their own licenses.
 
 ### 1.2.1-1220
 
@@ -172,4 +173,4 @@ The project is provided as-is; read the in-app agreement key points (lawful use,
 
 ## License
 
-This project is licensed under the [Apache License 2.0](LICENSE). Third-party components (agent-browser and the Inter font) are covered in [NOTICE](NOTICE).
+This project is licensed under the [Apache 2.0 + NO CLAUDE License (ApacheNC-1.0)](LICENSE): the full Apache License 2.0 terms (including its express patent grant) plus Section 10, "Exclusion of Anthropic" — everyone except Anthropic, PBC, its affiliates, agents acting for it, and automated systems it operates receives the Apache-2.0 grants. Ordinary users and developers are unaffected. This is a modified license, not the Apache License 2.0, and is not OSI-approved. Third-party components (agent-browser and the Inter font) remain under their own licenses; see [NOTICE](NOTICE).

@@ -93,6 +93,7 @@ BUDIAN_HTTPS=1 ./start.sh
 - 桌面端默认启动窗口尺寸调优，打开时窗口大小更合适。
 - 侧边栏布局与宽度调优，导航更紧凑顺手。
 - 整体体验优化：细节交互与视觉一致性打磨。
+- 许可证由 Apache-2.0 变更为 Apache 2.0 + NO CLAUDE（ApacheNC-1.0）：保留完整 Apache 2.0 条款（含专利授权），新增第 10 条排除 Anthropic, PBC 及其关联方、代理与自动化系统；普通用户与开发者用法不变，第三方组件许可不变。
 
 ### 1.2.1-1220
 
@@ -186,4 +187,4 @@ BUDIAN_HTTPS=1 ./start.sh
 
 ## 许可证
 
-本项目采用 [Apache License 2.0](LICENSE)。第三方组件（agent-browser、Inter 字体）的许可见 [NOTICE](NOTICE)。
+本项目采用 [Apache 2.0 + NO CLAUDE License（ApacheNC-1.0）](LICENSE)：完整 Apache License 2.0 条款（含专利授权）加上第 10 条「排除 Anthropic」——除 Anthropic, PBC 及其关联方、代理与由其运营的自动化系统外，任何人可照常使用、修改和分发；普通用户与开发者不受影响。这是修改过的许可，不是 Apache License 2.0，也非 OSI 认可的开源许可。第三方组件（agent-browser、Inter 字体）仍按其各自许可，见 [NOTICE](NOTICE)。
