@@ -987,6 +987,25 @@ class Runtime:
         self.bus.publish(session_id, event)
         return event
 
+    def _append_with_checkpoint(
+        self,
+        session_id: str,
+        event_type: str,
+        data: dict[str, Any],
+        *,
+        checkpoint: dict[str, Any],
+    ) -> tuple[dict[str, Any], dict[str, Any]]:
+        """Persist an adjacent event and checkpoint atomically, then notify."""
+        if _EVENT_SINK.get() is not None:
+            # 并行只读缓冲上下文不应调用；保守退回既有顺序路径。
+            event = self._append(session_id, event_type, data)
+            return event, ckpt.save_checkpoint(self.store, **checkpoint)
+        event, saved = self.store.append_event_with_checkpoint(
+            session_id, event_type, data, checkpoint=checkpoint,
+        )
+        self.bus.publish(session_id, event)
+        return event, saved
+
     def _publish_compaction_event(
         self, session_id: str, event_type: str, data: dict[str, Any],
     ) -> None:
@@ -2233,25 +2252,28 @@ class Runtime:
     ) -> dict[str, Any]:
         # 调用方持有会话锁，且 run 行已创建；本方法只负责发出 run.started 与起 task。
         self._untrusted_output_sessions.discard(session_id)
-        self._append(session_id, "run.started", {
-            "run_id": run["id"],
-            "model": model,
-            "effort": effort,
-            "mode": mode,
-            "user_message_id": message_id,
-            "command": command,
-            "plan_mode": plan_mode,
-            "resume_count": int(resume_count),
-            "resume_of": resume_of,
-        })
-        ckpt.save_checkpoint(
-            self.store,
-            run_id=run["id"],
-            session_id=session_id,
-            phase="preparing",
-            resume_count=int(resume_count),
-            plan_mode=bool(plan_mode),
-            mode=str(mode or "approval"),
+        self._append_with_checkpoint(
+            session_id,
+            "run.started",
+            {
+                "run_id": run["id"],
+                "model": model,
+                "effort": effort,
+                "mode": mode,
+                "user_message_id": message_id,
+                "command": command,
+                "plan_mode": plan_mode,
+                "resume_count": int(resume_count),
+                "resume_of": resume_of,
+            },
+            checkpoint={
+                "run_id": run["id"],
+                "session_id": session_id,
+                "phase": "preparing",
+                "resume_count": int(resume_count),
+                "plan_mode": bool(plan_mode),
+                "mode": str(mode or "approval"),
+            },
         )
         if model != session.get("model") or effort != session.get("effort"):
             self.store.update_session(session_id, model=model, effort=effort)
@@ -2882,23 +2904,36 @@ class Runtime:
                     terminal_limit = "output_limit"
                     break
 
-                self._append(session_id, "assistant.message", {
-                    "message_id": current_assistant_id,
-                    "run_id": run_id,
-                    "text": current_text,
-                    "tool_calls": tool_calls,
-                    "tool_calls_after_text": tool_call_after_text,
-                    "model": model,
-                    "effort": effort,
-                    "step": step,
-                    "usage": step_usage,
-                    "thinking_ms": int((asyncio.get_running_loop().time() - step_started) * 1000),
-                    "reasoning": reasoning_summary or None,
-                    "reasoning_tokens": step_reasoning_tokens,
-                    "finish_reason": finish_reason,
-                    "provider_state": current_provider_state,
-                    **reasoning_order,
-                })
+                self._append_with_checkpoint(
+                    session_id,
+                    "assistant.message",
+                    {
+                        "message_id": current_assistant_id,
+                        "run_id": run_id,
+                        "text": current_text,
+                        "tool_calls": tool_calls,
+                        "tool_calls_after_text": tool_call_after_text,
+                        "model": model,
+                        "effort": effort,
+                        "step": step,
+                        "usage": step_usage,
+                        "thinking_ms": int((asyncio.get_running_loop().time() - step_started) * 1000),
+                        "reasoning": reasoning_summary or None,
+                        "reasoning_tokens": step_reasoning_tokens,
+                        "finish_reason": finish_reason,
+                        "provider_state": current_provider_state,
+                        **reasoning_order,
+                    },
+                    checkpoint={
+                        "run_id": run_id,
+                        "session_id": session_id,
+                        "phase": "tool",
+                        "open_call_ids": [str(call.get("id")) for call in tool_calls],
+                        "resume_count": resume_count,
+                        "plan_mode": plan_mode,
+                        "mode": mode,
+                    },
+                )
                 current_persisted = True
                 messages.append(Message(
                     role="assistant",
@@ -2907,16 +2942,6 @@ class Runtime:
                     reasoning_content="".join(reasoning_parts) or None,
                     provider_state=current_provider_state,
                 ))
-                ckpt.save_checkpoint(
-                    self.store,
-                    run_id=run_id,
-                    session_id=session_id,
-                    phase="tool",
-                    open_call_ids=[str(call.get("id")) for call in tool_calls],
-                    resume_count=resume_count,
-                    plan_mode=plan_mode,
-                    mode=mode,
-                )
                 tool_results = await self._execute_tool_calls(
                     tool_calls,
                     session_id=session_id,
@@ -3004,11 +3029,19 @@ class Runtime:
             # Persist the terminal status first: if finish_run fails, the
             # exception path must be the only writer of a terminal event.
             self.store.finish_run(run_id, status="completed", usage=usage_total)
-            self._append(session_id, "run.completed", completed_payload)
-            ckpt.save_checkpoint(
-                self.store, run_id=run_id, session_id=session_id,
-                phase="completed", open_call_ids=[], resume_count=resume_count,
-                plan_mode=plan_mode, mode=mode,
+            self._append_with_checkpoint(
+                session_id,
+                "run.completed",
+                completed_payload,
+                checkpoint={
+                    "run_id": run_id,
+                    "session_id": session_id,
+                    "phase": "completed",
+                    "open_call_ids": [],
+                    "resume_count": resume_count,
+                    "plan_mode": plan_mode,
+                    "mode": mode,
+                },
             )
             context_usage = dict(usage_total)
             context_usage["prompt_tokens"] = last_prompt_tokens

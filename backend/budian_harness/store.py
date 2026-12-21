@@ -386,6 +386,62 @@ class EventStore:
             "created_at": created_at,
         }
 
+    def append_event_with_checkpoint(
+        self,
+        session_id: str,
+        event_type: str,
+        data: dict[str, Any],
+        *,
+        checkpoint: dict[str, Any],
+    ) -> tuple[dict[str, Any], dict[str, Any]]:
+        """Append one event and upsert one checkpoint in the same transaction.
+
+        Both writes commit or roll back together, avoiding a crash window
+        between an adjacent event and its recovery checkpoint while keeping
+        their resulting rows identical to sequential ``append_event`` +
+        ``save_checkpoint`` calls.
+        """
+
+        if checkpoint.get("session_id") != session_id:
+            raise ValueError("checkpoint session_id must match event session_id")
+        event_id = new_id("evt")
+        created_at = utc_now()
+        with self._write_lock:
+            conn = connect(self.db_path)
+            try:
+                conn.execute("BEGIN IMMEDIATE")
+                row = conn.execute(
+                    "SELECT COALESCE(MAX(seq), 0) AS seq FROM events WHERE session_id=?",
+                    (session_id,),
+                ).fetchone()
+                seq = int(row["seq"]) + 1
+                conn.execute(
+                    "INSERT INTO events(session_id, seq, id, type, data, created_at) VALUES(?,?,?,?,?,?)",
+                    (session_id, seq, event_id, event_type, json.dumps(data, ensure_ascii=False), created_at),
+                )
+                conn.execute("UPDATE sessions SET updated_at=? WHERE id=?", (created_at, session_id))
+                from .checkpoints import _write_checkpoint
+
+                saved_checkpoint = _write_checkpoint(conn, **checkpoint)
+                conn.execute("COMMIT")
+            except Exception:
+                conn.execute("ROLLBACK")
+                raise
+            finally:
+                conn.close()
+        self._notify_event_listeners(session_id, seq)
+        return (
+            {
+                "id": event_id,
+                "session_id": session_id,
+                "seq": seq,
+                "type": event_type,
+                "data": data,
+                "created_at": created_at,
+            },
+            saved_checkpoint,
+        )
+
     def list_events(self, session_id: str, *, after_seq: int = 0, limit: int = 500) -> list[dict[str, Any]]:
         limit = max(1, min(limit, 2000))
         conn = connect(self.db_path)
