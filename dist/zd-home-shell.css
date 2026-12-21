@@ -15,13 +15,13 @@
   margin: 0;
   border-radius: 0;
   grid-template-columns:
-    clamp(var(--zd-sidebar-width, 264px), var(--left, 264px), 50%)
+    clamp(0px, var(--left, var(--zd-sidebar-width, 264px)), calc(100vw - 24px))
     minmax(0, 1fr)
     var(--right);
 }
 #app.hide-right {
   grid-template-columns:
-    clamp(var(--zd-sidebar-width, 264px), var(--left, 264px), 50%)
+    clamp(0px, var(--left, var(--zd-sidebar-width, 264px)), calc(100vw - 24px))
     minmax(0, 1fr)
     0;
 }
@@ -46,7 +46,7 @@
   #app,
   #app.hide-right {
     grid-template-columns:
-      clamp(var(--zd-sidebar-width, 264px), var(--left, 264px), 50%)
+      clamp(0px, var(--left, var(--zd-sidebar-width, 264px)), calc(100vw - 24px))
       minmax(0, 1fr);
   }
   #app.hide-left,
@@ -66,6 +66,11 @@
 
 /* ---------- Sidebar ---------- */
 #app > .sidebar {
+  position: relative;
+  z-index: 2;
+  width: 100%;
+  min-width: 0;
+  overflow: hidden;
   margin: 0;
   border: 0;
   border-right: 1px solid var(--zd-border);
@@ -82,6 +87,8 @@
 #app > .sidebar .home-brand .brand {
   gap: 8px;
   min-width: 0;
+  max-width: calc(100% - 36px);
+  overflow: hidden;
   color: var(--zd-fg);
   font-size: var(--zd-text-base, 14px);
   font-weight: 600;
@@ -91,6 +98,62 @@
   width: 24px;
   height: 24px;
   filter: none;
+}
+/* Desktop/web collapse control stays inside the rail instead of floating
+   past the sidebar edge where the main pane covered it. */
+#app > .sidebar .brand-row {
+  display: flex;
+  position: absolute;
+  top: 8px;
+  right: 8px;
+  z-index: 4;
+  align-items: center;
+  justify-content: center;
+  min-height: 0;
+  padding: 0;
+}
+#app > .sidebar .brand-row .icon-btn {
+  width: 30px;
+  height: 30px;
+  border-radius: var(--zd-radius-sm, 8px);
+  color: var(--zd-fg-subtle);
+}
+#app > .sidebar .brand-row .icon-btn:hover,
+#app > .sidebar .brand-row .icon-btn:focus-visible {
+  background: var(--zd-hover);
+  color: var(--zd-fg);
+}
+#app > .sidebar .resize-left {
+  right: 0;
+  width: 10px;
+}
+#app > .sidebar .resize-left::after {
+  content: "";
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  width: 3px;
+  height: 34px;
+  border-radius: 999px;
+  background: var(--zd-fg-subtlest);
+  opacity: 0;
+  transform: translate(-50%, -50%);
+  transition: opacity var(--zd-transition), background-color var(--zd-transition);
+}
+#app > .sidebar .resize-left:hover::after,
+body.resizing-panel #leftGrip::after {
+  background: var(--zd-fg);
+  opacity: 0.7;
+}
+body.resizing-panel,
+body.resizing-panel * {
+  cursor: col-resize;
+  user-select: none;
+}
+@media (hover: none) and (pointer: coarse) {
+  #app > .sidebar .resize-left {
+    display: none;
+  }
 }
 
 #app > .sidebar .side-main {
@@ -593,41 +656,58 @@
 #app.chat-mode > .main > .stage .timeline {
   position: absolute;
   top: 50%;
-  left: 12px;
+  left: 4px;
   z-index: 2;
   display: none;
   flex-direction: column;
   align-items: center;
   justify-content: center;
-  width: 24px;
-  gap: 2px;
-  padding: 0;
+  width: 36px;
+  gap: 1px;
+  padding: 7px 0;
+  border: 1px solid var(--zd-border);
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--zd-popover) 88%, transparent);
+  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.06);
   transform: translateY(-50%);
 }
 #app.chat-mode > .main > .stage .timeline .jump-mark {
   display: grid;
   place-items: center;
-  width: 24px;
-  height: 10px;
+  width: 36px;
+  height: 18px;
   padding: 0;
 }
 #app.chat-mode > .main > .stage .timeline .jump-mark::before {
-  width: 8px;
-  height: 2px;
+  width: 26px;
+  height: 4px;
   border-radius: 999px;
-  background: var(--zd-fg-subtlest);
-  opacity: 1;
+  background: var(--zd-fg-subtle);
+  opacity: 0.6;
   box-shadow: none;
+  transform: scaleX(0.35);
+  transform-origin: center;
+  animation: zd-timeline-wave 2.6s ease-in-out infinite;
+  animation-delay: calc(var(--timeline-index, 0) * -0.18s);
+  transition: background-color var(--zd-transition), opacity var(--zd-transition);
+  will-change: transform;
+}
+@keyframes zd-timeline-wave {
+  0%, 100% { opacity: 0.42; transform: scaleX(0.28); }
+  22% { opacity: 0.92; transform: scaleX(0.95); }
+  45% { opacity: 0.62; transform: scaleX(0.5); }
+  67% { opacity: 0.84; transform: scaleX(0.78); }
+  84% { opacity: 0.5; transform: scaleX(0.4); }
 }
 #app.chat-mode > .main > .stage .timeline .jump-mark:hover::before,
 #app.chat-mode > .main > .stage .timeline .jump-mark:focus-visible::before,
 #app.chat-mode > .main > .stage .timeline .jump-mark.preview-open::before,
 #app.chat-mode > .main > .stage .timeline .jump-mark[aria-expanded="true"]::before {
-  width: 8px;
-  height: 2px;
+  animation: none;
   background: var(--zd-fg);
   opacity: 1;
   box-shadow: none;
+  transform: scaleX(1);
 }
 #app.chat-mode > .main > .stage .timeline .jump-preview {
   position: absolute;
@@ -669,15 +749,25 @@
   display: block;
 }
 
-@container conversation (min-width: 800px) {
+@container conversation (min-width: 600px) {
   #app.chat-mode > .main > .stage .timeline:not([hidden]) {
     display: flex;
+  }
+  #app.chat-mode #conversation.conversation {
+    padding-left: 54px;
   }
 }
 
 @media (max-width: 650px), (hover: none) and (pointer: coarse) and (max-width: 950px) {
   #app.chat-mode > .main > .stage .timeline:not([hidden]) {
     display: none;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  #app.chat-mode > .main > .stage .timeline .jump-mark::before {
+    animation: none;
+    opacity: 0.78;
+    transform: scaleX(0.72);
   }
 }
 

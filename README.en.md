@@ -6,7 +6,7 @@
 
 A lightweight local runtime that optimizes the agent and the substrate together.
 
-Current UI version: **1.2.3-1220**
+Current UI version: **1.2.5-1221**
 
 - **Model efficiency** — delta-only prompt updates, handoff compaction and per-model 384K economy mode.
 - **Tool safety** — real execution, approvals, interruption and replay.
@@ -70,6 +70,20 @@ Source: [`docs/optimization-report.md`](docs/optimization-report.md); verificati
 
 ## Changelog
 
+### 1.2.5-1221
+
+- The model picker now lists only enabled providers that have a configured API key and usable models, instead of always showing DeepSeek / OpenCode.
+- Completed turns automatically collapse their process and keep only the user message, a summary and the final answer; the summary shows total elapsed time, cumulative model reasoning time, edits, shell calls and other stats, and clicking it expands or collapses the whole process.
+- Tightened spacing between tools, reasoning blocks and intermediate messages so each turn reads as one continuous process while keeping user messages and final answers clearly separated.
+- Added many rotating fade-in welcome lines to the desktop splash, continuing to rotate with the wait time while keeping the backend status and timeout notices.
+- Fixed the prompt keeping its expanded height after sending a long message until another character was typed.
+- The model picker no longer hard-caps its list at five rows (all seven OpenCode preset models are visible); only the outer popover scrolls when viewport space is insufficient.
+- Composer status capsules (To Do, Goal, files, activity) now preview their own real-time content and refresh status, timers and file stats every second.
+- The left session sidebar can be drag-resized on desktop and computer web (no fixed 180–440px clamp: it grows with the window up to the edge, collapses on release when dragged very narrow, and remembers the last usable width), collapsed from its own header button and reopened from the topbar; the phone drawer is unchanged.
+- The message quick index is now a wider capsule-shaped voiceprint rail (shown when the conversation pane is at least 600px wide): idle marks ripple in a staggered wave, pause on hover/focus to show the turn preview, and stay still under reduced-motion preferences.
+- Unified the version at 1.2.5-1221 across the macOS arm64 / Intel, Windows and Linux builds.
+- The next release will be a major update — stay tuned.
+
 ### 1.2.3-1220
 
 - Polished some experience details and fixed known bugs.
@@ -89,72 +103,6 @@ Source: [`docs/optimization-report.md`](docs/optimization-report.md); verificati
 - Default desktop window is now 1080×720 (min 900×600).
 - Overall experience polish: interaction details and visual consistency.
 - License changed from Apache-2.0 to the Apache 2.0 + NO CLAUDE License (ApacheNC-1.0): keeps the full Apache 2.0 terms (including the patent grant) and adds Section 10 excluding Anthropic, PBC, its affiliates, agents and automated systems it operates; ordinary users and developers are unaffected, and third-party components keep their own licenses.
-
-### 1.2.1-1220
-
-- Desktop builds now show "Download from GitHub" when an update exists, opening the GitHub Releases page in a new tab; source checkouts keep sha256-verified self-update.
-- macOS bundles use free ad-hoc signing for both Apple Silicon (arm64) and Intel (x64); fixed the PyInstaller `Python.framework` re-signing failure.
-- GitHub Actions now builds four targets from the same version: macOS arm64, macOS Intel, Windows, and Linux deb, all attached to the Release.
-
-### 1.2.0-1219
-
-- Added Ultra Agents Team: every dispatch states background, role, required context, work, and delivery conditions; sub-agents are supervisors and gates and may form subteams within depth/concurrency limits.
-- Added the Assignment workflow: sub-agents auto-report on completion; parents accept or request rework (rework wakes the original agent), with cancel and worktree diff/merge support.
-- Added project roots, session bind/rebind, and isolated git worktrees; startup reconciliation and automatic worktree escalation for concurrent full sub-agents.
-- Recovery and limits: startup recovery/manual resume, structured terminal states and error codes, length continuation, emergency compaction, tool-loop detection, and max steps.
-- Permissions: narrow remembered grants (path, argv/cwd, URL origin, argument hash) and a plan-mode hard gate.
-- Added non-interactive JSONL `exec` and a Python SDK; TurnProjection unifies public events; ACP completes pending tool calls exactly once on cancel/failure and returns usage and turn meta.
-- Added the 12-task eval suite, offline self-test, and deterministic CI checks; docs updated.
-
-### 1.1.5-1218
-
-- Added a "Memory" tab to the inspector for viewing, editing and clearing the current session's user instructions, session rules and experience; scoped per session, with an experience read/write API.
-- Unified client state and routing in the client store/router for more reliable refresh, history navigation, session switching and draft restoration.
-- Context compaction now uses a fixed five-section handoff template and keeps the last 4 turns verbatim; it falls back to a deterministic summary when model output does not match the template.
-- The working-style contract is now injected in English and adds: answer directly and briefly when you can; keep simple or confidently determined answers short; keep tool calls fast and concise without losing quality, and verify anything uncertain with tools.
-- Frontend tests now exercise real behavior scenarios, replacing fragile source-string assertions while keeping necessary safety and performance contracts.
-
-### 1.1.4-1218
-
-- Added the Persistent tier above Ultra: the frontend and ACP declare `persistent`; the backend transports `max` (or the highest supported effort when `max` is unavailable) and injects the persistent workflow prompt with a 24-hour time budget refreshed every 12 hours.
-- Fixed page refresh returning to home from a conversation or settings; the URL now restores the active conversation and settings page.
-- Fixed the opaque white pet frame in dark theme. Xiaolan now ranges 48–72px (default 48, medium preset 64), the settings dialog is centered and aligned, and tool/status bubbles are restored.
-- GLM-5.3 is now text-only; GLM-5.4 gains vision but stays disabled by default (5.3 has 140 USD more quota).
-
-### 1.1.3-1217
-
-- Fixed Ultra falling back to Max after sending a message and reopening the picker. Effort sync, catalog refresh and the local preference now preserve Ultra, including after a page refresh.
-- ACP thought-level options now also declare Ultra; the backend still transports `high` and applies the Ultra prompt tuning.
-
-### 1.1.2-1217
-
-- The selected model, thinking effort and provider are remembered in the browser; refreshing or reopening the page restores the last choice, or falls back to the current available catalog when it is no longer offered.
-
-### 1.1.1-1217
-
-- The Remote Control dialog is now centered on mobile with shared typography, radii, button heights and warning/trust tokens; duplicate notes were removed for a cleaner disabled state.
-- Added internal-CA HTTPS: run the CLI with `--https` or `BUDIAN_HTTPS=1 ./start.sh`. The server generates a certificate for `localhost` and the current LAN IPv4 addresses; each client device must install and trust the CA once. The Remote Control dialog shows an `https://` address and an encryption/CA-trust note in HTTPS mode.
-
-### 1.1.0-1217
-
-- New Remote Control entry beside Settings: reuses the same 8787 service to enable LAN sharing, so phones and desktops can access the same workspaces, conversation list, conversations and chat capabilities after pairing.
-- Pairing code format `XXX-XXX`, valid for 15 minutes, case-insensitive, also accepting 6 characters without a hyphen; automatic/manual refresh never drops connected devices, and each IP gets at most 15 attempts in 15 minutes.
-- Up to 3 devices online by default; adjust the limit, view online devices, disconnect, remember a device for code-free access, or revoke that trust. A disconnected untrusted device must pair again; a trusted one recovers without a code.
-- First enable shows the HTTP plaintext risk warning; paired clients cannot reach local-only auth, provider-key, update and similar endpoints; disabling sharing immediately clears sessions and trust.
-- The shared workspace list persists and syncs across devices; `start.sh` and desktop bind `0.0.0.0` by default, and first-time pairing is no longer rejected as cross-origin in some browsers.
-
-### 1.0.8-1217
-
-- Xiaolan now works on the web: the same settings switch shows a draggable pet inside the page and remembers its position; the desktop app keeps the native pet, and both use the same description.
-- Pet scripts now load as same-origin external files, and only the pet page may be framed by the same origin, keeping the existing security policy intact.
-- The system prompt now includes the current local version (for example `Budian Harness version: 1.0.8-1217`); it never reads the latest remote version.
-- Added the read-only `check_harness_update` tool: the model can fetch the latest version and changelog from the Cloudflare update site and the latest GitHub README, then compare them with the current local version; it does not install or change update state, and returns the remaining source if either one fails.
-
-### 1.0.6-1217
-
-- Built-in browser reuses system Chrome/Chromium, falling back to a Playwright-cached browser or auto-install; the first run prepares the `agent-browser` CLI.
-- Removed 69 historical UI-audit WebP screenshots (~3.1 MB).
-
 ## Documentation
 
 | Doc | Contents |

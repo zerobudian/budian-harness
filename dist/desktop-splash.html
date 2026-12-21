@@ -97,8 +97,27 @@
     letter-spacing: 0;
     text-wrap: balance;
   }
+  .startup-welcome {
+    margin: -8px 0;
+    max-width: 100%;
+    color: var(--ink);
+    font-size: 13px;
+    line-height: 1.6;
+    letter-spacing: .01em;
+    text-wrap: balance;
+    opacity: 0;
+    transform: translateY(4px);
+    transition: opacity .55s ease, transform .55s ease;
+  }
+  .startup-welcome.is-visible {
+    opacity: 1;
+    transform: translateY(0);
+  }
   @media (max-width: 650px) { .startup-name { font-size: 15px; } }
-  @media (prefers-reduced-motion: reduce) { .spinner { animation-duration: 2.4s; } }
+  @media (prefers-reduced-motion: reduce) {
+    .spinner { animation-duration: 2.4s; }
+    .startup-welcome { transition: none; transform: none; }
+  }
 </style>
 </head>
 <body>
@@ -109,6 +128,7 @@
       <span class="spinner" id="spinner" aria-hidden="true"></span>
       <span id="status">loading</span>
     </div>
+    <p class="startup-welcome" id="welcome"></p>
     <p class="startup-note" id="note" hidden></p>
   </main>
 <script src="assets/xiaolan-ui.js"></script>
@@ -117,7 +137,93 @@
     const BACKEND = 'http://127.0.0.1:8787';
     const started = Date.now();
     const note = document.getElementById('note');
+    const welcome = document.getElementById('welcome');
     let noteMode = '';
+    let welcomeTimer = null;
+    let welcomeFadeTimer = null;
+    let welcomeOrder = [];
+    let welcomeIndex = 0;
+    let welcomeCurrent = '';
+    let welcomeStopped = false;
+    const WELCOME_LINES = [
+      '请坐和放宽，本鱼正在为您准备 budian harness。',
+      '有朋自远方来，不亦乐乎。',
+      '请耐心等待片刻，工作台马上就好。',
+      '首次启动需要较长时间，本鱼正在努力准备。',
+      '我们正在为您准备 budian harness。',
+      '正在唤醒本地服务，请稍候片刻。',
+      '后台正在热身，马上进入工作台。',
+      '不必着急，第一碗白饭总要等它煮熟。',
+      '正在整理工作区与模型供应商，请稍候。',
+      '一切就绪后会自动进入对话界面。',
+      '本鱼正在检查启动环境，请再等一小会儿。',
+      '新的一天，从等待 budian harness 启动开始。',
+      '本地服务正在启动，首次可能需要约一分钟。',
+      '本鱼已经就位，只差后台服务准备完成。',
+      '稍等片刻，正在把工具和模型都摆好。',
+      '好饭不怕晚，稳定的工作台值得多等一会儿。',
+      '启动完成后会自动跳转，无需手动刷新。',
+      '正在加载工作区，马上就能开始构建。',
+    ];
+
+    function shuffleWelcome() {
+      const copy = WELCOME_LINES.slice();
+      for (let i = copy.length - 1; i > 0; i -= 1) {
+        const j = Math.floor(Math.random() * (i + 1));
+        [copy[i], copy[j]] = [copy[j], copy[i]];
+      }
+      if (copy.length > 1 && copy[0] === welcomeCurrent) {
+        [copy[0], copy[copy.length - 1]] = [copy[copy.length - 1], copy[0]];
+      }
+      welcomeOrder = copy;
+      welcomeIndex = 0;
+    }
+
+    function nextWelcomeLine() {
+      if (welcomeIndex >= welcomeOrder.length) shuffleWelcome();
+      const line = welcomeOrder[welcomeIndex];
+      welcomeIndex += 1;
+      return line;
+    }
+
+    function showWelcomeLine() {
+      if (welcomeStopped || !welcome) return;
+      welcomeCurrent = nextWelcomeLine();
+      welcome.textContent = welcomeCurrent;
+      welcome.classList.remove('is-visible');
+      if (typeof requestAnimationFrame === 'function') {
+        requestAnimationFrame(function () {
+          if (!welcomeStopped) welcome.classList.add('is-visible');
+        });
+      } else {
+        welcome.classList.add('is-visible');
+      }
+    }
+
+    function rotateWelcome() {
+      if (welcomeStopped || !welcome) return;
+      welcome.classList.remove('is-visible');
+      welcomeFadeTimer = setTimeout(function () {
+        showWelcomeLine();
+      }, 220);
+      welcomeTimer = setTimeout(rotateWelcome, 4200);
+    }
+
+    function startWelcome() {
+      if (!welcome) return;
+      shuffleWelcome();
+      showWelcomeLine();
+      welcomeTimer = setTimeout(rotateWelcome, 4200);
+    }
+
+    function stopWelcome() {
+      welcomeStopped = true;
+      if (typeof clearTimeout === 'function') {
+        clearTimeout(welcomeTimer);
+        clearTimeout(welcomeFadeTimer);
+      }
+      if (welcome) welcome.classList.remove('is-visible');
+    }
 
     function setNote(text, mode) {
       if (mode === noteMode) return;
@@ -136,6 +242,7 @@
         const res = await fetch(BACKEND + '/api/health', { cache: 'no-store' });
         if (res.ok) {
           // 在桌面窗口内进入本地 Web UI；外部页面由 external-links.js 交给系统浏览器。
+          stopWelcome();
           location.replace(BACKEND + '/');
           return;
         }
@@ -149,6 +256,7 @@
       }
       setTimeout(probe, 600);
     }
+    startWelcome();
     probe();
   })();
 </script>

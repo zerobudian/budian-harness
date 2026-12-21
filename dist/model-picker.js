@@ -297,7 +297,7 @@ function modelSupportsEffort(config) {
 function pickerProviders() {
   if(providerData.mode==='router'){
     const claimed=new Set();
-    return (providerData.configured||[]).filter(p=>p.enabled!==false).map(p=>({
+    return (providerData.configured||[]).filter(p=>p&&p.enabled!==false&&p.api_key_configured===true).map(p=>({
       id:p.id,name:p.name,url:p.base_url,models:(p.models||[]).filter(m=>{
         if(m.enabled===false||!m.id||claimed.has(m.id))return false;
         claimed.add(m.id);return true;

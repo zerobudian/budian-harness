@@ -20,7 +20,7 @@ from pathlib import Path
 from typing import Any
 
 PROTOCOL_VERSION = "2024-11-05"
-CLIENT_INFO = {"name": "budian-harness", "version": "1.2.3-1220"}
+CLIENT_INFO = {"name": "budian-harness", "version": "1.2.5-1221"}
 DEFAULT_TIMEOUT = 30.0
 CONFIG_FILE = "mcp_servers.json"
 # stdio transport is newline-delimited: one JSON-RPC message is one line. The

@@ -218,12 +218,12 @@ async function scenarioModelPreference() {
   const providers = [
     {
       id: "p1", name: "P1", base_url: "https://a.example/v1", protocol: "openai-chat",
-      enabled: true,
+      enabled: true, api_key_configured: true,
       models: [{ id: "m1", name: "m1", efforts: ["low", "high"], default_effort: "high", effort_field: "reasoning_effort" }],
     },
     {
       id: "p2", name: "P2", base_url: "https://b.example/v1", protocol: "openai-chat",
-      enabled: true,
+      enabled: true, api_key_configured: true,
       models: [{ id: "m2", name: "m2", efforts: ["low", "medium", "high"], default_effort: "high", effort_field: "reasoning_effort" }],
     },
   ];
@@ -273,7 +273,7 @@ async function scenarioUltraAfterRunStarted() {
     providerData.mode = "router";
     providerData.configured = [{
       id: "p1", name: "P1", base_url: "https://a.example/v1", protocol: "openai-chat",
-      enabled: true,
+      enabled: true, api_key_configured: true,
       models: [{ id: "m1", name: "m1", efforts: ["low", "high", "max"], available_efforts: ["low", "high", "max", "ultra"], default_effort: "high", effort_field: "reasoning_effort" }],
     }];
     providerData.request = null;
@@ -305,7 +305,7 @@ async function scenarioPersistentAfterRunStarted() {
     providerData.mode = "router";
     providerData.configured = [{
       id: "p1", name: "P1", base_url: "https://a.example/v1", protocol: "openai-chat",
-      enabled: true,
+      enabled: true, api_key_configured: true,
       models: [{ id: "m1", name: "m1", efforts: ["low", "high", "max"], available_efforts: ["low", "high", "max", "ultra", "persistent"], default_effort: "high", effort_field: "reasoning_effort" }],
     }];
     providerData.request = null;
@@ -892,7 +892,7 @@ async function scenarioPickerFilteringAndPresets() {
     providerData.mode = "router";
     providerData.configured = [{
       id: "go", name: "OpenCode Go", base_url: "https://opencode.ai/inference/go",
-      protocol: "openai-chat", enabled: true,
+      protocol: "openai-chat", enabled: true, api_key_configured: true,
       models: [
         { id: "deepseek-v4.1-flash", enabled: true },
         { id: "glm-5.3", enabled: true },

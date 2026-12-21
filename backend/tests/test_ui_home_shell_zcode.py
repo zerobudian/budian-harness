@@ -19,6 +19,12 @@ def _read(name: str) -> str:
     return (DIST / name).read_text(encoding="utf-8")
 
 
+def _block(css: str, selector: str) -> str:
+    match = re.search(re.escape(selector) + r"\s*\{([^{}]*)\}", css)
+    assert match, f"missing CSS rule: {selector}"
+    return match.group(1)
+
+
 def test_removed_entries_keep_schedules_and_inspector_stats():
     html = _read("index.html")
     app = _read("app.js")
@@ -147,8 +153,13 @@ def test_home_shell_css_geometry_watermark_timeline_and_scoping():
     assert re.search(r"(?m)^#popover\b", css) is None
     assert "\n.sidebar" not in css and "\n#inspector" not in css
 
-    # 264px sidebar with mobile drawer width, 28/36 rows and 14px group labels.
-    assert "clamp(var(--zd-sidebar-width, 264px), var(--left, 264px), 50%)" in css
+    # Desktop sidebar fills its draggable grid column (free within the window),
+    # while the phone drawer keeps its compact width, rows and group labels.
+    assert "clamp(0px, var(--left, var(--zd-sidebar-width, 264px)), calc(100vw - 24px))" in css
+    assert "width: 100%;" in _block(css, "#app > .sidebar")
+    assert "position: absolute;" in _block(css, "#app > .sidebar .brand-row")
+    assert "display: flex;" in _block(css, "#app > .sidebar .brand-row")
+    assert "width: 10px;" in _block(css, "#app > .sidebar .resize-left")
     assert "width: min(264px, 84vw);" in css
     assert "min-height: var(--zd-list-row, 28px);" in css
     assert "min-height: var(--zd-list-row-touch, 36px);" in css
@@ -188,20 +199,26 @@ def test_home_shell_css_geometry_watermark_timeline_and_scoping():
     assert "min-height: 36px;" in css
     assert "min-height: 40px;" in css
 
-    # Timeline: hidden by default, 24px rail, 8x2 marks, container >=800 and
-    # phone hidden, not the old 5px dots.
+    # Timeline: hidden by default, a 36px glass rail with pill-shaped waveform
+    # marks that pulse in idle state, visible for >=600px containers and hidden
+    # on phones.
     assert "display: none;" in css
-    assert "width: 24px;" in css
-    assert "@container conversation (min-width: 800px)" in css
+    assert "width: 36px;" in css
+    assert "@container conversation (min-width: 600px)" in css
+    assert "@keyframes zd-timeline-wave" in css
     assert "container-name: conversation;" in css
     assert "container-type: inline-size;" in css
     assert "display: flex;" in css
     before = css.split(
         "#app.chat-mode > .main > .stage .timeline .jump-mark::before {", 1
     )[1].split("}", 1)[0]
-    assert "width: 8px;" in before
-    assert "height: 2px;" in before
+    assert "width: 26px;" in before
+    assert "height: 4px;" in before
+    assert "animation: zd-timeline-wave 2.6s ease-in-out infinite;" in before
+    assert "animation-delay: calc(var(--timeline-index, 0) * -0.18s);" in before
     assert "border-radius: 50%" not in before
     assert "#app.chat-mode > .main > .stage .timeline .jump-preview {" in css
     assert "width: 320px;" in css
     assert "font-size: var(--zd-text-base, 14px);" in css
+    app = _read("app.js")
+    assert 'style="--timeline-index:\'+index+\'"' in app

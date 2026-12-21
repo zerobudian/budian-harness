@@ -2237,6 +2237,9 @@
           if (typeof data.text === "string") message.text = data.text;
           message.streaming = false;
           finishThinking(message);
+          if (data.thinking_ms != null && Number.isFinite(Number(data.thinking_ms)) && Number(data.thinking_ms) > 0) {
+            message.thinkingMs = Number(data.thinking_ms);
+          }
           if (data.model) message.model = data.model;
           if (data.usage) message.usage = data.usage;
           if (typeof data.reasoning === "string" && data.reasoning) {

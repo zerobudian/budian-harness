@@ -75,8 +75,8 @@ def test_mobile_picker_uses_the_compact_anchored_popover():
     css = _read("zd-composer.css")
     assert "model-sheet" not in css
     model_list = css.split("#popover.model-popover .picker-model-list", 1)[1].split("}", 1)[0]
-    assert "max-height: 160px;" in model_list
-    assert "overflow-y: auto;" in model_list
+    assert "max-height: none;" in model_list
+    assert "overflow-y: visible;" in model_list
     app = _read("app.js")
     assert "modelSheetRequested" not in app
     legacy = _read("model-picker.css")

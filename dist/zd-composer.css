@@ -518,6 +518,26 @@
 #app .status-preview-open:hover,
 #app .status-preview-open:focus-visible { background: var(--zd-hover); color: var(--zd-fg); outline: none; }
 #app .status-preview-open svg { width: 16px; height: 16px; transform: rotate(180deg); }
+#app .status-preview-detail {
+  margin: 4px 8px 8px;
+  color: var(--zd-fg);
+  font-size: var(--zd-text-sm);
+  line-height: 1.5;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+#app .status-preview-detail small {
+  display: block;
+  margin-bottom: 2px;
+  color: var(--zd-fg-subtle);
+  font-size: var(--zd-text-sm);
+}
+#app .status-preview-empty {
+  padding: 10px 8px;
+  color: var(--zd-fg-subtle);
+  font-size: var(--zd-text-sm);
+  line-height: 1.5;
+}
 
 /* ---------- Queue / references / suggestions ---------- */
 #app #queue {
@@ -1049,13 +1069,13 @@
   cursor: pointer;
 }
 #popover.model-popover .picker-settings-link:hover { background: var(--zd-menu-hover); color: var(--zd-fg); }
-/* Only the model list scrolls on desktop; effort and quota stay put. */
+/* Show every model from the active provider; the popover itself scrolls only
+   when the viewport leaves insufficient room above the composer. */
 #popover.model-popover .picker-model-list {
   min-height: 0;
-  max-height: 160px;
-  overflow-y: auto;
+  max-height: none;
+  overflow-y: visible;
   overscroll-behavior: contain;
-  scrollbar-width: thin;
 }
 #popover.model-popover .picker-model {
   display: flex;

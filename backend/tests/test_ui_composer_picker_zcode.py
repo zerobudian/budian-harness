@@ -108,7 +108,7 @@ def test_toolbar_keeps_28px_controls_28px_brand_send_and_44px_hit_areas():
     assert "$('permission').title=permissionLabel;" in app
 
 
-def test_model_popover_is_288_with_an_independent_model_list_scroller():
+def test_model_popover_is_288_with_a_full_height_model_list():
     css = _read("zd-composer.css")
     old_css = _read("model-picker.css")
     tokens = _read("zd-tokens.css")
@@ -125,8 +125,9 @@ def test_model_popover_is_288_with_an_independent_model_list_scroller():
     models = _block(css, "#popover.model-popover .picker-models")
     assert "overflow-y" not in models
     model_list = _block(css, "#popover.model-popover .picker-model-list")
-    assert "min-height: 0;" in model_list and "max-height: 160px;" in model_list
-    assert "overflow-y: auto;" in model_list
+    assert "min-height: 0;" in model_list and "max-height: none;" in model_list
+    assert "overflow-y: visible;" in model_list
+    assert "max-height: 160px;" not in model_list
     model_row = _block(css, "#popover.model-popover .picker-model")
     assert "min-height: 32px;" in model_row
     assert "white-space: normal;" in _block(css, "#popover.model-popover .picker-model > span:first-child")
@@ -234,9 +235,9 @@ def test_mobile_uses_the_same_compact_anchored_model_popover():
     assert "composerHost.closest('.composer-inner')" in app
     assert "const composerMenu=" in app and "anchor.id==='context'" in app
     assert "pop.style.bottom=(container.height+6)+'px';" not in app
-    # The touch picker keeps the ZCode 288px menu and scrolls the same model list.
+    # The touch picker keeps the ZCode 288px menu and lets all models show.
     assert "width: 288px;" in _block(css, "#popover.model-popover")
-    assert "max-height: 160px;" in _block(css, "#popover.model-popover .picker-model-list")
+    assert "max-height: none;" in _block(css, "#popover.model-popover .picker-model-list")
     assert "max-width: calc(100vw - 24px);" in _block(css, "#popover.model-popover")
     assert "@media (max-width: 650px), (hover: none) and (pointer: coarse)" in css
     picker = _read("model-picker.js")

@@ -41,8 +41,12 @@
   display: none;
 }
 
-/* ZCode history-message 的流式布局：过程段与正文以 12px 交替，动作行贴正文 4px。 */
+/* 过程段与正文紧凑连续排列；最终回答保留略大的上间距，动作行贴正文 4px。 */
 #conversation > .turn.assistant-turn > .turn-slot + .turn-slot {
+  margin-top: 6px;
+}
+
+#conversation > .turn.assistant-turn > .turn-slot.answers-slot.is-final-answer {
   margin-top: 12px;
 }
 
@@ -198,7 +202,7 @@
 #conversation .answers-slot {
   display: flex;
   flex-direction: column;
-  gap: 12px;
+  gap: 6px;
   width: 100%;
 }
 
@@ -620,8 +624,8 @@
 #conversation .run-trace-steps {
   display: flex;
   flex-direction: column;
-  gap: 12px;
-  margin: 12px 0 0;
+  gap: 4px;
+  margin: 6px 0 0;
   padding: 0;
   border-left: 0;
   min-width: 0;
@@ -720,7 +724,7 @@
 
 #conversation .public-reasoning {
   max-height: 240px;
-  margin: 8px 0 0 8px;
+  margin: 4px 0 0 8px;
   padding: 0 0 0 14px;
   overflow: auto;
   border-left: 1px solid var(--zd-border);
@@ -859,12 +863,98 @@
   display: flex;
   flex-direction: column;
   gap: 8px;
-  margin: 8px 0 0;
+  margin: 6px 0 0;
   padding: 12px;
   border: 1px solid var(--zd-border);
   border-radius: var(--zd-radius-lg);
   background: color-mix(in srgb, var(--zd-surface) 40%, transparent);
   min-width: 0;
+}
+
+/* 本轮过程结束后整体折叠：只留摘要和最终回答；点击摘要展开全部过程。 */
+#conversation .assistant-turn[data-turn-process="collapsed"] > .trace-slot,
+#conversation .assistant-turn[data-turn-process="collapsed"] > .answers-slot:not(.is-final-answer),
+#conversation .assistant-turn[data-turn-process="collapsed"] > .deliverables-slot,
+#conversation .assistant-turn[data-turn-process="collapsed"] > .agents-slot {
+  display: none;
+}
+
+#conversation .turn-fold-slot {
+  min-width: 0;
+}
+
+#conversation .turn-fold-summary {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  min-height: 30px;
+  padding: 4px 0;
+  border: 0;
+  border-radius: var(--zd-radius-sm);
+  background: transparent;
+  color: var(--zd-fg-subtle);
+  font: inherit;
+  font-size: var(--zd-text-sm);
+  line-height: 1.45;
+  text-align: left;
+  cursor: pointer;
+}
+
+#conversation .turn-fold-summary:hover {
+  color: var(--zd-fg);
+}
+
+#conversation .turn-fold-summary:focus-visible {
+  outline: 2px solid var(--zd-focus-ring);
+  outline-offset: 1px;
+}
+
+#conversation .turn-fold-state,
+#conversation .turn-fold-chevron {
+  display: inline-flex;
+  flex: none;
+  color: var(--zd-fg-subtle);
+}
+
+#conversation .turn-fold-state svg,
+#conversation .turn-fold-chevron svg {
+  width: 16px;
+  height: 16px;
+}
+
+#conversation .turn-fold-chevron {
+  width: 16px;
+  height: 16px;
+  opacity: 0.7;
+}
+
+#conversation .turn-fold-chevron svg {
+  transition: transform var(--zd-transition);
+}
+
+#conversation .assistant-turn[data-turn-process="expanded"] .turn-fold-chevron svg {
+  transform: rotate(90deg);
+}
+
+#conversation .turn-fold-text {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+#conversation .turn-fold-status {
+  color: var(--zd-fg-subtle);
+  font-weight: 500;
+}
+
+#conversation .turn-fold-action {
+  flex: none;
+  color: var(--zd-fg-subtlest);
+  font-size: var(--zd-text-caption);
 }
 
 #conversation .tool-info .trace-field {

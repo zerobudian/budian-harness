@@ -129,7 +129,14 @@ def test_conversation_visuals_follow_zcode_source():
     assert "text-decoration: underline dotted;" in css
 
     flow = css.split("#conversation > .turn.assistant-turn > .turn-slot + .turn-slot", 1)[1]
-    assert "margin-top: 12px;" in flow.split("}", 1)[0]
+    assert "margin-top: 6px;" in flow.split("}", 1)[0]
+    assert (
+        '#conversation > .turn.assistant-turn > .turn-slot.answers-slot.is-final-answer {'
+        in css
+    )
+    assert "margin-top: 12px;" in css.split(
+        "#conversation > .turn.assistant-turn > .turn-slot.answers-slot.is-final-answer", 1
+    )[1].split("}", 1)[0]
     assert "margin-top: 4px;" in css.split(
         "#conversation > .turn.assistant-turn > .turn-slot.actions-slot", 1
     )[1].split("}", 1)[0]
@@ -170,8 +177,8 @@ def test_conversation_visuals_follow_zcode_source():
         "#conversation .run-trace-chevron {", 1
     )[1].split("}", 1)[0]
     steps = css.split("#conversation .run-trace-steps {", 1)[1].split("}", 1)[0]
-    assert "gap: 12px;" in steps
-    assert "margin: 12px 0 0;" in steps
+    assert "gap: 4px;" in steps
+    assert "margin: 6px 0 0;" in steps
     assert "padding: 0;" in steps
     assert "border-left: 0;" in steps
 
@@ -414,7 +421,8 @@ def test_process_segments_split_when_assistant_text_starts():
     answer_block = _function_body(app, "answerBlockHtml")
     assert 'class="turn-slot trace-slot" data-slot="trace"' in trace
     assert "renderRunTrace(block.payload,block.payload.key,block.live)" in trace
-    assert 'class="turn-slot answers-slot" data-slot="answers"' in answer_block
+    assert 'class="turn-slot answers-slot' in answer_block
+    assert "is-final-answer" in answer_block
     assert "answerSlotHtml(entry)" in answer_block
     assert 'data-flow-key="' in trace and "escapeHTML(block.key)" in trace
     assert 'data-flow-key="answer:' in answer_block
