@@ -515,8 +515,10 @@ def build_diff(old: str, new: str, path: str) -> tuple[int, int, str]:
         return 0, 0, ""
     old_lines = old.splitlines()
     new_lines = new.splitlines()
-    matcher = difflib.SequenceMatcher(None, old_lines, new_lines, autojunk=False)
-    opcodes = matcher.get_opcodes()
+    opcodes = _positional_opcodes_if_safe(old_lines, new_lines)
+    if opcodes is None:
+        matcher = difflib.SequenceMatcher(None, old_lines, new_lines, autojunk=False)
+        opcodes = matcher.get_opcodes()
     plus = minus = 0
     for tag, i1, i2, j1, j2 in opcodes:
         if tag in {"replace", "delete"}:
@@ -531,6 +533,50 @@ def build_diff(old: str, new: str, path: str) -> tuple[int, int, str]:
         f"b/{path}",
     )
     return plus, minus, "\n".join(diff_lines)[:120_000]
+
+
+def _positional_opcodes_if_safe(
+    old_lines: list[str], new_lines: list[str],
+) -> list[tuple[str, int, int, int, int]] | None:
+    """Return SequenceMatcher-compatible opcodes for pure in-place edits.
+
+    Fast path only when both sides have equal length, every line is unique
+    within its own side, and every shared line occurs at the same index.
+    Under those conditions no shifted match can exist, so SequenceMatcher's
+    greedy longest-match blocks are exactly the aligned equal runs separated
+    by ``replace`` runs.  Anything outside this shape (inserts/deletes,
+    duplicates, moves) returns ``None`` and uses SequenceMatcher unchanged.
+    """
+
+    count = len(old_lines)
+    if count != len(new_lines):
+        return None
+    old_positions: dict[str, int] = {}
+    for index, line in enumerate(old_lines):
+        if line in old_positions:
+            return None
+        old_positions[line] = index
+    new_positions: dict[str, int] = {}
+    for index, line in enumerate(new_lines):
+        if line in new_positions:
+            return None
+        new_positions[line] = index
+    for line, index in old_positions.items():
+        new_index = new_positions.get(line)
+        if new_index is not None and new_index != index:
+            return None
+    opcodes: list[tuple[str, int, int, int, int]] = []
+    index = 0
+    while index < count:
+        equal = old_lines[index] == new_lines[index]
+        end = index + 1
+        while end < count and (old_lines[end] == new_lines[end]) == equal:
+            end += 1
+        opcodes.append(
+            ("equal" if equal else "replace", index, end, index, end)
+        )
+        index = end
+    return opcodes
 
 
 _FAST_LINE_BREAK_BYTES = (
