@@ -788,14 +788,14 @@ def _cancel_and_wait(
     if run_id:
         try:
             _post(base, f"/api/runs/{run_id}/cancel", {})
-        except Exception:  # noqa: BLE001 - still poll for a terminal event
+        except Exception:  # noqa: BLE001, S110 - still poll for a terminal event
             pass
     deadline = time.monotonic() + timeout
     events: list[dict] = []
     while True:
         try:
             events = _fetch_events(base, sid)
-        except Exception:  # noqa: BLE001 - keep last snapshot if backend drops
+        except Exception:  # noqa: BLE001, S110 - keep last snapshot if backend drops
             pass
         if not run_id or any(
             event.get("type") in TERMINAL_TYPES
