@@ -97,15 +97,30 @@ def version_is_newer(remote: Any, local: Any) -> bool:
     return bool(remote_key is not None and local_key is not None and remote_key > local_key)
 
 
+_APP_VERSION_CACHE: dict[tuple[str, int, int, int], str | None] = {}
+
+
 def read_app_version(ui_dir: Path | None) -> str | None:
     if ui_dir is None:
         return None
+    path = Path(ui_dir) / "settings-page.js"
     try:
-        source = (Path(ui_dir) / "settings-page.js").read_text(encoding="utf-8")
+        info = path.stat()
+    except OSError:
+        return None
+    key = (str(path), info.st_mtime_ns, info.st_size, info.st_ino)
+    if key in _APP_VERSION_CACHE:
+        return _APP_VERSION_CACHE[key]
+    try:
+        source = path.read_text(encoding="utf-8")
     except OSError:
         return None
     match = re.search(r"const\s+APP_VERSION\s*=\s*['\"]([^'\"]+)['\"]", source)
-    return match.group(1) if match else None
+    version = match.group(1) if match else None
+    if len(_APP_VERSION_CACHE) >= 64:
+        _APP_VERSION_CACHE.clear()
+    _APP_VERSION_CACHE[key] = version
+    return version
 
 
 def _clean_text(value: Any, limit: int) -> str:
