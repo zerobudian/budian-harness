@@ -3887,7 +3887,7 @@ class Runtime:
         elif parsed is None:
             result = ToolResult("工具参数不是合法的 JSON object。", is_error=True)
         else:
-            allowed, detail = await self.permissions.authorize(
+            decision = await self.permissions.authorize(
                 session_id=session_id,
                 run_id=run_id,
                 tool=name,
@@ -3899,6 +3899,8 @@ class Runtime:
                 plan_mode=plan_mode,
                 workspace_resolved=True,
             )
+            allowed, detail = decision
+            approved_scope = getattr(decision, "scope", None)
             if not allowed:
                 result = ToolResult(f"用户未允许该工具调用（{detail}）。", is_error=True)
             else:
@@ -3906,13 +3908,26 @@ class Runtime:
                 if name == "read_file":
                     raw_path = parsed.get("path")
                     if isinstance(raw_path, str) and raw_path.strip():
-                        try:
-                            candidate = Path(raw_path).expanduser()
-                            if not candidate.is_absolute():
-                                candidate = workspace / candidate
-                            pre_resolved = candidate.resolve()
-                        except (OSError, RuntimeError, ValueError):
-                            pre_resolved = None
+                        reusable = (
+                            getattr(approved_scope, "scope_type", None) == "file_path"
+                            and bool(getattr(approved_scope, "rememberable", False))
+                            and not getattr(approved_scope, "reason", "")
+                        )
+                        if reusable:
+                            # _file_scope already checked every component for
+                            # symlinks and rejected ``..`` / directories, so its
+                            # lexical target is the canonical resolved path.
+                            scope_value = getattr(approved_scope, "scope", "")
+                            if isinstance(scope_value, str) and scope_value:
+                                pre_resolved = Path(scope_value)
+                        if pre_resolved is None:
+                            try:
+                                candidate = Path(raw_path).expanduser()
+                                if not candidate.is_absolute():
+                                    candidate = workspace / candidate
+                                pre_resolved = candidate.resolve()
+                            except (OSError, RuntimeError, ValueError):
+                                pre_resolved = None
                 if name == "read_file" and (
                     cached := self._cached_read(
                         workspace, parsed, target=pre_resolved,

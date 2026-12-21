@@ -658,11 +658,6 @@ class ReadFileTool:
             return ToolResult(denied, is_error=True)
         max_bytes = 10_000_000
         try:
-            initial = path.stat()
-            if stat.S_ISDIR(initial.st_mode):
-                return ToolResult(f"这是一个目录，请使用 list_dir：{path}", is_error=True)
-            if not stat.S_ISREG(initial.st_mode):
-                return ToolResult(f"只能读取普通文件：{path}", is_error=True)
             # NONBLOCK prevents opening a FIFO from waiting for a writer. Check
             # the opened descriptor rather than the path to avoid replacement races.
             fd = os.open(path, os.O_RDONLY | getattr(os, "O_NONBLOCK", 0))
@@ -675,6 +670,8 @@ class ReadFileTool:
                 if info.st_size > max_bytes:
                     return ToolResult(f"文件过大（上限 {max_bytes} bytes）：{path}", is_error=True)
                 raw = stream.read(max_bytes + 1)
+        except IsADirectoryError:
+            return ToolResult(f"这是一个目录，请使用 list_dir：{path}", is_error=True)
         except OSError as exc:
             return ToolResult(f"无法读取文件：{path}（{exc}）", is_error=True)
         if len(raw) > max_bytes:

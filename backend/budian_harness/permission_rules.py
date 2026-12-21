@@ -21,6 +21,7 @@ import json
 import os
 import re
 import shlex
+import stat
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -126,6 +127,18 @@ def _has_parent_segment(raw: str) -> bool:
 
 def _symlink_component(raw: Path, base: Path) -> bool:
     """True when any component of the supplied path is a symlink."""
+    return _symlink_component_and_final(raw, base)[0]
+
+
+def _symlink_component_and_final(
+    raw: Path, base: Path,
+) -> tuple[bool, os.stat_result | None]:
+    """Check symlinks and return the final component's lstat when available.
+
+    Callers can use the final lstat mode to answer ``is_dir`` without a second
+    ``stat`` syscall on the common safe path. Missing components behave like
+    ``Path.is_symlink`` (not a symlink) and yield ``None``.
+    """
     try:
         if raw.is_absolute():
             parts = raw.parts[1:]
@@ -133,15 +146,26 @@ def _symlink_component(raw: Path, base: Path) -> bool:
         else:
             parts = [part for part in raw.parts if part not in ("", ".")]
             current = base
+        final_info: os.stat_result | None = None
         for part in parts:
             if part == "..":
-                return True
+                return True, None
             current = current / part
-            if current.is_symlink():
-                return True
+            try:
+                info = os.lstat(current)
+            except OSError:
+                info = None
+            if info is not None and stat.S_ISLNK(info.st_mode):
+                return True, None
+            final_info = info
+        if not parts:
+            try:
+                final_info = os.lstat(current)
+            except OSError:
+                final_info = None
+        return False, final_info
     except (OSError, RuntimeError, ValueError):
-        return True
-    return False
+        return True, None
 
 
 def _file_scope(
@@ -167,7 +191,8 @@ def _file_scope(
     has_parent = _has_parent_segment(raw_text)
     if has_parent:
         reasons.append("路径包含 .. 段")
-    if _symlink_component(raw_path, base):
+    has_symlink, final_info = _symlink_component_and_final(raw_path, base)
+    if has_symlink:
         reasons.append("路径包含符号链接")
 
     if not reasons:
@@ -182,10 +207,13 @@ def _file_scope(
             reasons.append("路径无法解析")
 
     is_directory = False
-    try:
-        is_directory = target.is_dir() or target == base
-    except OSError:
-        is_directory = target == base
+    if not reasons and final_info is not None:
+        is_directory = stat.S_ISDIR(final_info.st_mode) or target == base
+    else:
+        try:
+            is_directory = target.is_dir() or target == base
+        except OSError:
+            is_directory = target == base
     if is_directory:
         reasons.append("不能按目录或整个工作区保存规则")
 
