@@ -82,6 +82,63 @@ def test_checkpoint_session_mismatch_rejected(tmp_path: Path) -> None:
     assert get_checkpoint(store, "run-3") is None
 
 
+def test_multiple_events_and_checkpoint_commit_together(tmp_path: Path) -> None:
+    store, session_id = _store(tmp_path)
+    run = store.create_run(session_id, model="m", effort="high")
+    run_id = run["id"]
+    events, checkpoint = store.append_events_with_checkpoint(
+        session_id,
+        [
+            ("assistant.message", {"message_id": "a1"}),
+            ("tool.call", {"tool_call_id": "c1", "name": "read_file"}),
+        ],
+        checkpoint={
+            "run_id": run_id,
+            "session_id": session_id,
+            "phase": "tool",
+            "open_call_ids": ["c1"],
+        },
+    )
+    assert [event["type"] for event in events] == ["assistant.message", "tool.call"]
+    assert events[1]["seq"] == events[0]["seq"] + 1
+    persisted = store.list_events(session_id)
+    assert [event["id"] for event in persisted[-2:]] == [event["id"] for event in events]
+    stored = get_checkpoint(store, run_id)
+    assert stored == checkpoint
+    assert stored["last_event_seq"] == events[-1]["seq"]
+    assert stored["phase"] == "tool"
+    assert stored["open_call_ids"] == ["c1"]
+
+
+def test_multiple_event_checkpoint_failure_rolls_back_all(tmp_path: Path) -> None:
+    store, session_id = _store(tmp_path)
+    baseline = [item["id"] for item in store.list_events(session_id)]
+    with pytest.raises(TypeError):
+        store.append_events_with_checkpoint(
+            session_id,
+            [
+                ("assistant.message", {"message_id": "a1"}),
+                ("tool.call", {"tool_call_id": "c1"}),
+            ],
+            checkpoint={"session_id": session_id},
+        )
+    assert [item["id"] for item in store.list_events(session_id)] == baseline
+
+
+def test_empty_event_batch_rejected(tmp_path: Path) -> None:
+    store, session_id = _store(tmp_path)
+    with pytest.raises(ValueError):
+        store.append_events_with_checkpoint(
+            session_id,
+            [],
+            checkpoint={
+                "run_id": "run-empty",
+                "session_id": session_id,
+                "phase": "tool",
+            },
+        )
+
+
 class _OneReadProvider:
     name = "scripted"
 
@@ -118,13 +175,14 @@ async def test_runtime_uses_atomic_event_checkpoint_pairs(tmp_path: Path) -> Non
     settings = Settings(data_dir=data_dir, provider="mock", serve_ui=False)
     store = EventStore(tmp_path / "runtime.sqlite3")
     pairs: list[tuple[str, str | None]] = []
-    original = store.append_event_with_checkpoint
+    original_many = store.append_events_with_checkpoint
 
-    def wrapped(session_id, event_type, data, *, checkpoint):
-        pairs.append((event_type, checkpoint.get("phase")))
-        return original(session_id, event_type, data, checkpoint=checkpoint)
+    def wrapped_many(session_id, events, *, checkpoint):
+        for event_type, _data in events:
+            pairs.append((event_type, checkpoint.get("phase")))
+        return original_many(session_id, events, checkpoint=checkpoint)
 
-    store.append_event_with_checkpoint = wrapped  # type: ignore[method-assign]
+    store.append_events_with_checkpoint = wrapped_many  # type: ignore[method-assign]
     runtime = Runtime(
         store, _OneReadProvider(), settings,
         default_model="m", model_contexts={"m": 100000},
@@ -142,7 +200,11 @@ async def test_runtime_uses_atomic_event_checkpoint_pairs(tmp_path: Path) -> Non
 
     assert ("run.started", "preparing") in pairs
     assert ("assistant.message", "tool") in pairs
+    assert ("tool.call", "tool") in pairs
     assert ("tool.result", "after_tool") in pairs
     assert ("run.completed", "completed") in pairs
     events = store.list_events(session["id"])
+    assert [event["type"] for event in events].count("tool.call") == 1
     assert [event["type"] for event in events].count("tool.result") == 1
+    types = [event["type"] for event in events]
+    assert types.index("assistant.message") < types.index("tool.call") < types.index("tool.result")

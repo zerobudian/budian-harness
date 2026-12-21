@@ -402,10 +402,25 @@ class EventStore:
         ``save_checkpoint`` calls.
         """
 
+        events, saved_checkpoint = self.append_events_with_checkpoint(
+            session_id, [(event_type, data)], checkpoint=checkpoint,
+        )
+        return events[0], saved_checkpoint
+
+    def append_events_with_checkpoint(
+        self,
+        session_id: str,
+        events: list[tuple[str, dict[str, Any]]],
+        *,
+        checkpoint: dict[str, Any],
+    ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+        """Append ordered events and one checkpoint in a single transaction."""
+
+        if not events:
+            raise ValueError("events must not be empty")
         if checkpoint.get("session_id") != session_id:
             raise ValueError("checkpoint session_id must match event session_id")
-        event_id = new_id("evt")
-        created_at = utc_now()
+        written: list[dict[str, Any]] = []
         with self._write_lock:
             conn = connect(self.db_path)
             try:
@@ -414,11 +429,24 @@ class EventStore:
                     "SELECT COALESCE(MAX(seq), 0) AS seq FROM events WHERE session_id=?",
                     (session_id,),
                 ).fetchone()
-                seq = int(row["seq"]) + 1
-                conn.execute(
-                    "INSERT INTO events(session_id, seq, id, type, data, created_at) VALUES(?,?,?,?,?,?)",
-                    (session_id, seq, event_id, event_type, json.dumps(data, ensure_ascii=False), created_at),
-                )
+                seq = int(row["seq"])
+                created_at = ""
+                for event_type, data in events:
+                    seq += 1
+                    event_id = new_id("evt")
+                    created_at = utc_now()
+                    conn.execute(
+                        "INSERT INTO events(session_id, seq, id, type, data, created_at) VALUES(?,?,?,?,?,?)",
+                        (session_id, seq, event_id, event_type, json.dumps(data, ensure_ascii=False), created_at),
+                    )
+                    written.append({
+                        "id": event_id,
+                        "session_id": session_id,
+                        "seq": seq,
+                        "type": event_type,
+                        "data": data,
+                        "created_at": created_at,
+                    })
                 conn.execute("UPDATE sessions SET updated_at=? WHERE id=?", (created_at, session_id))
                 from .checkpoints import _write_checkpoint
 
@@ -429,18 +457,9 @@ class EventStore:
                 raise
             finally:
                 conn.close()
-        self._notify_event_listeners(session_id, seq)
-        return (
-            {
-                "id": event_id,
-                "session_id": session_id,
-                "seq": seq,
-                "type": event_type,
-                "data": data,
-                "created_at": created_at,
-            },
-            saved_checkpoint,
-        )
+        for event in written:
+            self._notify_event_listeners(session_id, event["seq"])
+        return written, saved_checkpoint
 
     def list_events(self, session_id: str, *, after_seq: int = 0, limit: int = 500) -> list[dict[str, Any]]:
         limit = max(1, min(limit, 2000))

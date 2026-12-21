@@ -1006,6 +1006,27 @@ class Runtime:
         self.bus.publish(session_id, event)
         return event, saved
 
+    def _append_events_with_checkpoint(
+        self,
+        session_id: str,
+        events: list[tuple[str, dict[str, Any]]],
+        *,
+        checkpoint: dict[str, Any],
+    ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+        """Persist ordered events + checkpoint atomically, then notify in order."""
+        if _EVENT_SINK.get() is not None:
+            written = [
+                self._append(session_id, event_type, data)
+                for event_type, data in events
+            ]
+            return written, ckpt.save_checkpoint(self.store, **checkpoint)
+        written, saved = self.store.append_events_with_checkpoint(
+            session_id, events, checkpoint=checkpoint,
+        )
+        for event in written:
+            self.bus.publish(session_id, event)
+        return written, saved
+
     def _publish_compaction_event(
         self, session_id: str, event_type: str, data: dict[str, Any],
     ) -> None:
@@ -2904,36 +2925,61 @@ class Runtime:
                     terminal_limit = "output_limit"
                     break
 
-                self._append_with_checkpoint(
-                    session_id,
-                    "assistant.message",
-                    {
-                        "message_id": current_assistant_id,
-                        "run_id": run_id,
-                        "text": current_text,
-                        "tool_calls": tool_calls,
-                        "tool_calls_after_text": tool_call_after_text,
-                        "model": model,
-                        "effort": effort,
-                        "step": step,
-                        "usage": step_usage,
-                        "thinking_ms": int((asyncio.get_running_loop().time() - step_started) * 1000),
-                        "reasoning": reasoning_summary or None,
-                        "reasoning_tokens": step_reasoning_tokens,
-                        "finish_reason": finish_reason,
-                        "provider_state": current_provider_state,
-                        **reasoning_order,
-                    },
-                    checkpoint={
-                        "run_id": run_id,
-                        "session_id": session_id,
-                        "phase": "tool",
-                        "open_call_ids": [str(call.get("id")) for call in tool_calls],
-                        "resume_count": resume_count,
-                        "plan_mode": plan_mode,
-                        "mode": mode,
-                    },
-                )
+                assistant_payload = {
+                    "message_id": current_assistant_id,
+                    "run_id": run_id,
+                    "text": current_text,
+                    "tool_calls": tool_calls,
+                    "tool_calls_after_text": tool_call_after_text,
+                    "model": model,
+                    "effort": effort,
+                    "step": step,
+                    "usage": step_usage,
+                    "thinking_ms": int((asyncio.get_running_loop().time() - step_started) * 1000),
+                    "reasoning": reasoning_summary or None,
+                    "reasoning_tokens": step_reasoning_tokens,
+                    "finish_reason": finish_reason,
+                    "provider_state": current_provider_state,
+                    **reasoning_order,
+                }
+                tool_checkpoint = {
+                    "run_id": run_id,
+                    "session_id": session_id,
+                    "phase": "tool",
+                    "open_call_ids": [str(call.get("id")) for call in tool_calls],
+                    "resume_count": resume_count,
+                    "plan_mode": plan_mode,
+                    "mode": mode,
+                }
+                preemitted_tool_call = False
+                if len(tool_calls) == 1:
+                    single_call = tool_calls[0]
+                    single_id = str(single_call.get("id") or new_id("call"))
+                    if not single_call.get("id"):
+                        single_call["id"] = single_id
+                        tool_checkpoint["open_call_ids"] = [single_id]
+                    _, single_event = self._tool_call_event_payload(
+                        single_call,
+                        run_id=run_id,
+                        step=step,
+                        call_id=single_id,
+                    )
+                    self._append_events_with_checkpoint(
+                        session_id,
+                        [
+                            ("assistant.message", assistant_payload),
+                            ("tool.call", single_event),
+                        ],
+                        checkpoint=tool_checkpoint,
+                    )
+                    preemitted_tool_call = True
+                else:
+                    self._append_with_checkpoint(
+                        session_id,
+                        "assistant.message",
+                        assistant_payload,
+                        checkpoint=tool_checkpoint,
+                    )
                 current_persisted = True
                 messages.append(Message(
                     role="assistant",
@@ -2952,6 +2998,7 @@ class Runtime:
                     allowed_tools=allowed_tools,
                     plan_mode=plan_mode,
                     deferred_tool_results=(deferred_tool_results := []),
+                    tool_call_events_preemitted=preemitted_tool_call,
                 )
                 after_tool_checkpoint = {
                     "run_id": run_id,
@@ -3487,6 +3534,27 @@ class Runtime:
         arguments_text: str | None = None,
     ) -> str:
         """按模型给出的顺序发出 tool.call，返回（可能新生成的）call id。"""
+        call_id, payload = self._tool_call_event_payload(
+            call,
+            run_id=run_id,
+            step=step,
+            call_id=call_id,
+            name=name,
+            arguments_text=arguments_text,
+        )
+        self._append(session_id, "tool.call", payload)
+        return call_id
+
+    def _tool_call_event_payload(
+        self,
+        call: dict[str, Any],
+        *,
+        run_id: str,
+        step: int,
+        call_id: str | None = None,
+        name: str | None = None,
+        arguments_text: str | None = None,
+    ) -> tuple[str, dict[str, Any]]:
         if call_id is None:
             call_id = str(call.get("id") or new_id("call"))
         function = call.get("function") or {}
@@ -3498,15 +3566,14 @@ class Runtime:
                 raw_arguments, ensure_ascii=False,
             )
         tool = self.tools.get(name)
-        self._append(session_id, "tool.call", {
+        return call_id, {
             "tool_call_id": call_id,
             "run_id": run_id,
             "name": name,
             "arguments": arguments_text[:int(self.settings.max_stored_tool_chars)],
             "step": step,
             "sensitive": bool(tool.spec.sensitive) if tool else False,
-        })
-        return call_id
+        }
 
     async def _run_read_only_tool_call(
         self,
@@ -3632,12 +3699,15 @@ class Runtime:
         **kwargs: Any,
     ) -> list[str | list[dict[str, Any]]]:
         deferred = kwargs.pop("deferred_tool_results", None)
+        preemitted = bool(kwargs.pop("tool_call_events_preemitted", False))
         results: list[str | list[dict[str, Any]]] = []
         try:
             for index, call in enumerate(calls):
                 call_kwargs = kwargs
                 if deferred is not None and index == len(calls) - 1:
                     call_kwargs = {**kwargs, "defer_result_event": deferred}
+                if preemitted:
+                    call_kwargs = {**call_kwargs, "emit_tool_call_event": False}
                 results.append(await self._execute_tool_call(
                     call, call_id=call_ids[index], **call_kwargs,
                 ))
@@ -3673,10 +3743,12 @@ class Runtime:
         if not calls:
             return []
         deferred = kwargs.pop("deferred_tool_results", None)
+        preemitted = bool(kwargs.pop("tool_call_events_preemitted", False))
         call_ids = [str(call.get("id") or new_id("call")) for call in calls]
         if len(calls) <= 1:
             return await self._execute_serial_tool_calls(
-                calls, call_ids, deferred_tool_results=deferred, **kwargs,
+                calls, call_ids, deferred_tool_results=deferred,
+                tool_call_events_preemitted=preemitted, **kwargs,
             )
 
         read_only_indices = [
@@ -3687,7 +3759,8 @@ class Runtime:
         if not read_only_indices:
             # 全部敏感/写入：完全保留原串行路径（含事件交错顺序）。
             return await self._execute_serial_tool_calls(
-                calls, call_ids, deferred_tool_results=deferred, **kwargs,
+                calls, call_ids, deferred_tool_results=deferred,
+                tool_call_events_preemitted=preemitted, **kwargs,
             )
 
         session_id = str(kwargs["session_id"])
@@ -3695,10 +3768,11 @@ class Runtime:
         step = kwargs["step"]
 
         # 先按模型顺序发出整轮 tool.call，事件顺序不依赖执行/完成先后。
-        for call, call_id in zip(calls, call_ids):
-            self._emit_tool_call_event(
-                call, session_id=session_id, run_id=run_id, step=step, call_id=call_id,
-            )
+        if not preemitted:
+            for call, call_id in zip(calls, call_ids):
+                self._emit_tool_call_event(
+                    call, session_id=session_id, run_id=run_id, step=step, call_id=call_id,
+                )
 
         results: list[str | list[dict[str, Any]] | None] = [None] * len(calls)
         sinks: dict[int, list[tuple[str, dict[str, Any]]]] = {
