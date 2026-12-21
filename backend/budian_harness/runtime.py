@@ -2951,17 +2951,28 @@ class Runtime:
                     step=step,
                     allowed_tools=allowed_tools,
                     plan_mode=plan_mode,
+                    deferred_tool_results=(deferred_tool_results := []),
                 )
-                ckpt.save_checkpoint(
-                    self.store,
-                    run_id=run_id,
-                    session_id=session_id,
-                    phase="after_tool",
-                    open_call_ids=[],
-                    resume_count=resume_count,
-                    plan_mode=plan_mode,
-                    mode=mode,
-                )
+                after_tool_checkpoint = {
+                    "run_id": run_id,
+                    "session_id": session_id,
+                    "phase": "after_tool",
+                    "open_call_ids": [],
+                    "resume_count": resume_count,
+                    "plan_mode": plan_mode,
+                    "mode": mode,
+                }
+                if deferred_tool_results:
+                    # 串行成功路径：最后一条 tool.result 与 after_tool 检查点
+                    # 同事务落库；并行路径返回空列表，退回单独写检查点。
+                    self._append_with_checkpoint(
+                        session_id,
+                        "tool.result",
+                        deferred_tool_results[-1],
+                        checkpoint=after_tool_checkpoint,
+                    )
+                else:
+                    ckpt.save_checkpoint(self.store, **after_tool_checkpoint)
                 for call, tool_content in zip(tool_calls, tool_results):
                     messages.append(Message(
                         role="tool",
@@ -3620,11 +3631,15 @@ class Runtime:
         call_ids: list[str],
         **kwargs: Any,
     ) -> list[str | list[dict[str, Any]]]:
+        deferred = kwargs.pop("deferred_tool_results", None)
         results: list[str | list[dict[str, Any]]] = []
         try:
             for index, call in enumerate(calls):
+                call_kwargs = kwargs
+                if deferred is not None and index == len(calls) - 1:
+                    call_kwargs = {**kwargs, "defer_result_event": deferred}
                 results.append(await self._execute_tool_call(
-                    call, call_id=call_ids[index], **kwargs,
+                    call, call_id=call_ids[index], **call_kwargs,
                 ))
         except BaseException as exc:
             self._close_failed_tool_calls(
@@ -3657,9 +3672,12 @@ class Runtime:
         """
         if not calls:
             return []
+        deferred = kwargs.pop("deferred_tool_results", None)
         call_ids = [str(call.get("id") or new_id("call")) for call in calls]
         if len(calls) <= 1:
-            return await self._execute_serial_tool_calls(calls, call_ids, **kwargs)
+            return await self._execute_serial_tool_calls(
+                calls, call_ids, deferred_tool_results=deferred, **kwargs,
+            )
 
         read_only_indices = [
             index
@@ -3668,7 +3686,9 @@ class Runtime:
         ]
         if not read_only_indices:
             # 全部敏感/写入：完全保留原串行路径（含事件交错顺序）。
-            return await self._execute_serial_tool_calls(calls, call_ids, **kwargs)
+            return await self._execute_serial_tool_calls(
+                calls, call_ids, deferred_tool_results=deferred, **kwargs,
+            )
 
         session_id = str(kwargs["session_id"])
         run_id = str(kwargs["run_id"])
@@ -3756,6 +3776,7 @@ class Runtime:
         call_id: str | None = None,
         emit_tool_call_event: bool = True,
         plan_mode: bool = False,
+        defer_result_event: list[dict[str, Any]] | None = None,
     ) -> str | list[dict[str, Any]]:
         started = asyncio.get_running_loop().time()
         call_id = call_id or str(call.get("id") or new_id("call"))
@@ -3942,7 +3963,6 @@ class Runtime:
             tool_result["externalized"] = externalized
         if isinstance(image_path, str) and image_path:
             tool_result["images"] = [image_path]
-        self._append(session_id, "tool.result", tool_result)
 
         model_content: str | list[dict[str, Any]] = result.content
         if len(model_content) > self.settings.tool_output_limit:
@@ -3960,6 +3980,10 @@ class Runtime:
                 model_content = (
                     f"{model_content}\n\n[Image unavailable: {image_path} ({exc})]"
                 )
+        if defer_result_event is not None:
+            defer_result_event.append(tool_result)
+        else:
+            self._append(session_id, "tool.result", tool_result)
         return model_content
 
     @staticmethod

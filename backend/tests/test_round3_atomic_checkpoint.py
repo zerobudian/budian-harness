@@ -6,6 +6,9 @@ from pathlib import Path
 import pytest
 
 from budian_harness.checkpoints import get_checkpoint
+from budian_harness.config import Settings
+from budian_harness.providers.base import Chunk
+from budian_harness.runtime import Runtime
 from budian_harness.store import EventStore
 
 
@@ -77,3 +80,69 @@ def test_checkpoint_session_mismatch_rejected(tmp_path: Path) -> None:
         )
     assert [item["id"] for item in store.list_events(session_id)] == baseline
     assert get_checkpoint(store, "run-3") is None
+
+
+class _OneReadProvider:
+    name = "scripted"
+
+    def __init__(self) -> None:
+        self.calls = 0
+
+    async def stream(self, request):
+        self.calls += 1
+        if self.calls == 1:
+            yield Chunk(
+                type="tool_call",
+                tool_call={
+                    "index": 0,
+                    "id": "c1",
+                    "type": "function",
+                    "function": {
+                        "name": "read_file",
+                        "arguments": '{"path":"f.txt"}',
+                    },
+                },
+            )
+        else:
+            yield Chunk(type="text", text="done")
+        yield Chunk(type="done")
+
+
+@pytest.mark.asyncio
+async def test_runtime_uses_atomic_event_checkpoint_pairs(tmp_path: Path) -> None:
+    data_dir = tmp_path / "data"
+    data_dir.mkdir()
+    workspace = tmp_path / "ws"
+    workspace.mkdir()
+    (workspace / "f.txt").write_text("hello\n", encoding="utf-8")
+    settings = Settings(data_dir=data_dir, provider="mock", serve_ui=False)
+    store = EventStore(tmp_path / "runtime.sqlite3")
+    pairs: list[tuple[str, str | None]] = []
+    original = store.append_event_with_checkpoint
+
+    def wrapped(session_id, event_type, data, *, checkpoint):
+        pairs.append((event_type, checkpoint.get("phase")))
+        return original(session_id, event_type, data, checkpoint=checkpoint)
+
+    store.append_event_with_checkpoint = wrapped  # type: ignore[method-assign]
+    runtime = Runtime(
+        store, _OneReadProvider(), settings,
+        default_model="m", model_contexts={"m": 100000},
+    )
+    session = store.create_session(
+        title="atomic", workspace=str(workspace), mode="full",
+    )
+    try:
+        started = await runtime.start_run(
+            session["id"], text="go", model="m", effort="medium",
+        )
+        await runtime._tasks[started["run"]["id"]]
+    finally:
+        await runtime.shutdown()
+
+    assert ("run.started", "preparing") in pairs
+    assert ("assistant.message", "tool") in pairs
+    assert ("tool.result", "after_tool") in pairs
+    assert ("run.completed", "completed") in pairs
+    events = store.list_events(session["id"])
+    assert [event["type"] for event in events].count("tool.result") == 1
