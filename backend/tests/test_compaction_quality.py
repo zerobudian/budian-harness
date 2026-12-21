@@ -115,3 +115,39 @@ def test_compaction_summarizes_large_tool_results_with_trace():
     assert len(result.summary) < 20_000
     assert "[trace:t0]" in result.summary
     assert "[trace:t19]" in result.summary
+
+
+def test_summary_keeps_assistant_conclusion_but_not_large_metadata():
+    """摘要保留结论/工具引用/思考时长，不重复倾倒 provider_state 等大字段。"""
+    events = [
+        {"id": "u1", "type": "user.message", "data": {"text": "任务"}},
+        {
+            "id": "a1",
+            "type": "assistant.message",
+            "data": {
+                "text": "永久结论",
+                "thinking_ms": 321,
+                "tool_calls": [{
+                    "id": "call_1",
+                    "function": {"name": "read_file", "arguments": '{"path":"x"}'},
+                }],
+                "provider_state": {"anthropic": {"blocks": ["SECRET-STATE" * 500]}},
+                "reasoning": "SECRET-REASONING" * 500,
+                "usage": {"total_tokens": 99},
+            },
+        },
+        {"id": "tr1", "type": "tool.result",
+         "data": {"tool_call_id": "call_1", "content": "ok"}},
+        {"id": "u2", "type": "user.message", "data": {"text": "继续"}},
+    ]
+    result = compact_events(
+        events, context_limit=1, threshold=0.0, keep_recent_turns=1,
+    )
+    assert result.triggered is True
+    summary = result.summary
+    assert "永久结论" in summary and "a1" in summary
+    assert "call_1:read_file" in summary
+    assert "thinking_ms=321" in summary
+    assert "SECRET-STATE" not in summary
+    assert "SECRET-REASONING" not in summary
+    assert "total_tokens" not in summary

@@ -663,16 +663,39 @@ def _assistant_conclusions(events: list[dict[str, Any]]) -> list[str]:
         data = _data(event)
         text = data.get("text")
         text_value = text if isinstance(text, str) else ""
-        extras = {key: value for key, value in data.items() if key != "text"}
-        if not text_value and not extras:
+        call_refs: list[str] = []
+        raw_calls = data.get("tool_calls")
+        if isinstance(raw_calls, list):
+            for call in raw_calls:
+                if not isinstance(call, dict):
+                    continue
+                function = call.get("function")
+                name = function.get("name") if isinstance(function, dict) else None
+                call_id = call.get("id")
+                ref = ":".join(
+                    part for part in (
+                        str(call_id) if call_id else "",
+                        str(name) if name else "",
+                    ) if part
+                )
+                if ref:
+                    call_refs.append(ref)
+        meta_parts: list[str] = []
+        if call_refs:
+            meta_parts.append("tool_calls=" + ",".join(call_refs))
+        thinking_ms = data.get("thinking_ms")
+        if isinstance(thinking_ms, int) and thinking_ms > 0:
+            meta_parts.append(f"thinking_ms={thinking_ms}")
+        if not text_value and not meta_parts:
             continue
         row = f"- {_trace(_event_id(event, index))} assistant.message:"
         if text_value:
             row += " " + text_value
-        if extras:
-            # Tool calls / reasoning / provider state are part of the
-            # permanent assistant payload; keep them reconstructable too.
-            row += "\n  meta=" + _json_text(extras)
+        if meta_parts:
+            # 永久区保留可读结论、工具调用引用与思考时长；整份 provider_state /
+            # reasoning / usage 等大字段不重复塞进摘要，原文由事件 ID 的 trace
+            # 指针通过 read_history 回读，避免压缩后摘要被元数据撑大。
+            row += "\n  meta=" + " ".join(meta_parts)
         rows.append(row)
     return rows
 
