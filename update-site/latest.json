@@ -2,18 +2,26 @@
   "schema": 1,
   "product": "budian-harness",
   "channel": "stable",
-  "version": "1.2.7-1221",
-  "released_at": "2026-12-21T13:44:36+08:00",
-  "commit": "6bd417497827154cc4863a5359f3ff2297869b04",
+  "version": "1.2.8-1221",
+  "released_at": "2026-12-21T15:18:31+08:00",
+  "commit": "1f56c07f3c44fcfec7e82d1729814f10f261d981",
   "source": {
     "type": "github-archive",
     "repo": "https://github.com/zerobudian/budian-harness",
-    "url": "https://github.com/zerobudian/budian-harness/archive/6bd417497827154cc4863a5359f3ff2297869b04.tar.gz",
+    "url": "https://github.com/zerobudian/budian-harness/archive/1f56c07f3c44fcfec7e82d1729814f10f261d981.tar.gz",
     "branch": "main",
-    "commit": "6bd417497827154cc4863a5359f3ff2297869b04",
-    "sha256": "75a5596ec3b74ed6faa8dffaa8b4e6912111f54062f0ca79c36c22e734795c2f"
+    "commit": "1f56c07f3c44fcfec7e82d1729814f10f261d981",
+    "sha256": "f055a983c8bdbf7fc5cbef259fa3469e1f98a4ac80fb27b0adeb0760e3cb0415"
   },
   "changelog": [
+    {
+      "version": "1.2.8-1221",
+      "date": "2026-12-21",
+      "changes": [
+        "修复了一些已知问题",
+        "优化了用户体验"
+      ]
+    },
     {
       "version": "1.2.7-1221",
       "date": "2026-12-21",
