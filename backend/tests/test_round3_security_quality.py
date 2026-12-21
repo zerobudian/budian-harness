@@ -221,6 +221,33 @@ def test_edit_file_preserves_crlf_and_rejects_empty_or_bad_boolean(tmp_path: Pat
     assert target.read_bytes() == before
 
 
+def test_edit_file_matches_cr_only_and_mixed_eol_preserving_untouched_bytes(tmp_path: Path):
+    ctx = ToolContext(
+        session_id="s", run_id="r", workspace=tmp_path, store=None,
+    )
+    tool = EditFileTool()
+    cr = tmp_path / "classic-mac.txt"
+    cr.write_bytes(b"alpha\rbeta\rgamma\r")
+    result = asyncio.run(tool.run({
+        "path": "classic-mac.txt",
+        "old_string": "beta\ngamma",
+        "new_string": "beta\ndelta",
+    }, ctx))
+    assert not result.is_error, result.content
+    assert cr.read_bytes() == b"alpha\rbeta\rdelta\r"
+
+    mixed = tmp_path / "mixed.txt"
+    mixed.write_bytes(b"one\r\ntwo\nthree\r\nfour\r\n")
+    result = asyncio.run(tool.run({
+        "path": "mixed.txt",
+        "old_string": "three\nfour",
+        "new_string": "THREE\nFOUR",
+    }, ctx))
+    assert not result.is_error, result.content
+    # 目标行原本是 CRLF，就局部还原 CRLF；前面的 CRLF 与 LF 不被重写。
+    assert mixed.read_bytes() == b"one\r\ntwo\nTHREE\r\nFOUR\r\n"
+
+
 def test_boolean_arguments_reject_non_boolean_strings(tmp_path: Path):
     (tmp_path / "a.txt").write_text("Alpha\n", encoding="utf-8")
     ctx = ToolContext(

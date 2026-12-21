@@ -107,13 +107,29 @@ def reminder_section(experience: Experience, previous: Experience | None) -> str
     Unchanged blocks stay byte-identical; only a real change gets a marker.
     """
     if experience.is_empty():
+        if previous is not None and not previous.is_empty():
+            return (
+                "## Session experience (just updated — this tail notice supersedes "
+                "earlier experience and any frozen system-prompt snapshot)\n"
+                "- (all entries cleared — supersedes earlier)"
+            )
         return ""
     changed = previous is None or previous.entries != experience.entries
     header = "## Session experience (dynamically maintained by the model; rewrite, merge, and delete stale entries)"
     if previous is not None and changed:
         header += " (just updated)"
     lines = [header]
+    if previous is not None and changed:
+        lines.append(
+            "This tail notice supersedes earlier experience, including any snapshot "
+            "merged into the system prompt."
+        )
     lines.extend(f"- {item}" for item in experience.entries)
+    if previous is not None and changed:
+        removed = [item for item in previous.entries if item not in experience.entries]
+        if removed:
+            lines.append("Removed (no longer applies):")
+            lines.extend(f"- {item}" for item in removed)
     return "\n".join(lines)
 
 

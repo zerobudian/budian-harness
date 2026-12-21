@@ -126,7 +126,17 @@ def reminder_section(directives: Directives, previous: Directives | None) -> str
     change instead of repeating the whole block as "updated".
     """
     if directives.is_empty():
-        return ""
+        if previous is None or previous.is_empty():
+            return ""
+        lines = [
+            "## Session directives (just updated — this tail notice supersedes "
+            "earlier directives and any frozen system-prompt snapshot)"
+        ]
+        if previous.user_instruction:
+            lines.append("User instruction (cleared — supersedes earlier): (none)")
+        if previous.session_rules:
+            lines.append("Session rules (cleared — supersedes earlier): (none)")
+        return "\n".join(lines)
     changed_instruction = previous is None or previous.user_instruction != directives.user_instruction
     changed_rules = previous is None or previous.session_rules != directives.session_rules
     if previous is not None and not changed_instruction and not changed_rules:
@@ -136,12 +146,18 @@ def reminder_section(directives: Directives, previous: Directives | None) -> str
     if directives.user_instruction:
         marker = " (just updated)" if changed_instruction and previous is not None else ""
         lines.append(f"User instruction{marker}:\n{directives.user_instruction}")
+    elif previous is not None and previous.user_instruction:
+        lines.append("User instruction (just updated): (cleared — supersedes earlier)")
     if directives.session_rules:
         marker = " (just updated)" if changed_rules and previous is not None else ""
         lines.append(f"Session rules{marker}:\n{directives.session_rules}")
+    elif previous is not None and previous.session_rules:
+        lines.append("Session rules (just updated): (cleared — supersedes earlier)")
     if previous is not None and (changed_instruction or changed_rules):
         lines.append(
-            "Only changed fields are marked above; unchanged content is not repeated. "
+            "This tail notice supersedes earlier directives, including any snapshot merged "
+            "into the system prompt. Only changed fields are marked above; all current "
+            "fields are repeated in full. "
             "Promote long-lived rules to AGENTS.md; they are merged automatically when the context is rebuilt."
         )
     return "\n".join(lines)

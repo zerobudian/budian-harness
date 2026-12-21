@@ -72,8 +72,9 @@
   事件也不会残留。保留原有的 SQLite FULL 同步，不以弱持久性换速度。
 - 信任分层只在父代理注入消息上加信封；事件库原文不变，避免污染历史/回放；信封标记跨轮
   清除，长输出截断仍保持首尾配对。
-- 压缩摘要仍保留永久用户消息、助手结论原文和 trace 指针；去掉的是可由事件 ID 回读的
-  重复 metadata，未删原始事件。
+- 压缩摘要现在只保留事件 trace 指针、状态与必要元数据，不保留用户/助手/工具原文或
+  片段；原文始终留在事件库并用 `read_history` 回读（本节早期“保留原文”的说法已被
+  第 5、6 节取代）。
 - diff 快速路径严格限定在可证明 opcode 与 `SequenceMatcher` 相同的等长唯一行原位替换；
   其它输入全部回退，随机/穷举测试与参考 `difflib.unified_diff` 逐字节一致。
 - 没有修改任何 UI 文件，也没有改 `/opt/dsh`。Web UI 仍走旧逐条 WS 协议；`batch=1` 仅作
@@ -117,3 +118,45 @@ python3 scripts/kpi_gate.py ../docs/kpi-baseline.json /tmp/kpi-round3.json --tol
   原文断言与新 trace-only 契约不符；均已按契约修复并定向通过后重跑全量。
 - 仍未做：真实模型 KPI 重测、schema 渐进披露、模型路由、结构化失败恢复的端到端
   验证；不宣称 100× 或零 bug。无 UI 文件改动，未合并 main。
+
+## 6. 冻结/追加契约与摘要完整性硬化（2026-12-21 晚）
+
+根据独立审计与 `diff-safety-review` 修正以下真实问题，继续遵守「system prompt
+冻结、更新只在末尾追加、仅压缩/换模型时重建并入」：
+
+- **reminder 恢复严格 append-only**：历史旧 reminder 保留，不再从中间删除导致前缀
+  截断；最后一条为权威。仅当冻结段与当前内容完全相等时省略其尾部重复渲染。
+- **撤回/清空显式声明**：`update_directives` 清空字段、`update_experience` 删除条目
+  或清空时，尾部明确输出 `cleared — supersedes earlier` / `Removed (no longer
+  applies)`，声明覆盖已并入冻结 system snapshot 的旧值；system prompt 仍不重建。
+- **persistent deadline 跨 run 稳定**：锚点改为当前连续 persistent 区段的首个
+  `run.started` 时间，并按 12h 对齐刷新；无状态变化的连续 run 生成同一 deadline，
+  保持严格前缀（`test_prefix_cache.py` 覆盖）。
+- **增量压缩保留 pinned 状态**：`compact_events(..., rebuild_after_seq=...)` 仍保留
+  最新 `goal.updated` / `plan.updated`，不再因它们早于新边界而从确定性摘要消失。
+- **摘要标题注入与回退合并**：
+  - goal/plan/file/step 动态文本压成单行，嵌入的 `\n## Extra` 不能伪造模板标题或
+    使 fallback 整段丢弃新轨迹；
+  - fallback 合并按行去重，`Current task` 用新确定性状态覆盖旧快照，避免新旧目标
+    并存累积；
+  - 截断预算优先为 `Current task` 与 `Constraints and pitfalls` 各预留最多 1/4，
+    防止冗长 Decisions/Files 挤掉偏好/约束。
+- **约束丢失守卫增强**：除整节清空外，检测单条约束缺失（子串/词元覆盖）；撤回线索
+  只检查本次压缩 delta 中真实 `user.message` 文本（`_delta_user_text`），工具输出中
+  的 “cancel.py”“取消按钮” 不能授权删约束。
+- **确定性摘要去工具片段**：持久摘要只保留工具 trace/名称/错误状态与
+  `output archived; read_history`；工具输出片段只进瞬时重写 digest，不落摘要，
+  与文档契约一致。
+- **edit_file 通用换行**：LF / CRLF / CR-only / 混合换行统一归一匹配，按原片段
+  字节切片替换并就近恢复局部换行；未匹配行字节不变。
+- **混合并发顺序**：`[write_a, read_mid, write_b]` 中 `read_mid` 在 `write_a`
+  完成后启动，并在 `write_b` 开始前完成；结果/事件仍在末尾按模型顺序冲刷。
+- **验证**：仓库定向回归 **78 passed in 14.14s**；新增/更新摘要、上下文、指令/
+  经验、前缀缓存、并行工具、文件工具与安全质量测试；`compileall` 通过；最终全量
+  `python3 -m pytest tests -q -p no:cacheprovider` →
+  **1935 passed in 734.63s (0:12:14)，EXIT 0**（基线 1925 passed，新增 10 个回归
+  用例）。
+
+仍未做/待确认：嵌套 `spawn_agent` 的子代理并发上限应按每父会话还是根会话/全局
+（需产品决定）；per-run token/cache/verification 遥测与行为评测增强、真实模型 KPI
+重测尚未实施；无 UI 文件改动，未合并 main。

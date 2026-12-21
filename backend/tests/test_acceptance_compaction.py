@@ -198,9 +198,10 @@ def test_handoff_summary_replaces_the_old_trajectory():
     assert "[trace:evt_mid_user]" in summary
     for text in ("第3问", "第4问", "第5问", "第六问：大结果"):
         assert text not in summary
-    # 经验区保留工具产出片段与 trace，而不是整段结果。
-    assert "[trace:evt_old_big]" in summary
-    assert "日志行" in summary
+        # 经验区保留 trace/状态，工具原文不进入持久摘要。
+        assert "[trace:evt_old_big]" in summary
+        assert "日志行" not in summary
+        assert "output archived; read_history" in summary
     assert "LONG-TOKEN-END" not in summary
     # 文件变更、运行状态照旧钉在摘要里。
     assert "[trace:evt_old_file]" in summary

@@ -174,18 +174,42 @@ def _compose_sections(
         return None
     total = sum(len(body) for body in bodies)
     if total > budget:
-        allocations = [max(1, budget * len(body) // total) for body in bodies]
-        while sum(allocations) > budget:
-            index = max(range(len(allocations)), key=allocations.__getitem__)
-            if allocations[index] <= 1:
-                return None
-            allocations[index] -= 1
-        cursor = 0
-        while sum(allocations) < budget and cursor < len(allocations):
-            index = cursor % len(allocations)
-            if allocations[index] < len(bodies[index]):
-                allocations[index] += 1
-            cursor += 1
+        count = len(bodies)
+        if budget < count:
+            return None
+        # Reserve up to a quarter of the content budget for "Current task" and
+        # "Constraints and pitfalls" before proportional sharing; otherwise a
+        # verbose Decisions/Files section can truncate recorded user
+        # preferences and constraints away.
+        allocations = [1] * count
+        remaining = budget - count
+        priority_quota = max(1, budget // 4)
+        for index in (2, 3):
+            grant = min(
+                len(bodies[index]) - allocations[index],
+                max(0, priority_quota - allocations[index]),
+                remaining,
+            )
+            allocations[index] += grant
+            remaining -= grant
+        needs = [
+            max(0, len(body) - allocation)
+            for body, allocation in zip(bodies, allocations)
+        ]
+        total_need = sum(needs)
+        if remaining > 0 and total_need > 0:
+            pool = remaining
+            for index, need in enumerate(needs):
+                grant = min(need, pool * need // total_need)
+                allocations[index] += grant
+                remaining -= grant
+            cursor = 0
+            while remaining > 0 and cursor < count * 2:
+                index = cursor % count
+                if allocations[index] < len(bodies[index]):
+                    allocations[index] += 1
+                    remaining -= 1
+                cursor += 1
         bodies = [
             _clip_body(body, allocation)
             for body, allocation in zip(bodies, allocations)
@@ -220,13 +244,11 @@ def merge_summary_fallback(
         return _compose_sections(previous, limit, preamble) or ""
     merged: dict[str, str] = {}
     for heading in SUMMARY_SECTION_HEADINGS:
-        rows: list[str] = []
-        for source in (previous.get(heading, ""), deterministic.get(heading, "")):
-            body = source.strip()
-            if not body or body == "(none)" or body in rows:
-                continue
-            rows.append(body)
-        merged[heading] = "\n".join(rows) if rows else "(none)"
+        merged[heading] = _merge_section_bodies(
+            previous.get(heading, ""),
+            deterministic.get(heading, ""),
+            replace=heading == SUMMARY_SECTION_HEADINGS[2],
+        )
     return _compose_sections(merged, limit, preamble) or ""
 
 
@@ -240,10 +262,87 @@ def section_body(summary: str, heading: str) -> str:
 
 
 _RETRACTION_HINTS = (
-    "retract", "revoke", "no longer", "forget", "cancel", "stop requiring",
-    "don't require", "do not require", "remove the rule", "drop the rule",
     "撤回", "取消", "不用", "不再", "别再", "忽略之前", "删除这条", "删掉这条",
 )
+_RETRACTION_PATTERNS = (
+    re.compile(r"\bretract(?:s|ed|ing)?\b", re.IGNORECASE),
+    re.compile(r"\brevoke(?:s|d|ing)?\b", re.IGNORECASE),
+    re.compile(r"\bno longer\b", re.IGNORECASE),
+    re.compile(r"\bforget\b", re.IGNORECASE),
+    re.compile(
+        r"\bcancel\s+(?:that|this|the|my|previous|old|rule|preference|constraint)\b",
+        re.IGNORECASE,
+    ),
+    re.compile(r"\bstop requiring\b", re.IGNORECASE),
+    re.compile(r"\b(?:don't|do not) require\b", re.IGNORECASE),
+    re.compile(
+        r"\b(?:remove|drop)\s+(?:the|that|this)\s+(?:rule|constraint|preference)\b",
+        re.IGNORECASE,
+    ),
+)
+_PLACEHOLDER_LINES = {"(none)", "- (none)", "* (none)"}
+_CONSTRAINT_TOKEN_RE = re.compile(r"[a-z0-9_]+|[\u4e00-\u9fff]", re.IGNORECASE)
+
+
+def _is_placeholder_line(line: str) -> bool:
+    return line.strip() in _PLACEHOLDER_LINES
+
+
+def _merge_section_bodies(
+    previous_body: str, deterministic_body: str, *, replace: bool = False,
+) -> str:
+    """Merge fallback sections without losing constraints or retaining stale state."""
+
+    det_empty = _section_is_empty(deterministic_body)
+    if replace:
+        # Current task is live state: the fresh deterministic goal/plan replaces
+        # the previous snapshot instead of letting an old objective coexist.
+        return (previous_body if det_empty else deterministic_body).strip() or "(none)"
+    rows: list[str] = []
+    seen: set[str] = set()
+    for source in (previous_body, deterministic_body):
+        if _section_is_empty(source):
+            continue
+        for line in source.splitlines():
+            stripped = line.strip()
+            if not stripped or _is_placeholder_line(stripped) or stripped in seen:
+                continue
+            seen.add(stripped)
+            rows.append(line.rstrip())
+    return "\n".join(rows) if rows else "(none)"
+
+
+def _constraint_items(body: str) -> list[str]:
+    return [
+        line.strip()
+        for line in str(body or "").splitlines()
+        if line.strip() and not _is_placeholder_line(line)
+    ]
+
+
+def _tokens(text: str) -> set[str]:
+    return set(_CONSTRAINT_TOKEN_RE.findall(str(text).casefold()))
+
+
+def _constraint_covered(item: str, candidates: list[str]) -> bool:
+    normalized = item.casefold().strip()
+    item_tokens = _tokens(normalized)
+    for candidate in candidates:
+        candidate_normalized = candidate.casefold().strip()
+        if normalized in candidate_normalized:
+            return True
+        if item_tokens:
+            overlap = len(item_tokens & _tokens(candidate_normalized))
+            if overlap / len(item_tokens) >= 0.6:
+                return True
+    return False
+
+
+def _has_retraction_hint(text: str) -> bool:
+    folded = str(text or "").casefold()
+    if any(hint in folded for hint in _RETRACTION_HINTS):
+        return True
+    return any(pattern.search(str(text or "")) for pattern in _RETRACTION_PATTERNS)
 
 
 def _section_is_empty(body: str) -> bool:
@@ -257,18 +356,28 @@ def rewrite_drops_constraints(
     previous_summary: str,
     candidate_summary: str,
     new_digest: str,
+    *,
+    user_text: str | None = None,
 ) -> bool:
-    """Reject a rewrite that clears recorded constraints without retraction."""
+    """Reject a rewrite that drops recorded constraints without a user retraction."""
 
     heading = SUMMARY_SECTION_HEADINGS[3]
     previous = section_body(previous_summary, heading)
     if _section_is_empty(previous):
         return False
     candidate = section_body(candidate_summary, heading)
-    if not _section_is_empty(candidate):
+    candidates = _constraint_items(candidate)
+    missing = [
+        item for item in _constraint_items(previous)
+        if not _constraint_covered(item, candidates)
+    ]
+    if not missing:
         return False
-    lowered = str(new_digest or "").casefold()
-    return not any(hint in lowered for hint in _RETRACTION_HINTS)
+    # Prefer the actual new user text when the caller supplies it; scanning the
+    # whole digest would let tool output such as "cancel.py" or a cancelled UI
+    # button authorise deleting user constraints.
+    trigger_text = str(new_digest or "") if user_text is None else user_text
+    return not _has_retraction_hint(trigger_text)
 
 
 def clean_summary(

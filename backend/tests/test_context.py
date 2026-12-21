@@ -134,8 +134,9 @@ def test_large_tool_result_triggers_compaction_and_preserves_messages() -> None:
         assert text not in result.summary
     assert "[trace:evt_001]" in result.summary
 
-    # 经验区记录工具产出，方便模型知道"已经做过什么、结果如何"。
-    assert "日志行" in result.summary
+    # 经验区只留 trace 与状态；工具原文不进入持久摘要，可用 read_history 回读。
+    assert "日志行" not in result.summary
+    assert "output archived; read_history" in result.summary
     assert "[trace:evt_004]" in result.summary
 
     assert "## Files changed" in result.summary
@@ -293,3 +294,27 @@ def test_rebuild_boundary_keeps_only_the_new_trajectory() -> None:
     assert "[trace:evt_u1]" not in result.summary
     assert result.kept_event_ids == ["evt_u2", "evt_a2"]
     assert "evt_u1" in result.compacted_event_ids
+
+
+def test_incremental_rebuild_keeps_latest_goal_and_plan_pinned() -> None:
+    events = [
+        _event("evt_g", "goal.updated", {
+            "goal_id": "g1", "text": "最终目标：交付修复", "status": "active",
+        }, 1),
+        _event("evt_p", "plan.updated", {
+            "items": [{"id": "p1", "text": "完成回归测试", "status": "in_progress"}],
+        }, 2),
+        _event("evt_u1", "user.message", {"text": "旧需求"}, 3),
+        _event("evt_a1", "assistant.message", {"text": "旧回答"}, 4),
+        _event("evt_u2", "user.message", {"text": "新需求"}, 5),
+        _event("evt_a2", "assistant.message", {"text": "新回答"}, 6),
+    ]
+
+    result = compact_events(
+        events, context_limit=1_000, threshold=0.0, rebuild_after_seq=2,
+    )
+
+    assert result.triggered is True
+    assert [m["content"] for m in result.messages] == ["新需求", "新回答"]
+    assert "最终目标：交付修复" in result.summary
+    assert "完成回归测试" in result.summary

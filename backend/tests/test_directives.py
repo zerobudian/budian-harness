@@ -70,6 +70,20 @@ def test_empty_directives_render_nothing():
     assert system_prompt_section(Directives()) == ""
 
 
+def test_cleared_directives_emit_explicit_supersede_notice():
+    previous = Directives(user_instruction="旧目标", session_rules="旧规则")
+    cleared = reminder_section(Directives(), previous)
+    assert "supersedes earlier" in cleared
+    assert cleared.count("cleared — supersedes earlier") == 2
+
+    partial = reminder_section(
+        Directives(user_instruction="旧目标"), previous,
+    )
+    assert "User instruction" in partial
+    assert "Session rules (just updated): (cleared — supersedes earlier)" in partial
+    assert "supersedes earlier directives" in partial
+
+
 def test_agents_md_promotion_is_idempotent(tmp_path: Path):
     target = append_rules_to_agents_md(tmp_path, "提交前必须跑测试")
     assert target is not None
@@ -156,8 +170,10 @@ async def test_runtime_injects_directives_in_tail_and_merges_after_rebuild(tmp_p
             if message.role == "user"
             and "<context-reminder>" in str(message.content)
         ]
-        assert len(third_reminders) == 1
-        assert "Session rules" not in third_reminders[0]
+        assert len(third_reminders) == 3
+        assert "Session rules" not in third_reminders[-1]
+        # append-only：旧提醒保留在历史中，最后一份为权威。
+        assert "Session rules" in third_reminders[0]
         # 重建后的下一轮：已并入的指令块必须继续冻结在系统提示里，
         # 不能因 rebuild=false 被拿掉；状态未变时也不追加新的 reminder。
         await drive("第四轮")
@@ -168,6 +184,17 @@ async def test_runtime_injects_directives_in_tail_and_merges_after_rebuild(tmp_p
             event for event in store.all_events(sid)
             if event["type"] == "context.reminder"
         ]) == 3
+
+        # 撤回：system 继续冻结不重建，尾部明确 supersede 已并入的旧规则。
+        store.append_event(sid, "session.directives", {
+            "user_instruction": "", "session_rules": "", "updated_at": "t3",
+        })
+        await drive("第五轮")
+        fifth = runtime.provider.requests[4]
+        assert fifth.messages[0].content == fourth.messages[0].content
+        assert "先做 MCP" in fifth.messages[0].content
+        assert "cleared — supersedes earlier" in fifth.messages[-1].content
+        assert "supersedes earlier directives" in fifth.messages[-1].content
     finally:
         await runtime.shutdown()
 

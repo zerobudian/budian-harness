@@ -205,6 +205,30 @@ async def test_read_only_after_sensitive_waits_for_prior_write(tmp_path: Path):
 
 
 @pytest.mark.asyncio
+async def test_read_only_between_sensitive_calls_finishes_before_next_write(tmp_path: Path):
+    runtime = _runtime(tmp_path)
+    log: list[tuple[str, str, float]] = []
+    runtime.tools = ToolRegistry([
+        _FakeTool("write_a", delay=0.02, sensitive=True, log=log),
+        _FakeTool("read_mid", delay=0.02, read_only=True, log=log),
+        _FakeTool("write_b", delay=0.0, sensitive=True, log=log),
+    ])
+    calls = [
+        _call("write_a", "a"),
+        _call("read_mid", "m"),
+        _call("write_b", "b"),
+    ]
+    results = await runtime._execute_tool_calls(calls, **_kwargs(tmp_path))
+    assert results == ["out:write_a", "out:read_mid", "out:write_b"]
+    write_a_end = next(ts for kind, name, ts in log if kind == "end" and name == "write_a")
+    read_start = next(ts for kind, name, ts in log if kind == "start" and name == "read_mid")
+    read_end = next(ts for kind, name, ts in log if kind == "end" and name == "read_mid")
+    write_b_start = next(ts for kind, name, ts in log if kind == "start" and name == "write_b")
+    assert read_start >= write_a_end
+    assert write_b_start >= read_end
+
+
+@pytest.mark.asyncio
 async def test_result_and_event_order_are_deterministic(tmp_path: Path):
     """完成顺序被打乱，返回数组与 tool.call/tool.result 事件序列仍按模型顺序。"""
     first = _runtime(tmp_path / "one")

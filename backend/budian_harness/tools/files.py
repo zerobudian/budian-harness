@@ -36,6 +36,47 @@ def _read_text(path: Path, *, strict: bool = False) -> str:
     return path.read_text(encoding="utf-8", errors="replace")
 
 
+def _normalized_newlines_with_index(raw: str) -> tuple[str, list[int]]:
+    """Normalize CRLF/CR/LF to LF and map LF char boundaries back to raw indexes."""
+
+    chars: list[str] = []
+    boundaries: list[int] = [0]
+    index = 0
+    length = len(raw)
+    while index < length:
+        char = raw[index]
+        if char == "\r":
+            if index + 1 < length and raw[index + 1] == "\n":
+                index += 2
+            else:
+                index += 1
+            chars.append("\n")
+        elif char == "\n":
+            index += 1
+            chars.append("\n")
+        else:
+            index += 1
+            chars.append(char)
+        boundaries.append(index)
+    return "".join(chars), boundaries
+
+
+def _preferred_newline(raw: str, start: int, end: int) -> str:
+    """Pick the local line-ending style for replacement text in mixed files."""
+
+    segment = raw[start:end]
+    match = re.search(r"\r\n|\r|\n", segment)
+    if match is not None:
+        return match.group(0)
+    match = re.search(r"\r\n|\r|\n", raw[end:])
+    if match is not None:
+        return match.group(0)
+    matches = list(re.finditer(r"\r\n|\r|\n", raw[:start]))
+    if matches:
+        return matches[-1].group(0)
+    return "\n"
+
+
 def _denied_path(
     ctx: ToolContext,
     path: Path,
@@ -790,14 +831,21 @@ class EditFileTool:
         replace_all = args.get("replace_all", False)
         if not isinstance(replace_all, bool):
             return ToolResult("replace_all 必须是布尔值。", is_error=True)
-        # Match against logical LF lines even in CRLF files, then restore the
-        # file's original line-ending style when writing back.
-        crlf = "\r\n" in old and "\n" not in old.replace("\r\n", "")
-        if crlf:
-            old = old.replace("\r\n", "\n")
-            needle = needle.replace("\r\n", "\n")
-            replacement = replacement.replace("\r\n", "\n")
-        count = old.count(needle)
+        # Match against logical LF text for LF / CRLF / CR-only / mixed-EOL
+        # files, but splice replacements into the original raw string so
+        # untouched lines keep their exact bytes and line endings.
+        needle_norm, _ = _normalized_newlines_with_index(needle)
+        replacement_norm, _ = _normalized_newlines_with_index(replacement)
+        old_norm, raw_boundaries = _normalized_newlines_with_index(old)
+        matches: list[int] = []
+        search_from = 0
+        while True:
+            found = old_norm.find(needle_norm, search_from)
+            if found < 0:
+                break
+            matches.append(found)
+            search_from = found + max(1, len(needle_norm))
+        count = len(matches)
         if count == 0:
             return ToolResult("没有找到 old_string，文件未修改。", is_error=True)
         if count > 1 and not replace_all:
@@ -805,11 +853,28 @@ class EditFileTool:
                 f"old_string 出现了 {count} 次；请提供更精确的上下文，或设置 replace_all=true。",
                 is_error=True,
             )
-        new = old.replace(needle, replacement, -1 if replace_all else 1)
-        persisted = new.replace("\n", "\r\n") if crlf else new
-        path.write_bytes(persisted.encode("utf-8"))
+        selected = matches if replace_all else matches[:1]
+        raw_parts: list[str] = []
+        normalized_parts: list[str] = []
+        raw_cursor = 0
+        norm_cursor = 0
+        for found in selected:
+            raw_start = raw_boundaries[found]
+            raw_end = raw_boundaries[found + len(needle_norm)]
+            raw_parts.append(old[raw_cursor:raw_start])
+            normalized_parts.append(old_norm[norm_cursor:found])
+            newline = _preferred_newline(old, raw_start, raw_end)
+            raw_parts.append(replacement_norm.replace("\n", newline))
+            normalized_parts.append(replacement_norm)
+            raw_cursor = raw_end
+            norm_cursor = found + len(needle_norm)
+        raw_parts.append(old[raw_cursor:])
+        normalized_parts.append(old_norm[norm_cursor:])
+        new_raw = "".join(raw_parts)
+        new_norm = "".join(normalized_parts)
+        path.write_bytes(new_raw.encode("utf-8"))
         rel = _safe_rel(ctx, path)
-        plus, minus, patch = build_diff(old, new, rel)
+        plus, minus, patch = build_diff(old_norm, new_norm, rel)
         return ToolResult(
             f"已修改 {rel}（+{plus} −{minus}）",
             data={

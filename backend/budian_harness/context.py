@@ -508,6 +508,13 @@ def _pick_text(data: dict[str, Any]) -> str:
     return ""
 
 
+def _inline_dynamic(text: str) -> str:
+    """Keep generated state text on one line so embedded ``##`` cannot add a
+    template heading and break summary parsing/fallback."""
+
+    return " ".join(str(text or "").splitlines()).strip()
+
+
 def _describe_goal(latest: tuple[int, dict[str, Any]] | None) -> list[str]:
     if latest is None:
         return ["- (none)"]
@@ -524,9 +531,9 @@ def _describe_goal(latest: tuple[int, dict[str, Any]] | None) -> list[str]:
         status = status or nested.get("status") or nested.get("state")
     line = f"- {_trace(event_id)}"
     if status is not None:
-        line += f" status={_as_text(status)}"
+        line += f" status={_inline_dynamic(_as_text(status))}"
     if text:
-        line += f" text={text}"
+        line += f" text={_inline_dynamic(text)}"
     else:
         line += f" data={_compact_json(data, 800)}"
     return [line]
@@ -552,7 +559,7 @@ def _describe_plan(latest: tuple[int, dict[str, Any]] | None) -> list[str]:
 
     header = f"- {_trace(event_id)}"
     if status is not None:
-        header += f" status={_as_text(status)}"
+        header += f" status={_inline_dynamic(_as_text(status))}"
     if isinstance(steps, list) and steps:
         lines = [header]
         for number, step in enumerate(steps, start=1):
@@ -560,12 +567,12 @@ def _describe_plan(latest: tuple[int, dict[str, Any]] | None) -> list[str]:
                 step_text = _pick_text(step) or _compact_json(step, 200)
             else:
                 step_text = _as_text(step)
-            lines.append(f"  {number}. {step_text}")
+            lines.append(f"  {number}. {_inline_dynamic(step_text)}")
         if text:
-            lines.append(f"  summary: {text}")
+            lines.append(f"  summary: {_inline_dynamic(text)}")
         return lines
     if text:
-        return [f"{header} text={text}"]
+        return [f"{header} text={_inline_dynamic(text)}"]
     return [f"{header} data={_compact_json(data, 800)}"]
 
 
@@ -584,9 +591,9 @@ def _describe_file_change(event: dict[str, Any], index: int) -> str:
     plus = _number(fields.get("plus", fields.get("additions", 0)))
     minus = _number(fields.get("minus", fields.get("deletions", 0)))
     operation = fields.get("operation")
-    line = f"- {_trace(_event_id(event, index))} path={path or '(unknown)'}"
+    line = f"- {_trace(_event_id(event, index))} path={_inline_dynamic(path) or '(unknown)'}"
     if isinstance(operation, str) and operation:
-        line += f" operation={operation}"
+        line += f" operation={_inline_dynamic(operation)}"
     line += f" +{plus} -{minus}"
     return line
 
@@ -765,8 +772,19 @@ def _assistant_conclusions(
     return rows
 
 
-def _experience(events: list[dict[str, Any]], max_rows: int = 20, snippet: int = 140) -> list[str]:
-    """What was actually learned/done: tool outcomes with their trace pointers."""
+def _experience(
+    events: list[dict[str, Any]],
+    *,
+    include_text: bool = False,
+    max_rows: int = 20,
+    snippet: int = 140,
+) -> list[str]:
+    """Tool outcomes with trace pointers.
+
+    Only transient rewrite digests carry a short outcome snippet; persisted
+    deterministic summaries keep trace/status/name metadata and read the
+    original output back via ``read_history``.
+    """
 
     rows: list[str] = []
     for index, event in enumerate(events):
@@ -777,10 +795,17 @@ def _experience(events: list[dict[str, Any]], max_rows: int = 20, snippet: int =
         content = data.get("content")
         if not isinstance(content, str):
             content = _json_text(content)
-        text = " ".join(content.split())[:snippet]
-        if data.get("is_error"):
-            text = "ERROR: " + text
-        rows.append(f"- {_trace(_event_id(event, index))} {name}: {text}")
+        if include_text:
+            text = " ".join(content.split())[:snippet]
+            if data.get("is_error"):
+                text = "ERROR: " + text
+            rows.append(f"- {_trace(_event_id(event, index))} {name}: {text}")
+        else:
+            status = " error" if data.get("is_error") else ""
+            rows.append(
+                f"- {_trace(_event_id(event, index))} {name}{status} "
+                "(output archived; read_history)"
+            )
     return rows[-max_rows:]
 
 
@@ -865,7 +890,7 @@ def _build_summary(
             [
                 *_user_requirements(events, include_text=include_message_text),
                 *_synthetic_user_messages(events, include_text=include_message_text),
-                *_experience(events),
+                *_experience(events, include_text=include_message_text),
                 *runtime_events,
                 *truncated,
             ],
@@ -944,9 +969,25 @@ def compact_events(
         if rebuild_after_seq is not None:
             summary_events = [
                 event for event in summary_events
-                if not isinstance(event.get("seq"), int)
-                or event["seq"] > rebuild_after_seq
+                if (
+                    event.get("type") not in ("goal.updated", "plan.updated")
+                    and (
+                        not isinstance(event.get("seq"), int)
+                        or event["seq"] > rebuild_after_seq
+                    )
+                )
             ]
+            # 增量重建只重放上次边界之后的轨迹，但当前 goal/plan 是 pinned
+            # 状态，不能因发生在旧边界之前就从确定性摘要中消失。
+            for kind in ("goal.updated", "plan.updated"):
+                latest = next(
+                    (event for event in reversed(events) if event.get("type") == kind),
+                    None,
+                )
+                if latest is not None and not any(
+                    event is latest for event in summary_events
+                ):
+                    summary_events.append(latest)
         messages = _build_messages(
             events[boundary:],
             triggered=False,

@@ -140,13 +140,25 @@ async def test_runtime_injects_experience_in_tail_and_merges_after_rebuild(
             if message.role == "user"
             and "<context-reminder>" in str(message.content)
         ]
-        assert len(third_reminders) == 1
-        assert "Session experience" not in third_reminders[0]
+        assert len(third_reminders) == 3
+        assert "Session experience" not in third_reminders[-1]
+        # append-only：旧提醒仍可回放，最后一条是当前权威。
+        assert "Session experience" in third_reminders[0]
 
         await drive("第四轮")
         fourth = runtime.provider.requests[3]
         assert fourth.messages[0].content == third.messages[0].content
         assert "Session experience" in fourth.messages[0].content
+
+        # 清空经验：system 继续冻结，尾部明确声明全部清除并覆盖旧快照。
+        store.append_event(sid, "session.experience", {
+            "entries": [], "updated_at": "t3",
+        })
+        await drive("第五轮")
+        fifth = runtime.provider.requests[4]
+        assert fifth.messages[0].content == fourth.messages[0].content
+        assert "all entries cleared — supersedes earlier" in fifth.messages[-1].content
+        assert "supersedes earlier experience" in fifth.messages[-1].content
     finally:
         await runtime.shutdown()
 

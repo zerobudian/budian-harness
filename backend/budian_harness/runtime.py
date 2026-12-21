@@ -1247,6 +1247,52 @@ class Runtime:
             return ""
         return summarize_trajectory(delta)
 
+    @classmethod
+    def _delta_user_text(
+        cls,
+        events: list[dict[str, Any]],
+        *,
+        previous_replay_after_seq: int | None,
+        boundary_seq: int | None,
+    ) -> str:
+        """Raw user texts in the new delta, used only for retraction hints."""
+
+        delta = cls._compaction_delta_events(
+            events,
+            previous_replay_after_seq=int(previous_replay_after_seq or 0),
+            boundary_seq=boundary_seq,
+        )
+        texts: list[str] = []
+        for event in delta:
+            if event.get("type") != "user.message":
+                continue
+            data = event.get("data")
+            text = data.get("text") if isinstance(data, dict) else None
+            if isinstance(text, str) and text.strip():
+                texts.append(text)
+        return "\n".join(texts)
+
+    def _persistent_stretch_anchor(self, session_id: str) -> datetime | None:
+        """Earliest run in the current continuous persistent-mode stretch."""
+
+        anchor: datetime | None = None
+        events = self.store.events_of_type(session_id, "run.started", limit=5000)
+        for event in events:
+            data = event.get("data") if isinstance(event.get("data"), dict) else {}
+            if prompt_mode(str(data.get("effort") or "")) != "persistent":
+                break
+            created_at = event.get("created_at")
+            if not isinstance(created_at, str) or not created_at:
+                continue
+            try:
+                parsed = datetime.fromisoformat(created_at.replace("Z", "+00:00"))
+            except ValueError:
+                continue
+            if parsed.tzinfo is None:
+                parsed = parsed.replace(tzinfo=timezone.utc)
+            anchor = parsed.astimezone(timezone.utc)
+        return anchor
+
     async def _generate_summary(
         self,
         session_id: str,
@@ -1254,6 +1300,7 @@ class Runtime:
         *,
         previous_summary: str,
         digest: str,
+        user_delta: str = "",
         directives: str = "",
         experience: str = "",
         active_user: str = "",
@@ -1307,7 +1354,7 @@ class Runtime:
         if cleaned is None:
             return None
         if previous_summary and rewrite_drops_constraints(
-            previous_summary, cleaned, digest,
+            previous_summary, cleaned, digest, user_text=user_delta,
         ):
             return None
         return cleaned
@@ -1417,6 +1464,11 @@ class Runtime:
             previous_replay_after_seq=previous_replay_after_seq,
             boundary_seq=boundary_seq,
         )
+        user_delta = self._delta_user_text(
+            events,
+            previous_replay_after_seq=previous_replay_after_seq,
+            boundary_seq=boundary_seq,
+        )
         if not digest:
             self._publish_compaction_event(session_id, "context.compaction_finished", {
                 "ok": True,
@@ -1442,6 +1494,7 @@ class Runtime:
                 model,
                 previous_summary=previous_summary,
                 digest=digest,
+                user_delta=user_delta,
                 directives=directives_reminder_section(
                     directives_from_event(self.store.latest_event(session_id, DIRECTIVES_EVENT)), None,
                 ),
@@ -1693,24 +1746,9 @@ class Runtime:
                 history = self._provider_history(session_id)
         # 压缩投影是直接从事件重建的，会绕过 provider_messages 的配对修复；
         # 这里统一再补一次，确保任何历史都满足 tool_calls→tool 结果的约束。
-        latest_reminder_index = -1
-        for index, item in enumerate(history):
-            if (
-                item.get("role") == "user"
-                and isinstance(item.get("content"), str)
-                and item["content"].startswith(CONTEXT_REMINDER_MARKER)
-            ):
-                latest_reminder_index = index
-        if latest_reminder_index >= 0:
-            history = [
-                item for index, item in enumerate(history)
-                if index == latest_reminder_index
-                or not (
-                    item.get("role") == "user"
-                    and isinstance(item.get("content"), str)
-                    and item["content"].startswith(CONTEXT_REMINDER_MARKER)
-                )
-            ]
+        # 历史 reminder 保持 append-only：旧提醒不删除，最后一条为权威；
+        # 压缩/重建时由 provider 历史重建自然清理旧提醒，避免每次状态更新
+        # 都从旧提醒位置截断前缀缓存。
         history = repair_tool_call_pairs(history)
         messages: list[Message] = []
         for item in history:
@@ -1790,6 +1828,11 @@ class Runtime:
             previous_replay_after_seq=previous_replay_after_seq,
             boundary_seq=result.boundary_seq,
         )
+        user_delta = self._delta_user_text(
+            events,
+            previous_replay_after_seq=previous_replay_after_seq,
+            boundary_seq=result.boundary_seq,
+        )
         deterministic = merge_summary_fallback(
             previous_summary,
             result.summary,
@@ -1808,6 +1851,7 @@ class Runtime:
                     selected_model,
                     previous_summary=previous_summary,
                     digest=digest,
+                    user_delta=user_delta,
                     directives=directives_reminder_section(
                         directives_from_event(self.store.latest_event(session_id, DIRECTIVES_EVENT)), None,
                     ),
@@ -2513,13 +2557,14 @@ class Runtime:
             )
             parent_session_id = session.get("parent_session_id")
             agent_permission = session.get("agent_permission")
-            # Persistent mode's 24h budget is anchored at the start of this root
-            # run and refreshed every 12h. Subagents never get their own budget.
-            persistent_budget_anchor: datetime | None = (
-                datetime.now(timezone.utc)
-                if prompt_mode(effort) == "persistent" and not parent_session_id
-                else None
-            )
+            # Persistent mode's 24h budget is anchored at the start of the
+            # continuous persistent stretch for this root session and refreshed
+            # on aligned 12h boundaries, so repeated runs without state change
+            # keep a byte-identical deadline (prefix-cache friendly). Subagents
+            # never get their own budget.
+            persistent_budget_anchor: datetime | None = None
+            if prompt_mode(effort) == "persistent" and not parent_session_id:
+                persistent_budget_anchor = self._persistent_stretch_anchor(session_id)
             if agent_permission == "read-only":
                 allowed_tools = set(READ_ONLY_TOOLS)
 
@@ -2747,8 +2792,13 @@ class Runtime:
                     now_utc = datetime.now(timezone.utc)
                     if persistent_budget_anchor is None:
                         persistent_budget_anchor = now_utc
-                    elif (now_utc - persistent_budget_anchor).total_seconds() >= PERSISTENT_REFRESH_SECONDS:
-                        persistent_budget_anchor = now_utc
+                    else:
+                        elapsed = (now_utc - persistent_budget_anchor).total_seconds()
+                        if elapsed >= PERSISTENT_REFRESH_SECONDS:
+                            windows = int(elapsed // PERSISTENT_REFRESH_SECONDS)
+                            persistent_budget_anchor = persistent_budget_anchor + timedelta(
+                                seconds=windows * PERSISTENT_REFRESH_SECONDS,
+                            )
                     persistent_budget = persistent_budget_reminder(
                         persistent_budget_anchor + timedelta(seconds=PERSISTENT_BUDGET_SECONDS)
                     )
@@ -2780,14 +2830,6 @@ class Runtime:
                     None,
                 )
                 if latest_reminder != reminder:
-                    messages = [
-                        message for message in messages
-                        if not (
-                            message.role == "user"
-                            and isinstance(message.content, str)
-                            and message.content.startswith(CONTEXT_REMINDER_MARKER)
-                        )
-                    ]
                     self._append(session_id, "context.reminder", {"text": reminder})
                     messages.append(Message(role="user", content=reminder))
                 # P2-06：模型目录的 output 上限传给供应商（不再让适配器各自硬编码）。
@@ -3971,9 +4013,18 @@ class Runtime:
                     (item for item in sensitive_indices if item > index),
                     len(calls),
                 )
+                launched_between: list[int] = []
                 for read_index in read_only_indices:
                     if index < read_index < next_sensitive and read_index not in tasks:
                         launch(read_index)
+                        launched_between.append(read_index)
+                # A read-only call between two sensitive calls must finish
+                # after the previous sensitive call and before the next one
+                # starts; otherwise it can observe the next write.  Its
+                # result/events are still collected in model order at the end
+                # together with the other read-only calls.
+                for read_index in launched_between:
+                    await tasks[read_index]
             # 敏感组结束后按模型顺序收只读结果并冲刷缓冲事件（顺序确定）。
             for index in read_only_indices:
                 results[index] = await self._finish_read_only_tool_call(
