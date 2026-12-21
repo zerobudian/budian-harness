@@ -626,55 +626,55 @@ def _boundary_index(
     return len(events)
 
 
-def _user_requirements(events: list[dict[str, Any]], max_chars: int = 2600) -> list[str]:
-    """Verbatim user requirements, newest last, bounded by a character budget."""
+def _user_requirements(events: list[dict[str, Any]]) -> list[str]:
+    """Every permanent user message verbatim, with its trace id."""
 
     rows: list[str] = []
-    used = 0
     for index, event in enumerate(events):
         if event.get("type") != "user.message" or _is_command_result(event):
             continue
-        text = _data(event).get("text")
-        if not isinstance(text, str) or not text.strip():
+        data = _data(event)
+        text = data.get("text")
+        text_value = text if isinstance(text, str) else ""
+        images = data.get("images")
+        has_images = isinstance(images, list) and any(
+            isinstance(path, str) and path for path in images
+        )
+        if not text_value and not has_images:
             continue
-        row = f"- {_trace(_event_id(event, index))} {text.strip()}"
-        images = _data(event).get("images")
-        if isinstance(images, list):
+        row = f"- {_trace(_event_id(event, index))}"
+        if text_value:
+            row += " " + text_value
+        if has_images:
             for path in images:
                 if isinstance(path, str) and path:
                     row += f"\n  [Image reference] {json.dumps(path, ensure_ascii=True)}"
         rows.append(row)
-        used += len(row)
-    if used <= max_chars:
-        return rows
-    kept: list[str] = []
-    budget = max_chars
-    for row in reversed(rows):
-        if len(row) > budget:
-            if not kept:
-                kept.append(row[:budget] + " …")
-            break
-        kept.append(row)
-        budget -= len(row)
-    return list(reversed(kept))
+    return rows
 
 
-def _assistant_conclusions(
-    events: list[dict[str, Any]], max_rows: int = 12, snippet: int = 200
-) -> list[str]:
-    """Conclusions the assistant already committed to, newest last."""
+def _assistant_conclusions(events: list[dict[str, Any]]) -> list[str]:
+    """Every permanent assistant message verbatim, with its trace id."""
 
     rows: list[str] = []
     for index, event in enumerate(events):
         if event.get("type") != "assistant.message":
             continue
-        text = _data(event).get("text")
-        if not isinstance(text, str) or not text.strip():
+        data = _data(event)
+        text = data.get("text")
+        text_value = text if isinstance(text, str) else ""
+        extras = {key: value for key, value in data.items() if key != "text"}
+        if not text_value and not extras:
             continue
-        rows.append(
-            f"- {_trace(_event_id(event, index))} " + " ".join(text.split())[:snippet]
-        )
-    return rows[-max_rows:]
+        row = f"- {_trace(_event_id(event, index))} assistant.message:"
+        if text_value:
+            row += " " + text_value
+        if extras:
+            # Tool calls / reasoning / provider state are part of the
+            # permanent assistant payload; keep them reconstructable too.
+            row += "\n  meta=" + _json_text(extras)
+        rows.append(row)
+    return rows
 
 
 def _experience(events: list[dict[str, Any]], max_rows: int = 20, snippet: int = 140) -> list[str]:

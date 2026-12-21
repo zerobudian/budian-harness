@@ -13,6 +13,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable
 
+from ..path_policy import is_credential_path
 from .base import ToolContext, ToolResult, ToolSpec
 
 
@@ -949,7 +950,7 @@ class ShellManager:
             self.jobs.pop(job.id, None)
 
 
-_SECRET_FILES = ("secrets.json",)
+_SECRET_FILES = ("secrets.json", "settings.json", "harness.sqlite3")
 
 
 def _shell_env() -> dict[str, str]:
@@ -1074,6 +1075,19 @@ def _secret_path_anchors(data_dir: Any) -> list[tuple[str, ...]]:
     # directory. Relative ``.budian-harness`` paths in the workspace are not
     # anchored and stay usable.
     anchors: list[tuple[str, ...]] = [("~", ".budian-harness")]
+    # 也锚定展开后的家目录绝对路径，避免配置了自定义 data_dir 时
+    # `/root/.budian-harness/secrets.json` 这类硬编码绝对路径漏网。
+    try:
+        home_candidate = str(
+            Path(os.path.expanduser("~")).absolute() / ".budian-harness"
+        ).lower()
+        home_parts = tuple(
+            [""] + [part for part in home_candidate.split("/") if part]
+        )
+        if home_parts not in anchors:
+            anchors.append(home_parts)
+    except (OSError, RuntimeError, ValueError):
+        pass
     if data_dir:
         candidates: list[str] = []
         try:
@@ -1130,6 +1144,8 @@ def _is_exempt_data_subpath(rest: str) -> bool:
 def _anchored_data_paths(
     text: str,
     anchors: list[tuple[str, ...]],
+    *,
+    include_root: bool = False,
 ) -> list[tuple[str, bool]]:
     """Return (path-inside-data-dir, has-unresolved-expansion) tuples."""
 
@@ -1169,7 +1185,9 @@ def _anchored_data_paths(
                 continue
             patterns = [_shell_pattern_component(part) for part in components]
             for anchor in anchors:
-                if len(components) <= len(anchor):
+                if len(components) < len(anchor):
+                    continue
+                if len(components) == len(anchor) and not include_root:
                     continue
                 if not all(
                     fnmatch.fnmatchcase(anchor[index], patterns[index])
@@ -1177,7 +1195,11 @@ def _anchored_data_paths(
                 ):
                     continue
                 rest = posixpath.normpath("/".join(components[len(anchor):]))
-                if rest in ("", ".", "..") or rest.startswith("../"):
+                if rest in ("", "."):
+                    if include_root:
+                        found.append(("", unresolved))
+                    continue
+                if rest in ("..",) or rest.startswith("../"):
                     continue
                 found.append((rest, unresolved))
             continue
@@ -1199,12 +1221,120 @@ def _anchored_data_paths(
             continue
         rest_parts = relative_parts[marker_index + 1:]
         if not rest_parts:
+            if include_root:
+                found.append(("", unresolved))
             continue
         rest = posixpath.normpath("/".join(rest_parts))
-        if rest in ("", ".", "..") or rest.startswith("../"):
+        if rest in ("", "."):
+            if include_root:
+                found.append(("", unresolved))
+            continue
+        if rest in ("..",) or rest.startswith("../"):
             continue
         found.append((rest, unresolved))
     return found
+
+
+def _secret_rest_matches(rest: str) -> bool:
+    if _secret_pattern_matches(rest):
+        return True
+    if any(char in rest for char in "*?[]{}"):
+        return False
+    try:
+        return is_credential_path(Path("/__budian_data__") / rest)
+    except (OSError, RuntimeError, ValueError):
+        return False
+
+
+def _rest_is_blocked(rest: str, unresolved: bool) -> bool:
+    if unresolved:
+        return True
+    if rest in ("", ".", "..") or rest.startswith("../"):
+        return False
+    if _is_exempt_data_subpath(rest):
+        return False
+    return _secret_rest_matches(rest)
+
+
+_EMBEDDED_PATH_RE = re.compile(
+    r"(?<![\w./-])(?:~|/(?=[^\s/])|\.{1,2}/|\.budian-harness/)"
+    r"[A-Za-z0-9_./*?\[\]{}~+@%=-]*"
+)
+_QUOTED_STRING_RE = re.compile(r'"([^"]*)"|\'([^\']*)\'')
+_GLOB_CHARS = "*?[]{}"
+
+
+def _embedded_path_fragments(text: str) -> list[str]:
+    return [match.group(0) for match in _EMBEDDED_PATH_RE.finditer(text)]
+
+
+def _quoted_string_candidates(text: str) -> list[str]:
+    found: list[str] = []
+    for match in _QUOTED_STRING_RE.finditer(text):
+        value = match.group(1) if match.group(1) is not None else match.group(2)
+        if value:
+            found.append(value)
+    return found
+
+
+def _anchored_candidate_blocked(text: str, anchors: list[tuple[str, ...]]) -> bool:
+    for rest, unresolved in _anchored_data_paths(text, anchors):
+        if _rest_is_blocked(rest, unresolved):
+            return True
+    return False
+
+
+def _raw_command_has_blocked_secret(
+    command: str,
+    anchors: list[tuple[str, ...]],
+) -> bool:
+    """Scan raw command text for data-dir paths embedded in code/quotes."""
+
+    views = [command]
+    joined = re.sub(r"""["']\s*\+\s*["']""", "", command)
+    joined = re.sub(r"""["']\s*,\s*["']""", "/", joined)
+    joined = re.sub(r"""(["'])\s+(?=["'])""", r"\1", joined)
+    joined = joined.replace('"', "").replace("'", "")
+    if joined != command:
+        views.append(joined)
+    for view in views:
+        for fragment in _embedded_path_fragments(view):
+            for rest, unresolved in _anchored_data_paths(fragment, anchors):
+                if _rest_is_blocked(rest, unresolved):
+                    return True
+    return False
+
+
+def _update_cd_state(
+    current_rest: str | None,
+    current_unknown: bool,
+    target: str,
+    anchors: list[tuple[str, ...]],
+) -> tuple[str | None, bool]:
+    if target == "-":
+        return None, False
+    unresolved = _has_unresolved_expansion(target) or any(
+        char in target for char in _GLOB_CHARS
+    )
+    matched = _anchored_data_paths(target, anchors, include_root=True)
+    if matched:
+        rest, path_unresolved = matched[0]
+        rest = "" if rest == "." else rest
+        return rest, bool(unresolved or path_unresolved)
+    if target.startswith("~") or target.startswith("/"):
+        return None, False
+    if current_unknown:
+        return current_rest, True
+    if current_rest is None:
+        return None, False
+    if unresolved:
+        return current_rest, True
+    joined = posixpath.normpath(posixpath.join(current_rest or ".", target))
+    if joined == ".":
+        return "", False
+    if joined == ".." or joined.startswith("../"):
+        return None, False
+    return joined, False
 
 
 def _command_has_blocked_secret(
@@ -1214,10 +1344,21 @@ def _command_has_blocked_secret(
     assignments: dict[str, str] = {}
     expect_assignment = True
     export_mode = False
+    cwd_rest: str | None = None
+    cwd_unknown = False
+    pending_cd: str | None = None
+    dir_stack: list[tuple[str | None, bool]] = []
     for token in _shell_command_variants(command):
         if not token:
             continue
         if all(char in "();<>|&\n\r" for char in token):
+            if pending_cd is not None:
+                if pending_cd == "pushd":
+                    if dir_stack:
+                        cwd_rest, cwd_unknown = dir_stack.pop()
+                else:
+                    cwd_rest, cwd_unknown = None, False
+                pending_cd = None
             expect_assignment = True
             export_mode = False
             continue
@@ -1235,18 +1376,61 @@ def _command_has_blocked_secret(
             continue
         if export_mode and token.startswith("-"):
             continue
+        if pending_cd is not None:
+            if token.startswith("-") and token != "-":
+                continue
+            target = _resolve_shell_vars(token, assignments)
+            new_rest, new_unknown = _update_cd_state(
+                cwd_rest, cwd_unknown, target, anchors,
+            )
+            if pending_cd == "pushd":
+                dir_stack.append((cwd_rest, cwd_unknown))
+            cwd_rest, cwd_unknown = new_rest, new_unknown
+            pending_cd = None
+            continue
+        if expect_assignment and token in ("cd", "pushd", "popd"):
+            expect_assignment = False
+            if token == "popd":
+                if dir_stack:
+                    cwd_rest, cwd_unknown = dir_stack.pop()
+            else:
+                pending_cd = token
+            continue
         if expect_assignment:
             expect_assignment = False
         export_mode = False
         resolved = _resolve_shell_vars(token, assignments)
         for candidate in _shell_path_candidates(resolved):
-            for rest, unresolved in _anchored_data_paths(candidate, anchors):
-                if unresolved:
+            if _anchored_candidate_blocked(candidate, anchors):
+                return True
+            for fragment in _embedded_path_fragments(candidate):
+                if _anchored_candidate_blocked(fragment, anchors):
                     return True
-                if _is_exempt_data_subpath(rest):
-                    continue
-                if _secret_pattern_matches(rest):
-                    return True
+            if (cwd_rest is not None or cwd_unknown) and not candidate.startswith(
+                ("~", "/")
+            ):
+                relative_candidates = [candidate]
+                relative_candidates.extend(_quoted_string_candidates(candidate))
+                for relative in relative_candidates:
+                    if not relative or relative.startswith(("~", "/")):
+                        continue
+                    if cwd_unknown:
+                        return True
+                    if _has_unresolved_expansion(relative):
+                        return True
+                    rest = posixpath.normpath(
+                        posixpath.join(cwd_rest or ".", relative)
+                    )
+                    if rest in ("", ".", "..") or rest.startswith("../"):
+                        continue
+                    if _rest_is_blocked(rest, False):
+                        return True
+    if pending_cd is not None:
+        if pending_cd == "pushd":
+            if dir_stack:
+                cwd_rest, cwd_unknown = dir_stack.pop()
+        else:
+            cwd_rest, cwd_unknown = None, False
     return False
 
 
@@ -1264,14 +1448,20 @@ def _secret_command(command: str, data_dir: Any) -> str | None:
     # （真实 data_dir 或 ~/.budian-harness）内的路径 token；uploads/tool-outputs
     # 是允许读取的白名单子目录，相对路径也不受影响。
     anchors = _secret_path_anchors(data_dir)
-    blocked = _command_has_blocked_secret(command, anchors)
+    blocked = (
+        _command_has_blocked_secret(command, anchors)
+        or _raw_command_has_blocked_secret(command, anchors)
+    )
     if not blocked and ("$(" in command or "`" in command):
         # Command substitutions can build the data-dir prefix or filename
         # (``cat $(echo ~/.budian-harness)/secrets.json``). Re-check a flattened
         # view with grouping punctuation/quotes removed and backticks kept as
         # unresolved '$' so the path is still recognisable.
         flattened = re.sub(r"[\"'()]", "", command).replace("`", "$")
-        blocked = _command_has_blocked_secret(flattened, anchors)
+        blocked = (
+            _command_has_blocked_secret(flattened, anchors)
+            or _raw_command_has_blocked_secret(flattened, anchors)
+        )
     if blocked:
         return (
             "拒绝执行：命令指向应用密钥文件（secrets.json），"

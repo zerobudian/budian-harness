@@ -1,10 +1,15 @@
 from __future__ import annotations
 
+import asyncio
 import difflib
 import fnmatch
+import json
 import os
 import re
+import signal
 import stat
+import subprocess
+import sys
 from pathlib import Path
 from typing import Any
 
@@ -87,6 +92,213 @@ _WALK_SKIP_DIRS = {
 _MAX_SCAN_ENTRIES = 20_000
 _GREP_MAX_FILE_BYTES = 2_000_000
 _GREP_MAX_LINE_CHARS = 400
+_GREP_TIMEOUT_MS = 15_000
+_GREP_TIMEOUT_MAX_MS = 60_000
+
+# Regex search runs in a dedicated Python process: a pathological pattern can
+# pin CPython's ``re`` in backtracking with no way to interrupt it in-thread,
+# which used to freeze the whole event loop. The worker receives the file list
+# once (no per-line or per-file spawn) and returns only bounded match records.
+_GREP_WORKER_SOURCE = r'''
+import json
+import os
+import re
+import stat
+import sys
+
+
+def main():
+    payload = json.loads(sys.stdin.buffer.read().decode("utf-8"))
+    regex = re.compile(
+        payload["pattern"],
+        re.IGNORECASE if payload.get("ignore_case") else 0,
+    )
+    files = payload.get("files") or []
+    max_results = int(payload.get("max_results", 100))
+    max_bytes = int(payload.get("max_file_bytes", 2000000))
+    max_line_chars = int(payload.get("max_line_chars", 400))
+    matches = []
+    skipped = 0
+    has_more = False
+    for index, path in enumerate(files):
+        if has_more:
+            break
+        try:
+            fd = os.open(path, os.O_RDONLY | getattr(os, "O_NONBLOCK", 0))
+            with os.fdopen(fd, "rb") as stream:
+                info = os.fstat(stream.fileno())
+                if not stat.S_ISREG(info.st_mode):
+                    skipped += 1
+                    continue
+                if info.st_size > max_bytes:
+                    skipped += 1
+                    continue
+                raw = stream.read(max_bytes + 1)
+        except OSError:
+            skipped += 1
+            continue
+        if len(raw) > max_bytes:
+            skipped += 1
+            continue
+        if b"\x00" in raw[:4096]:
+            skipped += 1
+            continue
+        text = raw.decode("utf-8", errors="replace")
+        for line_number, line in enumerate(text.splitlines(), start=1):
+            if not regex.search(line):
+                continue
+            if len(matches) >= max_results:
+                has_more = True
+                break
+            snippet = line[:max_line_chars]
+            if len(line) > max_line_chars:
+                snippet += "\u2026"
+            matches.append([index, line_number, snippet])
+    sys.stdout.buffer.write(json.dumps(
+        {"matches": matches, "skipped": skipped, "has_more": has_more},
+        ensure_ascii=False,
+    ).encode("utf-8"))
+
+
+if __name__ == "__main__":
+    main()
+'''
+
+
+def _grep_launch_kwargs() -> dict[str, Any]:
+    if os.name == "posix":
+        return {"start_new_session": True}
+    if os.name == "nt":
+        return {"creationflags": getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)}
+    return {}
+
+
+async def _terminate_grep_worker(process: asyncio.subprocess.Process) -> None:
+    if process.returncode is None:
+        if os.name == "posix":
+            try:
+                if process.pid and process.pid > 1 and process.pid != os.getpgrp():
+                    os.killpg(process.pid, signal.SIGKILL)
+                else:
+                    process.kill()
+            except (ProcessLookupError, PermissionError, OSError):
+                try:
+                    process.kill()
+                except (ProcessLookupError, OSError):
+                    pass
+        else:
+            try:
+                process.kill()
+            except (ProcessLookupError, OSError):
+                pass
+    try:
+        await asyncio.wait_for(process.wait(), timeout=2)
+    except (asyncio.TimeoutError, ProcessLookupError, OSError):
+        pass
+
+
+async def _run_grep_worker(
+    payload: dict[str, Any], timeout_ms: int
+) -> dict[str, Any]:
+    process = await asyncio.create_subprocess_exec(
+        sys.executable or "python3",
+        "-c",
+        _GREP_WORKER_SOURCE,
+        stdin=asyncio.subprocess.PIPE,
+        stdout=asyncio.subprocess.PIPE,
+        stderr=asyncio.subprocess.PIPE,
+        env={
+            key: value
+            for key, value in os.environ.items()
+            if not key.upper().startswith("BUDIAN_")
+        },
+        **_grep_launch_kwargs(),
+    )
+    request = json.dumps(payload).encode("utf-8")
+
+    async def feed() -> None:
+        try:
+            if process.stdin is not None:
+                process.stdin.write(request)
+                await process.stdin.drain()
+        except (BrokenPipeError, ConnectionResetError, OSError):
+            pass
+        finally:
+            try:
+                if process.stdin is not None:
+                    process.stdin.close()
+                    await process.stdin.wait_closed()
+            except (OSError, RuntimeError):
+                pass
+
+    async def read_all(stream: asyncio.StreamReader | None) -> bytes:
+        if stream is None:
+            return b""
+        try:
+            return await stream.read()
+        except (OSError, asyncio.IncompleteReadError):
+            return b""
+
+    async def wait_exit() -> int:
+        while process.returncode is None:
+            await asyncio.sleep(0.005)
+        return int(process.returncode)
+
+    wait_task = asyncio.create_task(wait_exit())
+    out_task = asyncio.create_task(read_all(process.stdout))
+    err_task = asyncio.create_task(read_all(process.stderr))
+    feed_task = asyncio.create_task(feed())
+    tasks = (wait_task, out_task, err_task, feed_task)
+    try:
+        done, pending = await asyncio.wait(
+            tasks,
+            timeout=timeout_ms / 1000.0,
+            return_when=asyncio.FIRST_EXCEPTION,
+        )
+        if pending:
+            for task in done:
+                if task.done() and not task.cancelled():
+                    exc = task.exception()
+                    if exc is not None:
+                        raise exc
+            raise asyncio.TimeoutError
+        for task in tasks:
+            task.result()
+        stdout = out_task.result()
+        stderr = err_task.result()
+    except asyncio.TimeoutError:
+        await _terminate_grep_worker(process)
+        raise
+    except asyncio.CancelledError:
+        await _terminate_grep_worker(process)
+        raise
+    except BaseException:
+        await _terminate_grep_worker(process)
+        raise
+    finally:
+        for task in tasks:
+            if not task.done():
+                task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
+        transport = getattr(process, "_transport", None)
+        if transport is not None:
+            try:
+                transport.close()
+            except Exception:
+                pass
+    if process.returncode != 0:
+        detail = stderr.decode("utf-8", errors="replace").strip()[:500]
+        raise RuntimeError(
+            f"grep 工作进程异常退出（{process.returncode}）"
+            + (f"：{detail}" if detail else "")
+        )
+    try:
+        decoded = json.loads(stdout.decode("utf-8", errors="replace"))
+    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+        raise RuntimeError(f"grep 工作进程返回了无效结果：{exc}") from None
+    if not isinstance(decoded, dict):
+        raise RuntimeError("grep 工作进程返回了无效结果。")
+    return decoded
 
 
 def _parse_glob_pattern(raw: Any) -> list[str]:
@@ -533,6 +745,15 @@ class GrepTool:
                     "maximum": 500,
                     "description": "最多返回匹配行数，默认 100",
                 },
+                "timeout_ms": {
+                    "type": "integer",
+                    "minimum": 100,
+                    "maximum": _GREP_TIMEOUT_MAX_MS,
+                    "description": (
+                        f"搜索超时毫秒，默认 {_GREP_TIMEOUT_MS}；"
+                        "超时会终止搜索并返回错误。"
+                    ),
+                },
             },
             "required": ["pattern"],
         },
@@ -544,7 +765,7 @@ class GrepTool:
         if not pattern:
             return ToolResult("搜索正则不能为空", is_error=True)
         try:
-            regex = re.compile(
+            re.compile(
                 pattern,
                 re.IGNORECASE if bool(args.get("ignore_case")) else 0,
             )
@@ -569,10 +790,12 @@ class GrepTool:
             except OSError as exc:
                 return ToolResult(f"无法读取文件：{root}（{exc}）", is_error=True)
         max_results = _clamped_int(args, "max_results", 100, 1, 500)
+        timeout_ms = _clamped_int(
+            args, "timeout_ms", _GREP_TIMEOUT_MS, 100, _GREP_TIMEOUT_MAX_MS
+        )
         state: dict[str, Any] = {"entries": 0, "truncated": False}
-        matches: list[tuple[str, int, str]] = []
-        skipped = 0
-        has_more = False
+        paths: list[str] = []
+        displays: list[str] = []
 
         def selected(rel_parts: tuple[str, ...]) -> bool:
             if include_parts is None:
@@ -583,51 +806,59 @@ class GrepTool:
                 basename_anywhere=len(include_parts) == 1,
             )
 
-        def scan_file(path: Path) -> None:
-            nonlocal skipped, has_more
-            display = _safe_rel(ctx, path).replace(os.sep, "/")
-            try:
-                fd = os.open(path, os.O_RDONLY | getattr(os, "O_NONBLOCK", 0))
-                with os.fdopen(fd, "rb") as stream:
-                    info = os.fstat(stream.fileno())
-                    if not stat.S_ISREG(info.st_mode):
-                        skipped += 1
-                        return
-                    if info.st_size > _GREP_MAX_FILE_BYTES:
-                        skipped += 1
-                        return
-                    raw = stream.read(_GREP_MAX_FILE_BYTES + 1)
-            except OSError:
-                skipped += 1
-                return
-            if len(raw) > _GREP_MAX_FILE_BYTES:
-                skipped += 1
-                return
-            if b"\x00" in raw[:4096]:
-                skipped += 1
-                return
-            text = raw.decode("utf-8", errors="replace")
-            for line_number, line in enumerate(text.splitlines(), start=1):
-                if not regex.search(line):
-                    continue
-                snippet = line[:_GREP_MAX_LINE_CHARS]
-                if len(line) > _GREP_MAX_LINE_CHARS:
-                    snippet += "…"
-                matches.append((display, line_number, snippet))
-                if len(matches) > max_results:
-                    has_more = True
-                    return
-
         if root.is_dir():
             for path, rel, is_dir in _walk_entries(root, ctx, state):
                 if is_dir or not selected(rel):
                     continue
-                scan_file(path)
-                if has_more:
-                    break
-        else:
-            if selected((root.name,)):
-                scan_file(root)
+                paths.append(str(path))
+                displays.append(_safe_rel(ctx, path).replace(os.sep, "/"))
+        elif selected((root.name,)):
+            paths.append(str(root))
+            displays.append(_safe_rel(ctx, root).replace(os.sep, "/"))
+
+        matches: list[tuple[str, int, str]] = []
+        skipped = 0
+        has_more = False
+        if paths:
+            try:
+                result_data = await _run_grep_worker(
+                    {
+                        "pattern": pattern,
+                        "ignore_case": bool(args.get("ignore_case")),
+                        "files": paths,
+                        "max_results": max_results,
+                        "max_file_bytes": _GREP_MAX_FILE_BYTES,
+                        "max_line_chars": _GREP_MAX_LINE_CHARS,
+                    },
+                    timeout_ms,
+                )
+            except asyncio.TimeoutError:
+                return ToolResult(
+                    f"grep 超时（{timeout_ms} ms），已终止搜索进程；"
+                    "复杂正则可能产生严重回溯，请简化模式或缩小搜索范围。",
+                    is_error=True,
+                )
+            except (OSError, RuntimeError) as exc:
+                return ToolResult(f"grep 执行失败：{exc}", is_error=True)
+            found = result_data.get("matches")
+            if isinstance(found, list):
+                for item in found:
+                    if (
+                        not isinstance(item, list)
+                        or len(item) != 3
+                        or isinstance(item[0], bool)
+                        or not isinstance(item[0], int)
+                        or isinstance(item[1], bool)
+                        or not isinstance(item[1], int)
+                        or not isinstance(item[2], str)
+                        or not (0 <= item[0] < len(displays))
+                    ):
+                        continue
+                    matches.append((displays[item[0]], item[1], item[2]))
+            raw_skipped = result_data.get("skipped", 0)
+            if isinstance(raw_skipped, int) and not isinstance(raw_skipped, bool):
+                skipped = max(0, raw_skipped)
+            has_more = bool(result_data.get("has_more"))
         scope = _safe_rel(ctx, root).replace(os.sep, "/") or "."
         notes: list[str] = []
         if has_more:

@@ -1049,7 +1049,17 @@ class SettingsStore:
                     and existing.api_key_ref
                     and existing.api_key_ref != validated.id
                 ):
-                    secret_changes.append((existing.api_key_ref, None))
+                    old_ref = existing.api_key_ref
+                    still_referenced = any(
+                        provider_id != validated.id
+                        and (
+                            provider.api_key_ref == old_ref
+                            or provider.id == old_ref
+                        )
+                        for provider_id, provider in self._providers.items()
+                    )
+                    if not still_referenced:
+                        secret_changes.append((old_ref, None))
             elif validated.api_key_ref is None and existing is not None:
                 validated.api_key_ref = existing.api_key_ref
 
@@ -1074,7 +1084,16 @@ class SettingsStore:
             new_providers = dict(self._providers)
             del new_providers[provider_id]
             refs = {provider.api_key_ref, provider_id}
-            changes = [(ref, None) for ref in refs if ref]
+            still_referenced: set[str] = set()
+            for remaining in new_providers.values():
+                if remaining.api_key_ref:
+                    still_referenced.add(remaining.api_key_ref)
+                if remaining.id:
+                    still_referenced.add(remaining.id)
+            changes = [
+                (ref, None) for ref in sorted(refs)
+                if ref and ref not in still_referenced
+            ]
             rollback = self._apply_secret_changes(changes)
             try:
                 self.save(list(new_providers.values()))

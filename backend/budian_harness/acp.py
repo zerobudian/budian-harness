@@ -1166,30 +1166,38 @@ class SessionBridge:
             raise AcpError(SESSION_BUSY, "session is busy")
         async with self._turn_lock:
             text, images = self.server.build_prompt_content(blocks)
-            if not text.strip() and not images:
-                raise AcpError(INVALID_PARAMS, "prompt is empty")
-            self._turn_after_seq = self.store.last_event_seq(self.session_id)
-            turn = TurnProjection(self.session_id, new_id("turn"))
-            turn.start()
-            self._turn = turn
-            self._terminal_tool_ids = set()
             try:
-                started = await self.runtime.start_run(
-                    self.session_id,
-                    text=text if text.strip() else "请查看以下图片。",
-                    images=images or None,
-                )
-            except ActiveRunError as exc:
-                self._turn = None
-                raise AcpError(SESSION_BUSY, f"session has an active run: {exc.run_id}") from None
-            except KeyError:
-                self._turn = None
-                raise AcpError(RESOURCE_NOT_FOUND, "session not found") from None
-            except (ValueError, MediaError) as exc:
-                self._turn = None
-                raise AcpError(INVALID_PARAMS, str(exc)) from None
-            except Exception:
-                self._turn = None
+                if not text.strip() and not images:
+                    raise AcpError(INVALID_PARAMS, "prompt is empty")
+                self._turn_after_seq = self.store.last_event_seq(self.session_id)
+                turn = TurnProjection(self.session_id, new_id("turn"))
+                turn.start()
+                self._turn = turn
+                self._terminal_tool_ids = set()
+                try:
+                    started = await self.runtime.start_run(
+                        self.session_id,
+                        text=text if text.strip() else "请查看以下图片。",
+                        images=images or None,
+                    )
+                except ActiveRunError as exc:
+                    self._turn = None
+                    raise AcpError(
+                        SESSION_BUSY, f"session has an active run: {exc.run_id}"
+                    ) from None
+                except KeyError:
+                    self._turn = None
+                    raise AcpError(RESOURCE_NOT_FOUND, "session not found") from None
+                except (ValueError, MediaError) as exc:
+                    self._turn = None
+                    raise AcpError(INVALID_PARAMS, str(exc)) from None
+                except Exception:
+                    self._turn = None
+                    raise
+            except BaseException:
+                # 运行未成功启动：本次 prompt 刚写入 uploads 的图片不能留成孤儿。
+                # 只清理本次 build_prompt_content 返回的新文件，已有上传不受影响。
+                self.server.discard_uploaded_images(images)
                 raise
             run_id = started["run"]["id"]
             outcome: dict[str, Any] = {}
@@ -2056,12 +2064,16 @@ class AcpServer:
         try:
             return self._collect_prompt_content(blocks, parts, images)
         except Exception:
-            for path in images:
-                try:
-                    Path(path).unlink(missing_ok=True)
-                except OSError:
-                    pass
+            self.discard_uploaded_images(images)
             raise
+
+    @staticmethod
+    def discard_uploaded_images(paths: list[str]) -> None:
+        for path in paths:
+            try:
+                Path(path).unlink(missing_ok=True)
+            except OSError:
+                pass
 
     def _collect_prompt_content(
         self, blocks: list[Any], parts: list[str], images: list[str],

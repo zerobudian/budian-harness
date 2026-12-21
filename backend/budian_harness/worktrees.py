@@ -705,15 +705,55 @@ class WorktreeManager:
                 "session_not_found", f"父会话不存在：{parent_session_id}", 404
             )
         parent_workspace = parent.get("workspace")
+        parent_ws_real: str | None = None
+        if parent_workspace:
+            try:
+                if os.path.isdir(parent_workspace):
+                    parent_ws_real = os.path.realpath(parent_workspace)
+            except (OSError, TypeError, ValueError):
+                parent_ws_real = None
+        parent_project = parent.get("project_id")
+        parent_root = parent.get("project_workspace_id")
+        project_matches = (
+            parent_project is None or parent_project == root["project_id"]
+        )
+        root_matches = parent_root is None or parent_root == root["id"]
         workspace_matches = bool(
-            parent_workspace
-            and os.path.isdir(parent_workspace)
-            and os.path.realpath(parent_workspace) == repo_root
+            parent_ws_real is not None
+            and parent_ws_real == repo_root
+            and project_matches
+            and root_matches
         )
-        parent_in_child_worktree = (
-            parent.get("run_location") == "worktree"
-            and parent.get("project_id") == root["project_id"]
-        )
+        parent_in_child_worktree = False
+        if (
+            not workspace_matches
+            and parent_ws_real is not None
+            and parent.get("run_location") == "worktree"
+            and parent_project == root["project_id"]
+            and parent_root == root["id"]
+        ):
+            conn = self._open()
+            try:
+                candidates = conn.execute(
+                    "SELECT path, repo_root, project_id, project_root_id "
+                    "FROM workspace_worktrees "
+                    "WHERE session_id=? AND status='active'",
+                    (parent_session_id,),
+                ).fetchall()
+            finally:
+                conn.close()
+            for candidate in candidates:
+                try:
+                    if (
+                        candidate["project_root_id"] == root["id"]
+                        and candidate["project_id"] == root["project_id"]
+                        and os.path.realpath(candidate["path"]) == parent_ws_real
+                        and os.path.realpath(candidate["repo_root"]) == repo_root
+                    ):
+                        parent_in_child_worktree = True
+                        break
+                except (OSError, TypeError, ValueError):
+                    continue
         if not (workspace_matches or parent_in_child_worktree):
             raise WorktreeError(
                 "parent_mismatch",
@@ -979,6 +1019,10 @@ class WorktreeManager:
         parent_session_id: str | None = None,
     ) -> dict[str, Any]:
         conn = self._open()
+        patch_applied = False
+        committed = False
+        applied_patch: str | None = None
+        applied_parent_workspace: str | None = None
         try:
             # Serialize the active-run check, snapshot, apply and status update
             # with run creation / workspace rebinding writes.
@@ -1057,18 +1101,21 @@ class WorktreeManager:
                     + self._git_error_detail(check),
                     409,
                 )
-            applied = self._run_git(
+            applied_result = self._run_git(
                 ["-C", parent_workspace, "apply", "--index", "-"],
                 input_text=child["patch"],
                 check=False,
             )
-            if applied.returncode != 0:
+            if applied_result.returncode != 0:
                 raise WorktreeError(
                     "merge_conflict",
                     "应用补丁失败："
-                    + self._git_error_detail(applied),
+                    + self._git_error_detail(applied_result),
                     409,
                 )
+            patch_applied = True
+            applied_patch = child["patch"]
+            applied_parent_workspace = parent_workspace
 
             now = utc_now()
             conn.execute(
@@ -1077,11 +1124,45 @@ class WorktreeManager:
                 (now, worktree_id),
             )
             conn.commit()
-        except BaseException:
+            committed = True
+        except BaseException as exc:
             try:
                 conn.rollback()
             except Exception:
                 pass
+            if (
+                patch_applied
+                and not committed
+                and applied_patch is not None
+                and applied_parent_workspace is not None
+            ):
+                try:
+                    reverted = self._run_git(
+                        [
+                            "-C",
+                            applied_parent_workspace,
+                            "apply",
+                            "-R",
+                            "--index",
+                            "-",
+                        ],
+                        input_text=applied_patch,
+                        check=False,
+                    )
+                except Exception as revert_exc:  # noqa: BLE001
+                    raise WorktreeError(
+                        "merge_rollback_failed",
+                        "合并补丁已应用到父工作区，但写入数据库失败且无法回滚"
+                        f"父工作区：{revert_exc}",
+                        500,
+                    ) from exc
+                if reverted.returncode != 0:
+                    raise WorktreeError(
+                        "merge_rollback_failed",
+                        "合并补丁已应用到父工作区，但写入数据库失败且无法回滚"
+                        "父工作区：" + self._git_error_detail(reverted),
+                        500,
+                    ) from exc
             raise
         finally:
             conn.close()

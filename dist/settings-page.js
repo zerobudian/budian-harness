@@ -151,7 +151,7 @@ if (typeof i18nRegister === 'function') i18nRegister({
 });
 
 // 版本号只从这里读取，设置页与关于页共用同一份展示文案。
-const APP_VERSION='1.2.7-1221';
+const APP_VERSION='1.2.8-1221';
 function releaseVersionText(){return t('正式版 · 版本 {version}',{version:APP_VERSION});}
 
 // 语言触发器显示当前界面语言（简体中文 / English 是菜单专有名词，不进词典）。
@@ -735,7 +735,8 @@ async function openAboutWebsite(){
 function renderAboutSettings(){
   return '<div class="about-header"><span class="budian about-mascot" aria-hidden="true"></span><div><h3>budian harness</h3><p>'+t('让想法，开始构建。')+'</p><p class="about-version-line">'+releaseVersionText()+'</p></div></div><div class="about-links"><button type="button" class="about-row about-link-button" data-do="about-agreement"><span><strong>'+t('用户协议')+'</strong><small>'+t('使用条款与约定 · 正式版')+'</small></span>'+icon('chevron')+'</button><a class="about-row" href="https://github.com/zerobudian/budian-harness" target="_blank" rel="noopener noreferrer"><span><strong>'+t('GitHub 仓库')+'</strong><small>github.com/zerobudian/budian-harness</small></span><span class="about-address" aria-hidden="true">↗</span></a></div>'+updateAboutMarkup()+'<div class="about-feedback"><div class="agent-info-heading">'+t('联系我们')+'</div><a href="mailto:zerobudian@gmail.com?subject=%E4%BD%BF%E7%94%A8%E4%BD%93%E9%AA%8C%E5%8F%8D%E9%A6%88" class="about-row"><span><strong>'+t('使用体验与建议')+'</strong><small>'+t('分享你对产品的想法')+'</small></span><span class="about-address">zerobudian@gmail.com</span></a><a href="mailto:zerobudian@gmail.com?subject=Bug%20%E5%8F%8D%E9%A6%88" class="about-row"><span><strong>'+t('Bug 反馈')+'</strong><small>'+t('告诉我们遇到的问题')+'</small></span><span class="about-address">zerobudian@gmail.com</span></a></div><section class="about-website" aria-labelledby="aboutWebsiteHeading"><div class="agent-info-heading" id="aboutWebsiteHeading">'+t('官方网站')+'</div><button type="button" class="about-row about-link-button about-website-row" data-do="about-website" aria-label="'+escapeHTML(t('项目官网')+' · '+t('budian harness 官网')+' · '+t('将在新标签页打开'))+'"><span class="about-website-copy"><span class="about-website-title"><strong>'+t('项目官网')+'</strong><span class="about-website-domain">'+t('budian harness 官网')+'</span></span><small>'+t('访问 budian harness 官方网站')+'</small></span><span class="about-external" aria-hidden="true">↗</span></button></section>';
 }
-let updateStateCache=null, updateAutoStarted=false, updateActionBusy=false;
+let updateStateCache=null, updateAutoStarted=false, updateActionBusy=false, updateAutoChecking=false, updateAutoTimer=null;
+const UPDATE_AUTO_CHECK_INTERVAL_MS=60*60*1000;
 function updateTimeText(iso){
   try{
     if(!iso)return '';
@@ -878,18 +879,41 @@ async function skipUpdateVersion(version){
     toast(error&&error.message?error.message:t('更新失败'));
   }
 }
-async function maybeAutoCheckUpdates(){
-  if(updateAutoStarted)return;
-  updateAutoStarted=true;
+function stopAutoUpdateChecks(){
+  if(updateAutoTimer===null)return;
+  try{clearInterval(updateAutoTimer);}catch(_){}
+  updateAutoTimer=null;
+}
+function scheduleAutoUpdateChecks(){
+  if(updateAutoTimer!==null||typeof setInterval!=='function')return;
+  updateAutoTimer=setInterval(()=>{runAutoUpdateCheck();},UPDATE_AUTO_CHECK_INTERVAL_MS);
+  // Node/测试环境返回 Timer 对象；不阻止页面或测试进程退出。浏览器返回数字 ID。
+  if(updateAutoTimer&&typeof updateAutoTimer.unref==='function')updateAutoTimer.unref();
+}
+async function runAutoUpdateCheck(){
+  if(updateAutoChecking||updateActionBusy)return;
+  updateAutoChecking=true;
   try{
     const result=await updateFetch('/api/update/check',{method:'POST',body:{force:false}});
     updateStatusLine(result);
     if(result.checked&&result.update_available&&!result.skipped&&result.should_prompt&&result.latest){
-      openUpdateDialog(result);
+      const dlg=$('dialog');
+      // 用户已打开任意弹窗或正在手动检查/更新时不叠加提示；状态行仍会刷新。
+      if(!updateActionBusy&&!(dlg&&dlg.open))openUpdateDialog(result);
     }
-  }catch(_){}
+  }catch(_){
+  }finally{
+    updateAutoChecking=false;
+  }
+}
+async function maybeAutoCheckUpdates(){
+  if(updateAutoStarted)return;
+  updateAutoStarted=true;
+  scheduleAutoUpdateChecks();
+  await runAutoUpdateCheck();
 }
 window.maybeAutoCheckUpdates=maybeAutoCheckUpdates;
+try{if(typeof window.addEventListener==='function')window.addEventListener('beforeunload',stopAutoUpdateChecks);}catch(_){}
 function agreementCopyMarkup(){
   const section=(title,body)=>'<h3>'+t(title)+'</h3><p>'+t(body)+'</p>';
   return '<div class="agreement-copy">'+

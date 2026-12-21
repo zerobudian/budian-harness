@@ -19,8 +19,11 @@ set -euo pipefail
 
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 repo="$(cd "$here/.." && pwd)"
-out_dir="${1:-$repo/src-tauri/binaries}"
-work="${TMPDIR:-/tmp}/budian-sidecar-build"
+# 先相对调用方当前目录把输出目录解析成绝对路径：后面会 `cd "$work"` 构建，
+# 相对路径若不提前解析，会写进临时构建目录而不是调用方指定的位置。
+out_arg="${1:-$repo/src-tauri/binaries}"
+mkdir -p -- "$out_arg"
+out_dir="$(cd "$out_arg" && pwd)"
 
 # Windows shell detection (Git Bash on GitHub windows-latest sets OS=Windows_NT).
 is_windows=0
@@ -60,8 +63,22 @@ if ! "$python_bin" -c 'import sys; sys.exit(0 if sys.version_info >= (3, 12) els
   exit 1
 fi
 
+# 每次构建使用独立 mktemp 目录：并行构建不会互删对方目录，也避免固定可预测
+# 路径被预置的符号链接/同名目录污染。退出（成功或失败）只清理临时目录，不动输出。
+work="$(mktemp -d "${TMPDIR:-/tmp}/budian-sidecar-build.XXXXXX")"
+cleanup() {
+  status=$?
+  trap - EXIT INT TERM
+  if [[ -n "${work:-}" && -d "$work" ]]; then
+    rm -rf -- "$work" || true
+  fi
+  exit "$status"
+}
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+
 echo "==> 准备构建环境：$work"
-rm -rf "$work"
 "$python_bin" -m venv "$work/venv"
 
 # venv 布局跨平台：Windows 是 Scripts/{python.exe,pip.exe}，其他平台是 bin/python。

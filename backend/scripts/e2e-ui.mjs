@@ -15,7 +15,7 @@
  *
  * 环境变量：
  *   BUDIAN_E2E_URL        默认 http://127.0.0.1:8787
- *   BUDIAN_E2E_EVIDENCE   默认 /root/workspace/audit/evidence
+ *   BUDIAN_E2E_EVIDENCE   默认 <系统临时目录>/budian-e2e-evidence
  *   BUDIAN_E2E_HEADED=1   有头运行（调试用）
  *   BUDIAN_E2E_CHROME     Chromium 可执行文件路径
  *
@@ -28,13 +28,14 @@ import { createRequire } from 'node:module';
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
+import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const REPO = path.resolve(HERE, '..', '..');
 const BASE_URL = (process.env.BUDIAN_E2E_URL || 'http://127.0.0.1:8787').replace(/\/+$/, '');
-const EVIDENCE_DIR = process.env.BUDIAN_E2E_EVIDENCE || '/root/workspace/audit/evidence';
+const EVIDENCE_DIR = process.env.BUDIAN_E2E_EVIDENCE || path.join(os.tmpdir(), 'budian-e2e-evidence');
 const HEADLESS = process.env.BUDIAN_E2E_HEADED !== '1';
 const DEFAULT_CHROME = '/root/.cache/ms-playwright/chromium-1155/chrome-linux/chrome';
 const MOBILE_VIEWPORT = { width: 390, height: 844 };

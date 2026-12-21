@@ -53,7 +53,11 @@ from .lan_share import (
     render_pair_page,
 )
 from .prewarm import CachePrewarmer
-from .path_policy import is_in_data_read_dir, is_pseudo_fs, is_under_data_dir
+from .path_policy import (
+    is_in_data_read_dir,
+    is_under_data_dir,
+    read_access_reason,
+)
 from .queue import QueueError
 from .runtime import ActiveRunError, Runtime
 from .workspaces import WorkspaceError
@@ -483,6 +487,67 @@ def _find_deliverable(store: EventStore, session_id: str, item_id: str) -> dict[
             return None
 
 
+def _is_registered_deliverable(store: Any, target: Path) -> bool:
+    """Whether ``target`` is a workspace file registered by a deliverables event."""
+
+    if store is None:
+        return False
+    try:
+        sessions = store.list_sessions(include_archived=True)
+    except Exception:
+        return False
+    for session in sessions:
+        workspace_value = session.get("workspace")
+        try:
+            workspace = (
+                Path(workspace_value).expanduser().resolve(strict=True)
+                if workspace_value
+                else None
+            )
+        except (OSError, RuntimeError, ValueError):
+            workspace = None
+        if workspace is None:
+            continue
+        session_id = session.get("id")
+        if not isinstance(session_id, str):
+            continue
+        cursor = 0
+        while True:
+            try:
+                batch = store.list_events(session_id, after_seq=cursor, limit=2000)
+            except Exception:
+                break
+            if not batch:
+                break
+            for event in batch:
+                if event.get("type") != "deliverables.presented":
+                    continue
+                data = event.get("data") or {}
+                items = data.get("items") if isinstance(data, dict) else None
+                if not isinstance(items, list):
+                    continue
+                for item in items:
+                    if not isinstance(item, dict):
+                        continue
+                    raw = item.get("path")
+                    if not isinstance(raw, str) or not raw:
+                        continue
+                    try:
+                        candidate = Path(raw).expanduser()
+                        if not candidate.is_absolute():
+                            candidate = workspace / candidate
+                        resolved = candidate.resolve(strict=True)
+                    except (OSError, RuntimeError, ValueError):
+                        continue
+                    if resolved == target and resolved.is_relative_to(workspace):
+                        return True
+            last_seq = int(batch[-1].get("seq") or 0)
+            if len(batch) < 2000 or last_seq <= cursor:
+                break
+            cursor = last_seq
+    return False
+
+
 def _snapshot_agents_md(workspace_value: str) -> tuple[Path, bytes | None, int] | None:
     """Capture the workspace rules file before promoting directives."""
     try:
@@ -783,9 +848,13 @@ def create_app(
         )
         runtime.prewarmer = prewarmer
         app.state.cache_prewarm = prewarmer
-        prewarm_task: asyncio.Task[None] | None = None
-        if prewarm_enabled:
-            prewarm_task = asyncio.create_task(prewarmer.loop(), name="cache-prewarm")
+        # 始终启动循环：设置页在运行时把 cache_prewarm 从 false 切到 true 时，
+        # 已有循环会按 self.enabled 决定是否发请求；只按启动时开关决定是否创建
+        # 任务会让运行时开启永远不生效。
+        prewarm_task: asyncio.Task[None] | None = asyncio.create_task(
+            prewarmer.loop(), name="cache-prewarm"
+        )
+        app.state.cache_prewarm_task = prewarm_task
         app.state.catalog = ModelCatalog(
             base_url=settings.opencode_base_url,
             user_agent=settings.user_agent,
@@ -3040,16 +3109,35 @@ def create_app(
         }
 
     @app.get("/api/files", dependencies=[Depends(auth)])
-    async def get_file(path: str) -> FileResponse:
-        file_path = Path(path).expanduser().resolve()
-        if is_pseudo_fs(file_path):
-            raise HTTPException(status_code=403, detail="file is on a protected virtual filesystem")
+    async def get_file(request: Request, path: str) -> FileResponse:
+        try:
+            file_path = Path(path).expanduser().resolve()
+        except (OSError, RuntimeError, ValueError) as exc:
+            raise HTTPException(status_code=404, detail="file not found") from exc
+        blocked_reason = read_access_reason(file_path)
+        if blocked_reason:
+            raise HTTPException(status_code=403, detail=blocked_reason)
         # 安全：数据目录里有 secrets.json / settings.json（真实 API Key），
         # 预览接口绝不能把本机凭据回显给前端或任何调用方。
         # 但 data_dir/uploads 与 data_dir/tool-outputs 属于用户/工具产物，必须仍可预览。
         data_dir = settings.data_dir.resolve()
         if is_under_data_dir(file_path, data_dir) and not is_in_data_read_dir(file_path, data_dir):
             raise HTTPException(status_code=403, detail="file is inside the app data directory")
+        remote = (
+            not client_is_local(request)
+            or getattr(request.state, "lan_session", None) is not None
+        )
+        if remote:
+            # 局域网/远程设备只能预览明确的用户产物（上传、工具输出或已登记交付物），
+            # 不能借预览接口枚举本机任意文件（SSH Key、配置、源码等）。
+            allowed = is_in_data_read_dir(file_path, data_dir) or _is_registered_deliverable(
+                getattr(app.state, "store", None), file_path,
+            )
+            if not allowed:
+                raise HTTPException(
+                    status_code=403,
+                    detail="remote file preview is limited to app artifacts",
+                )
         if not file_path.is_file():
             raise HTTPException(status_code=404, detail="file not found")
         try:

@@ -116,7 +116,15 @@ class MCPClient:
         """Spawn + handshake; caller holds ``self._start_lock``."""
         if self._process is not None:
             return
-        env = dict(os.environ)
+        # The MCP server is third-party code: never hand it the backend's own
+        # credentials. Strip every inherited BUDIAN_* variable first (matched
+        # case-insensitively), then apply entries explicitly configured for
+        # this server so mcp_servers.json can still provide the env it needs.
+        env = {
+            key: value
+            for key, value in os.environ.items()
+            if not key.upper().startswith("BUDIAN_")
+        }
         env.update(self.config.env)
         try:
             self._process = await asyncio.create_subprocess_exec(

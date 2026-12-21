@@ -13,6 +13,7 @@
  */
 import { createRequire } from 'node:module';
 import { mkdirSync, writeFileSync } from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -21,7 +22,7 @@ const require = createRequire(path.join(process.env.PLAYWRIGHT_HOME || '/root/.d
 const { chromium } = require('playwright');
 
 const BASE = (process.env.BUDIAN_E2E_URL || 'http://127.0.0.1:8787').replace(/\/+$/, '');
-const EVIDENCE = process.env.BUDIAN_E2E_EVIDENCE || '/root/workspace/audit/evidence';
+const EVIDENCE = process.env.BUDIAN_E2E_EVIDENCE || path.join(os.tmpdir(), 'budian-e2e-evidence');
 const CHROME = process.env.BUDIAN_E2E_CHROME || '/root/.cache/ms-playwright/chromium-1155/chrome-linux/chrome';
 
 const checks = [];

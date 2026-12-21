@@ -31,6 +31,7 @@ import signal
 import subprocess
 import sys
 import time
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
@@ -41,6 +42,13 @@ MAX_OUTPUT_CHARS = 2_000_000
 DEFAULT_TIMEOUT_MS = 120_000
 MAX_TIMEOUT_MS = 600_000
 AUTO_INSTALL_TIMEOUT_MS = 300_000
+# 每个流保留的前缀字节数。MAX_OUTPUT_CHARS 个字符最多占 4 字节 UTF-8，
+# 因此这个上限保证所有不超过字符上限的输出都逐字保留；超出部分边读边丢，
+# 内存不随输出总量增长（旧 communicate() 会先缓冲整段输出）。
+_MAX_OUTPUT_BYTES = MAX_OUTPUT_CHARS * 4
+# stdout+stderr 的硬上限：无界输出（如死循环打印）在到达这里时终止进程组，
+# 不必等到命令超时。
+_HARD_OUTPUT_BYTES = 64 * 1024 * 1024
 
 _MISSING_BROWSER_MARKERS = (
     "chrome not found",
@@ -185,6 +193,79 @@ async def _terminate_process_tree(process: asyncio.subprocess.Process) -> None:
             except (ProcessLookupError, PermissionError, OSError):
                 break
             await asyncio.sleep(0.02)
+
+
+class _OutputOverflow(Exception):
+    """Combined child output exceeded the hard drain ceiling."""
+
+
+@dataclass
+class _CommandResult:
+    returncode: int
+    stdout: str
+    stderr: str
+    truncated: bool = False
+
+
+def _child_env() -> dict[str, str]:
+    """Inherited environment without the app's own ``BUDIAN_*`` credentials.
+
+    ``BUDIAN_API_TOKEN`` / ``BUDIAN_*_API_KEY`` belong to the backend only;
+    the agent-browser CLI is third-party code and must not be able to read
+    them or leak them into its output. Non-app variables (PATH, proxies,
+    browser profile locations, ...) are kept intact. Matching is
+    case-insensitive so lowercase variants cannot slip through.
+    """
+
+    return {
+        key: value
+        for key, value in os.environ.items()
+        if not key.upper().startswith("BUDIAN_")
+    }
+
+
+async def _drain_bounded(
+    stream: asyncio.StreamReader | None,
+    cap: int,
+    sink: bytearray,
+    stats: dict[str, int],
+    totals: dict[str, int],
+    hard_cap: int,
+) -> None:
+    """Read a pipe to EOF retaining only the first ``cap`` bytes.
+
+    Memory stays bounded by ``cap`` plus one chunk regardless of how much the
+    child writes. Discarded bytes are counted so truncation is reported
+    honestly. When combined stdout+stderr volume crosses ``hard_cap`` the
+    reader raises so the caller terminates the process group.
+    """
+
+    if stream is None:
+        return
+    while True:
+        chunk = await stream.read(65536)
+        if not chunk:
+            return
+        totals["bytes"] = totals.get("bytes", 0) + len(chunk)
+        if totals["bytes"] > hard_cap:
+            raise _OutputOverflow(f"输出超过 {hard_cap} 字节")
+        room = cap - len(sink)
+        if room > 0:
+            kept = chunk[:room]
+            sink.extend(kept)
+            dropped = len(chunk) - len(kept)
+        else:
+            dropped = len(chunk)
+        if dropped:
+            stats["dropped"] = stats.get("dropped", 0) + dropped
+
+
+async def _wait_process_exit(process: asyncio.subprocess.Process) -> int:
+    """Poll process exit without consuming the ``process.wait()`` waiter."""
+
+    while process.returncode is None:
+        await asyncio.sleep(0.005)
+    return int(process.returncode)
 
 
 def _auto_install_enabled() -> bool:
@@ -361,7 +442,7 @@ class BrowserTool:
             timeout_ms = DEFAULT_TIMEOUT_MS
         timeout_ms = max(1000, min(MAX_TIMEOUT_MS, timeout_ms))
 
-        env = dict(os.environ)
+        env = _child_env()
         # The desktop bundle cannot rely on a global install path.
         env.setdefault("AGENT_BROWSER_HOME", str(Path.home() / ".agent-browser"))
 
@@ -374,20 +455,79 @@ class BrowserTool:
                 env=run_env,
                 **_group_launch_kwargs(),
             )
-            try:
-                stdout, stderr = await asyncio.wait_for(
-                    process.communicate(), timeout=limit_ms / 1000
+            stdout_buf = bytearray()
+            stderr_buf = bytearray()
+            stdout_stats = {"dropped": 0}
+            stderr_stats = {"dropped": 0}
+            totals = {"bytes": 0}
+            wait_task = asyncio.create_task(_wait_process_exit(process))
+            stdout_task = asyncio.create_task(
+                _drain_bounded(
+                    process.stdout,
+                    _MAX_OUTPUT_BYTES,
+                    stdout_buf,
+                    stdout_stats,
+                    totals,
+                    _HARD_OUTPUT_BYTES,
                 )
+            )
+            stderr_task = asyncio.create_task(
+                _drain_bounded(
+                    process.stderr,
+                    _MAX_OUTPUT_BYTES,
+                    stderr_buf,
+                    stderr_stats,
+                    totals,
+                    _HARD_OUTPUT_BYTES,
+                )
+            )
+            tasks = (wait_task, stdout_task, stderr_task)
+            try:
+                done, pending = await asyncio.wait(
+                    tasks,
+                    timeout=limit_ms / 1000,
+                    return_when=asyncio.FIRST_EXCEPTION,
+                )
+                if pending:
+                    for task in done:
+                        if task.done() and not task.cancelled():
+                            exc = task.exception()
+                            if exc is not None:
+                                raise exc
+                    raise asyncio.TimeoutError
+                for task in tasks:
+                    task.result()
             except asyncio.TimeoutError:
                 await _terminate_process_tree(process)
                 raise
             except asyncio.CancelledError:
                 await _terminate_process_tree(process)
                 raise
-            return (
-                process.returncode,
-                stdout.decode("utf-8", errors="replace"),
-                stderr.decode("utf-8", errors="replace"),
+            except _OutputOverflow:
+                await _terminate_process_tree(process)
+                raise
+            except BaseException:
+                await _terminate_process_tree(process)
+                raise
+            finally:
+                for task in tasks:
+                    if not task.done():
+                        task.cancel()
+                await asyncio.gather(*tasks, return_exceptions=True)
+                transport = getattr(process, "_transport", None)
+                if transport is not None:
+                    try:
+                        transport.close()
+                    except Exception:
+                        pass
+            dropped = stdout_stats["dropped"] + stderr_stats["dropped"]
+            return _CommandResult(
+                returncode=int(
+                    process.returncode if process.returncode is not None else 0
+                ),
+                stdout=bytes(stdout_buf).decode("utf-8", errors="replace"),
+                stderr=bytes(stderr_buf).decode("utf-8", errors="replace"),
+                truncated=dropped > 0,
             )
 
         def combined(out: str, err: str) -> str:
@@ -399,6 +539,14 @@ class BrowserTool:
                     content=f"浏览器命令超时（{timeout_ms} ms）：{' '.join(parts)}",
                     is_error=True,
                 )
+            if isinstance(exc, _OutputOverflow):
+                return ToolResult(
+                    content=(
+                        f"浏览器命令输出过大（超过 {_HARD_OUTPUT_BYTES} 字节），"
+                        "已终止进程组。"
+                    ),
+                    is_error=True,
+                )
             if isinstance(exc, FileNotFoundError):
                 return ToolResult(content=f"无法执行浏览器 CLI：{cli} 不存在。", is_error=True)
             return ToolResult(content=f"无法执行浏览器 CLI：{exc}", is_error=True)
@@ -408,8 +556,22 @@ class BrowserTool:
             out: str,
             err: str,
             extra: dict[str, Any] | None = None,
+            *,
+            stream_truncated: bool = False,
         ) -> ToolResult:
             text, truncated = _clip(combined(out, err))
+            if stream_truncated:
+                if truncated:
+                    text += (
+                        "\n[truncated: upstream output exceeded the retained "
+                        "buffer; additional bytes were discarded]"
+                    )
+                else:
+                    text += (
+                        "\n\n[truncated: upstream output exceeded the retained "
+                        "buffer; additional bytes were discarded]"
+                    )
+                truncated = True
             data: dict[str, Any] = {"exit_code": returncode, "truncated": truncated}
             if extra:
                 data.update(extra)
@@ -439,16 +601,20 @@ class BrowserTool:
             )
 
         try:
-            returncode, out, err = await execute(argv, env, timeout_ms)
-        except (asyncio.TimeoutError, OSError) as exc:
+            first = await execute(argv, env, timeout_ms)
+        except (asyncio.TimeoutError, _OutputOverflow, OSError) as exc:
             return launch_error(exc)
+        returncode, out, err = first.returncode, first.stdout, first.stderr
+        stream_truncated = first.truncated
 
         if not (
             returncode != 0
             and _missing_browser(combined(out, err))
             and not _uses_explicit_browser(parts, env)
         ):
-            return build_result(returncode, out, err)
+            return build_result(
+                returncode, out, err, stream_truncated=stream_truncated
+            )
 
         setup: dict[str, Any] = {}
         # 1) Reuse a Chromium already present in the Playwright cache.
@@ -456,33 +622,39 @@ class BrowserTool:
         if fallback:
             fallback_env = {**env, "AGENT_BROWSER_EXECUTABLE_PATH": fallback}
             try:
-                fallback_code, fallback_out, fallback_err = await execute(
-                    argv, fallback_env, timeout_ms
-                )
-            except (asyncio.TimeoutError, OSError) as exc:
+                fallback_run = await execute(argv, fallback_env, timeout_ms)
+            except (asyncio.TimeoutError, _OutputOverflow, OSError) as exc:
                 return launch_error(exc)
-            if fallback_code == 0 or not _missing_browser(
-                combined(fallback_out, fallback_err)
+            if fallback_run.returncode == 0 or not _missing_browser(
+                combined(fallback_run.stdout, fallback_run.stderr)
             ):
                 setup["auto_executable_path"] = fallback
                 return build_result(
-                    fallback_code, fallback_out, fallback_err, setup
+                    fallback_run.returncode,
+                    fallback_run.stdout,
+                    fallback_run.stderr,
+                    setup,
+                    stream_truncated=fallback_run.truncated,
                 )
 
         # 2) Install Chrome for Testing once, then retry the original command.
         if not _auto_install_enabled():
-            return build_result(returncode, out, err)
+            return build_result(
+                returncode, out, err, stream_truncated=stream_truncated
+            )
         install_text = ""
         install_ok = False
         try:
             async with self._install_lock:
-                install_code, install_out, install_err = await execute(
+                install = await execute(
                     [cli, "install"], env, AUTO_INSTALL_TIMEOUT_MS
                 )
-            install_text = combined(install_out, install_err)
-            install_ok = install_code == 0
+            install_text = combined(install.stdout, install.stderr)
+            install_ok = install.returncode == 0
         except asyncio.TimeoutError:
             install_text = f"自动安装浏览器超时（{AUTO_INSTALL_TIMEOUT_MS} ms）"
+        except _OutputOverflow:
+            install_text = f"自动安装浏览器输出过大（超过 {_HARD_OUTPUT_BYTES} 字节）"
         except OSError as exc:
             install_text = f"无法执行自动安装：{exc}"
         if not install_ok:
@@ -490,11 +662,23 @@ class BrowserTool:
 
         setup["auto_installed"] = True
         try:
-            retry_code, retry_out, retry_err = await execute(argv, env, timeout_ms)
-        except (asyncio.TimeoutError, OSError) as exc:
+            retried = await execute(argv, env, timeout_ms)
+        except (asyncio.TimeoutError, _OutputOverflow, OSError) as exc:
             return launch_error(exc)
-        if retry_code == 0:
-            return build_result(retry_code, retry_out, retry_err, setup)
-        if _missing_browser(combined(retry_out, retry_err)):
+        if retried.returncode == 0:
+            return build_result(
+                retried.returncode,
+                retried.stdout,
+                retried.stderr,
+                setup,
+                stream_truncated=retried.truncated,
+            )
+        if _missing_browser(combined(retried.stdout, retried.stderr)):
             return setup_failure(install_text)
-        return build_result(retry_code, retry_out, retry_err, setup)
+        return build_result(
+            retried.returncode,
+            retried.stdout,
+            retried.stderr,
+            setup,
+            stream_truncated=retried.truncated,
+        )

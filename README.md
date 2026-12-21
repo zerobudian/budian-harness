@@ -6,7 +6,7 @@
 
 轻量、本地优先的 Agent 运行时。
 
-当前版本：**1.2.7-1221**
+当前版本：**1.2.8-1221**
 
 - **模型效率** — 提示差量更新、压缩交接、按模型 384K 模式。
 - **工具安全** — 真实执行、审批、中断与回放。
@@ -44,6 +44,11 @@ cd budian-harness
 Tauri 2 桌面端由 `.github/workflows/desktop-build.yml` 构建并校验 checksum，详见 [`docs/desktop.md`](docs/desktop.md)。在同一平台运行 `./desktop/build-sidecar.sh` 生成 sidecar（Python 3.12+、Node.js 22+ / npm、PyInstaller、内置固定版本 `agent-browser`），再执行 `cargo tauri build` 打包；macOS 需 Xcode CLT，Linux 需 webkit2gtk-4.1 等开发库。
 
 ## 更新日志
+
+### 1.2.8-1221
+
+- 修复了一些已知问题
+- 优化了用户体验
 
 ### 1.2.7-1221
 

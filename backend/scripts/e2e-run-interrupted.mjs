@@ -17,7 +17,7 @@
  *   BUDIAN_E2E_INTERRUPTED_PORT  默认 8862
  *   BUDIAN_E2E_PYTHON            默认 backend/.venv/bin/python
  *   BUDIAN_E2E_CHROME            Chromium 路径
- *   BUDIAN_E2E_EVIDENCE          截图/结果目录
+ *   BUDIAN_E2E_EVIDENCE          截图/结果目录（默认 <系统临时目录>/budian-e2e-evidence）
  * 退出码：0 全部通过；1 断言失败；2 环境/启动失败。
  */
 import { spawn, execFileSync } from 'node:child_process';
@@ -35,7 +35,7 @@ const BASE = `http://127.0.0.1:${PORT}`;
 const PY = process.env.BUDIAN_E2E_PYTHON || path.join(BACKEND, '.venv', 'bin', 'python');
 const CLI = path.join(BACKEND, '.venv', 'bin', 'budian-harness');
 const CHROME = process.env.BUDIAN_E2E_CHROME || '/root/.cache/ms-playwright/chromium-1155/chrome-linux/chrome';
-const EVIDENCE = process.env.BUDIAN_E2E_EVIDENCE || '/root/workspace/audit/evidence';
+const EVIDENCE = process.env.BUDIAN_E2E_EVIDENCE || path.join(os.tmpdir(), 'budian-e2e-evidence');
 const SESSION_TITLE = 'restart-recovered';
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));

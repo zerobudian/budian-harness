@@ -28,7 +28,7 @@ const require = createRequire(path.join(process.env.PLAYWRIGHT_HOME || '/root/.d
 const { chromium } = require('playwright');
 
 const BASE = (process.env.BUDIAN_E2E_URL || 'http://127.0.0.1:8787').replace(/\/+$/, '');
-const EVIDENCE = process.env.BUDIAN_E2E_EVIDENCE || '/root/workspace/audit/evidence';
+const EVIDENCE = process.env.BUDIAN_E2E_EVIDENCE || path.join(tmpdir(), 'budian-e2e-evidence');
 const CHROME = process.env.BUDIAN_E2E_CHROME || '/root/.cache/ms-playwright/chromium-1155/chrome-linux/chrome';
 const TEARDOWN_TIMEOUT_MS = 3000;
 

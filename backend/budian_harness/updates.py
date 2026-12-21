@@ -569,54 +569,66 @@ class UpdateManager:
         self._validate_git_for_apply(latest)
         token = uuid.uuid4().hex
         self._acquire_lock(token, version)
-        source = latest.get("source") or {}
-        self._write_status(
-            state="starting",
-            current_version=self.current_version(),
-            target_version=version,
-            started_at=utc_iso(float(self._now())),
-            message="正在启动更新维护进程…",
-            error=None,
-            rolled_back=False,
-        )
-        command = [
-            sys.executable,
-            str(Path(__file__).resolve().with_name("update_worker.py")),
-            "--repo",
-            str(self.repo_root),
-            "--data-dir",
-            str(self.data_dir),
-            "--branch",
-            str(source.get("branch") or "main"),
-            "--version",
-            version,
-            "--commit",
-            str(source.get("commit") or ""),
-            "--sha256",
-            str(source.get("sha256") or ""),
-            "--repo-url",
-            str(source.get("repo") or ""),
-            "--archive-url",
-            str(source.get("url") or ""),
-            "--backend-pid",
-            str(os.getpid()),
-            "--health-url",
-            self._health_url(),
-            "--lock-file",
-            str(self.lock_path),
-            "--lock-token",
-            token,
-            "--restart-argv",
-            json.dumps(self._restart_argv(), ensure_ascii=False),
-        ]
+        failure_error = "无法写入更新状态"
+        failure_message = "更新状态写入失败"
         try:
-            self._spawn_worker(command)
-        except Exception as exc:
-            self.release_lock(token)
+            source = latest.get("source") or {}
             self._write_status(
-                state="failed",
-                error="无法启动更新维护进程",
-                message="更新维护进程启动失败",
+                state="starting",
+                current_version=self.current_version(),
+                target_version=version,
+                started_at=utc_iso(float(self._now())),
+                message="正在启动更新维护进程…",
+                error=None,
+                rolled_back=False,
             )
-            raise UpdateError("无法启动更新维护进程") from exc
+            failure_error = "无法启动更新维护进程"
+            failure_message = "更新维护进程启动失败"
+            command = [
+                sys.executable,
+                str(Path(__file__).resolve().with_name("update_worker.py")),
+                "--repo",
+                str(self.repo_root),
+                "--data-dir",
+                str(self.data_dir),
+                "--branch",
+                str(source.get("branch") or "main"),
+                "--version",
+                version,
+                "--commit",
+                str(source.get("commit") or ""),
+                "--sha256",
+                str(source.get("sha256") or ""),
+                "--repo-url",
+                str(source.get("repo") or ""),
+                "--archive-url",
+                str(source.get("url") or ""),
+                "--backend-pid",
+                str(os.getpid()),
+                "--health-url",
+                self._health_url(),
+                "--lock-file",
+                str(self.lock_path),
+                "--lock-token",
+                token,
+                "--restart-argv",
+                json.dumps(self._restart_argv(), ensure_ascii=False),
+            ]
+            self._spawn_worker(command)
+        except BaseException as exc:
+            try:
+                self.release_lock(token)
+            except BaseException:
+                pass
+            try:
+                self._write_status(
+                    state="failed",
+                    error=failure_error,
+                    message=failure_message,
+                )
+            except BaseException:
+                pass
+            if isinstance(exc, Exception):
+                raise UpdateError(failure_error) from exc
+            raise
         return self.status()

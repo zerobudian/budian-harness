@@ -416,7 +416,7 @@ fn xiaolan_open(
     x: Option<f64>,
     y: Option<f64>,
 ) -> Result<(), String> {
-    let size = size.clamp(64.0, 144.0);
+    let size = size.clamp(48.0, 72.0);
     let width = (size * 2.5).round();
     let height = (size * 2.3).round();
 
@@ -481,7 +481,7 @@ fn xiaolan_set_size(app: AppHandle, size: f64) -> Result<(), String> {
     let window = app
         .get_webview_window(PET_LABEL)
         .ok_or_else(|| "pet window is not open".to_string())?;
-    let size = size.clamp(64.0, 144.0);
+    let size = size.clamp(48.0, 72.0);
     window
         .set_size(LogicalSize::new((size * 2.5).round(), (size * 2.3).round()))
         .map_err(|error| error.to_string())?;

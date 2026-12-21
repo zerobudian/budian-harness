@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import html
 import ipaddress
+import math
 import re
 import secrets
 import socket
@@ -59,6 +60,9 @@ class _Device:
     created_at: float
     last_seen: float
     user_agent: str = ""
+    # Trust is valid for DEVICE_TRUST_MAX_AGE from the moment it was granted;
+    # records serialized before this field existed (None) are not trusted.
+    trusted_at: float | None = None
 
 
 @dataclass
@@ -313,8 +317,24 @@ class LanShareManager:
             device = self._devices.get(session.device_id)
             if device is not None and session.last_seen > device.last_seen:
                 device.last_seen = session.last_seen
+        for device in self._devices.values():
+            if device.trusted and self._trust_expired(device, now):
+                device.trusted = False
+                device.trusted_at = None
         if not self.enabled:
             self._sessions.clear()
+
+    @staticmethod
+    def _trust_expired(device: _Device, now: float) -> bool:
+        trusted_at = device.trusted_at
+        if (
+            isinstance(trusted_at, bool)
+            or not isinstance(trusted_at, (int, float))
+            or not math.isfinite(float(trusted_at))
+        ):
+            # Legacy/corrupt records have no trustworthy grant time.
+            return True
+        return trusted_at > now or now - trusted_at >= DEVICE_TRUST_MAX_AGE
 
     def enable(self, max_online: int | None = None) -> None:
         if max_online is not None:
@@ -489,6 +509,7 @@ class LanShareManager:
                 created_at=now,
                 last_seen=now,
                 user_agent=str(user_agent or "")[:300],
+                trusted_at=None,
             )
             self._devices[device.id] = device
         elif requested_name:
@@ -513,6 +534,12 @@ class LanShareManager:
         device = self._devices.get(device_id)
         if device is None or not device.trusted:
             return None
+        if self._trust_expired(device, now):
+            # Expired trust must require a fresh pairing code; keep the device
+            # record (now untrusted) so re-pairing can reuse its id.
+            device.trusted = False
+            device.trusted_at = None
+            return None
         online = self._online_devices(now)
         if device.id not in online and len(online) >= self.max_online:
             raise LanShareError(
@@ -532,6 +559,7 @@ class LanShareManager:
         if device is None:
             raise LanShareError("device_not_found", "设备不存在或已离线。", status_code=404)
         device.trusted = bool(trusted)
+        device.trusted_at = now if device.trusted else None
 
     def disconnect_device(self, device_id: str) -> None:
         """Kick a device. Untrusted devices must pair again; trusted ones keep trust."""
@@ -573,6 +601,7 @@ class LanShareManager:
                     "id": device.id,
                     "name": device.name,
                     "trusted": bool(device.trusted),
+                    "trusted_at": device.trusted_at,
                     "online": info is not None,
                     "last_seen": info["last_seen"] if info is not None else device.last_seen,
                     "connected_at": info["connected_at"] if info is not None else None,

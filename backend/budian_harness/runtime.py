@@ -4,7 +4,9 @@ import asyncio
 import contextvars
 import hashlib
 import json
+import os
 import platform
+import stat
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Callable
@@ -352,13 +354,50 @@ class EventBus:
 def _read_agents_md(workspace: Path | None) -> str:
     if workspace is None:
         return ""
-    for name in ("AGENTS.md", "Agents.md", "agents.md", "Agents.MD", "AGENTS.MD"):
-        path = workspace / name
-        if path.is_file():
-            try:
-                return path.read_text(encoding="utf-8", errors="replace")[:20_000]
-            except OSError:
+    from .path_policy import is_credential_path
+
+    try:
+        root = Path(workspace)
+        if root.is_symlink():
+            return ""
+        # Reject nested workspace paths reached through a symlink component.
+        absolute = root if root.is_absolute() else root.absolute()
+        current = Path(absolute.anchor)
+        for part in absolute.parts[1:]:
+            if part in ("", "."):
+                continue
+            if part == "..":
                 return ""
+            current = current / part
+            if current.is_symlink():
+                return ""
+        root_resolved = root.resolve(strict=True)
+    except (OSError, RuntimeError, ValueError):
+        return ""
+    for name in ("AGENTS.md", "Agents.md", "agents.md", "Agents.MD", "AGENTS.MD"):
+        path = root / name
+        try:
+            if path.is_symlink():
+                return ""
+            info = os.lstat(path)
+            if not stat.S_ISREG(info.st_mode):
+                continue
+            resolved = path.resolve(strict=True)
+            resolved.relative_to(root_resolved)
+            if resolved != root_resolved / name:
+                return ""
+            if is_credential_path(resolved) or is_credential_path(path):
+                return ""
+            nofollow = getattr(os, "O_NOFOLLOW", 0)
+            fd = os.open(path, os.O_RDONLY | nofollow)
+            with os.fdopen(fd, "r", encoding="utf-8", errors="replace") as stream:
+                if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
+                    continue
+                return stream.read(20_000)
+        except (FileNotFoundError, NotADirectoryError):
+            continue
+        except (OSError, RuntimeError, ValueError):
+            return ""
     return ""
 
 
@@ -2897,8 +2936,10 @@ class Runtime:
             }
             if terminal_limit:
                 completed_payload["limit_exceeded"] = {"kind": terminal_limit}
-            self._append(session_id, "run.completed", completed_payload)
+            # Persist the terminal status first: if finish_run fails, the
+            # exception path must be the only writer of a terminal event.
             self.store.finish_run(run_id, status="completed", usage=usage_total)
+            self._append(session_id, "run.completed", completed_payload)
             ckpt.save_checkpoint(
                 self.store, run_id=run_id, session_id=session_id,
                 phase="completed", open_call_ids=[], resume_count=resume_count,

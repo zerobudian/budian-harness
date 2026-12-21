@@ -3,8 +3,11 @@ from __future__ import annotations
 import asyncio
 import datetime as dt
 import logging
+import math
+import os
 import re
 from typing import Any
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 logger = logging.getLogger(__name__)
 
@@ -18,8 +21,49 @@ class ScheduleError(ValueError):
     """调度参数不合法（给用户看的中文说明）。"""
 
 
+def _zone_from_key(key: str) -> dt.tzinfo | None:
+    name = key.strip()
+    if name.startswith(":"):
+        name = name[1:].strip()
+    if not name or name.startswith("/") or ".." in name:
+        return None
+    try:
+        return ZoneInfo(name)
+    except (ZoneInfoNotFoundError, ValueError, KeyError):
+        return None
+
+
 def local_tz() -> dt.tzinfo:
-    return dt.datetime.now().astimezone().tzinfo or dt.timezone.utc
+    """返回带夏令时规则的本地时区（优先 IANA 名称，失败才退回固定偏移）。"""
+
+    env_tz = os.environ.get("TZ")
+    if env_tz:
+        zone = _zone_from_key(env_tz)
+        if zone is not None:
+            return zone
+    try:
+        localtime = os.path.realpath("/etc/localtime")
+        marker = os.sep + "zoneinfo" + os.sep
+        if marker in localtime:
+            zone = _zone_from_key(localtime.split(marker, 1)[1])
+            if zone is not None:
+                return zone
+    except (OSError, ValueError):
+        pass
+    try:
+        with open("/etc/timezone", encoding="utf-8") as handle:
+            zone = _zone_from_key(handle.readline())
+            if zone is not None:
+                return zone
+    except OSError:
+        pass
+    try:
+        fallback = dt.datetime.now().astimezone().tzinfo
+        if fallback is not None:
+            return fallback
+    except Exception:  # noqa: BLE001 - 极端环境退回 UTC
+        pass
+    return dt.timezone.utc
 
 
 def now_iso() -> str:
@@ -36,7 +80,12 @@ def parse_at_time(value: Any) -> tuple[int, int]:
 def parse_interval(value: Any) -> int:
     """把 30m / 2h / 1d 解析成秒；最小 60 秒，避免把 tick 压成忙循环。"""
 
-    if isinstance(value, (int, float)) and not isinstance(value, bool):
+    if isinstance(value, bool):
+        raise ScheduleError("间隔要写成 30m / 2h / 1d。")
+    if isinstance(value, (int, float)):
+        if isinstance(value, float):
+            if not math.isfinite(value) or not value.is_integer():
+                raise ScheduleError("间隔必须是有限的整数秒，不能是小数或非有限数。")
         seconds = int(value)
     elif isinstance(value, str):
         text = value.strip().lower()
@@ -115,6 +164,29 @@ def parse_minute(value: Any) -> int:
     return minute
 
 
+def _local_instants(naive: dt.datetime, tz: dt.tzinfo) -> list[dt.datetime]:
+    """把本地墙面时间解析成 UTC 瞬间，正确处理 DST 重复/跳过。"""
+
+    candidates: list[dt.datetime] = []
+    seen: set[dt.datetime] = set()
+    for fold in (0, 1):
+        local = naive.replace(tzinfo=tz, fold=fold)
+        instant = local.astimezone(dt.timezone.utc)
+        back = instant.astimezone(tz)
+        if back.replace(tzinfo=None) != naive:
+            continue
+        if instant not in seen:
+            seen.add(instant)
+            candidates.append(instant)
+    if not candidates:
+        # 春季跳过的本地时间（例如 02:30）：按跳变后的偏移归一化到随后时刻。
+        candidates.append(
+            naive.replace(tzinfo=tz, fold=0).astimezone(dt.timezone.utc)
+        )
+    candidates.sort()
+    return candidates
+
+
 def next_occurrence(row: dict[str, Any], after: dt.datetime) -> dt.datetime:
     """下一次触发时间（UTC）。
 
@@ -126,32 +198,44 @@ def next_occurrence(row: dict[str, Any], after: dt.datetime) -> dt.datetime:
     tz = local_tz()
     if after.tzinfo is None:
         after = after.replace(tzinfo=tz)
+    after_utc = after.astimezone(dt.timezone.utc)
     if row.get("kind") == "interval":
-        return after + dt.timedelta(seconds=int(row.get("interval_seconds") or MIN_INTERVAL_SECONDS))
+        return after_utc + dt.timedelta(
+            seconds=int(row.get("interval_seconds") or MIN_INTERVAL_SECONDS)
+        )
     if row.get("kind") == "hourly":
         hours = max(1, min(MAX_HOURLY_HOURS, int(row.get("interval_hours") or 1)))
         minute = int(row.get("at_minute") or 0)
-        local = after.astimezone(tz)
-        candidate = local.replace(minute=minute, second=0, microsecond=0)
-        if candidate <= local:
-            candidate += dt.timedelta(hours=1)
-        for _ in range(MAX_HOURLY_HOURS):
-            if candidate.hour % hours == 0:
-                break
-            candidate += dt.timedelta(hours=1)
-        return candidate.astimezone(dt.timezone.utc)
+        local_day = after_utc.astimezone(tz).date()
+        for offset in range(3):
+            day = local_day + dt.timedelta(days=offset)
+            best: dt.datetime | None = None
+            for hour in range(24):
+                if hour % hours != 0:
+                    continue
+                naive = dt.datetime.combine(day, dt.time(hour, minute))
+                for instant in _local_instants(naive, tz):
+                    if instant > after_utc and (best is None or instant < best):
+                        best = instant
+            if best is not None:
+                return best
+        return after_utc + dt.timedelta(hours=hours)
     hour, minute = parse_at_time(row.get("at_time"))
-    local = after.astimezone(tz)
-    candidate = local.replace(hour=hour, minute=minute, second=0, microsecond=0)
-    if candidate <= local:
-        candidate += dt.timedelta(days=1)
-    days = [int(part) for part in str(row.get("days") or "").split(",") if part.strip().isdigit()]
-    if days:
-        for _ in range(8):
-            if candidate.isoweekday() in days:
-                break
-            candidate += dt.timedelta(days=1)
-    return candidate.astimezone(dt.timezone.utc)
+    days = {
+        int(part)
+        for part in str(row.get("days") or "").split(",")
+        if part.strip().isdigit() and 1 <= int(part) <= 7
+    }
+    start_day = after_utc.astimezone(tz).date()
+    for offset in range(370):
+        day = start_day + dt.timedelta(days=offset)
+        if days and day.isoweekday() not in days:
+            continue
+        naive = dt.datetime.combine(day, dt.time(hour, minute))
+        for instant in _local_instants(naive, tz):
+            if instant > after_utc:
+                return instant
+    raise ScheduleError("无法计算下一次触发时间。")
 
 
 class ScheduleRunner:
@@ -201,6 +285,9 @@ class ScheduleRunner:
 
     async def fire(self, row: dict[str, Any], now: dt.datetime | None = None) -> dict[str, Any]:
         now = now or dt.datetime.now(dt.timezone.utc)
+        upcoming = next_occurrence(row, now)
+        upcoming_iso = upcoming.isoformat(timespec="seconds")
+        now_iso_value = now.isoformat(timespec="seconds")
         session_id = row.get("session_id")
         if not session_id or self.store.get_session(session_id) is None:
             session = self.store.create_session(
@@ -211,24 +298,49 @@ class ScheduleRunner:
             )
             session_id = session["id"]
             self.store.update_schedule(row["id"], session_id=session_id)
-        # 先推进时间再投递：投递失败也不会让同一条在每个 tick 反复触发。
-        upcoming = next_occurrence(row, now)
+        try:
+            await self._inject(session_id, str(row.get("prompt") or ""))
+        except Exception as exc:  # noqa: BLE001 - 失败必须可见且不能无限重试
+            failure_event: dict[str, Any] | None = None
+            try:
+                failure_event = self.store.append_event(session_id, "schedule.failed", {
+                    "schedule_id": row["id"],
+                    "title": row.get("title") or "",
+                    "session_id": session_id,
+                    "fired_at": now_iso_value,
+                    "next_run_at": upcoming_iso,
+                    "error": str(exc)[:2000],
+                    "error_type": type(exc).__name__,
+                    "retryable": False,
+                })
+            except Exception:  # noqa: BLE001 - 记录失败时仍要推进排期
+                logger.exception("failed to record schedule.failed: %s", row.get("id"))
+            updates: dict[str, Any] = {"next_run_at": upcoming_iso}
+            if failure_event is not None:
+                updates["last_event_seq"] = int(failure_event.get("seq") or 0)
+            try:
+                self.store.update_schedule(row["id"], **updates)
+            except Exception:  # noqa: BLE001 - 保留原始投递错误
+                logger.exception(
+                    "failed to advance schedule after delivery failure: %s",
+                    row.get("id"),
+                )
+            raise
         event = self.store.append_event(session_id, "schedule.fired", {
             "schedule_id": row["id"],
             "title": row.get("title") or "",
             "session_id": session_id,
-            "fired_at": now.isoformat(timespec="seconds"),
-            "next_run_at": upcoming.isoformat(timespec="seconds"),
+            "fired_at": now_iso_value,
+            "next_run_at": upcoming_iso,
         })
         self.store.update_schedule(
             row["id"],
-            next_run_at=upcoming.isoformat(timespec="seconds"),
-            last_run_at=now.isoformat(timespec="seconds"),
+            next_run_at=upcoming_iso,
+            last_run_at=now_iso_value,
             last_event_seq=int(event.get("seq") or 0),
         )
-        await self._inject(session_id, str(row.get("prompt") or ""))
         return {"schedule_id": row["id"], "session_id": session_id,
-                "next_run_at": upcoming.isoformat(timespec="seconds")}
+                "next_run_at": upcoming_iso}
 
     async def _inject(self, session_id: str, text: str) -> None:
         from .runtime import ActiveRunError

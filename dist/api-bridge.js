@@ -1399,8 +1399,13 @@
       if ((A.isHome ? null : visibleSession()) !== origin || A.refs !== refs) return;
       for (let i = selected.length - 1; i >= 1; i--) { if (!refs.includes(selected[i])) selected.splice(i, 1); }
       if (selected[0] && !refs.includes(selected[0])) selected.splice(0, 1);
-      if (selected.filter(item => item && item.attachment).some(item => item.error || !item.path)) { say("Attachment upload failed; remove it and retry."); return; }
-      if (selected.filter(item => item && item.attachment && item.image).length > 8 || selected.filter(item => item && item.attachment && !item.image).length > 8) { say("Too many attachments (maximum 8 per type)."); return; }
+      const failedUpload = selected.find(item => item && item.attachment && (item.error || !item.path));
+      if (failedUpload) {
+        const detail = failedUpload.error ? uploadErrorDetail(failedUpload.error, "未知错误") : "";
+        say(detail ? t("附件上传失败，请移除后重试。{detail}", { detail }) : t("附件上传失败，请移除后重试。"));
+        return;
+      }
+      if (selected.filter(item => item && item.attachment && item.image).length > 8 || selected.filter(item => item && item.attachment && !item.image).length > 8) { say(t("附件过多（每类最多 8 个）。")); return; }
     }
     const withRefs = value => value + (selected.some(item => typeof item === "string") ? "\n" + selected.filter(item => typeof item === "string").map(item => "@" + item).join(" ") : "");
     const clearSelected = () => {
@@ -3886,6 +3891,14 @@
 
   // Each chip owns its upload state and promise. Retrying reuses the original
   // File without moving an in-flight upload into a different message.
+  // 保留 10MB 上限/后端 detail 等具体原因；只展示单行有限长度文案，不带响应其他字段。
+  function uploadErrorDetail(error, fallback) {
+    var raw = error && error.message ? String(error.message) : "";
+    raw = raw.replace(/[\u0000-\u001f\u007f]+/g, " ").replace(/\s+/g, " ").trim();
+    if (raw.length > 240) raw = raw.slice(0, 240) + "…";
+    if (!raw) raw = fallback ? String(fallback) : "未知错误";
+    try { return t(raw); } catch (_) { return raw; }
+  }
   function beginAttachmentUpload(item, file) {
     if (!item || !file) return;
     item.file = file;
@@ -3893,7 +3906,7 @@
     item.path = "";
     item.state = "uploading";
     item.promise = (async () => {
-      if (file.size > 10_000_000) throw new Error("File exceeds 10MB");
+      if (file.size > 10_000_000) throw new Error(t("文件超过 10MB 上限"));
       const form = new FormData();
       form.append("file", file, file.name || "file");
       if (!item.image) form.append("kind", "attachment");
@@ -3910,7 +3923,8 @@
       item.error = error;
       item.state = "error";
       warn("upload", error);
-      say(t(item.image ? "图片上传失败" : "附件上传失败"));
+      const detail = uploadErrorDetail(error, "未知错误");
+      say(t(item.image ? "图片上传失败：{detail}" : "附件上传失败：{detail}", { detail }));
     }).finally(() => {
       if (typeof window.renderReferences === "function") window.renderReferences();
     });

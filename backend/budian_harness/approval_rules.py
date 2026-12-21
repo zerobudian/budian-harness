@@ -124,6 +124,48 @@ _SECTION_RE = re.compile(
 )
 _KEY_RE = re.compile(r"^\s*([A-Za-z][A-Za-z0-9-]*)\s*(?:=\s*(.*))?$")
 
+_TRUSTED_BIN_DIRS = ("/bin", "/usr/bin", "/sbin", "/usr/sbin")
+
+
+def _is_under_dir(path: str, directory: str) -> bool:
+    return path == directory or path.startswith(directory.rstrip("/") + "/")
+
+
+def _trusted_system_executable(program: str) -> bool:
+    """Whether a path-qualified argv[0] is a real executable in a system bin dir.
+
+    只按 basename 信任 argv[0] 会让 ``./ls``、``/tmp/cat`` 伪装成白名单里的只读
+    命令。带路径的程序必须解析到可信系统目录里真实可执行的文件；bare command
+    name（不含 ``/``）仍由 shell 通过 PATH 解析，保持原先的白名单语义。
+    """
+
+    if not program.startswith("/"):
+        return False
+    try:
+        normalized = os.path.normpath(program)
+    except (OSError, ValueError):
+        return False
+    if not any(_is_under_dir(normalized, root) for root in _TRUSTED_BIN_DIRS):
+        return False
+    try:
+        real = os.path.realpath(normalized)
+    except (OSError, ValueError):
+        return False
+    resolved_roots: list[str] = []
+    for root in _TRUSTED_BIN_DIRS:
+        try:
+            resolved_roots.append(os.path.realpath(root))
+        except (OSError, ValueError):
+            resolved_roots.append(root)
+    if not any(_is_under_dir(real, root) for root in resolved_roots):
+        return False
+    try:
+        if not os.path.isfile(real):
+            return False
+        return os.access(real, os.X_OK) and os.access(normalized, os.X_OK)
+    except OSError:
+        return False
+
 
 def _mentions_pseudo_fs(text: str) -> bool:
     lowered = text.lower()
@@ -225,6 +267,8 @@ def _parse_shell(command: Any) -> tuple[list[str], str, list[str]] | None:
     except ValueError:
         return None
     if not argv:
+        return None
+    if "/" in argv[0] and not _trusted_system_executable(argv[0]):
         return None
     verb = argv[0].rsplit("/", 1)[-1]
     return argv, verb, argv[1:]
