@@ -10,7 +10,7 @@ from .approval_rules import (
     shell_explicit_approval_reason,
 )
 from .ids import new_id
-from .path_policy import read_access_reason
+from .path_policy import read_access_reason_resolved
 from .permission_rules import (
     RememberScope,
     add_rule,
@@ -62,6 +62,7 @@ def dynamic_sensitive_reason(
     arguments: Any,
     *,
     workspace: Path | str | None = None,
+    workspace_resolved: bool = False,
 ) -> str | None:
     """Return a reason when ``tool`` must get explicit human approval.
 
@@ -109,6 +110,8 @@ def dynamic_sensitive_reason(
         try:
             if workspace is None:
                 base = Path.cwd().resolve()
+            elif workspace_resolved:
+                base = Path(workspace).expanduser()
             else:
                 base = Path(workspace).expanduser().resolve()
             candidate = Path(os.path.expanduser(str(raw)))
@@ -117,7 +120,7 @@ def dynamic_sensitive_reason(
             target = candidate.resolve(strict=False)
         except (OSError, RuntimeError, ValueError):
             return "路径无法解析，需显式审批"
-        return read_access_reason(target, workspace=base)
+        return read_access_reason_resolved(target, workspace=base)
 
     if name in {"shell", "shell_start"}:
         return shell_explicit_approval_reason(args.get("command"), workspace=workspace)
@@ -228,10 +231,14 @@ class PermissionManager:
         tool_spec: Any | None = None,
         workspace: Path | str | None = None,
         plan_mode: bool = False,
+        workspace_resolved: bool = False,
     ) -> tuple[bool, str]:
         if not isinstance(arguments, dict):
             arguments = {}
-        scope = build_scope(tool, arguments, workspace=workspace, spec=tool_spec)
+        scope = build_scope(
+            tool, arguments, workspace=workspace, spec=tool_spec,
+            workspace_resolved=workspace_resolved,
+        )
 
         # 1) 计划模式硬闸：在 deny / full / 规则 / 审计之前，绝不依赖 session mode。
         if plan_mode and not _plan_mode_allows(tool, arguments, tool_spec, workspace):
@@ -248,6 +255,7 @@ class PermissionManager:
 
         dynamic_reason = dynamic_sensitive_reason(
             tool, arguments, workspace=workspace,
+            workspace_resolved=workspace_resolved,
         )
         outbound_explicit = dynamic_reason is not None and tool in _OUTBOUND_TOOLS
         if outbound_explicit:

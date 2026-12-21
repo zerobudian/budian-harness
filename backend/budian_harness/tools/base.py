@@ -47,6 +47,13 @@ class ToolContext:
     runtime: Any = None
     # 应用自己的数据目录（密钥、设置、事件库）。工具层禁止读写这里。
     data_dir: Path | None = None
+    # 内部快速路径提示：Runtime 传入的 workspace/data_dir 已经 realpath
+    # 规范化，工具与审批不必每次再做重复 syscall；外部构造的上下文默认 False/None。
+    workspace_resolved: bool = False
+    resolved_data_dir: Path | None = None
+    # read_file 专用：Runtime 已按相同规则解析好的路径，避免工具与缓存
+    # 短路重复 realpath。
+    pre_resolved_path: Path | None = None
     emit: Callable[[str, dict[str, Any]], dict[str, Any]] | None = None
 
     def event(self, event_type: str, data: dict[str, Any]) -> None:

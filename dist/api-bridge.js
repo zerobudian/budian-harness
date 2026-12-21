@@ -914,7 +914,7 @@
     closeWS();
     const meta = sessionMeta(id);
     const scheme = location.protocol === "https:" ? "wss:" : "ws:";
-    const url = scheme + "//" + location.host + "/ws/sessions/" + encodeURIComponent(id) + "?after=" + encodeURIComponent(meta.lastSeq);
+    const url = scheme + "//" + location.host + "/ws/sessions/" + encodeURIComponent(id) + "?after=" + encodeURIComponent(meta.lastSeq) + "&batch=1";
     let ws;
     try {
       ws = new WebSocket(url);
@@ -936,6 +936,22 @@
       let payload;
       try { payload = JSON.parse(event.data); } catch (_) { return; }
       if (!payload || typeof payload !== "object" || payload.type === "pong") return;
+      if (payload.type === "replay.batch") {
+        const items = payload.data && Array.isArray(payload.data.events) ? payload.data.events : [];
+        if (bridge.replaying) {
+          clearTimeout(bridge.replayIdleTimer);
+          bridge.replayIdleTimer = setTimeout(function () {
+            bridge.replaying = false;
+            try { if (typeof window.xiaolanHostReplayEnd === "function") window.xiaolanHostReplayEnd(); } catch (_) { /* 桌宠同步失败不影响主界面 */ }
+            scheduleRender(0);
+          }, 500);
+        }
+        for (let i = 0; i < items.length; i += 1) {
+          const item = items[i];
+          if (item && typeof item === "object") handleEvent(id, item);
+        }
+        return;
+      }
       if (payload.type === "replay.completed") {
         // 服务端只在回填超过一页时发这帧；收到即回填结束，补一次完整渲染。
         bridge.replaying = false;

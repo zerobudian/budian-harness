@@ -2987,6 +2987,9 @@ def create_app(
             after = 0
         # F-04 残差：2^63 以上的 after 曾在 sqlite 层 OverflowError——与 REST 同口径 clamp。
         after = max(0, min(after, 2**63 - 1))
+        # 可选批量回放：新前端带 batch=1，把历史事件按帧打包，避免长会话重连时
+        # 每事件一次 send_json/await 的巨额往返；未带参数保持逐条旧协议兼容旧客户端。
+        batch_replay = websocket.query_params.get("batch") == "1"
         await websocket.accept()
         queue = runtime.bus.subscribe(session_id)
 
@@ -3000,11 +3003,24 @@ def create_app(
                 batch = store.list_events(session_id, after_seq=cursor, limit=2000)
                 if not batch:
                     break
-                for event in batch:
-                    await websocket.send_json(event)
-                    seq = event.get("seq")
-                    if isinstance(seq, int):
-                        cursor = max(cursor, seq)
+                if batch_replay:
+                    for start in range(0, len(batch), 200):
+                        chunk = batch[start:start + 200]
+                        await websocket.send_json({
+                            "type": "replay.batch",
+                            "transient": True,
+                            "data": {"events": chunk},
+                        })
+                        for event in chunk:
+                            seq = event.get("seq")
+                            if isinstance(seq, int):
+                                cursor = max(cursor, seq)
+                else:
+                    for event in batch:
+                        await websocket.send_json(event)
+                        seq = event.get("seq")
+                        if isinstance(seq, int):
+                            cursor = max(cursor, seq)
                 total += len(batch)
                 if len(batch) < 2000:
                     break

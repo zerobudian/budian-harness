@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import contextvars
+import functools
 import hashlib
 import json
 import os
@@ -351,15 +352,24 @@ class EventBus:
             queue.put_budgeted(outbound, size)
 
 
-def _read_agents_md(workspace: Path | None) -> str:
+def _read_agents_md_snapshot(
+    workspace: Path | None,
+) -> tuple[str, Path | None, tuple[int, ...] | None, Path | None]:
+    """Read AGENTS.md and validation metadata for caching.
+
+    Returns ``(text, file_path, stamp, root)``. ``file_path`` is None when no
+    safe AGENTS.md variant exists and ``stamp`` is then the workspace-root
+    lstat stamp used to notice later directory-entry changes. Invalid or
+    symlinked workspaces yield no cache metadata.
+    """
     if workspace is None:
-        return ""
-    from .path_policy import is_credential_path
+        return "", None, None, None
+    from .path_policy import is_credential_path_resolved
 
     try:
         root = Path(workspace)
         if root.is_symlink():
-            return ""
+            return "", None, None, None
         # Reject nested workspace paths reached through a symlink component.
         absolute = root if root.is_absolute() else root.absolute()
         current = Path(absolute.anchor)
@@ -367,38 +377,70 @@ def _read_agents_md(workspace: Path | None) -> str:
             if part in ("", "."):
                 continue
             if part == "..":
-                return ""
+                return "", None, None, None
             current = current / part
             if current.is_symlink():
-                return ""
+                return "", None, None, None
         root_resolved = root.resolve(strict=True)
     except (OSError, RuntimeError, ValueError):
-        return ""
+        return "", None, None, None
     for name in ("AGENTS.md", "Agents.md", "agents.md", "Agents.MD", "AGENTS.MD"):
         path = root / name
         try:
-            if path.is_symlink():
-                return ""
             info = os.lstat(path)
+            if stat.S_ISLNK(info.st_mode):
+                return "", None, None, None
             if not stat.S_ISREG(info.st_mode):
                 continue
             resolved = path.resolve(strict=True)
-            resolved.relative_to(root_resolved)
             if resolved != root_resolved / name:
-                return ""
-            if is_credential_path(resolved) or is_credential_path(path):
-                return ""
+                return "", None, None, None
+            if is_credential_path_resolved(resolved):
+                return "", None, None, None
             nofollow = getattr(os, "O_NOFOLLOW", 0)
             fd = os.open(path, os.O_RDONLY | nofollow)
             with os.fdopen(fd, "r", encoding="utf-8", errors="replace") as stream:
                 if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
                     continue
-                return stream.read(20_000)
+                text = stream.read(20_000)
+            stamp = (
+                int(info.st_mode),
+                int(info.st_mtime_ns),
+                int(info.st_ctime_ns),
+                int(info.st_size),
+                int(info.st_ino),
+            )
+            return text, path, stamp, root
         except (FileNotFoundError, NotADirectoryError):
             continue
         except (OSError, RuntimeError, ValueError):
-            return ""
-    return ""
+            return "", None, None, None
+    try:
+        root_info = os.lstat(root)
+        root_stamp: tuple[int, ...] | None = (
+            int(root_info.st_mode),
+            int(root_info.st_mtime_ns),
+            int(root_info.st_ctime_ns),
+            int(root_info.st_size),
+            int(root_info.st_ino),
+        )
+    except OSError:
+        root_stamp = None
+    return "", None, root_stamp, root
+
+
+def _read_agents_md(workspace: Path | None) -> str:
+    return _read_agents_md_snapshot(workspace)[0]
+
+
+def _stat_stamp(info: os.stat_result) -> tuple[int, ...]:
+    return (
+        int(info.st_mode),
+        int(info.st_mtime_ns),
+        int(info.st_ctime_ns),
+        int(info.st_size),
+        int(info.st_ino),
+    )
 
 
 def _iso_datetime(value: Any) -> datetime | None:
@@ -460,6 +502,7 @@ def _format_agent_roster(agents: list[dict[str, Any]], *, is_child: bool) -> str
     return "\n".join(lines)
 
 
+@functools.lru_cache(maxsize=64)
 def sanitize_custom_instructions(text: str) -> str:
     """剔除自定义指令里的控制/格式字符（红队 R2B-03）。
 
@@ -494,6 +537,7 @@ def build_system_prompt(
     model: str | None = None,
     effort: str | None = None,
     transport_effort: str | None = None,
+    agents_md: str | None = None,
     language: str = "zh",
     app_version: str | None = None,
     custom_instructions: str = "",
@@ -505,9 +549,10 @@ def build_system_prompt(
 
     参照 Claude Code / Codex CLI / OpenCode 的公开做法：供应商缓存按严格前缀
     字节匹配，这里只放会话期间不变的内容——身份/诚实原则/系统信息/语言行/
-    自定义指令/guidance/AGENTS.md/Skills 列表。AGENTS.md 与 Skills 变更属低频，
-    接受其带来的前缀失效（不做 mtime 缓存）。当前日期、roster、goal、压缩摘要、
-    plan 标记等每请求可能变化的内容一律走 build_context_reminder 的末尾合成消息。
+    自定义指令/guidance/AGENTS.md/Skills 列表。AGENTS.md 与 Skills 变更属低频；
+    Runtime 用 stat 指纹/轻量名单检测变化，变化时才重建并接受相应前缀失效。
+    当前日期、roster、goal、压缩摘要、plan 标记等每请求可能变化的内容一律走
+    build_context_reminder 的末尾合成消息。
     """
     language_line = (
         "Current language: English (the user's interface language is English; "
@@ -559,9 +604,9 @@ def build_system_prompt(
             transport_effort=transport_effort,
         )
     )
-    agents_md = _read_agents_md(workspace)
-    if agents_md:
-        parts.append("The following are the workspace conventions (AGENTS.md); you must follow them:\n" + agents_md)
+    agents_md_text = _read_agents_md(workspace) if agents_md is None else agents_md
+    if agents_md_text:
+        parts.append("The following are the workspace conventions (AGENTS.md); you must follow them:\n" + agents_md_text)
     if skills:
         lines = [
             f"- {skill.get('name')}: {skill.get('description', '')}"
@@ -688,6 +733,10 @@ class Runtime:
         self.server_tool_models = set(server_tool_models or ())
         self.search_client = search_client
         self.settings = settings
+        try:
+            self._resolved_data_dir = Path(settings.data_dir).resolve()
+        except (OSError, RuntimeError, ValueError):
+            self._resolved_data_dir = Path(settings.data_dir)
         self.workspaces = WorkspaceService(store, data_dir=settings.data_dir)
         self.worktrees = WorktreeManager(store, self.workspaces)
         self.assignments = AssignmentService(
@@ -767,6 +816,14 @@ class Runtime:
         ] = {}
         # basic.json 统一缓存：键为 ((mtime_ns, size, ino), 进程内保存代次)。
         self._basic_settings_cache: tuple[Any, dict[str, Any]] | None = None
+        # 系统提示按会话缓存：render 只在真正变化（工具名册/指令/AGENTS.md/
+        # 模型/语言等 key 变更）时重建，普通步骤复用字符串。
+        self._system_prompt_cache: dict[
+            str, tuple[tuple[Any, ...], str, str]
+        ] = {}
+        # AGENTS.md 内容快照：按会话工作区缓存，用文件 lstat 指纹（不存在时
+        # 用工作区根目录指纹）验证，命中时不重复 resolve/扫描多个大小写变体。
+        self._agents_md_cache: dict[str, dict[str, Any]] = {}
         # 上下文重建（压缩/换模型）后排队的会话：下一次系统提示并入最新指令。
         self._rebuild_pending: set[str] = set()
         # 全局缓存预热（prewarm.py）：由 app 启动时注入；这里只负责在每次真实
@@ -2461,9 +2518,10 @@ class Runtime:
                 )
                 self._last_directives[session_id] = directives
                 self._last_experience[session_id] = experience
-                current_skills = self._skill_summaries()
-                current_mcp = self.mcp.server_names()
                 frozen = self._prompt_freeze.get(session_id)
+                need_full_skills = frozen is None or rebuild
+                current_skills = self._skill_summaries() if need_full_skills else None
+                current_mcp = self.mcp.server_names()
                 extras_changed = None
                 if frozen is None:
                     frozen = {
@@ -2483,7 +2541,7 @@ class Runtime:
                     frozen["experience_block"] = experience_system_section(experience)
                 else:
                     old_skills = {item.get("name") for item in frozen["skills"]}
-                    new_skills = {item.get("name") for item in current_skills}
+                    new_skills = set(self._skill_names())
                     old_mcp, new_mcp = set(frozen["mcp"]), set(current_mcp)
                     added = sorted((new_skills - old_skills) | (new_mcp - old_mcp))
                     removed = sorted((old_skills - new_skills) | (old_mcp - new_mcp))
@@ -2541,17 +2599,18 @@ class Runtime:
                     messages.append(Message(role="user", content=reminder))
                 # P2-06：模型目录的 output 上限传给供应商（不再让适配器各自硬编码）。
                 max_output_tokens = self.provider_router.output_limit(model) if self.provider_router is not None else None
-                base_system_prompt = build_system_prompt(
-                    workspace, ultra=prompt_mode(effort) == "ultra",
-                    agent_name=session.get("agent_name"), agent_permission=agent_permission,
-                    parent_session_id=parent_session_id, skills=frozen_block["skills"],
-                    model=model, effort=effort, transport_effort=transport_effort,
-                    language=self._session_language(session_id),
-                    app_version=self.app_version,
-                    custom_instructions=self._custom_instructions(),
-                    mcp_servers=frozen_block["mcp"],
+                base_system_prompt = self._system_prompt_for(
+                    session_id,
+                    workspace,
+                    session=session,
+                    agent_permission=agent_permission,
+                    parent_session_id=parent_session_id,
+                    frozen_block=frozen_block,
                     directives_block=directives_block,
                     experience_block=experience_block,
+                    model=model,
+                    effort=effort,
+                    transport_effort=transport_effort,
                 ) + native_search_note
                 request = ChatRequest(
                     model=model,
@@ -3205,7 +3264,7 @@ class Runtime:
 
     @staticmethod
     def _read_cache_target(workspace: Path, path_value: str) -> Path:
-        target = Path(path_value)
+        target = Path(path_value).expanduser()
         if not target.is_absolute():
             target = workspace / target
         try:
@@ -3234,11 +3293,18 @@ class Runtime:
         for key in [key for key in self._read_cache if key[1] == target]:
             self._read_cache.pop(key, None)
 
-    def _cached_read(self, workspace: Path, args: dict[str, Any]) -> ToolResult | None:
+    def _cached_read(
+        self,
+        workspace: Path,
+        args: dict[str, Any],
+        *,
+        target: Path | None = None,
+    ) -> ToolResult | None:
         path = args.get("path")
         if not isinstance(path, str) or not path.strip():
             return None
-        target = self._read_cache_target(workspace, path)
+        if target is None:
+            target = self._read_cache_target(workspace, path)
         try:
             stat = target.stat()
         except OSError:
@@ -3260,11 +3326,19 @@ class Runtime:
             data=dict(cached.data or {}),
         )
 
-    def _remember_read(self, workspace: Path, args: dict[str, Any], result: ToolResult) -> None:
+    def _remember_read(
+        self,
+        workspace: Path,
+        args: dict[str, Any],
+        result: ToolResult,
+        *,
+        target: Path | None = None,
+    ) -> None:
         path = args.get("path")
         if not isinstance(path, str) or not path.strip():
             return
-        target = self._read_cache_target(workspace, path)
+        if target is None:
+            target = self._read_cache_target(workspace, path)
         try:
             stat = target.stat()
         except OSError:
@@ -3340,7 +3414,9 @@ class Runtime:
         arguments = self._tool_call_arguments(call)
         if arguments is None:
             return False
-        if dynamic_sensitive_reason(name, arguments or {}, workspace=workspace) is not None:
+        if dynamic_sensitive_reason(
+            name, arguments or {}, workspace=workspace, workspace_resolved=True,
+        ) is not None:
             return False
         if bool(spec.read_only):
             # 只读但需要人工审批的工具不能并行：它会在任务里等 approval.requested，
@@ -3687,30 +3763,52 @@ class Runtime:
                 tool_spec=tool.spec,
                 workspace=workspace,
                 plan_mode=plan_mode,
+                workspace_resolved=True,
             )
             if not allowed:
                 result = ToolResult(f"用户未允许该工具调用（{detail}）。", is_error=True)
-            elif name == "read_file" and (cached := self._cached_read(workspace, parsed)) is not None:
-                result = cached
             else:
-                ctx = ToolContext(
-                    session_id=session_id,
-                    run_id=run_id,
-                    workspace=workspace,
-                    store=self.store,
-                    mode=mode,
-                    tool_call_id=call_id,
-                    questions=self.questions,
-                    runtime=self,
-                    data_dir=self.settings.data_dir,
-                    emit=lambda event_type, data: self._append(session_id, event_type, data),
-                )
-                try:
-                    result = await tool.run(parsed, ctx)
-                except Exception as exc:  # noqa: BLE001 - tool boundary
-                    result = ToolResult(f"工具执行失败：{exc}", is_error=True)
-                if name == "read_file" and not result.is_error:
-                    self._remember_read(workspace, parsed, result)
+                pre_resolved: Path | None = None
+                if name == "read_file":
+                    raw_path = parsed.get("path")
+                    if isinstance(raw_path, str) and raw_path.strip():
+                        try:
+                            candidate = Path(raw_path).expanduser()
+                            if not candidate.is_absolute():
+                                candidate = workspace / candidate
+                            pre_resolved = candidate.resolve()
+                        except (OSError, RuntimeError, ValueError):
+                            pre_resolved = None
+                if name == "read_file" and (
+                    cached := self._cached_read(
+                        workspace, parsed, target=pre_resolved,
+                    )
+                ) is not None:
+                    result = cached
+                else:
+                    ctx = ToolContext(
+                        session_id=session_id,
+                        run_id=run_id,
+                        workspace=workspace,
+                        store=self.store,
+                        mode=mode,
+                        tool_call_id=call_id,
+                        questions=self.questions,
+                        runtime=self,
+                        data_dir=self.settings.data_dir,
+                        workspace_resolved=True,
+                        resolved_data_dir=self._resolved_data_dir,
+                        pre_resolved_path=pre_resolved,
+                        emit=lambda event_type, data: self._append(session_id, event_type, data),
+                    )
+                    try:
+                        result = await tool.run(parsed, ctx)
+                    except Exception as exc:  # noqa: BLE001 - tool boundary
+                        result = ToolResult(f"工具执行失败：{exc}", is_error=True)
+                    if name == "read_file" and not result.is_error:
+                        self._remember_read(
+                            workspace, parsed, result, target=pre_resolved,
+                        )
 
         trace_id = new_id("trc")
         duration_ms = int((asyncio.get_running_loop().time() - started) * 1000)
@@ -4483,6 +4581,106 @@ class Runtime:
             self._session_languages[session_id] = language if language in {"zh", "en"} else "zh"
         return self._session_languages[session_id]
 
+    def _agents_md_cached(self, workspace: Path) -> str:
+        key = os.fspath(workspace)
+        entry = self._agents_md_cache.get(key)
+        if entry is not None:
+            try:
+                path = entry.get("path")
+                if path is not None:
+                    info = os.lstat(path)
+                    if stat.S_ISREG(info.st_mode) and _stat_stamp(info) == entry["stamp"]:
+                        return str(entry["text"])
+                elif entry.get("stamp") is not None:
+                    info = os.lstat(entry["root"])
+                    if _stat_stamp(info) == entry["stamp"]:
+                        return ""
+            except OSError:
+                pass
+        text, path, stamp, root = _read_agents_md_snapshot(workspace)
+        if root is not None:
+            if len(self._agents_md_cache) >= 64 and key not in self._agents_md_cache:
+                self._agents_md_cache.clear()
+            self._agents_md_cache[key] = {
+                "text": text,
+                "path": path,
+                "stamp": stamp,
+                "root": root,
+            }
+        return text
+
+    def _system_prompt_for(
+        self,
+        session_id: str,
+        workspace: Path,
+        *,
+        session: dict[str, Any],
+        agent_permission: str | None,
+        parent_session_id: str | None,
+        frozen_block: dict[str, Any],
+        directives_block: str,
+        experience_block: str,
+        model: str,
+        effort: str | None,
+        transport_effort: str | None,
+    ) -> str:
+        """Render (or reuse) the frozen system prompt for this session."""
+
+        language = self._session_language(session_id)
+        custom_instructions = self._custom_instructions()
+        agents_md = self._agents_md_cached(workspace)
+        skills = list(frozen_block.get("skills") or [])
+        mcp_servers = list(frozen_block.get("mcp") or [])
+        ultra = prompt_mode(effort) == "ultra"
+        skills_key = tuple(
+            (
+                str(item.get("name") or ""),
+                str(item.get("description") or ""),
+            )
+            for item in skills
+            if isinstance(item, dict)
+        )
+        key = (
+            os.fspath(workspace),
+            session.get("agent_name"),
+            agent_permission,
+            parent_session_id,
+            ultra,
+            model,
+            effort,
+            transport_effort,
+            language,
+            self.app_version,
+            custom_instructions,
+            tuple(str(name) for name in mcp_servers),
+            skills_key,
+            directives_block,
+            experience_block,
+        )
+        cached = self._system_prompt_cache.get(session_id)
+        if cached is not None and cached[0] == key and cached[1] == agents_md:
+            return cached[2]
+        prompt = build_system_prompt(
+            workspace,
+            ultra=ultra,
+            agent_name=session.get("agent_name"),
+            agent_permission=agent_permission,
+            parent_session_id=parent_session_id,
+            skills=skills,
+            model=model,
+            effort=effort,
+            transport_effort=transport_effort,
+            agents_md=agents_md,
+            language=language,
+            app_version=self.app_version,
+            custom_instructions=custom_instructions,
+            mcp_servers=mcp_servers,
+            directives_block=directives_block,
+            experience_block=experience_block,
+        )
+        self._system_prompt_cache[session_id] = (key, agents_md, prompt)
+        return prompt
+
     def queue_snapshot(self, session_id: str, status: str | None = None):
         return self.queues.get(session_id).list(status)
 
@@ -4931,6 +5129,22 @@ class Runtime:
             return []
         try:
             return self.skill_manager.list_skills()
+        except Exception:
+            return []
+
+    def _skill_names(self) -> list[str]:
+        """可用的技能名；普通步骤只做目录扫描，不逐技能 stat/重载。"""
+        if self.skill_manager is None:
+            return []
+        try:
+            lightweight = getattr(self.skill_manager, "skill_names", None)
+            if lightweight is not None:
+                return [str(name) for name in lightweight()]
+            return [
+                str(item.get("name"))
+                for item in self.skill_manager.list_skills()
+                if isinstance(item, dict) and item.get("name")
+            ]
         except Exception:
             return []
 

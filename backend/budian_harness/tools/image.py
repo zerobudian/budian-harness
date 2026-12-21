@@ -21,7 +21,7 @@ class ReadImageTool:
 
     async def run(self, args: dict[str, Any], ctx: ToolContext) -> ToolResult:
         path = _resolve(ctx, str(args["path"]))
-        denied = _denied_path(ctx, path)
+        denied = _denied_path(ctx, path, resolved=True)
         if denied:
             return ToolResult(denied, is_error=True)
         if not path.is_file():

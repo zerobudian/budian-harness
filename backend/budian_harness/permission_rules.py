@@ -95,11 +95,12 @@ def _exact_args_scope(tool: str, arguments: Any, arg_hash: str) -> RememberScope
     )
 
 
-def _workspace_path(workspace: Any) -> Path:
+def _workspace_path(workspace: Any, resolved: bool = False) -> Path:
     if workspace is None or (isinstance(workspace, str) and not workspace.strip()):
         return Path.cwd().resolve()
     try:
-        return Path(workspace).expanduser().resolve()
+        raw = Path(workspace).expanduser()
+        return raw if resolved else raw.resolve()
     except (OSError, RuntimeError, ValueError):
         return Path(workspace).expanduser().absolute()
 
@@ -148,11 +149,13 @@ def _file_scope(
     arguments: dict[str, Any],
     workspace: Any,
     arg_hash: str,
+    *,
+    workspace_resolved: bool = False,
 ) -> RememberScope | None:
     raw_value = arguments.get("path")
     if not isinstance(raw_value, str) or not raw_value.strip():
         return None
-    base = _workspace_path(workspace)
+    base = _workspace_path(workspace, workspace_resolved)
     raw_text = raw_value
     try:
         raw_path = Path(os.path.expanduser(raw_text))
@@ -161,16 +164,22 @@ def _file_scope(
     absolute = raw_path if raw_path.is_absolute() else base / raw_path
 
     reasons: list[str] = []
-    if _has_parent_segment(raw_text):
+    has_parent = _has_parent_segment(raw_text)
+    if has_parent:
         reasons.append("路径包含 .. 段")
     if _symlink_component(raw_path, base):
         reasons.append("路径包含符号链接")
 
-    try:
-        target = absolute.resolve(strict=False)
-    except (OSError, RuntimeError, ValueError):
-        target = absolute.absolute()
-        reasons.append("路径无法解析")
+    if not reasons:
+        # No ``..`` and every component was checked as a non-symlink above:
+        # the lexical absolute path already equals realpath(absolute).
+        target = absolute
+    else:
+        try:
+            target = absolute.resolve(strict=False)
+        except (OSError, RuntimeError, ValueError):
+            target = absolute.absolute()
+            reasons.append("路径无法解析")
 
     is_directory = False
     try:
@@ -191,8 +200,8 @@ def _file_scope(
     )
 
 
-def _shell_cwd(workspace: Any) -> str:
-    return str(_workspace_path(workspace))
+def _shell_cwd(workspace: Any, resolved: bool = False) -> str:
+    return str(_workspace_path(workspace, resolved))
 
 
 def _shell_scope(
@@ -200,9 +209,11 @@ def _shell_scope(
     arguments: dict[str, Any],
     workspace: Any,
     arg_hash: str,
+    *,
+    workspace_resolved: bool = False,
 ) -> RememberScope:
     command = arguments.get("command")
-    cwd = _shell_cwd(workspace)
+    cwd = _shell_cwd(workspace, workspace_resolved)
     if not isinstance(command, str) or not command.strip():
         return RememberScope(
             scope_type="shell_argv",
@@ -280,6 +291,7 @@ def build_scope(
     *,
     workspace: Path | str | None = None,
     spec: Any = None,
+    workspace_resolved: bool = False,
 ) -> RememberScope:
     """Reduce one tool call to the narrowest rule scope we can justify."""
     if not isinstance(arguments, dict):
@@ -321,10 +333,16 @@ def build_scope(
         )
 
     if tool_name in _SHELL_TOOLS:
-        return _shell_scope(tool_name, arguments, workspace, arg_hash)
+        return _shell_scope(
+            tool_name, arguments, workspace, arg_hash,
+            workspace_resolved=workspace_resolved,
+        )
 
     if _is_file_tool(tool_name, spec):
-        scoped = _file_scope(tool_name, arguments, workspace, arg_hash)
+        scoped = _file_scope(
+            tool_name, arguments, workspace, arg_hash,
+            workspace_resolved=workspace_resolved,
+        )
         if scoped is not None:
             return scoped
         return _exact_args_scope(tool_name, arguments, arg_hash)

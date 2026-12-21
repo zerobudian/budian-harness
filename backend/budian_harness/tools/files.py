@@ -13,7 +13,7 @@ import sys
 from pathlib import Path
 from typing import Any
 
-from ..path_policy import is_in_data_read_dir, is_pseudo_fs
+from ..path_policy import is_in_data_read_dir_resolved, is_pseudo_fs_resolved
 from .base import ToolContext, ToolResult, ToolSpec
 
 
@@ -36,7 +36,13 @@ def _read_text(path: Path, *, strict: bool = False) -> str:
     return path.read_text(encoding="utf-8", errors="replace")
 
 
-def _denied_path(ctx: ToolContext, path: Path, *, write: bool = False) -> str | None:
+def _denied_path(
+    ctx: ToolContext,
+    path: Path,
+    *,
+    write: bool = False,
+    resolved: bool = False,
+) -> str | None:
     """应用数据目录（密钥/设置/事件库）对 agent 一律不可见。
 
     审计（2026-12-14）：``/api/files`` 早就拒绝 data_dir，但 ``read_file`` 接受任意
@@ -49,23 +55,30 @@ def _denied_path(ctx: ToolContext, path: Path, *, write: bool = False) -> str | 
     正常工作区内的普通文件读取仍保持只读免审批。
     """
 
-    try:
-        target = path.resolve()
-    except OSError:
-        return None
+    if resolved:
+        target = path
+    else:
+        try:
+            target = path.resolve()
+        except OSError:
+            return None
     # 伪文件系统：/proc/self/environ 里就有供应商 Key（环境变量注入是受支持的配置方式），
     # 只挡 data_dir 不够（审计 2026-12-14）。/sys、/dev 同理没有读取价值。
-    if is_pseudo_fs(target):
+    if is_pseudo_fs_resolved(target):
         return f"拒绝访问伪文件系统：{target}"
     data_dir = getattr(ctx, "data_dir", None)
     if not data_dir:
         return None
-    try:
-        base = Path(data_dir).resolve()
-    except OSError:
-        return None
+    base = getattr(ctx, "resolved_data_dir", None)
+    if base is None:
+        try:
+            base = Path(data_dir).resolve()
+        except OSError:
+            return None
+    else:
+        base = Path(base)
     if target == base or base in target.parents:
-        if not write and is_in_data_read_dir(target, base):
+        if not write and is_in_data_read_dir_resolved(target, base):
             return None
         return f"拒绝访问应用数据目录：{target}（密钥与设置不属于工作区内容）"
     return None
@@ -73,7 +86,12 @@ def _denied_path(ctx: ToolContext, path: Path, *, write: bool = False) -> str | 
 
 def _safe_rel(ctx: ToolContext, path: Path) -> str:
     try:
-        return str(path.relative_to(ctx.workspace.resolve()))
+        base = (
+            ctx.workspace
+            if getattr(ctx, "workspace_resolved", False)
+            else ctx.workspace.resolve()
+        )
+        return str(path.relative_to(base))
     except ValueError:
         return str(path)
 
@@ -405,25 +423,170 @@ def _clamped_int(
     return max(low, min(high, value))
 
 
+def _format_range_unified(start: int, stop: int) -> str:
+    """Mirror ``difflib._format_range_unified`` for hunk headers."""
+
+    beginning = start + 1
+    length = stop - start
+    if length == 1:
+        return str(beginning)
+    if not length:
+        beginning -= 1
+    return f"{beginning},{length}"
+
+
+def _unified_from_opcodes(
+    old_lines: list[str],
+    new_lines: list[str],
+    opcodes: list[tuple[str, int, int, int, int]],
+    fromfile: str,
+    tofile: str,
+    *,
+    n: int = 3,
+    max_chars: int = 120_000,
+) -> list[str]:
+    """Build ``difflib.unified_diff`` lines from one SequenceMatcher pass.
+
+    ``difflib.unified_diff`` constructs its own SequenceMatcher, so calling it
+    after ``get_opcodes()`` ran the O(ND) diff twice.  Grouping and formatting
+    below mirror ``SequenceMatcher.get_grouped_opcodes``/``unified_diff`` and
+    stop appending once the caller's truncation budget is exceeded.
+    """
+
+    if not opcodes:
+        return []
+    codes = [list(code) for code in opcodes]
+    if codes[0][0] == "equal":
+        tag, i1, i2, j1, j2 = codes[0]
+        codes[0] = [tag, max(i1, i2 - n), i2, max(j1, j2 - n), j2]
+    if codes[-1][0] == "equal":
+        tag, i1, i2, j1, j2 = codes[-1]
+        codes[-1] = [tag, i1, min(i2, i1 + n), j1, min(j2, j1 + n)]
+    nn = n + n
+    groups: list[list[tuple[str, int, int, int, int]]] = []
+    group: list[tuple[str, int, int, int, int]] = []
+    for tag, i1, i2, j1, j2 in codes:
+        if tag == "equal" and i2 - i1 > nn:
+            group.append((tag, i1, min(i2, i1 + n), j1, min(j2, j1 + n)))
+            groups.append(group)
+            group = []
+            i1, j1 = max(i1, i2 - n), max(j1, j2 - n)
+        group.append((tag, i1, i2, j1, j2))
+    if group and not (len(group) == 1 and group[0][0] == "equal"):
+        groups.append(group)
+    if not groups:
+        return []
+
+    lines = [f"--- {fromfile}", f"+++ {tofile}"]
+    used = sum(len(line) + 1 for line in lines)
+    budget = max_chars + 1
+    for group in groups:
+        first, last = group[0], group[-1]
+        lines.append(
+            f"@@ -{_format_range_unified(first[1], last[2])} "
+            f"+{_format_range_unified(first[3], last[4])} @@"
+        )
+        used += len(lines[-1]) + 1
+        for tag, i1, i2, j1, j2 in group:
+            if tag == "equal":
+                for line in old_lines[i1:i2]:
+                    lines.append(" " + line)
+                    used += len(line) + 2
+                    if used > budget:
+                        return lines
+                continue
+            if tag in {"replace", "delete"}:
+                for line in old_lines[i1:i2]:
+                    lines.append("-" + line)
+                    used += len(line) + 2
+                    if used > budget:
+                        return lines
+            if tag in {"replace", "insert"}:
+                for line in new_lines[j1:j2]:
+                    lines.append("+" + line)
+                    used += len(line) + 2
+                    if used > budget:
+                        return lines
+    return lines
+
+
 def build_diff(old: str, new: str, path: str) -> tuple[int, int, str]:
+    if old == new:
+        return 0, 0, ""
     old_lines = old.splitlines()
     new_lines = new.splitlines()
     matcher = difflib.SequenceMatcher(None, old_lines, new_lines, autojunk=False)
+    opcodes = matcher.get_opcodes()
     plus = minus = 0
-    for tag, i1, i2, j1, j2 in matcher.get_opcodes():
+    for tag, i1, i2, j1, j2 in opcodes:
         if tag in {"replace", "delete"}:
             minus += i2 - i1
         if tag in {"replace", "insert"}:
             plus += j2 - j1
-    diff_lines = list(difflib.unified_diff(
+    diff_lines = _unified_from_opcodes(
         old_lines,
         new_lines,
-        fromfile=f"a/{path}",
-        tofile=f"b/{path}",
-        lineterm="",
-        n=3,
-    ))
+        opcodes,
+        f"a/{path}",
+        f"b/{path}",
+    )
     return plus, minus, "\n".join(diff_lines)[:120_000]
+
+
+_FAST_LINE_BREAK_BYTES = (
+    b"\r",
+    b"\x0b",
+    b"\x0c",
+    b"\x1c",
+    b"\x1d",
+    b"\x1e",
+    # 任一多字节行分隔符（U+0085/U+2028/U+2029）的 UTF-8 首字节；
+    # 首字节命中即保守回退，避免逐条扫描多字节模式。
+    b"\xc2",
+    b"\xe2",
+)
+
+
+def _page_lines(raw: bytes, offset: int, limit: int) -> tuple[list[str], int]:
+    """Return ``(selected_lines, total_lines)`` like ``str.splitlines()``.
+
+    For the common case (LF-only UTF-8 text) only the selected lines are
+    decoded/split, avoiding a full-file string copy and list of line
+    strings on large files.  Any other Unicode line boundary falls back to
+    the exact ``decode().splitlines()`` semantics.
+    """
+
+    if not raw:
+        return [], 0
+    if not any(raw.find(marker) != -1 for marker in _FAST_LINE_BREAK_BYTES):
+        total = raw.count(b"\n")
+        if not raw.endswith(b"\n"):
+            total += 1
+        start_line = offset - 1
+        if start_line >= total:
+            return [], total
+        remaining = min(limit, total - start_line)
+        if start_line > 1000:
+            # 大 offset 时 Python 逐行 index 循环很贵，用 C 层 split(maxsplit)
+            # 一次定位（只解码选中的切片），仍显著快于整文件 decode。
+            parts = raw.split(b"\n", start_line + remaining)
+            return [
+                part.decode("utf-8", errors="replace")
+                for part in parts[start_line:start_line + remaining]
+            ], total
+        pos = 0
+        for _ in range(start_line):
+            pos = raw.index(b"\n", pos) + 1
+        selected: list[str] = []
+        for _ in range(remaining):
+            end = raw.find(b"\n", pos)
+            if end == -1:
+                end = len(raw)
+            selected.append(raw[pos:end].decode("utf-8", errors="replace"))
+            pos = end + 1
+        return selected, total
+    lines = raw.decode("utf-8", errors="replace").splitlines()
+    return lines[offset - 1:offset - 1 + limit], len(lines)
 
 
 class ReadFileTool:
@@ -443,8 +606,8 @@ class ReadFileTool:
     )
 
     async def run(self, args: dict[str, Any], ctx: ToolContext) -> ToolResult:
-        path = _resolve(ctx, str(args["path"]))
-        denied = _denied_path(ctx, path)
+        path = ctx.pre_resolved_path or _resolve(ctx, str(args["path"]))
+        denied = _denied_path(ctx, path, resolved=True)
         if denied:
             return ToolResult(denied, is_error=True)
         max_bytes = 10_000_000
@@ -472,18 +635,16 @@ class ReadFileTool:
             return ToolResult(f"文件过大（上限 {max_bytes} bytes）：{path}", is_error=True)
         if b"\x00" in raw[:4096]:
             return ToolResult(f"二进制文件不能按文本读取：{path}（{len(raw)} bytes）", is_error=True)
-        text = raw.decode("utf-8", errors="replace")
-        lines = text.splitlines()
         offset = max(1, int(args.get("offset", 1) or 1))
         limit = min(2000, max(1, int(args.get("limit", 400) or 400)))
-        selected = lines[offset - 1:offset - 1 + limit]
+        selected, total_lines = _page_lines(raw, offset, limit)
         numbered = "\n".join(f"{number}: {line}" for number, line in enumerate(selected, start=offset))
         if not selected:
-            return ToolResult(f"{_safe_rel(ctx, path)} 没有可显示的内容（共 {len(lines)} 行）")
+            return ToolResult(f"{_safe_rel(ctx, path)} 没有可显示的内容（共 {total_lines} 行）")
         footer = ""
-        if offset - 1 + limit < len(lines):
-            footer = f"\n\n[还有 {len(lines) - (offset - 1 + limit)} 行未显示，继续用 offset={offset + limit}]"
-        return ToolResult(f"{_safe_rel(ctx, path)}（{len(lines)} 行）\n{numbered}{footer}")
+        if offset - 1 + limit < total_lines:
+            footer = f"\n\n[还有 {total_lines - (offset - 1 + limit)} 行未显示，继续用 offset={offset + limit}]"
+        return ToolResult(f"{_safe_rel(ctx, path)}（{total_lines} 行）\n{numbered}{footer}")
 
 
 class WriteFileTool:
@@ -503,7 +664,7 @@ class WriteFileTool:
 
     async def run(self, args: dict[str, Any], ctx: ToolContext) -> ToolResult:
         path = _resolve(ctx, str(args["path"]))
-        denied = _denied_path(ctx, path, write=True)
+        denied = _denied_path(ctx, path, write=True, resolved=True)
         if denied:
             return ToolResult(denied, is_error=True)
         content = str(args["content"])
@@ -546,7 +707,7 @@ class EditFileTool:
 
     async def run(self, args: dict[str, Any], ctx: ToolContext) -> ToolResult:
         path = _resolve(ctx, str(args["path"]))
-        denied = _denied_path(ctx, path, write=True)
+        denied = _denied_path(ctx, path, write=True, resolved=True)
         if denied:
             return ToolResult(denied, is_error=True)
         if not path.exists() or not path.is_file():
@@ -608,7 +769,7 @@ class ListDirTool:
 
     async def run(self, args: dict[str, Any], ctx: ToolContext) -> ToolResult:
         root = _resolve(ctx, str(args.get("path", ".")))
-        denied = _denied_path(ctx, root)
+        denied = _denied_path(ctx, root, resolved=True)
         if denied:
             return ToolResult(denied, is_error=True)
         if not root.exists() or not root.is_dir():
@@ -688,7 +849,7 @@ class GlobTool:
         except ValueError as exc:
             return ToolResult(str(exc), is_error=True)
         root = _resolve(ctx, str(args.get("path", ".")))
-        denied = _denied_path(ctx, root)
+        denied = _denied_path(ctx, root, resolved=True)
         if denied:
             return ToolResult(denied, is_error=True)
         if not root.exists() or not root.is_dir():
@@ -778,7 +939,7 @@ class GrepTool:
             except ValueError as exc:
                 return ToolResult(f"include 无效：{exc}", is_error=True)
         root = _resolve(ctx, str(args.get("path", ".")))
-        denied = _denied_path(ctx, root)
+        denied = _denied_path(ctx, root, resolved=True)
         if denied:
             return ToolResult(denied, is_error=True)
         if not root.exists():
