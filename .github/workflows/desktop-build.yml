@@ -300,7 +300,41 @@ jobs:
 
       # Post-upload verification: download the artifact just uploaded and check
       # every file against the uploaded SHA256SUMS manifest.
-      - name: Download uploaded artifact for verification
+      # Artifact listings can lag briefly right after upload; retry with backoff
+      # so verification does not race metadata propagation.
+      - name: Download uploaded artifact for verification (attempt 1)
+        id: download-1
+        continue-on-error: true
+        uses: actions/download-artifact@v4
+        with:
+          name: ${{ matrix.artifact }}
+          path: verify-download/${{ matrix.artifact }}
+
+      - name: Wait before retrying artifact download (5s)
+        if: steps.download-1.outcome == 'failure'
+        shell: bash
+        run: |
+          sleep 5
+          rm -rf "verify-download/${{ matrix.artifact }}"
+
+      - name: Download uploaded artifact for verification (attempt 2)
+        id: download-2
+        if: steps.download-1.outcome == 'failure'
+        continue-on-error: true
+        uses: actions/download-artifact@v4
+        with:
+          name: ${{ matrix.artifact }}
+          path: verify-download/${{ matrix.artifact }}
+
+      - name: Wait before retrying artifact download (10s)
+        if: steps.download-2.outcome == 'failure'
+        shell: bash
+        run: |
+          sleep 10
+          rm -rf "verify-download/${{ matrix.artifact }}"
+
+      - name: Download uploaded artifact for verification (attempt 3)
+        if: steps.download-2.outcome == 'failure'
         uses: actions/download-artifact@v4
         with:
           name: ${{ matrix.artifact }}

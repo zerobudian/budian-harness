@@ -7,7 +7,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-
+from budian_harness.approval_rules import classify, shell_explicit_approval_reason
 from budian_harness.config import Settings
 from budian_harness.providers.mock import MockProvider
 from budian_harness.runtime import MAX_PARALLEL_READ_ONLY_TOOL_CALLS, Runtime
@@ -149,7 +149,6 @@ async def test_three_read_only_parallel_next_to_sensitive(tmp_path: Path):
         _call("read_file", "c"),
         _call("write_file", "w"),
     ]
-    started = time.perf_counter()
     results = await runtime._execute_tool_calls(calls, **_kwargs(tmp_path))
 
     assert results == ["a", "b", "c", "w"]
@@ -382,14 +381,26 @@ async def test_read_only_concurrency_capped_at_four(tmp_path: Path):
 
 def test_shell_parallel_safety_follows_read_only_rules(tmp_path: Path):
     runtime = _runtime(tmp_path)
-    assert runtime._tool_is_parallel_safe(_call("read_file", "a")) is True
-    assert runtime._tool_is_parallel_safe(_call("write_file", "w")) is False
-    assert runtime._tool_is_parallel_safe(_call("no_such_tool", "x")) is False
+    workspace = tmp_path
+    assert runtime._tool_is_parallel_safe(_call("read_file", "a"), workspace=workspace) is True
+    assert runtime._tool_is_parallel_safe(_call("write_file", "w"), workspace=workspace) is False
+    assert runtime._tool_is_parallel_safe(_call("no_such_tool", "x"), workspace=workspace) is False
     # 可证明只读的 shell 命令 -> 可并行；写入/复合命令 -> 串行。
-    assert runtime._tool_is_parallel_safe(_call("shell", "s1", command="ls -la")) is True
-    assert runtime._tool_is_parallel_safe(_call("shell", "s2", command="git status")) is True
-    assert runtime._tool_is_parallel_safe(_call("shell", "s3", command="rm -rf build")) is False
-    assert runtime._tool_is_parallel_safe(_call("shell", "s4", command="ls; rm x")) is False
+    assert runtime._tool_is_parallel_safe(
+        _call("shell", "s1", command="ls -la"), workspace=workspace,
+    ) is True
+    assert runtime._tool_is_parallel_safe(
+        _call("shell", "s2", command="git status"), workspace=workspace,
+    ) is True, (
+        shell_explicit_approval_reason("git status", workspace=workspace),
+        classify("shell", {"command": "git status"}, workspace=workspace),
+    )
+    assert runtime._tool_is_parallel_safe(
+        _call("shell", "s3", command="rm -rf build"), workspace=workspace,
+    ) is False
+    assert runtime._tool_is_parallel_safe(
+        _call("shell", "s4", command="ls; rm x"), workspace=workspace,
+    ) is False
     # 参数不是合法 JSON -> 保守地不并行。
     bad = {"id": "s5", "function": {"name": "shell", "arguments": "{not json"}}
-    assert runtime._tool_is_parallel_safe(bad) is False
+    assert runtime._tool_is_parallel_safe(bad, workspace=workspace) is False
