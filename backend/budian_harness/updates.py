@@ -33,7 +33,7 @@ except ImportError:  # pragma: no cover - non-POSIX hosts
 DEFAULT_MANIFEST_URL = "https://budian-updates.pages.dev/latest.json"
 PINNED_REPO_URL = "https://github.com/zerobudian/budian-harness"
 RELEASES_URL = f"{PINNED_REPO_URL}/releases/latest"
-CHECK_INTERVAL_SECONDS = 24 * 60 * 60
+CHECK_INTERVAL_SECONDS = 60 * 60
 MAX_MANIFEST_BYTES = 256 * 1024
 MAX_CHANGELOG_ENTRIES = 20
 MAX_CHANGELOG_CHANGES = 30

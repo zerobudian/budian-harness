@@ -30,7 +30,7 @@ def test_update_dialog_has_update_and_skip_actions():
     assert "if(action==='update-apply')" in settings
 
 
-def test_startup_auto_check_is_wired_and_24h_throttle_is_server_side():
+def test_startup_auto_check_is_wired_and_hourly_throttle_is_server_side():
     app = _read("app.js")
     settings = _read("settings-page.js")
     assert "window.maybeAutoCheckUpdates" in app
@@ -38,7 +38,7 @@ def test_startup_auto_check_is_wired_and_24h_throttle_is_server_side():
     assert "updateFetch('/api/update/check',{method:'POST',body:{force:false}})" in settings
     assert "if(result.checked&&result.update_available&&!result.skipped&&result.should_prompt&&result.latest)" in settings
     assert "body:{force:true}" in settings
-    assert "CHECK_INTERVAL_SECONDS = 24 * 60 * 60" in (DIST.parent / "backend" / "budian_harness" / "updates.py").read_text(encoding="utf-8")
+    assert "CHECK_INTERVAL_SECONDS = 60 * 60" in (DIST.parent / "backend" / "budian_harness" / "updates.py").read_text(encoding="utf-8")
 
 
 def test_desktop_update_prompt_links_to_github_release():

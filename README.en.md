@@ -49,6 +49,7 @@ The Tauri 2 desktop app is built and checksum-verified by `.github/workflows/des
 
 - Audited 340 files / 114,156 lines: handled 201 findings and fixed 3 source bugs; fixed approval, tool/runtime, storage/update, desktop and frontend issues, with regression tests.
 - Unified the version at 1.2.7-1221 across all four desktop builds.
+- Auto-update checks now run hourly instead of daily (version remains 1.2.7-1221).
 
 ### 1.2.5-1221
 

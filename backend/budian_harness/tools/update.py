@@ -70,7 +70,7 @@ class CheckHarnessUpdateTool:
         description=(
             "检查 Budian Harness 自身更新：从官方更新站（CF 更新清单）获取远端最新版本、发布时间和更新日志，"
             "同时从 GitHub 获取该仓库最新 README，并与当前本地界面版本比较。"
-            "每次调用都会直接请求远端，不使用 24 小时节流；"
+            "每次调用都会直接请求远端，不使用 1 小时自动检查节流；"
             "只读检查，不安装更新、不写入更新状态。更新清单或 README 单独失败时会返回其余可用内容。"
         ),
         parameters={"type": "object", "properties": {}},

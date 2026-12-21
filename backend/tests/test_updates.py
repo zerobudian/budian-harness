@@ -108,7 +108,7 @@ def test_manifest_requires_pinned_repo_commit_and_sha():
         normalize_manifest(_manifest(commit="abc123"))
 
 
-def test_check_only_offers_strictly_newer_version_and_24h_throttle(tmp_path):
+def test_check_only_offers_strictly_newer_version_and_hourly_throttle(tmp_path):
     ui = _ui(tmp_path)
     now = [1_000_000.0]
     calls = []
@@ -129,21 +129,24 @@ def test_check_only_offers_strictly_newer_version_and_24h_throttle(tmp_path):
     assert older["update_available"] is False
     assert older["current_version"] == CURRENT
 
-    now[0] += 3600
+    now[0] += 3600 - 1
     throttled = manager.check()
     assert throttled["checked"] is False
     assert throttled["throttled"] is True
     assert len(calls) == 1
 
+    now[0] += 1
+    after_hour = manager.check()
+    assert after_hour["checked"] is True
+    assert after_hour["throttled"] is False
+    assert after_hour["update_available"] is True
+    assert after_hour["should_prompt"] is True
+    assert len(calls) == 2
+
     forced = manager.check(force=True)
     assert forced["checked"] is True
     assert forced["update_available"] is True
     assert forced["should_prompt"] is True
-    assert len(calls) == 2
-
-    now[0] += 24 * 3600
-    after_day = manager.check()
-    assert after_day["checked"] is True
     assert len(calls) == 3
 
 
