@@ -43,6 +43,7 @@ _FILE_TOOLS = frozenset({
     "glob",
     "grep",
     "read_image",
+    "repo_map",
 })
 _SHELL_TOOLS = frozenset({"shell", "shell_start"})
 

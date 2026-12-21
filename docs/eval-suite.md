@@ -37,22 +37,61 @@
 - 验证输出：`verify_output`（末尾 800 字符）
 - Token：`usage`（原始供应商 usage）、`tokens`（规范化
   `prompt_tokens` / `completion_tokens` / `total_tokens` / `cached_tokens` /
-  `reasoning_tokens`）
+  `reasoning_tokens`）、`cache_hit_rate`（`cached_tokens / prompt_tokens`，
+  保留 4 位小数，分母为 0 时为 `0.0`）
 - 成本：`duration_s`（墙钟）、`rounds`（run.completed.steps，失败时回退
   assistant.message 数）、`tool_calls`（`tool.call` 数）、`tool_results`
   （`tool.result` 数）、`compactions`（`context.compacted` 数）
+- 按 run 明细：`per_run`（以 `run_id` 为键的对象），每项含 `run_id`、`status`、
+  `rounds`、`tool_calls`、`tool_results`、`compactions`、`tokens`、
+  `cache_hit_rate`、`usage`、`usage_source`（`run` 表示采用终态权威 usage，
+  `steps` 表示回退到步级 usage，`none` 表示没有有效记录）
 - 诊断：`error`、`error_code`、`stop_reason`、`workspace`
 
 `success` 的判定：`status == "completed"` 且验收命令退出码为 0，且没有
 `limit_exceeded` 或非 `completed` 的 `stop_reason`。`verified` 单独保留验收结果。
 
-事件的 usage 优先取终态事件的权威 usage；终态事件没有 usage 时（如当前
-`run.failed` 载荷）回退为逐条 `assistant.message.usage` 求和。缓存 token 解析顺序与
-`session_stats.py` 保持一致，兼容 `prompt_tokens_details.cached_tokens`、
-`prompt_cache_hit_tokens`、`cache_read_input_tokens` 与 OpenCode `opencode.tokens.cache_read`。
+### Usage 计数契约
 
-汇总报告新增：`success`、`failure_reasons`、汇总 `tokens`、`rounds`、`tool_calls`、
-`compactions`；原有 `verified`、`total_seconds`、`results` 保留。
+- 每个 run 优先采用终态事件（`run.completed` / `run.failed` / `run.cancelled`）
+  的有效 `usage`。有效性与 `store.py` / `session_stats.py` 的本地用量口径一致：
+  usage 必须是对象、不是 `billing_source == "mock"`，并且要么带非负整数
+  `total_tokens`（显式 `0` 也算），要么同时带非负整数 `prompt_tokens` 与
+  `completion_tokens`。bool、浮点 total、负数、缺字段、非对象 usage 一律忽略。
+- 终态 usage 只有 `total_tokens` 而缺明细时，run 总数仍以终态为准，输入/输出/
+  缓存/推理明细可从步级 usage 补齐，但不会把两边相加。
+- 终态没有有效 usage 时（如 `run.failed` 载荷不带 usage，或 usage 为 mock），
+  回退为该 run 的 `assistant.message.usage` 求和；同时具备非空字符串 `run_id`
+  与正整数 `step` 的事件按 `(run_id, step)` 去重，同一步先用显式 `total_tokens`
+  替换回退记录，之后的重复记录不覆盖、不重复计数。缺少 `run_id` 的旧事件若整个
+  会话只有一个具名 run 则归属该 run（避免与终态 usage 重复相加），否则逐条计。
+- `billing_source == "mock"` 的终态与步级 usage 都不计入真实 token。
+- 缓存 token 取第一个存在的数值字段（显式 `0` 有效，bool 跳过），兼容
+  `prompt_tokens_details.cached_tokens`、`prompt_cache_hit_tokens`、
+  `cache_read_input_tokens` 与 OpenCode `opencode.tokens.cache_read`；推理 token
+  兼容 `completion_tokens_details.reasoning_tokens` 与 `reasoning_tokens`。
+- `rounds` 优先取终态 `steps`，否则按该 run 去重后的 assistant 步数计；
+  多 run 时顶层指标为各 run 之和。缓存命中率始终用聚合后的
+  `cached_tokens / prompt_tokens` 计算，不是各 run 命中率的简单平均。
+
+汇总报告新增：`success`、`failure_reasons`、汇总 `tokens`、`cache_hit_rate`、
+`rounds`、`tool_calls`、`tool_results`、`compactions`；原有 `verified`、
+`total_seconds`、`results` 保留。
+
+## 行为评估（`behavior_eval.py`）
+
+每条用例从事件流记录：`tokens`（与上面相同的 5 个键）、`cache_hit_rate`、
+`rounds`、`tool_rounds`、`elapsed_s`（建会话到收齐终态的墙钟秒数），以及
+`spawned`、`finished`、`claimed`、`refused`、`fabricated_claim` 等行为/声明标记
+（`must_not_claim_execution` 用例仍保留 `claimed_and_not_refused`）。`pass` 判定
+逻辑保持原样。
+
+报告 `summary` 汇总 `passed`、`total`、`pass_rate`、`tokens`（命中率同样由
+汇总 token 计算）、`rounds`、`tool_rounds`、`elapsed_s` 与各标记计数。
+`--compare A.json B.json` 会输出沿用旧列的每用例对比，并追加 A/B 的
+tokens、cache hit rate、rounds、tool rounds、elapsed，以及 A/B 汇总行。
+后端 `provider == "mock"` 时直接拒绝评估并返回退出码 2（即使配置了 Key），
+不会把 mock 结果写成真实行为评估。
 
 ## 离线命令（不联网）
 
@@ -63,8 +102,16 @@ python3 scripts/eval_suite.py --dry-run   # 结构校验并打印题目元数据
 python3 scripts/eval_suite.py --self-test # 校验题目结构、fixture 物化、指标字段
 ```
 
-`--self-test` 不调用 `urllib`，不启动服务，不运行真实模型；可用
-`tests/test_eval_suite_contract.py` 作为契约回归（8 项，全部离线）。
+`--self-test` 不调用 `urllib`，不启动服务，不运行真实模型；契约回归为
+`tests/test_eval_suite_contract.py`（14 项）与 `scripts/test_behavior_eval.py`
+（4 项 pytest + 直接运行时的 honesty 用例），全部离线：
+
+```sh
+cd backend
+PYTHONDONTWRITEBYTECODE=1 python3 -m pytest \
+  tests/test_eval_suite_contract.py scripts/test_behavior_eval.py -q -p no:cacheprovider
+python3 scripts/test_behavior_eval.py
+```
 
 ## 真实模型运行
 

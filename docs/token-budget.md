@@ -4,7 +4,30 @@
 范围：`backend/budian_harness/tools/` 下 `browser.py`、`directives.py`、`agents.py`、`ask.py`、
 `files.py`、`state.py`、`history.py`、`skill.py` 的工具/参数描述文本。
 
-## 2026-12-21 当前实测（43 工具，取代下文 33 工具旧口径）
+## 2026-12-22 当前实测（44 工具，含 `repo_map`）
+
+新增只读 AST 符号地图 `repo_map` 后，按同一口径实测（`default_registry(ShellManager()).specs()` +
+`json.dumps(..., ensure_ascii=False)`）：
+
+| 指标 | 2026-12-21（43 工具） | 2026-12-22（44 工具） | 增量 |
+|---|---:|---:|---:|
+| 工具数 | 43 | **44** | +1 |
+| 工具描述字符 / UTF-8 字节 | 2,792 / 6,174 | **2,853 / 6,319** | +61 / +145 |
+| schema 序列化 UTF-8 字节 | 22,747 | **23,229** | +482 B |
+| 整包估算 token | 5,272 | **5,383** | +111 |
+
+- 固定成本增加来自 `repo_map` 自身描述与 `path/max_tokens` schema；描述压到 61 字符
+  （不含 JSON 字段名/结构），没有新增 `required` 以外的冗字段。
+- 收益发生在实际使用：对本仓库 `backend/budian_harness` 实测 78 个 `.py/.pyi` 文件
+  共 1,628,356 字符（估算 419,309 token）；`repo_map path=budian_harness` 默认
+  800 token 上限输出 771 估算 token，`max_tokens=4000` 输出 3,984 估算 token，
+  只含路径/导入/签名、不含函数体。探索阶段可省掉整文件读取；不使用时仅承担上述
+  固定 schema 成本，**不宣称对所有任务都必然净省**。
+- 运行输出严格按 `context.estimate_tokens` 剪裁到 `max_tokens`（100–4000，默认
+  800），跳过 `.git`/`node_modules`/`.venv` 等目录、符号链接、非普通文件、数据目录、
+  伪文件系统和不可读/错误文件；路径权限集与 ACP 搜索分类已接入。
+
+## 2026-12-21 实测（43 工具历史快照，取代下文 33 工具旧口径）
 
 本轮再次精简 `browser`、`update_directives`、`update_experience`、`web_fetch`、
 `check_harness_update`、`spawn_agent` 六个较长描述，保留全部核心使用限制与契约，
@@ -21,7 +44,7 @@
 - 本次描述净减 **203 字符 / 547 B**，schema 净减 **549 B**；时间只影响固定前缀，
   未改任何 `required`/`enum`/`minimum`/`maximum` 等 JSON Schema 结构字段。
 - 与下表历史数字不是同一工具集合：下表是 2026-12-12 的 33 工具基线，之后新增了多个工具，
-  不能把 14,703 B 与当前 22,747 B 直接比较；当前以本节实测为准。
+  不能把 14,703 B 与当前 23,229 B 直接比较；当前以 2026-12-22 本节及上方实测为准。
 - `update_directives` 测试要求的偏好/撤回/不复述原话/不记进度等关键句全部保留。
 
 ## 1. 结论
@@ -164,8 +187,11 @@ schema 的固定节省。收益的可靠证据是第 1 节对同一组 spec 的�
 > 模型重写只接收旧摘要 + 上次压缩点之后的新轨迹 delta，失败时与旧摘要做确定性合并；
 > 固定五章节与 `# Session handoff` 头部在截断/合并时保留；无撤回却清空已有
 > Constraints 的重写会被拒绝。压缩点之后最近未压缩的轮次仍按原逻辑逐字重放。
-> 历史注入也会去重旧 `<context-reminder>`；变化时只保留最新一条 reminder，
-> rebuild 已冻结进 system 的 directives/experience 不再在尾部重复。详见
+> 2026-12-21 晚修正：`<context-reminder>` 恢复严格 append-only——历史旧 reminder
+> 保留，末条为权威；仅当冻结块与当前内容完全相等时省略尾部重复。撤回/清空会显式
+> 声明 `cleared — supersedes earlier` / `Removed (no longer applies)`；另行按
+> persistent 连续区段起点与 12h 对齐刷新 deadline。下段旧「只保留最新一条」描述
+> 已被此条取代。详见
 > `docs/round3-efficiency-quality-report.md` 与 `tests/test_summary_memory.py`、
 > `tests/test_directives.py`、`tests/test_experience_memory.py`、`tests/test_prefix_cache.py`。
 

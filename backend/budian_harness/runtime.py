@@ -187,6 +187,7 @@ READ_ONLY_TOOLS = {
     "glob",
     "grep",
     "read_image",
+    "repo_map",
     "read_skill",
     "search_history",
     "read_history",
@@ -5664,6 +5665,20 @@ class Runtime:
             current = parent
         return depth
 
+    def _root_session_id(self, session_id: str) -> str:
+        current = session_id
+        seen: set[str] = set()
+        while current and current not in seen:
+            seen.add(current)
+            session = self.store.get_session(current)
+            if session is None:
+                break
+            parent = session.get("parent_session_id")
+            if not parent:
+                break
+            current = parent
+        return current
+
     def _has_active_full_child_in_workspace(
         self, parent_session_id: str, workspace: str | None
     ) -> bool:
@@ -5740,8 +5755,9 @@ class Runtime:
         if not agents_enabled:
             raise RuntimeError("子代理已在设置中关闭；如需并行请先在设置里开启 Agents 团队。")
         limit = min(self.settings.max_subagents, configured_limit)
-        if self.store.count_active_children(parent_session_id) >= limit:
-            raise RuntimeError(f"最多同时运行 {limit} 个子代理")
+        root_session_id = self._root_session_id(parent_session_id)
+        if self.store.count_active_descendants(root_session_id) >= limit:
+            raise RuntimeError(f"团队最多同时运行 {limit} 个子代理（含嵌套）")
         child_mode = mode or self._continuation_mode(parent_session_id)
         parent_workspace = parent.get("workspace")
         project_id = parent.get("project_id")

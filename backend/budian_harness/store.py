@@ -914,6 +914,33 @@ class EventStore:
             conn.close()
         return int(row["count"] or 0)
 
+    def count_active_descendants(self, root_session_id: str) -> int:
+        """Count running subagents anywhere below ``root_session_id``.
+
+        ``count_active_children`` only sees direct children; nested agents
+        must share the same team concurrency budget as their root.
+        """
+
+        conn = connect(self.db_path)
+        try:
+            row = conn.execute(
+                "WITH RECURSIVE descendants(id) AS ("
+                "SELECT id FROM sessions WHERE parent_session_id=? "
+                "UNION "
+                "SELECT sessions.id FROM sessions "
+                "JOIN descendants ON sessions.parent_session_id=descendants.id"
+                ") "
+                "SELECT COUNT(DISTINCT sessions.id) AS count FROM sessions "
+                "JOIN descendants ON descendants.id=sessions.id "
+                "LEFT JOIN runs ON runs.session_id=sessions.id "
+                "AND runs.status='running' "
+                "WHERE runs.id IS NOT NULL OR sessions.agent_status='running'",
+                (root_session_id,),
+            ).fetchone()
+        finally:
+            conn.close()
+        return int(row["count"] or 0)
+
     def provider_messages(self, session_id: str) -> list[dict[str, Any]]:
         """Ordered model-visible turns, including tool calls and tool results.
 

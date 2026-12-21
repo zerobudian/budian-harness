@@ -71,6 +71,7 @@ _FILE_READ_TOOLS = frozenset({
     "glob",
     "grep",
     "read_image",
+    "repo_map",
 })
 
 # 联网外发工具：URL/查询串可能夹带刚从本地读到或用户贴入的敏感内容

@@ -243,6 +243,7 @@ def _tool_kind(name: str) -> str:
         "list_dir",
         "glob",
         "grep",
+        "repo_map",
         "list_agents",
     }:
         return "search"
@@ -292,6 +293,10 @@ def _tool_title(name: str, arguments: dict[str, Any] | None) -> str:
             if isinstance(path, str) and path:
                 title += f" · {path[:120]}"
             return title
+    if name == "repo_map":
+        path = arguments.get("path")
+        if isinstance(path, str) and path:
+            return f"repo_map · {path[:120]}"
     return name
 
 

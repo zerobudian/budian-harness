@@ -160,3 +160,37 @@ python3 scripts/kpi_gate.py ../docs/kpi-baseline.json /tmp/kpi-round3.json --tol
 仍未做/待确认：嵌套 `spawn_agent` 的子代理并发上限应按每父会话还是根会话/全局
 （需产品决定）；per-run token/cache/verification 遥测与行为评测增强、真实模型 KPI
 重测尚未实施；无 UI 文件改动，未合并 main。
+
+## 7. 第四轮：repo_map、评测指标与嵌套团队并发（2026-12-22）
+
+- **只读 AST 符号地图 `repo_map`**：新增工具（共 44 个），返回 `.py/.pyi` 的路径、
+  导入、顶层类/方法与函数签名，不返回函数体；`max_tokens`（100–4000，默认 800）
+  按 `context.estimate_tokens` 严格剪裁，支持路径/文件、确定性排序。跳过
+  `.git`/`node_modules`/`.venv` 等目录、符号链接、非普通文件、数据目录、伪文件系统；
+  接入 `ToolRegistry`、`READ_ONLY_TOOLS`、权限路径集、`remember` 路径 scope 与 ACP
+  搜索分类。实测 `budian_harness` 78 文件（1,628,356 字符 / 419,309 估算 token）
+  对应默认地图 771 token、上限 4000 时 3,984 token；44 工具 schema 固定成本
+  23,229 B / 5,383 估算 token（较 43 工具 +482 B / +111 token，已在
+  `docs/token-budget.md` 记录，未宣称必然净省）。
+- **评测指标修正**：`summarize_events` 采用有效终态 usage（非 mock、非负整数
+  `total_tokens` 或 `prompt_tokens`+`completion_tokens`；显式 0 有效），缺失时步级
+  usage 按 `(run_id, step)` 去重、显式 total 覆盖回退；旧事件缺少 `run_id` 且仅一个
+  具名 run 时归属该 run；缓存命中率用汇总 `cached_tokens / prompt_tokens` 计算；
+  新增 `per_run`、`cache_hit_rate`。`behavior_eval` 增加每例 tokens/缓存/rounds/
+  tool_rounds/elapsed/声明标记、汇总指标和 A/B 对比列；`provider == "mock"` 始终
+  拒绝（exit 2）。详见 `docs/eval-suite.md`。
+- **嵌套团队并发上限**：`spawn_agent` 按根会话团队统计所有后代的活动名额
+  （`runs.status='running'` 或预占 `agent_status='running'`），嵌套 spawn 不能
+  借每父会话计数绕过 `max_subagents`；不同根团队互不阻塞，完成/取消释放名额。
+  产品语义确定为「根团队总并发预算」，新增 `count_active_descendants` 递归查询。
+- **未做/限制**：真实模型 KPI/能力基线仍未重跑；不宣称 100×、零 bug 或所有任务
+  都净省 token；无 UI 文件改动，未合并 main。
+- **定向验证**：合并回归（repo_map、并发、agents/assignments/workspace、
+  eval_suite_contract、behavior_eval、file_search/tool_schema/tool_ir、permissions/
+  permission_rules、approval_security/ACP、round2_efficiency）**215 passed in
+  82.05s**；补测 parity/审计/系统提示/runtime extra **133 passed in 28.10s**；
+  `eval_suite --self-test` 通过、`scripts/test_behavior_eval.py` 的 honesty 14/14
+  与指标/compare/mock guard 通过；`compileall`、`git diff --check` 通过。全量结果见下。
+- **全量复验**：`cd backend && python3 -m pytest tests -q -p no:cacheprovider` →
+  **1949 passed in 830.19s，EXIT 0**（上轮 1935 + 14 条新增回归）；`compileall` 与
+  `git diff --check` 通过；相对 main 无 UI 文件变化，未合并 main。

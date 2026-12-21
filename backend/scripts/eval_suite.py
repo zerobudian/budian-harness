@@ -43,6 +43,18 @@ REQUIRED_CATEGORIES = ("fix", "implement", "refactor", "doc-analysis", "long-con
 MIN_TASKS = 12
 TERMINAL_TYPES = {"run.completed", "run.failed", "run.cancelled"}
 CANCEL_WAIT_SECONDS = 30.0
+TOKEN_KEYS = (
+    "prompt_tokens",
+    "completion_tokens",
+    "total_tokens",
+    "cached_tokens",
+    "reasoning_tokens",
+)
+TERMINAL_STATUS = {
+    "run.completed": "completed",
+    "run.failed": "failed",
+    "run.cancelled": "cancelled",
+}
 
 
 def _py(code: str) -> list[str]:
@@ -520,6 +532,8 @@ def _as_int(value: Any) -> int:
 
 
 def _first_int(*values: Any) -> int:
+    """First present numeric candidate, including an explicit 0."""
+
     for value in values:
         if isinstance(value, bool) or not isinstance(value, (int, float)):
             continue
@@ -531,14 +545,40 @@ def _as_dict(value: Any) -> dict[str, Any]:
     return value if isinstance(value, dict) else {}
 
 
-def _usage_tokens(usage: dict[str, Any]) -> dict[str, int]:
+def _zero_tokens() -> dict[str, int]:
+    return {key: 0 for key in TOKEN_KEYS}
+
+
+def _has_explicit_total(usage: dict[str, Any]) -> bool:
+    total = usage.get("total_tokens")
+    return type(total) is int and total >= 0
+
+
+def _has_usage_breakdown(usage: dict[str, Any]) -> bool:
+    """True when run usage carries input/output/cache detail of its own."""
+
+    if any(
+        isinstance(usage.get(key), (int, float))
+        and not isinstance(usage.get(key), bool)
+        for key in ("prompt_tokens", "completion_tokens")
+    ):
+        return True
+    return bool(
+        _as_dict(usage.get("prompt_tokens_details"))
+        or _as_dict(usage.get("completion_tokens_details"))
+        or "prompt_cache_hit_tokens" in usage
+        or "cache_read_input_tokens" in usage
+        or "opencode" in usage
+    )
+
+
+def _usage_numbers(usage: Any) -> dict[str, int]:
     """Normalise one provider usage dict, matching session_stats' cache rules."""
 
+    if not isinstance(usage, dict):
+        return _zero_tokens()
     prompt_tokens = _as_int(usage.get("prompt_tokens"))
     completion_tokens = _as_int(usage.get("completion_tokens"))
-    if not prompt_tokens and not completion_tokens:
-        prompt_tokens = _as_int(usage.get("input_tokens"))
-        completion_tokens = _as_int(usage.get("output_tokens"))
     prompt_details = _as_dict(usage.get("prompt_tokens_details"))
     completion_details = _as_dict(usage.get("completion_tokens_details"))
     opencode_tokens = _as_dict(_as_dict(usage.get("opencode")).get("tokens"))
@@ -552,7 +592,10 @@ def _usage_tokens(usage: dict[str, Any]) -> dict[str, int]:
         completion_details.get("reasoning_tokens"),
         usage.get("reasoning_tokens"),
     )
-    total_tokens = _as_int(usage.get("total_tokens")) or (prompt_tokens + completion_tokens)
+    if _has_explicit_total(usage):
+        total_tokens = usage["total_tokens"]
+    else:
+        total_tokens = prompt_tokens + completion_tokens
     return {
         "prompt_tokens": prompt_tokens,
         "completion_tokens": completion_tokens,
@@ -562,83 +605,252 @@ def _usage_tokens(usage: dict[str, Any]) -> dict[str, int]:
     }
 
 
-def summarize_events(events: list[dict[str, Any]]) -> dict[str, Any]:
-    """Project one session's event stream into eval metrics (pure, offline)."""
+def _valid_usage_numbers(usage: Any) -> dict[str, int] | None:
+    """Accept the same usage shapes as store/session_stats local accounting."""
 
-    terminal: dict[str, Any] | None = None
-    assistant_events: list[dict[str, Any]] = []
+    if not isinstance(usage, dict) or usage.get("billing_source") == "mock":
+        return None
+    if _has_explicit_total(usage):
+        return _usage_numbers(usage)
+    prompt = usage.get("prompt_tokens")
+    completion = usage.get("completion_tokens")
+    if (
+        type(prompt) is not int
+        or type(completion) is not int
+        or prompt < 0
+        or completion < 0
+    ):
+        return None
+    return _usage_numbers(usage)
+
+
+def _usage_tokens(usage: Any) -> dict[str, int]:
+    numbers = _valid_usage_numbers(usage)
+    return numbers if numbers is not None else _zero_tokens()
+
+
+def cache_hit_rate(tokens: dict[str, Any]) -> float:
+    """Cache hit ratio from token totals (never an average of per-run ratios)."""
+
+    data = _as_dict(tokens)
+    prompt_tokens = _as_int(data.get("prompt_tokens"))
+    cached_tokens = _as_int(data.get("cached_tokens"))
+    if prompt_tokens <= 0:
+        return 0.0
+    return round(cached_tokens / prompt_tokens, 4)
+
+
+def _steps_value(value: Any) -> int | None:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    if value < 0:
+        return None
+    try:
+        return int(value)
+    except (OverflowError, ValueError):
+        return None
+
+
+def _new_run_bucket() -> dict[str, Any]:
+    return {
+        "terminal": None,
+        "assistant_keys": set(),
+        "assistant_seq": 0,
+        "step_records": {},
+        "tool_calls": 0,
+        "tool_results": 0,
+        "compactions": 0,
+    }
+
+
+def _summarize_bucket(bucket: dict[str, Any]) -> dict[str, Any]:
+    terminal = bucket["terminal"]
+    terminal_data = terminal["data"] if terminal is not None else {}
+    status = TERMINAL_STATUS.get(terminal["type"]) if terminal is not None else None
+
+    step_tokens = _zero_tokens()
+    for record in bucket["step_records"].values():
+        numbers = record["numbers"]
+        for key in TOKEN_KEYS:
+            step_tokens[key] += int(numbers.get(key, 0))
+
+    usage: dict[str, Any] = {}
+    usage_source = "none"
+    terminal_usage = terminal_data.get("usage") if terminal is not None else None
+    run_numbers = _valid_usage_numbers(terminal_usage)
+    if run_numbers is not None:
+        usage = terminal_usage
+        usage_source = "run"
+        if _has_usage_breakdown(terminal_usage):
+            tokens = dict(run_numbers)
+        else:
+            # Run total stays authoritative; missing input/output/cache detail
+            # is filled from recorded steps without adding either on top.
+            tokens = dict(step_tokens)
+            tokens["total_tokens"] = int(run_numbers["total_tokens"])
+    else:
+        tokens = step_tokens
+        if bucket["step_records"]:
+            usage_source = "steps"
+            usage = {
+                "prompt_tokens": tokens["prompt_tokens"],
+                "completion_tokens": tokens["completion_tokens"],
+                "total_tokens": tokens["total_tokens"],
+                "prompt_tokens_details": {"cached_tokens": tokens["cached_tokens"]},
+                "completion_tokens_details": {
+                    "reasoning_tokens": tokens["reasoning_tokens"]
+                },
+            }
+
+    steps = _steps_value(terminal_data.get("steps")) if terminal is not None else None
+    rounds = steps if steps is not None else len(bucket["assistant_keys"])
+    raw_limit = terminal_data.get("limit_exceeded")
+    error = terminal_data.get("error")
+    error_code = terminal_data.get("error_code")
+    stop_reason = terminal_data.get("stop_reason")
+    return {
+        "status": status,
+        "rounds": rounds,
+        "tool_calls": bucket["tool_calls"],
+        "tool_results": bucket["tool_results"],
+        "compactions": bucket["compactions"],
+        "tokens": tokens,
+        "cache_hit_rate": cache_hit_rate(tokens),
+        "usage": usage,
+        "usage_source": usage_source,
+        "error": error if isinstance(error, str) else None,
+        "error_code": error_code if isinstance(error_code, str) else None,
+        "stop_reason": stop_reason if isinstance(stop_reason, str) else None,
+        "limit_exceeded": raw_limit if isinstance(raw_limit, dict) else None,
+    }
+
+
+def summarize_events(events: list[dict[str, Any]]) -> dict[str, Any]:
+    """Project one session's event stream into eval metrics (pure, offline).
+
+    Each run uses its valid terminal ``usage`` when present; otherwise its
+    assistant step usages are summed once per ``(run_id, step)`` with an
+    explicit ``total_tokens`` preferred over a derived fallback. Run totals are
+    authoritative and never added on top of step usage.
+    """
+
+    event_list = events if isinstance(events, (list, tuple)) else []
+    prepared: list[tuple[str, dict[str, Any], str | None]] = []
+    named_runs: set[str] = set()
+    for raw_event in event_list:
+        if not isinstance(raw_event, dict):
+            continue
+        event_type = raw_event.get("type")
+        if not isinstance(event_type, str):
+            continue
+        raw_data = raw_event.get("data")
+        if raw_data is not None and not isinstance(raw_data, dict):
+            continue
+        data = _as_dict(raw_data)
+        raw_run_id = data.get("run_id")
+        run_id = (
+            raw_run_id
+            if isinstance(raw_run_id, str) and raw_run_id.strip()
+            else None
+        )
+        if run_id is not None:
+            named_runs.add(run_id)
+        prepared.append((event_type, data, run_id))
+
+    # Legacy/partial logs sometimes omit run_id on assistant/tool events while
+    # the terminal event names a single run; attribute them to that run so its
+    # authoritative usage and the fallback steps are never added together.
+    sole_run_id = next(iter(named_runs)) if len(named_runs) == 1 else None
+    buckets: dict[str | None, dict[str, Any]] = {}
+    terminal_event: dict[str, Any] | None = None
+
+    for event_type, data, raw_run_id in prepared:
+        run_id = raw_run_id if raw_run_id is not None else sole_run_id
+        bucket = buckets.setdefault(run_id, _new_run_bucket())
+
+        if event_type == "assistant.message":
+            step = data.get("step")
+            if run_id is not None and type(step) is int and step >= 1:
+                key: tuple[Any, ...] = ("step", step)
+            else:
+                bucket["assistant_seq"] += 1
+                key = ("event", bucket["assistant_seq"])
+            bucket["assistant_keys"].add(key)
+            usage = data.get("usage")
+            numbers = _valid_usage_numbers(usage)
+            if numbers is not None:
+                has_total = _has_explicit_total(usage)
+                previous = bucket["step_records"].get(key)
+                if previous is None or (has_total and not previous["has_total"]):
+                    bucket["step_records"][key] = {
+                        "numbers": numbers,
+                        "has_total": has_total,
+                    }
+        elif event_type == "tool.call":
+            bucket["tool_calls"] += 1
+        elif event_type == "tool.result":
+            bucket["tool_results"] += 1
+        elif event_type == "context.compacted":
+            bucket["compactions"] += 1
+        if event_type in TERMINAL_TYPES:
+            bucket["terminal"] = {"type": event_type, "data": data}
+            terminal_event = {"type": event_type, "data": data}
+
+    bucket_summaries: dict[str | None, dict[str, Any]] = {
+        run_id: _summarize_bucket(bucket) for run_id, bucket in buckets.items()
+    }
+    per_run = {
+        run_id: {"run_id": run_id, **summary}
+        for run_id, summary in bucket_summaries.items()
+        if run_id is not None
+    }
+
+    tokens = _zero_tokens()
+    rounds = 0
     tool_calls = 0
     tool_results = 0
     compactions = 0
-    for event in events:
-        event_type = event.get("type")
-        if event_type == "assistant.message":
-            assistant_events.append(event)
-        elif event_type == "tool.call":
-            tool_calls += 1
-        elif event_type == "tool.result":
-            tool_results += 1
-        elif event_type == "context.compacted":
-            compactions += 1
-        if event_type in TERMINAL_TYPES:
-            terminal = event
+    has_step_usage = False
+    for summary in bucket_summaries.values():
+        for key in TOKEN_KEYS:
+            tokens[key] += int(summary["tokens"][key])
+        rounds += int(summary["rounds"])
+        tool_calls += int(summary["tool_calls"])
+        tool_results += int(summary["tool_results"])
+        compactions += int(summary["compactions"])
+        if summary["usage_source"] == "steps":
+            has_step_usage = True
 
     status: str | None = None
-    data: dict[str, Any] = {}
     usage: dict[str, Any] = {}
     error: str | None = None
     error_code: str | None = None
     stop_reason: str | None = None
     limit_exceeded: dict[str, Any] | None = None
-    rounds = len(assistant_events)
-    if terminal is not None:
-        event_type = terminal.get("type")
-        data = _as_dict(terminal.get("data"))
-        status = {
-            "run.completed": "completed",
-            "run.failed": "failed",
-            "run.cancelled": "cancelled",
-        }.get(str(event_type))
-        if isinstance(data.get("steps"), (int, float)) and not isinstance(data.get("steps"), bool):
-            rounds = int(data["steps"])
-        usage = _as_dict(data.get("usage"))
-        error = data.get("error") if isinstance(data.get("error"), str) else None
-        if isinstance(data.get("error_code"), str):
-            error_code = data["error_code"]
-        if isinstance(data.get("stop_reason"), str):
-            stop_reason = data["stop_reason"]
+    if terminal_event is not None:
+        data = terminal_event["data"]
+        status = TERMINAL_STATUS.get(terminal_event["type"])
+        raw_error = data.get("error")
+        raw_error_code = data.get("error_code")
+        raw_stop_reason = data.get("stop_reason")
         raw_limit = data.get("limit_exceeded")
+        error = raw_error if isinstance(raw_error, str) else None
+        error_code = raw_error_code if isinstance(raw_error_code, str) else None
+        stop_reason = raw_stop_reason if isinstance(raw_stop_reason, str) else None
         limit_exceeded = raw_limit if isinstance(raw_limit, dict) else None
-
-    tokens_sum = {
-        "prompt_tokens": 0,
-        "completion_tokens": 0,
-        "total_tokens": 0,
-        "cached_tokens": 0,
-        "reasoning_tokens": 0,
-    }
-    if not usage:
-        step_usages = [
-            _as_dict(_as_dict(event.get("data")).get("usage"))
-            for event in assistant_events
-        ]
-        step_usages = [item for item in step_usages if item]
-        if step_usages:
-            for item in step_usages:
-                numbers = _usage_tokens(item)
-                for key in tokens_sum:
-                    tokens_sum[key] += numbers[key]
+        terminal_usage = data.get("usage")
+        if _valid_usage_numbers(terminal_usage) is not None:
+            usage = terminal_usage
+        elif has_step_usage:
             usage = {
-                "prompt_tokens": tokens_sum["prompt_tokens"],
-                "completion_tokens": tokens_sum["completion_tokens"],
-                "total_tokens": tokens_sum["total_tokens"],
-                "prompt_tokens_details": {"cached_tokens": tokens_sum["cached_tokens"]},
+                "prompt_tokens": tokens["prompt_tokens"],
+                "completion_tokens": tokens["completion_tokens"],
+                "total_tokens": tokens["total_tokens"],
+                "prompt_tokens_details": {"cached_tokens": tokens["cached_tokens"]},
                 "completion_tokens_details": {
-                    "reasoning_tokens": tokens_sum["reasoning_tokens"]
+                    "reasoning_tokens": tokens["reasoning_tokens"]
                 },
             }
-    else:
-        tokens_sum = _usage_tokens(usage)
 
     return {
         "status": status,
@@ -646,12 +858,62 @@ def summarize_events(events: list[dict[str, Any]]) -> dict[str, Any]:
         "tool_calls": tool_calls,
         "tool_results": tool_results,
         "compactions": compactions,
-        "tokens": tokens_sum,
+        "tokens": tokens,
+        "cache_hit_rate": cache_hit_rate(tokens),
         "usage": usage,
+        "per_run": per_run,
         "error": error,
         "error_code": error_code,
         "stop_reason": stop_reason,
         "limit_exceeded": limit_exceeded,
+    }
+
+
+def aggregate_results(results: list[dict[str, Any]]) -> dict[str, Any]:
+    """Aggregate per-task result dicts; cache hit rate uses summed tokens."""
+
+    result_list = results if isinstance(results, list) else []
+    tokens = _zero_tokens()
+    failure_reasons: dict[str, int] = {}
+    verified = 0
+    success = 0
+    total_seconds = 0.0
+    rounds = 0
+    tool_calls = 0
+    tool_results = 0
+    compactions = 0
+    for result in result_list:
+        if not isinstance(result, dict):
+            continue
+        if result.get("verified") is True:
+            verified += 1
+        if result.get("success") is True:
+            success += 1
+        reason = result.get("failure_reason")
+        if isinstance(reason, str) and reason:
+            failure_reasons[reason] = failure_reasons.get(reason, 0) + 1
+        duration = result.get("duration_s")
+        if isinstance(duration, (int, float)) and not isinstance(duration, bool):
+            total_seconds += max(0.0, float(duration))
+        result_tokens = _as_dict(result.get("tokens"))
+        for key in TOKEN_KEYS:
+            tokens[key] += max(0, _as_int(result_tokens.get(key)))
+        rounds += max(0, _as_int(result.get("rounds")))
+        tool_calls += max(0, _as_int(result.get("tool_calls")))
+        tool_results += max(0, _as_int(result.get("tool_results")))
+        compactions += max(0, _as_int(result.get("compactions")))
+    return {
+        "tasks": len(result_list),
+        "verified": verified,
+        "success": success,
+        "failure_reasons": failure_reasons,
+        "total_seconds": round(total_seconds, 1),
+        "tokens": tokens,
+        "cache_hit_rate": cache_hit_rate(tokens),
+        "rounds": rounds,
+        "tool_calls": tool_calls,
+        "tool_results": tool_results,
+        "compactions": compactions,
     }
 
 
@@ -694,7 +956,8 @@ def _build_result(
     info: dict[str, Any],
     workspace: str,
 ) -> dict[str, Any]:
-    tokens = info.get("tokens") or _usage_tokens({})
+    raw_tokens = _as_dict(info.get("tokens"))
+    tokens = {key: max(0, _as_int(raw_tokens.get(key))) for key in TOKEN_KEYS}
     limit = info.get("limit_exceeded")
     stop_reason = info.get("stop_reason")
     success = (
@@ -712,12 +975,14 @@ def _build_result(
         "failure_reason": _failure_reason(status, verified, info),
         "verify_output": verify_output[-800:],
         "duration_s": duration_s,
-        "usage": info.get("usage") or {},
+        "usage": _as_dict(info.get("usage")),
         "tokens": tokens,
-        "rounds": int(info.get("rounds") or 0),
-        "tool_calls": int(info.get("tool_calls") or 0),
-        "tool_results": int(info.get("tool_results") or 0),
-        "compactions": int(info.get("compactions") or 0),
+        "cache_hit_rate": cache_hit_rate(tokens),
+        "rounds": max(0, _as_int(info.get("rounds"))),
+        "tool_calls": max(0, _as_int(info.get("tool_calls"))),
+        "tool_results": max(0, _as_int(info.get("tool_results"))),
+        "compactions": max(0, _as_int(info.get("compactions"))),
+        "per_run": _as_dict(info.get("per_run")),
         "error": info.get("error"),
         "error_code": info.get("error_code"),
         "stop_reason": stop_reason,
@@ -962,6 +1227,7 @@ def self_test() -> int:
         "cached_tokens": 40,
         "reasoning_tokens": 5,
     }, info
+    assert info["cache_hit_rate"] == 0.4, info
     result = _build_result(
         TASKS[0],
         status="completed",
@@ -973,12 +1239,13 @@ def self_test() -> int:
     )
     for field in (
         "task", "category", "status", "success", "verified", "failure_reason",
-        "verify_output", "duration_s", "usage", "tokens", "rounds", "tool_calls",
-        "tool_results", "compactions", "error", "error_code", "stop_reason",
-        "workspace",
+        "verify_output", "duration_s", "usage", "tokens", "cache_hit_rate",
+        "rounds", "tool_calls", "tool_results", "compactions", "per_run",
+        "error", "error_code", "stop_reason", "workspace",
     ):
         assert field in result, field
     assert result["success"] is True and result["failure_reason"] is None
+    assert result["cache_hit_rate"] == 0.4
 
     failed_events = [
         {"type": "assistant.message", "data": {"usage": {
@@ -997,6 +1264,7 @@ def self_test() -> int:
     assert failed_info["status"] == "failed", failed_info
     assert failed_info["tokens"]["prompt_tokens"] == 12, failed_info
     assert failed_info["tokens"]["cached_tokens"] == 4, failed_info
+    assert failed_info["cache_hit_rate"] == 0.3333, failed_info
     failed_result = _build_result(
         TASKS[0],
         status="failed",
@@ -1107,30 +1375,12 @@ def main() -> int:
         print(json.dumps(result, ensure_ascii=False))
         results.append(result)
 
-    failure_reasons: dict[str, int] = {}
-    for result in results:
-        reason = result.get("failure_reason")
-        if reason:
-            failure_reasons[reason] = failure_reasons.get(reason, 0) + 1
+    aggregate = aggregate_results(results)
     summary = {
         "measured_at": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
         "model": args.model,
         "effort": args.effort,
-        "tasks": len(results),
-        "verified": sum(1 for r in results if r["verified"]),
-        "success": sum(1 for r in results if r["success"]),
-        "failure_reasons": failure_reasons,
-        "total_seconds": round(sum(r["duration_s"] for r in results), 1),
-        "tokens": {
-            "prompt_tokens": sum(r["tokens"]["prompt_tokens"] for r in results),
-            "completion_tokens": sum(r["tokens"]["completion_tokens"] for r in results),
-            "total_tokens": sum(r["tokens"]["total_tokens"] for r in results),
-            "cached_tokens": sum(r["tokens"]["cached_tokens"] for r in results),
-            "reasoning_tokens": sum(r["tokens"]["reasoning_tokens"] for r in results),
-        },
-        "rounds": sum(r["rounds"] for r in results),
-        "tool_calls": sum(r["tool_calls"] for r in results),
-        "compactions": sum(r["compactions"] for r in results),
+        **aggregate,
         "results": results,
     }
     args.out.parent.mkdir(parents=True, exist_ok=True)

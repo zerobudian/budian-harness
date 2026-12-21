@@ -1,5 +1,18 @@
 # 长期待办（更新：2026-12-15 晚间 · 最终收口 177d826）
 
+## 2026-12-22 · 第四轮效率/质量优化（分支 feat/efficiency-quality-round2-1221）
+
+- 新增只读 AST 符号地图 `repo_map`（44 个工具）：有界 token 输出、无函数体、
+  不跟随符号链接/依赖目录/数据目录；接入只读工具集、权限路径集与 ACP 分类。
+- `eval_suite` / `behavior_eval` 指标修正：终态 usage 权威、步级 `(run_id, step)`
+  去重、显式 0/显式 total 语义、mock 排除、缓存命中率由聚合 token 计算、`per_run`
+  与行为评估每例 token/缓存/轮次/耗时字段及 `--compare` 指标。
+- 嵌套子代理并发门控：根会话整个团队共享 `max_subagents` 并发预算（含运行中 run
+  与预占 `agent_status=running`），不同根团队互不阻塞；无 UI 修改。
+- 验证：定向合并 215 passed、补测 133 passed；最终全量 **1949 passed in 830.19s，
+  EXIT 0**；`compileall`、`git diff --check` 通过。
+- 详见 `docs/round3-efficiency-quality-report.md` 第 7 节与 `docs/eval-suite.md`。
+
 ## 2026-12-21 · 第二轮效率/质量优化（分支 feat/efficiency-quality-round2-1221）
 
 - 本分支基于 main `1131bef`，只开 PR，不合并 main。
