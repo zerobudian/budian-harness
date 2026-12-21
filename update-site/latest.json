@@ -2,18 +2,35 @@
   "schema": 1,
   "product": "budian-harness",
   "channel": "stable",
-  "version": "1.2.3-1220",
-  "released_at": "2026-12-20T16:22:52+08:00",
-  "commit": "562482b8b9615ee82aa8d6cf004241b5f175e2bc",
+  "version": "1.2.5-1221",
+  "released_at": "2026-12-21T08:35:29+08:00",
+  "commit": "23d2d3e6d6906d907351e20471cf88cfb4e9a2b9",
   "source": {
     "type": "github-archive",
     "repo": "https://github.com/zerobudian/budian-harness",
-    "url": "https://github.com/zerobudian/budian-harness/archive/562482b8b9615ee82aa8d6cf004241b5f175e2bc.tar.gz",
+    "url": "https://github.com/zerobudian/budian-harness/archive/23d2d3e6d6906d907351e20471cf88cfb4e9a2b9.tar.gz",
     "branch": "main",
-    "commit": "562482b8b9615ee82aa8d6cf004241b5f175e2bc",
-    "sha256": "758c0f407633993a2fdf8030dfa99aa195e3e753327324700064fc5398f23101"
+    "commit": "23d2d3e6d6906d907351e20471cf88cfb4e9a2b9",
+    "sha256": "b55308f1d0055c28ccb6bb81c1e2e707442b5aa8bba4a56389113fbb6c2984e4"
   },
   "changelog": [
+    {
+      "version": "1.2.5-1221",
+      "date": "2026-12-21",
+      "changes": [
+        "模型选择器只显示已配置可用 API Key 且启用模型的供应商，不再固定显示 DeepSeek / OpenCode。",
+        "运行结束后自动折叠本轮过程，只保留用户消息、摘要和最终回答；摘要展示总耗时、模型累计思考时间、编辑/Shell 等统计，点击摘要可展开或收起全部过程。",
+        "收紧工具、思考块与中间消息的间距，让同一轮过程更紧凑，同时保留用户消息和最终回答的分隔。",
+        "桌面启动页新增多句随机渐显欢迎语，按等待时长持续轮换；保留后台就绪状态与超时提示。",
+        "修复发送长消息后输入框高度未立即恢复、需要再输入字符才缩回的问题。",
+        "模型选择器不再把列表固定截断在 5 行（OpenCode 预设的 7 个模型可完整显示），只有视口空间不足时由整个弹层滚动。",
+        "输入框上方的状态气泡（To Do、Goal、文件、活跃）按对应气泡显示各自的实时内容，并每秒刷新状态、计时与文件统计。",
+        "左侧会话栏在桌面端与电脑网页端支持拖动调宽（不再限定 180–440px：最宽随窗口延伸，拖到极窄松手自动收起，并记住上次可用宽度），栏内按钮可一键收起、顶栏按钮可重新展开；手机端抽屉保持原样。",
+        "消息快速索引加宽为胶囊声纹轨道（对话区宽度 ≥600px 时显示），闲置时各索引条以错峰波浪节奏律动，悬停或聚焦时停下并显示该轮预览；系统开启“减少动态效果”时保持静止。",
+        "版本统一为 1.2.5-1221，macOS arm64 / Intel、Windows、Linux 四端构建同步更新。",
+        "下一次版本将是一次大更新，敬请期待。"
+      ]
+    },
     {
       "version": "1.2.3-1220",
       "date": "2026-12-20",
