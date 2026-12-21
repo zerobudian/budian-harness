@@ -72,7 +72,7 @@ Source: [`docs/optimization-report.md`](docs/optimization-report.md); verificati
 
 ### 1.2.7-1221
 
-- Completed a line-by-line audit of 340 first-party files / 114,156 lines: handled 201 audit findings and fixed 2 additional source bugs exposed by stronger regression tests (idempotent cancel for finished runs and strict integer schedule parsing).
+- Completed a line-by-line audit of 340 first-party files / 114,156 lines: handled 201 audit findings and fixed 3 additional source bugs exposed by stronger regression tests (idempotent cancel for finished runs, strict integer schedule parsing and compatibility with standard Git LFS filter configuration).
 - Fixed issues across approval/security boundaries, tools/Shell/MCP/browser, streaming protocol and usage accounting, runtime cancellation/cleanup, storage/update reliability, desktop CSP and frontend state/layout; repaired many false-green tests and added regression coverage.
 - Unified the version at 1.2.7-1221 across the macOS arm64 / Intel, Windows and Linux builds.
 
