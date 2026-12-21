@@ -2,18 +2,27 @@
   "schema": 1,
   "product": "budian-harness",
   "channel": "stable",
-  "version": "1.2.5-1221",
-  "released_at": "2026-12-21T08:35:29+08:00",
-  "commit": "23d2d3e6d6906d907351e20471cf88cfb4e9a2b9",
+  "version": "1.2.7-1221",
+  "released_at": "2026-12-21T12:15:16+08:00",
+  "commit": "e9822a25736481ef51392df50e9881f33bc11e9a",
   "source": {
     "type": "github-archive",
     "repo": "https://github.com/zerobudian/budian-harness",
-    "url": "https://github.com/zerobudian/budian-harness/archive/23d2d3e6d6906d907351e20471cf88cfb4e9a2b9.tar.gz",
+    "url": "https://github.com/zerobudian/budian-harness/archive/e9822a25736481ef51392df50e9881f33bc11e9a.tar.gz",
     "branch": "main",
-    "commit": "23d2d3e6d6906d907351e20471cf88cfb4e9a2b9",
-    "sha256": "b55308f1d0055c28ccb6bb81c1e2e707442b5aa8bba4a56389113fbb6c2984e4"
+    "commit": "e9822a25736481ef51392df50e9881f33bc11e9a",
+    "sha256": "a1d7d2b1ab6e297da5aae7c24ae63356574be3a8364b98156cd38db0360a237d"
   },
   "changelog": [
+    {
+      "version": "1.2.7-1221",
+      "date": "2026-12-21",
+      "changes": [
+        "完成 340 个文件、114,156 行第一方代码的逐行审计，处理 201 项审计发现，并额外修复 2 个由加强回归暴露的源缺陷（已完成运行的取消幂等、调度参数严格整数校验）。",
+        "集中修复安全审批、工具/Shell/MCP/浏览器边界、流式协议与用量、运行时取消与清理、存储/更新可靠性、桌面 CSP 与前端状态/布局等问题，并修复大量假绿测试、补齐回归测试。",
+        "版本统一为 1.2.7-1221，macOS arm64 / Intel、Windows、Linux 四端构建同步更新。"
+      ]
+    },
     {
       "version": "1.2.5-1221",
       "date": "2026-12-21",
