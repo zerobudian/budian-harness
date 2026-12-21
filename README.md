@@ -30,15 +30,10 @@ BUDIAN_HTTPS=1 ./start.sh
 
 ## 能力
 
-- 对话界面：分段轨迹、模型/档位切换并记住上次选择、用量详情、明暗主题、小蓝桌宠
-- 工具：文件读写与精确替换、`grep` / `glob`、Shell、图片、网页搜索抓取、内置浏览器、MCP
-- 上下文：85% 自动压缩交接、大输出外置、外部内容隔离
-- 模型：供应商预设、OpenAI/Anthropic 兼容端点、Key 仅存本机、运行中切换
-- 自动化：快捷命令、子代理团队、定时任务、交付文件卡片
-- 扩展：标准 ACP stdio 服务，支持 dsh-go 等兼容客户端
-- 更新：检查/手动更新、24 小时节流、更新/跳过、sha256 校验、失败回滚
-- 局域网共享：同一服务的动态配对码访问、设备上限、免配对设备与即时断开；可选内网 CA HTTPS
-- 技术栈：FastAPI + 零构建静态前端
+- 对话：分段轨迹、模型/档位切换、用量统计、明暗主题、小蓝桌宠。
+- 工具：文件读写与替换、`grep` / `glob`、Shell、图片、网页搜索/抓取、内置浏览器、MCP。
+- 上下文与模型：85% 自动压缩交接、大输出外置、外部内容隔离；供应商预设、OpenAI/Anthropic 兼容端点、本机 Key、运行中切换。
+- 自动化与安全：快捷命令、子代理团队、定时任务、ACP、局域网共享、审批与更新校验；FastAPI + 零构建前端。
 
 ## ACP 接入
 
@@ -57,34 +52,18 @@ BUDIAN_HTTPS=1 ./start.sh
 
 ## 局域网 HTTPS（内网 CA）
 
-局域网默认走 HTTP；需要使用 HTTPS 时，在 `start.sh` 或直接 CLI 加 `--https`（脚本对应 `BUDIAN_HTTPS=1`）。首次启动会用本机 `openssl` 生成一个仅供本机 Harness 使用的 CA，以及包含 `localhost`、`127.0.0.1`、`::1` 和当前局域网 IPv4 的服务器证书，保存在数据目录的 `tls/` 下：
-
-- CA 证书：`<data-dir>/tls/lan-ca.crt`；CA 私钥和服务器私钥权限为 `600`。
-- 默认数据目录是 `backend/.runtime`，此时 CA 在 `backend/.runtime/tls/lan-ca.crt`。
-- 每台访问设备首次访问前需安装并信任该 CA（手机可在系统设置中安装 CA 证书，具体路径随系统版本略有不同）；不信任会看到浏览器证书警告。
-- CA 在首次启动时生成后会复用；服务器证书每次启动重新签发，因此切换局域网 IP 不需要重新信任 CA。若删除或更换 CA，所有设备需重新安装。
-- HTTPS 模式下本机和远程地址都变为 `https://`；远程控制弹窗会显示加密提示和 CA 提示，不再显示 HTTP 明文警告。`HTTPS` 依赖本机安装 `openssl`。
-
-这是面向局域网的内网 CA 方案，不是公网受信任证书；Windows/macOS 桌面端自带的 sidecar 仍按默认 HTTP 启动，需要 HTTPS 时请用上述 Web 启动方式。
+需要 HTTPS 时在 `start.sh` 或直接 CLI 加 `--https`（脚本对应 `BUDIAN_HTTPS=1`），依赖本机 `openssl`。首次启动生成仅供本 Harness 使用的 CA 和服务器证书，保存在数据目录 `tls/`（默认 `backend/.runtime/tls/`）；访问设备需安装并信任 `lan-ca.crt`。CA 会复用，服务器证书每次启动重签；删除或更换 CA 后需重新信任。这只是局域网内网 CA，不是公网可信证书；桌面端自带 sidecar 默认仍走 HTTP。
 
 ## 桌面客户端与 sidecar 构建
 
-桌面客户端（Tauri 2）的构建路径与验收清单见 [`docs/desktop.md`](docs/desktop.md)；CI 由 `.github/workflows/desktop-build.yml` 在 macOS arm64 / Intel、Windows、Linux 四端构建并校验产物 checksum。
+Tauri 2 桌面端由 `.github/workflows/desktop-build.yml` 在 macOS arm64 / Intel、Windows、Linux 四端构建并校验 checksum，细节见 [`docs/desktop.md`](docs/desktop.md)。
 
 ```sh
-# ① 在目标平台生成 onedir sidecar：src-tauri/binaries/budian-harness-sidecar/
-./desktop/build-sidecar.sh
-
-# ② 再用 Tauri CLI 打包桌面安装包（Linux 产物在 bundle/deb/）
-cargo tauri build
+./desktop/build-sidecar.sh   # 生成 onedir sidecar，打入 dist/ 与固定版本 agent-browser
+cargo tauri build            # 在目标平台打包桌面端
 ```
 
-构建环境要求：
-
-- Python 3.12+（可用 `PYTHON` 指定解释器）：`build-sidecar.sh` 在临时 venv 中安装 PyInstaller 与后端依赖，并把 `dist/` 前端与固定版本 `agent-browser` CLI 一并打进 sidecar。
-- Node.js 22+（含 `npm`）：构建 sidecar 时用于安装固定版本的 `agent-browser` 原生 CLI。
-- Rust stable 与 Tauri 2 CLI（`cargo install tauri-cli --version '^2'`）；macOS 需 Xcode Command Line Tools（`install_name_tool` / `codesign`），Linux 需 `libwebkit2gtk-4.1-dev`、`libxdo-dev`、`libssl-dev`、`libayatana-appindicator3-dev`、`librsvg2-dev` 与 `objdump`（`binutils`）。
-- 每个平台在目标平台上分别构建（不跨平台复用 sidecar）；缺 sidecar 或未把 `dist/` 打入时，桌面窗口会无后端可启动或首页 404 白屏。
+要求：Python 3.12+（`PYTHON` 可覆盖）、Node.js 22+ / npm、PyInstaller、Rust stable、Tauri 2 CLI；macOS 需 Xcode CLT（`install_name_tool` / `codesign`），Linux 需 webkit2gtk-4.1 / xdo / ssl / appindicator / rsvg 开发库与 `objdump`。各平台分别构建；缺 sidecar 或 `dist/` 会导致无后端或首页 404。
 
 ## 性能
 
@@ -105,42 +84,29 @@ cargo tauri build
 
 ### 1.2.7-1221
 
-- 完成 340 个文件、114,156 行第一方代码的逐行审计，处理 201 项审计发现，并额外修复 3 个由加强回归暴露的源缺陷（已完成运行的取消幂等、调度参数严格整数校验、标准 Git LFS 过滤配置兼容）。
-- 集中修复安全审批、工具/Shell/MCP/浏览器边界、流式协议与用量、运行时取消与清理、存储/更新可靠性、桌面 CSP 与前端状态/布局等问题，并修复大量假绿测试、补齐回归测试。
-- 版本统一为 1.2.7-1221，macOS arm64 / Intel、Windows、Linux 四端构建同步更新。
+- 完成 340 个文件、114,156 行代码的逐行审计，处理 201 项发现，并额外修复 3 个源缺陷（完成运行取消幂等、调度整数校验、标准 Git LFS 配置兼容）。
+- 集中修复安全审批、工具边界、流式协议、运行时清理、存储更新、桌面 CSP 与前端问题，补齐回归测试。
+- 版本统一为 1.2.7-1221，四端构建同步更新。
 
 ### 1.2.5-1221
 
-- 模型选择器只显示已配置可用 API Key 且启用模型的供应商，不再固定显示 DeepSeek / OpenCode。
-- 运行结束后自动折叠本轮过程，只保留用户消息、摘要和最终回答；摘要展示总耗时、模型累计思考时间、编辑/Shell 等统计，点击摘要可展开或收起全部过程。
-- 收紧工具、思考块与中间消息的间距，让同一轮过程更紧凑，同时保留用户消息和最终回答的分隔。
-- 桌面启动页新增多句随机渐显欢迎语，按等待时长持续轮换；保留后台就绪状态与超时提示。
-- 修复发送长消息后输入框高度未立即恢复、需要再输入字符才缩回的问题。
-- 模型选择器不再把列表固定截断在 5 行（OpenCode 预设的 7 个模型可完整显示），只有视口空间不足时由整个弹层滚动。
-- 输入框上方的状态气泡（To Do、Goal、文件、活跃）按对应气泡显示各自的实时内容，并每秒刷新状态、计时与文件统计。
-- 左侧会话栏在桌面端与电脑网页端支持拖动调宽（不再限定 180–440px：最宽随窗口延伸，拖到极窄松手自动收起，并记住上次可用宽度），栏内按钮可一键收起、顶栏按钮可重新展开；手机端抽屉保持原样。
-- 消息快速索引加宽为胶囊声纹轨道（对话区宽度 ≥600px 时显示），闲置时各索引条以错峰波浪节奏律动，悬停或聚焦时停下并显示该轮预览；系统开启“减少动态效果”时保持静止。
-- 版本统一为 1.2.5-1221，macOS arm64 / Intel、Windows、Linux 四端构建同步更新。
+- 模型选择器只显示已配置可用 Key 且启用的供应商，不再固定截断 5 行。
+- 运行结束后自动折叠过程，仅保留消息、摘要与最终回答；摘要展示耗时、思考时间与工具统计。
+- 桌面启动页欢迎语轮换；修复长消息发送后输入框高度不恢复。
+- 状态气泡显示实时内容并每秒刷新；侧栏可拖动调宽与收起；消息索引改为胶囊声纹轨道。
+- 版本统一为 1.2.5-1221，四端构建同步更新。
 - 下一次版本将是一次大更新，敬请期待。
 
 ### 1.2.3-1220
 
-- 优化了一些体验，修复了已知 bug。
-- 一键置底：向上翻阅对话时出现「回到底部」按钮，点击立即回到最新消息。
-- 自动跟随：停留在底部时新消息自动向下滚动；手动上滑后暂停，回到最底部后恢复（网页端与桌面端一致）。
+- 体验优化与已知问题修复；新增一键置底与自动跟随。
 
 ### 1.2.2-1220
 
-- 统一浮层与弹窗配色：权限/工作区菜单、提问卡片、时间线预览、状态气泡、弹窗与 toast 改为中性浮层色（浅色白、深色中性灰），深色下不再发蓝。
-- 右侧检查器内部卡片（diff、待办、目标、空面板、追踪/思考行悬停）同步改用主题色；保留发送按钮、开关、进度、Ultra 渐变等强调色。
-- 版本号统一为 1.2.2-1220：设置页、后端健康检查、桌面配置、更新清单与 SDK 对齐；修改过的样式资源缓存版本号同步提升。
-- 修复前端契约测试在 Node 沙箱缺少 window 的既有失败。
-- 桌面端默认窗口调整为 1080×720（最小 900×600），启动页就绪后在窗口内嵌进入 Web UI；仅外部页面（API Key 获取链接、GitHub Releases、官网等）交给系统默认浏览器打开。
-- 补齐桌面端远程页面调用 Tauri 命令的 ACL 授权（外链、系统文件夹选择器、小蓝桌宠 `xiaolan_*`）；「添加工作区」改为拉起系统文件夹选择窗口（浏览器回退手动输入），文件拖入支持整窗浮层（文件或图片拖动到此处即可添加；图片最多 8 张、每张 10MB）。
-- 修复重复供应商遮蔽带 Key 供应商导致的「无法解析模型供应商」运行失败：路由优先选带可用 API Key 的同模型供应商，预设添加复用已有默认项不再建重复项；无 Key 时启动自动引导、发送前拦截并保留输入草稿。
-- 隐藏 macOS 原生标题栏文字；侧边栏品牌大写 BUDIAN HARNESS，新建对话改为填充主按钮，导航与底部按钮比例对齐 DeepSeek Harness。
-- 整体体验优化：细节交互与视觉一致性打磨。
-- 许可证由 Apache-2.0 变更为 Apache 2.0 + NO CLAUDE（ApacheNC-1.0）：保留完整 Apache 2.0 条款（含专利授权），新增第 10 条排除 Anthropic, PBC 及其关联方、代理与自动化系统；普通用户与开发者用法不变，第三方组件许可不变。
+- 统一浮层、弹窗与检查器配色；桌面窗口调整为 1080×720，启动页就绪后内嵌进入 Web UI。
+- 修复重复供应商遮蔽带 Key 供应商导致的运行失败；补齐桌面 Tauri 命令 ACL、文件夹选择与拖拽添加。
+- 修复 Node 沙箱前端契约测试；许可证改为 Apache 2.0 + NO CLAUDE（ApacheNC-1.0）。
+
 ## 文档
 
 | 文档 | 内容 |

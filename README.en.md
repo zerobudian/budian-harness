@@ -28,15 +28,10 @@ One script installs on first run, prepares the built-in browser CLI, starts the 
 
 ## Capabilities
 
-- Chat UI: segmented trace, model/effort switching with last choice remembered, usage details, light/dark themes, Xiaolan pet
-- Tools: file read/write/edit, `grep` / `glob`, shell, images, web search/fetch, built-in browser, MCP
-- Context: 85% automatic compaction with handoff, large-output externalization, untrusted-content isolation
-- Models: provider presets, OpenAI/Anthropic-compatible endpoints, local keys, mid-run switching
-- Automation: slash commands, sub-agent teams, scheduled tasks, deliverable cards
-- Protocol: standard ACP stdio server, supporting dsh-go and other compatible clients
-- Updates: check/manual update, 24-hour throttling, update/skip, sha256 verification, rollback
-- LAN sharing: dynamic pairing code on the same service, device limits, trusted devices and immediate disconnect
-- Stack: FastAPI + zero-build static frontend
+- Chat: segmented traces, model/effort switching, usage stats, light/dark themes, Xiaolan pet.
+- Tools: file read/write/edit, `grep` / `glob`, shell, images, web search/fetch, built-in browser, MCP.
+- Context & models: 85% automatic compaction handoff, large-output externalization, untrusted-content isolation; provider presets, OpenAI/Anthropic-compatible endpoints, local keys, mid-run switching.
+- Automation & safety: slash commands, sub-agent teams, scheduled tasks, ACP, LAN sharing, approvals and update verification; FastAPI + zero-build frontend.
 
 ## ACP integration
 
@@ -72,43 +67,29 @@ Source: [`docs/optimization-report.md`](docs/optimization-report.md); verificati
 
 ### 1.2.7-1221
 
-- Completed a line-by-line audit of 340 first-party files / 114,156 lines: handled 201 audit findings and fixed 3 additional source bugs exposed by stronger regression tests (idempotent cancel for finished runs, strict integer schedule parsing and compatibility with standard Git LFS filter configuration).
-- Fixed issues across approval/security boundaries, tools/Shell/MCP/browser, streaming protocol and usage accounting, runtime cancellation/cleanup, storage/update reliability, desktop CSP and frontend state/layout; repaired many false-green tests and added regression coverage.
-- Unified the version at 1.2.7-1221 across the macOS arm64 / Intel, Windows and Linux builds.
+- Completed a line-by-line audit of 340 files / 114,156 lines: handled 201 findings and fixed 3 additional source bugs (idempotent cancel for finished runs, strict integer schedule parsing and standard Git LFS filter compatibility).
+- Fixed approval/security boundaries, tool boundaries, streaming protocol, runtime cleanup, storage/update reliability, desktop CSP and frontend issues, with added regression coverage.
+- Unified the version at 1.2.7-1221 across all four desktop builds.
 
 ### 1.2.5-1221
 
-- The model picker now lists only enabled providers that have a configured API key and usable models, instead of always showing DeepSeek / OpenCode.
-- Completed turns automatically collapse their process and keep only the user message, a summary and the final answer; the summary shows total elapsed time, cumulative model reasoning time, edits, shell calls and other stats, and clicking it expands or collapses the whole process.
-- Tightened spacing between tools, reasoning blocks and intermediate messages so each turn reads as one continuous process while keeping user messages and final answers clearly separated.
-- Added many rotating fade-in welcome lines to the desktop splash, continuing to rotate with the wait time while keeping the backend status and timeout notices.
-- Fixed the prompt keeping its expanded height after sending a long message until another character was typed.
-- The model picker no longer hard-caps its list at five rows (all seven OpenCode preset models are visible); only the outer popover scrolls when viewport space is insufficient.
-- Composer status capsules (To Do, Goal, files, activity) now preview their own real-time content and refresh status, timers and file stats every second.
-- The left session sidebar can be drag-resized on desktop and computer web (no fixed 180–440px clamp: it grows with the window up to the edge, collapses on release when dragged very narrow, and remembers the last usable width), collapsed from its own header button and reopened from the topbar; the phone drawer is unchanged.
-- The message quick index is now a wider capsule-shaped voiceprint rail (shown when the conversation pane is at least 600px wide): idle marks ripple in a staggered wave, pause on hover/focus to show the turn preview, and stay still under reduced-motion preferences.
-- Unified the version at 1.2.5-1221 across the macOS arm64 / Intel, Windows and Linux builds.
+- The model picker lists only enabled providers with a configured API key and no longer caps the list at five rows.
+- Completed turns collapse to the messages, summary and final answer; the summary shows elapsed time, reasoning time and tool stats.
+- Rotating desktop splash welcome lines; fixed the composer keeping its expanded height after sending a long message.
+- Composer status capsules refresh live every second; the sidebar can be drag-resized/collapsed; the quick index is now a capsule voiceprint rail.
+- Unified the version at 1.2.5-1221 across all four desktop builds.
 - The next release will be a major update — stay tuned.
 
 ### 1.2.3-1220
 
-- Polished some experience details and fixed known bugs.
-- Jump to bottom: a "Back to bottom" button appears while scrolling through earlier messages; click to jump to the latest message.
-- Auto-follow: new messages scroll down automatically while you stay at the bottom; scrolling up pauses it, and returning to the bottom resumes it (web and desktop).
+- Experience polish and bug fixes; added jump-to-bottom and auto-follow.
 
 ### 1.2.2-1220
 
-- Unified overlay and dialog palette: permission/workspace menus, question cards, timeline previews, status popovers, dialogs and toasts now use neutral overlay tokens (white in light, neutral gray in dark) instead of the old blue-tinted surfaces.
-- Inspector cards (diff, todo, goal, empty-panel actions, trace/thinking hover) now follow theme tokens; intentional accents (send button, switches, progress, Ultra gradient) are kept.
-- Version unified to 1.2.2-1220 across the settings UI, backend health, desktop config, update manifest and SDK; bumped cache versions for the modified stylesheets.
-- Fixed the pre-existing frontend contract test failure caused by the missing `window` in the Node sandbox.
-- Desktop window now embeds the web UI: the splash page navigates in-window once the backend is ready; only external pages (API key links, GitHub Releases, the website, etc.) open in the system browser.
-- Granted ACL permissions for desktop remote commands (external links, native folder picker, Xiaolan pet); "Add workspace" now launches the system folder picker (manual absolute-path fallback in browsers), and dragging files anywhere shows a full-window overlay (up to 8 images, 10 MB each).
-- Fixed "无法解析模型供应商 / provider has no API key reference configured" runs when duplicate providers exist: routing now prefers the enabled provider with a usable API key for the same model, presets reuse existing providers instead of creating duplicates, and the app guides setup automatically when no key exists (send is intercepted with the draft preserved).
-- Hid the native macOS titlebar text; the sidebar brand is now uppercase BUDIAN HARNESS, the new-chat action is a filled primary button, and nav/footer button proportions follow DeepSeek Harness.
-- Default desktop window is now 1080×720 (min 900×600).
-- Overall experience polish: interaction details and visual consistency.
-- License changed from Apache-2.0 to the Apache 2.0 + NO CLAUDE License (ApacheNC-1.0): keeps the full Apache 2.0 terms (including the patent grant) and adds Section 10 excluding Anthropic, PBC, its affiliates, agents and automated systems it operates; ordinary users and developers are unaffected, and third-party components keep their own licenses.
+- Unified overlay/dialog/inspector palette; desktop window is now 1080×720 and embeds the web UI once the backend is ready.
+- Fixed runs where duplicate providers shadowed providers with API keys; added desktop Tauri command ACL, folder picker and drag-drop.
+- Fixed the Node-sandbox frontend contract test; license changed to Apache 2.0 + NO CLAUDE (ApacheNC-1.0).
+
 ## Documentation
 
 | Doc | Contents |
