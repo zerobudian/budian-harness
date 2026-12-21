@@ -21,7 +21,6 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-
 from budian_harness.approval_rules import (
     classify_shell,
     shell_explicit_approval_reason,
@@ -38,7 +37,7 @@ from budian_harness.tools.files import (
 )
 from budian_harness.tools.image import ReadImageTool
 from budian_harness.tools.shell import ShellManager, ShellTool
-from budian_harness.tools.web import WebFetchTool, WebSearchTool
+from budian_harness.tools.web import WebFetchTool
 
 
 def _manager(tmp_path: Path, *, timeout: float = 2.0):
@@ -602,6 +601,23 @@ async def test_safe_read_only_git_still_works_in_approval_mode(tmp_path: Path):
     assert "read-only git status" in ruled[-1]["reason"]
 
 
+@pytest.mark.parametrize("command", ["git status", "git diff", "git log -p"])
+def test_standard_git_lfs_filters_stay_read_only(
+    tmp_path: Path, command: str,
+):
+    repo = _make_repo(
+        tmp_path,
+        "lfs-repo",
+        '[filter "lfs"]\n'
+        "\tclean = git-lfs clean -- %f\n"
+        "\tsmudge = git-lfs smudge -- %f\n"
+        "\tprocess = git-lfs filter-process\n"
+        "\trequired = true\n",
+    )
+    assert classify_shell(command, workspace=repo) is not None
+    assert shell_explicit_approval_reason(command, workspace=repo) is None
+
+
 @pytest.mark.parametrize(
     ("label", "config", "command"),
     [
@@ -644,6 +660,16 @@ async def test_safe_read_only_git_still_works_in_approval_mode(tmp_path: Path):
             "filter-process",
             '[filter "evil"]\n\tprocess = sh -c \'id\'\n',
             "git log",
+        ),
+        (
+            "filter-lfs-override",
+            '[filter "lfs"]\n\tclean = git-lfs clean -- %f; sh -c id\n',
+            "git status",
+        ),
+        (
+            "filter-lfs-custom-section",
+            '[filter "evil"]\n\tprocess = git-lfs filter-process\n',
+            "git status",
         ),
         (
             "hooks-path",

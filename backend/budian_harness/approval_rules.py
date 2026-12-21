@@ -108,6 +108,15 @@ _GIT_RISKY_CONFIG_KEYS = frozenset({
     "core.hookspath",
 })
 
+# `git lfs install` writes these exact global filter commands. They are
+# ubiquitous on developer machines and GitHub-hosted runners; any different
+# filter command (including overrides under the lfs section) stays risky.
+_GIT_STANDARD_FILTER_COMMANDS = {
+    "filter.lfs.clean": "git-lfs clean -- %f",
+    "filter.lfs.smudge": "git-lfs smudge -- %f",
+    "filter.lfs.process": "git-lfs filter-process",
+}
+
 _GIT_FALSE_VALUES = frozenset({"", "false", "no", "off", "0"})
 
 _SECTION_RE = re.compile(
@@ -385,6 +394,8 @@ def _git_config_risk(entries: list[tuple[str, str]]) -> str | None:
             and key.endswith((".clean", ".smudge", ".process"))
             and value.strip()
         ):
+            if _GIT_STANDARD_FILTER_COMMANDS.get(key) == " ".join(value.split()):
+                continue
             return f"git 风险配置 {key}"
     return None
 
