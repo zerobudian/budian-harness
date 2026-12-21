@@ -3,15 +3,15 @@
   "product": "budian-harness",
   "channel": "stable",
   "version": "1.2.7-1221",
-  "released_at": "2026-12-21T13:33:36+08:00",
-  "commit": "041d3a3023f905d04454fea31b1fa6242a5e1864",
+  "released_at": "2026-12-21T13:44:36+08:00",
+  "commit": "6bd417497827154cc4863a5359f3ff2297869b04",
   "source": {
     "type": "github-archive",
     "repo": "https://github.com/zerobudian/budian-harness",
-    "url": "https://github.com/zerobudian/budian-harness/archive/041d3a3023f905d04454fea31b1fa6242a5e1864.tar.gz",
+    "url": "https://github.com/zerobudian/budian-harness/archive/6bd417497827154cc4863a5359f3ff2297869b04.tar.gz",
     "branch": "main",
-    "commit": "041d3a3023f905d04454fea31b1fa6242a5e1864",
-    "sha256": "424e1b7c142bd7acb537a78cde894c5cbaf812ff057c522a41a478aac1d51507"
+    "commit": "6bd417497827154cc4863a5359f3ff2297869b04",
+    "sha256": "75a5596ec3b74ed6faa8dffaa8b4e6912111f54062f0ca79c36c22e734795c2f"
   },
   "changelog": [
     {
@@ -19,7 +19,8 @@
       "date": "2026-12-21",
       "changes": [
         "完成 340 个文件 / 114,156 行逐行审计，处理 201 项发现并修复 3 个源缺陷；修复安全审批、工具/运行时、存储更新、桌面与前端问题，补齐回归测试。",
-        "版本统一为 1.2.7-1221，四端构建同步更新。"
+        "版本统一为 1.2.7-1221，四端构建同步更新。",
+        "自动检查更新改为每小时一次（版本保持 1.2.7-1221）。"
       ]
     },
     {
