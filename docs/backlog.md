@@ -12,8 +12,14 @@
   5.16MB `read_file` 分页 34–37ms → 13–25ms；20 技能枚举 8.07ms → 1.42ms；
   2101 事件 WS 回放 5.3–6.6s / 2102 帧 → 218–304ms / 12 帧。
 - 详细口径、正确性验证与局限见 `docs/round2-efficiency-report.md`。
-- 暂缓（不在本 PR 冒险扩大）：compaction 边界/子代理输出信任包装
-  （`token-context`）；后续可作为独立小 PR 评估。
+- 第三轮已继续完成（同一 PR 分支，不合并 main）：子代理输出信任分层（B8）、
+  压缩摘要不再重复倾倒助手大 metadata、事件 + checkpoint/最后一条工具结果与
+  after_tool checkpoint 原子合并、版本读取指纹缓存、等长唯一行原位替换 diff 快速路径。
+  **Web UI 未修改**：此前 `dist/api-bridge.js` 的批量协议桥接已回退到 main，
+  分支相对 main 无任何 UI 文件差异；`batch=1` 仅保留为后端可选协议。
+  最终全量：**1902 passed in 888.45s (0:14:48)，EXIT 0**。
+  详细数据、安全边界与未实现项（B7/B9/schema 渐进披露）见
+  `docs/round3-efficiency-quality-report.md`。
 
 上一轮暂停点（2026-12-13 16:47）的视觉审计项已清掉一批，本文件按「已完成 / 待确认 / 未动」重排。
 每条都带证据位置或复验方式；恢复时先读本文件，再决定先做哪一批。
