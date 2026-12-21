@@ -197,11 +197,18 @@ def test_prompt_drafts_survive_session_switch_and_reload():
 def test_running_session_switch_allows_returning_to_running_session():
     data = _run("running_session_switch")
     assert data["running"] == {"busy": True, "active": "s1", "isHome": False}
-    assert data["home"] == {"busy": True, "active": "s1", "isHome": True}
-    assert data["blocked"]["active"] == "s1"
-    assert data["blocked"]["isHome"] is True
-    assert data["blocked"]["toast"] == "请先停止当前运行，再切换会话"
-    assert data["allowed"] == {"busy": True, "active": "s1", "isHome": False}
+    assert data["directBlocked"] == {
+        "busy": True,
+        "active": "s1",
+        "isHome": False,
+        "toast": "请先停止当前运行，再切换会话",
+    }
+    # 首页会清掉旧会话的本地 busy 状态，不让首页残留运行态。
+    assert data["home"] == {"busy": False, "active": "s1", "isHome": True}
+    # 从首页切到其它会话不再被旧 busy 阻挡。
+    assert data["awayFromHome"] == {"busy": False, "active": "s2", "isHome": False}
+    # 返回仍在运行的会话时按该会话的 activeRun 元数据恢复运行态。
+    assert data["returning"] == {"busy": True, "active": "s1", "isHome": False}
 
 
 def test_queue_withdraw_targets_ids_and_keeps_local_indexes_synced():

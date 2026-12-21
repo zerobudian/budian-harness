@@ -7,6 +7,7 @@ import re
 import shutil
 import stat
 import tempfile
+import threading
 import zipfile
 from datetime import datetime, timezone
 from pathlib import Path, PurePosixPath
@@ -31,6 +32,69 @@ class SkillError(Exception):
 
 def _utc_now() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="milliseconds")
+
+
+_SKILL_LOCKS_GUARD = threading.Lock()
+_SKILL_LOCKS: dict[str, threading.RLock] = {}
+
+
+def _lock_for(path: Path) -> threading.RLock:
+    key = str(path.resolve())
+    with _SKILL_LOCKS_GUARD:
+        lock = _SKILL_LOCKS.get(key)
+        if lock is None:
+            lock = threading.RLock()
+            _SKILL_LOCKS[key] = lock
+        return lock
+
+
+def _sync_directory(path: Path) -> None:
+    flags = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0)
+    try:
+        fd = os.open(path, flags)
+    except OSError:
+        return
+    try:
+        os.fsync(fd)
+    except OSError:
+        pass
+    finally:
+        os.close(fd)
+
+
+def _sync_tree(root: Path) -> None:
+    for base, dirs, files in os.walk(root, topdown=False):
+        for name in files:
+            path = Path(base) / name
+            fd = os.open(path, os.O_RDONLY)
+            try:
+                os.fsync(fd)
+            finally:
+                os.close(fd)
+        for name in dirs:
+            _sync_directory(Path(base) / name)
+    _sync_directory(root)
+
+
+def _backup_target_name(entry_name: str) -> str | None:
+    prefix = ".backup-"
+    if not entry_name.startswith(prefix):
+        return None
+    rest = entry_name[len(prefix):]
+    if len(rest) < 34 or rest[-33] != "-":
+        return None
+    suffix = rest[-32:]
+    if any(char not in "0123456789abcdef" for char in suffix):
+        return None
+    target_name = rest[:-33]
+    return target_name if SLUG_PATTERN.fullmatch(target_name) else None
+
+
+def _entry_mtime_ns(path: Path) -> int:
+    try:
+        return path.lstat().st_mtime_ns
+    except OSError:
+        return -1
 
 
 def _read_limited(path: Path, limit: int, label: str) -> bytes:
@@ -228,7 +292,10 @@ class SkillManager:
             raise ValueError("max_zip_bytes must be positive")
         if self.max_files <= 0:
             raise ValueError("max_files must be positive")
-        self.skills_dir.mkdir(parents=True, exist_ok=True)
+        self._lock = _lock_for(self.skills_dir)
+        with self._lock:
+            self.skills_dir.mkdir(parents=True, exist_ok=True)
+            self._recover_leftovers()
         # Cache layout (invalidated by install/uninstall and keyed by on-disk
         # stamps, so external edits are still picked up on the next call):
         #   _skill_cache[name] = ((SKILL.md st_mtime_ns, st_ctime_ns, st_size,
@@ -236,6 +303,57 @@ class SkillManager:
         self._skill_cache: dict[
             str, tuple[tuple[int, int, int, int], dict[str, Any] | None, str]
         ] = {}
+
+    def _recover_leftovers(self) -> None:
+        """Clean crashed staging/trash and restore a swapped-out backup."""
+        try:
+            names = os.listdir(self.skills_dir)
+        except OSError:
+            return
+        backups: dict[str, list[Path]] = {}
+        for name in names:
+            path = self.skills_dir / name
+            if name.startswith((".install-", ".trash-")):
+                try:
+                    if path.is_symlink() or not path.is_dir():
+                        if path.is_symlink() or path.is_file():
+                            path.unlink()
+                    else:
+                        shutil.rmtree(path, ignore_errors=True)
+                except OSError:
+                    pass
+            elif name.startswith(".backup-"):
+                target_name = _backup_target_name(name)
+                if target_name is not None:
+                    backups.setdefault(target_name, []).append(path)
+        for target_name, saved in backups.items():
+            target = self.skills_dir / target_name
+            if target.exists() or target.is_symlink():
+                for backup in saved:
+                    self._remove_leftover(backup)
+                continue
+            saved.sort(key=_entry_mtime_ns, reverse=True)
+            chosen = saved[0]
+            if chosen.is_symlink() or not chosen.is_dir():
+                self._remove_leftover(chosen)
+                continue
+            try:
+                chosen.rename(target)
+                _sync_directory(self.skills_dir)
+            except OSError:
+                continue
+            for backup in saved[1:]:
+                self._remove_leftover(backup)
+
+    @staticmethod
+    def _remove_leftover(path: Path) -> None:
+        try:
+            if path.is_symlink() or not path.is_dir():
+                path.unlink(missing_ok=True)
+            else:
+                shutil.rmtree(path, ignore_errors=True)
+        except OSError:
+            pass
 
     # -- installation -----------------------------------------------------
     def install(self, path: Path) -> dict[str, Any]:
@@ -248,43 +366,45 @@ class SkillManager:
         raise SkillError("unsupported skill file; expected a .md or .zip file")
 
     def install_markdown(self, path: Path) -> dict[str, Any]:
-        source = Path(path)
-        raw = _read_limited(source, MAX_SKILL_BYTES, "SKILL.md")
-        parsed = _parse_skill(raw, str(source))
+        with self._lock:
+            source = Path(path)
+            raw = _read_limited(source, MAX_SKILL_BYTES, "SKILL.md")
+            parsed = _parse_skill(raw, str(source))
 
-        staging = self._staging_dir()
-        try:
-            (staging / SKILL_FILENAME).write_bytes(raw)
-            return self._commit(
-                staging,
-                name=parsed["name"],
-                description=parsed["description"],
-                source=str(source),
-                sha256=hashlib.sha256(raw).hexdigest(),
-            )
-        finally:
-            if staging.exists():
-                shutil.rmtree(staging, ignore_errors=True)
+            staging = self._staging_dir()
+            try:
+                (staging / SKILL_FILENAME).write_bytes(raw)
+                return self._commit(
+                    staging,
+                    name=parsed["name"],
+                    description=parsed["description"],
+                    source=str(source),
+                    sha256=hashlib.sha256(raw).hexdigest(),
+                )
+            finally:
+                if staging.exists():
+                    shutil.rmtree(staging, ignore_errors=True)
 
     def install_zip(self, path: Path) -> dict[str, Any]:
-        source = Path(path)
-        try:
-            if not source.is_file():
-                raise SkillError(f"zip is not a file: {source}")
-            archive_size = source.stat().st_size
-        except OSError as exc:
-            raise SkillError(f"cannot read zip: {exc}") from exc
-        if archive_size > self.max_zip_bytes:
-            raise SkillError(f"zip exceeds the {self.max_zip_bytes}-byte limit")
-        try:
-            with zipfile.ZipFile(source) as archive:
-                return self._install_zip_archive(archive, source)
-        except SkillError:
-            raise
-        except zipfile.BadZipFile as exc:
-            raise SkillError(f"invalid zip archive: {exc}") from exc
-        except OSError as exc:
-            raise SkillError(f"cannot read zip: {exc}") from exc
+        with self._lock:
+            source = Path(path)
+            try:
+                if not source.is_file():
+                    raise SkillError(f"zip is not a file: {source}")
+                archive_size = source.stat().st_size
+            except OSError as exc:
+                raise SkillError(f"cannot read zip: {exc}") from exc
+            if archive_size > self.max_zip_bytes:
+                raise SkillError(f"zip exceeds the {self.max_zip_bytes}-byte limit")
+            try:
+                with zipfile.ZipFile(source) as archive:
+                    return self._install_zip_archive(archive, source)
+            except SkillError:
+                raise
+            except zipfile.BadZipFile as exc:
+                raise SkillError(f"invalid zip archive: {exc}") from exc
+            except OSError as exc:
+                raise SkillError(f"cannot read zip: {exc}") from exc
 
     def _install_zip_archive(self, archive: zipfile.ZipFile, source: Path) -> dict[str, Any]:
         infos = archive.infolist()
@@ -415,44 +535,65 @@ class SkillManager:
         source: str,
         sha256: str,
     ) -> dict[str, Any]:
-        installed_at = _utc_now()
-        metadata = {
-            "name": name,
-            "description": description,
-            "source": source,
-            "sha256": sha256,
-            "installed_at": installed_at,
-        }
-        (staging / METADATA_FILENAME).write_text(
-            json.dumps(metadata, ensure_ascii=False, indent=2) + "\n",
-            encoding="utf-8",
-        )
-        target = self._skill_dir(name)
-        self._replace_directory(staging, target)
-        self._invalidate()
-        return {**metadata, "path": str(target)}
+        with self._lock:
+            installed_at = _utc_now()
+            metadata = {
+                "name": name,
+                "description": description,
+                "source": source,
+                "sha256": sha256,
+                "installed_at": installed_at,
+            }
+            (staging / METADATA_FILENAME).write_text(
+                json.dumps(metadata, ensure_ascii=False, indent=2) + "\n",
+                encoding="utf-8",
+            )
+            target = self._skill_dir(name)
+            self._replace_directory(staging, target)
+            self._invalidate()
+            return {**metadata, "path": str(target)}
 
     def _skill_dir(self, name: str) -> Path:
         return self.skills_dir / _validate_slug(name)
 
     def _replace_directory(self, staging: Path, target: Path) -> None:
-        if target.is_symlink():
-            raise SkillError(f"refusing to replace symlinked skill directory: {target}")
-        if target.exists() and not target.is_dir():
-            raise SkillError(f"skill path exists and is not a directory: {target}")
+        with self._lock:
+            if target.is_symlink():
+                raise SkillError(f"refusing to replace symlinked skill directory: {target}")
+            if target.exists() and not target.is_dir():
+                raise SkillError(f"skill path exists and is not a directory: {target}")
 
-        backup: Path | None = None
-        if target.exists():
-            backup = self.skills_dir / f".backup-{target.name}-{uuid4().hex}"
-            target.rename(backup)
-        try:
-            staging.rename(target)
-        except OSError:
-            if backup is not None and backup.exists() and not target.exists():
-                backup.rename(target)
-            raise
-        if backup is not None:
-            shutil.rmtree(backup, ignore_errors=True)
+            # 先把暂存目录里的所有文件/目录 fsync 落盘，再做目录交换。
+            _sync_tree(staging)
+
+            backup: Path | None = None
+            if target.exists():
+                backup = self.skills_dir / f".backup-{target.name}-{uuid4().hex}"
+                try:
+                    target.rename(backup)
+                except BaseException:
+                    if backup.exists() and not target.exists():
+                        try:
+                            backup.rename(target)
+                            _sync_directory(self.skills_dir)
+                        except OSError:
+                            pass
+                    raise
+                _sync_directory(self.skills_dir)
+            try:
+                staging.rename(target)
+            except BaseException:
+                if backup is not None and backup.exists() and not target.exists():
+                    try:
+                        backup.rename(target)
+                        _sync_directory(self.skills_dir)
+                    except OSError:
+                        pass
+                raise
+            _sync_directory(self.skills_dir)
+            if backup is not None:
+                shutil.rmtree(backup, ignore_errors=True)
+                _sync_directory(self.skills_dir)
 
     # -- registry ---------------------------------------------------------
     def _invalidate(self) -> None:
@@ -491,18 +632,19 @@ class SkillManager:
         return names
 
     def list_skills(self) -> list[dict[str, Any]]:
-        skills: list[dict[str, Any]] = []
-        for name in self._skill_names():
-            skill = self._cached_skill(name)
-            if skill is None:
-                continue
-            skills.append({
-                "name": skill["name"],
-                "description": skill["description"],
-                "path": skill["path"],
-                "installed_at": skill["installed_at"],
-            })
-        return sorted(skills, key=lambda item: item["name"])
+        with self._lock:
+            skills: list[dict[str, Any]] = []
+            for name in self._skill_names():
+                skill = self._cached_skill(name)
+                if skill is None:
+                    continue
+                skills.append({
+                    "name": skill["name"],
+                    "description": skill["description"],
+                    "path": skill["path"],
+                    "installed_at": skill["installed_at"],
+                })
+            return sorted(skills, key=lambda item: item["name"])
 
     def _cached_skill(self, name: str) -> dict[str, Any] | None:
         """Cache-hit fast path: one ``stat`` and no path building or file I/O."""
@@ -523,16 +665,17 @@ class SkillManager:
         return self._load_skill(name, self.skills_dir / name)
 
     def get_skill(self, name: str) -> dict[str, Any] | None:
-        if not isinstance(name, str) or not SLUG_PATTERN.fullmatch(name):
-            return None
-        directory = self.skills_dir / name
-        try:
-            info = os.lstat(directory)
-        except OSError:
-            return None
-        if stat.S_ISLNK(info.st_mode) or not stat.S_ISDIR(info.st_mode):
-            return None
-        return self._load_skill(name, directory)
+        with self._lock:
+            if not isinstance(name, str) or not SLUG_PATTERN.fullmatch(name):
+                return None
+            directory = self.skills_dir / name
+            try:
+                info = os.lstat(directory)
+            except OSError:
+                return None
+            if stat.S_ISLNK(info.st_mode) or not stat.S_ISDIR(info.st_mode):
+                return None
+            return self._load_skill(name, directory)
 
     def _load_skill(self, name: str, directory: Path) -> dict[str, Any] | None:
         """Parse one skill, reusing the cached copy while its stamps are unchanged.
@@ -614,16 +757,19 @@ class SkillManager:
         return metadata if isinstance(metadata, dict) else {}
 
     def uninstall(self, name: str) -> bool:
-        if not isinstance(name, str) or not SLUG_PATTERN.fullmatch(name):
-            return False
-        target = self.skills_dir / name
-        if target.is_symlink() or not target.is_dir():
-            return False
-        trash = self.skills_dir / f".trash-{name}-{uuid4().hex}"
-        try:
-            target.rename(trash)
-        except OSError:
-            return False
-        shutil.rmtree(trash, ignore_errors=True)
-        self._invalidate()
-        return True
+        with self._lock:
+            if not isinstance(name, str) or not SLUG_PATTERN.fullmatch(name):
+                return False
+            target = self.skills_dir / name
+            if target.is_symlink() or not target.is_dir():
+                return False
+            trash = self.skills_dir / f".trash-{name}-{uuid4().hex}"
+            try:
+                target.rename(trash)
+            except OSError:
+                return False
+            _sync_directory(self.skills_dir)
+            self._invalidate()
+            shutil.rmtree(trash, ignore_errors=True)
+            _sync_directory(self.skills_dir)
+            return True

@@ -19,6 +19,12 @@ import subprocess
 from pathlib import Path
 
 import pytest
+from fastapi.testclient import TestClient
+
+from budian_harness.app import create_app
+from budian_harness.config import Settings
+from budian_harness.media import DEFAULT_MAX_IMAGE_BYTES
+from budian_harness.providers import MockProvider
 
 ROOT = Path(__file__).resolve().parents[2]
 DIST = ROOT / "dist"
@@ -160,13 +166,11 @@ def test_overlay_copy_matches_real_backend_limits():
     media = MEDIA_PY.read_text(encoding="utf-8")
     max_images = int(re.search(r"DEFAULT_MAX_IMAGES\s*=\s*(\d+)", media).group(1))
     max_image_bytes = int(re.search(r"DEFAULT_MAX_IMAGE_BYTES\s*=\s*([\d_]+)", media).group(1).replace("_", ""))
-    app_py = APP_PY.read_text(encoding="utf-8")
-    upload_cap = int(re.search(r"10_065_536|10065536", app_py).group(0).replace("_", ""))
 
     # Keep the copy derived from the real constants: currently 8 images, 10MB each.
     assert max_images == 8
     assert max_image_bytes == 10_000_000
-    assert upload_cap >= max_image_bytes, "/api/uploads cap should not undercut the image limit"
+    assert max_image_bytes == DEFAULT_MAX_IMAGE_BYTES
     expected_zh = f"图片限制：最多 {max_images} 张，每张 {max_image_bytes // 1_000_000}MB"
     assert expected_zh == "图片限制：最多 8 张，每张 10MB"
 
@@ -175,6 +179,32 @@ def test_overlay_copy_matches_real_backend_limits():
     assert f"Image limit: up to {max_images} images, {max_image_bytes // 1_000_000} MB each" in html
     app = _read("app.js")
     assert f"'{expected_zh}':'Image limit: up to {max_images} images, {max_image_bytes // 1_000_000} MB each'" in app
+
+
+def test_upload_endpoint_enforces_real_image_limit(tmp_path):
+    """固定文案里的 10MB 必须与 /api/uploads 的真实边界一致，而不是源码常量巧合。"""
+    settings = Settings(
+        data_dir=tmp_path / "data", provider="mock", serve_ui=False,
+    )
+    with TestClient(create_app(settings, provider=MockProvider())) as client:
+        accepted = client.post(
+            "/api/uploads",
+            data={"kind": "attachment"},
+            files={"file": ("small.bin", b"x" * 16, "application/octet-stream")},
+        )
+        assert accepted.status_code == 200, accepted.text
+        rejected = client.post(
+            "/api/uploads",
+            data={"kind": "attachment"},
+            files={
+                "file": (
+                    "over.bin",
+                    b"x" * (DEFAULT_MAX_IMAGE_BYTES + 1),
+                    "application/octet-stream",
+                ),
+            },
+        )
+        assert rejected.status_code == 413, rejected.text
 
 
 # ---------------------------------------------------------------------------

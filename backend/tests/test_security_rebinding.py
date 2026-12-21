@@ -142,18 +142,41 @@ def test_websocket_token_mode_still_works(tmp_path):
 def test_events_after_is_bounded_instead_of_overflowing(tmp_path):
     with _client(tmp_path) as client:
         sid = client.post("/api/sessions", json={"title": "ev"}).json()["id"]
+        store = client.app.state.store
+        for index in range(2000):
+            store.append_event(sid, "plan.updated", {"items": [{"id": f"p{index}"}]})
+        total = store.last_seq(sid)
+        assert total == 2001
         base = f"/api/sessions/{sid}/events"
 
-        assert client.get(base, params={"after": 0}).status_code == 200
-        assert client.get(base, params={"after": 2**63 - 1}).status_code == 200
+        head = client.get(base, params={"after": 0})
+        assert head.status_code == 200
+        assert [e["seq"] for e in head.json()["events"]] == list(range(1, 501))
+        assert len(head.json()["events"]) == 500
+        assert head.json()["last_seq"] == total
+        tail = client.get(base, params={"after": 2**63 - 1})
+        assert tail.status_code == 200
+        assert tail.json() == {"events": [], "last_seq": total}
         # 越界（>= 2^63，旧实现 OverflowError -> 500）与负数现在都是 422。
         for bad in (2**63, 2**70, 10**40):
             response = client.get(base, params={"after": bad})
             assert response.status_code == 422, (bad, response.text)
         assert client.get(base, params={"after": -1}).status_code == 422
-        # limit 仍由 store 层 clamp（负数/巨数不报错）。
-        assert client.get(base, params={"limit": -1}).status_code == 200
-        assert client.get(base, params={"limit": 10**9}).status_code == 200
+        # limit 由 store 层 clamp 到 [1, 2000]，并实际返回对应条数。
+        tiny = client.get(base, params={"limit": -1})
+        assert tiny.status_code == 200
+        assert [e["seq"] for e in tiny.json()["events"]] == [1]
+        huge = client.get(base, params={"limit": 10**9})
+        assert huge.status_code == 200
+        huge_events = huge.json()["events"]
+        assert len(huge_events) == 2000
+        assert huge_events[0]["seq"] == 1 and huge_events[-1]["seq"] == 2000
+        assert huge.json()["last_seq"] == total
+        window = client.get(base, params={"after": 2, "limit": 10**9})
+        assert window.status_code == 200
+        window_events = window.json()["events"]
+        assert len(window_events) == 1999
+        assert window_events[0]["seq"] == 3 and window_events[-1]["seq"] == 2001
 
 
 # ---------------------------------------------------------------- F-07 安全响应头
@@ -168,6 +191,7 @@ def test_security_headers_are_applied(tmp_path):
         assert "style-src 'self' 'unsafe-inline'" in csp
         assert "ws://127.0.0.1:*" in csp
         assert "connect-src 'self'" in csp
+        assert "ipc:" in csp and "http://ipc.localhost" in csp
         assert response.headers["x-frame-options"] == "DENY"
         assert response.headers["x-content-type-options"] == "nosniff"
         assert response.headers["referrer-policy"] == "no-referrer"
@@ -218,4 +242,5 @@ def test_csp_header_has_no_bracketed_ipv6_ws_source(tmp_path):
         response = client.get("/api/health")
         csp = response.headers.get("content-security-policy", "")
         assert "[::" not in csp, csp
+        assert "ipc:" in csp and "http://ipc.localhost" in csp
         assert "ws://127.0.0.1:*" in csp or "connect-src 'self'" in csp

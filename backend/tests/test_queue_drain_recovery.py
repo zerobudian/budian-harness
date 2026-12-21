@@ -13,6 +13,7 @@ import asyncio
 import json
 import threading
 import time
+from queue import Queue
 
 from fastapi.testclient import TestClient
 
@@ -237,8 +238,17 @@ async def test_cancelled_after_completion_keeps_single_terminal_event(tmp_path):
     await asyncio.wait_for(in_flush.wait(), timeout=5)
     assert store.get_run(run_id)["status"] == "completed"
 
-    assert await runtime.cancel(run_id) is True
-    await asyncio.sleep(0.2)
+    try:
+        cancelled = await runtime.cancel(run_id)
+    finally:
+        hold.set()
+        task = runtime._tasks.get(run_id)
+        if task is not None:
+            try:
+                await asyncio.wait_for(asyncio.shield(task), 2)
+            except (asyncio.CancelledError, asyncio.TimeoutError):
+                pass
+    assert cancelled is False, "终态 run 的 cancel 应幂等返回 False"
     types = [e["type"] for e in store.all_events(session_id)]
     assert types.count("run.completed") == 1
     assert "run.cancelled" not in types
@@ -331,74 +341,77 @@ def test_ws_replay_dedupes_live_events_written_during_replay(tmp_path):
             store.append_event(session_id, "plan.updated", {"items": [{"id": f"p{index}"}]})
 
         raced_box: dict[str, dict] = {}
-        racer_started = threading.Lock()
-        started_once = {"value": False}
-
-        def start_racer():
-            time.sleep(0.1)  # 订阅后、回放首次查询（0.3s 延迟）之前落库
-            raced_box["event"] = runtime._append(
-                session_id, "plan.updated", {"items": [{"id": "raced"}]},
-            )
-
-        original_subscribe = runtime.bus.subscribe
-
-        def subscribe_and_start_racer(session_id, *args, **kwargs):
-            queue = original_subscribe(session_id, *args, **kwargs)
-            with racer_started:
-                if not started_once["value"]:
-                    started_once["value"] = True
-                    threading.Thread(target=start_racer, daemon=True).start()
-            return queue
-
-        runtime.bus.subscribe = subscribe_and_start_racer
-
         original_list_events = store.list_events
 
-        def delayed_first_page(session_id, *, after_seq=0, limit=500):
-            if after_seq == 0:
-                # 把「订阅之后、首次回放查询之前」的窗口放大到确定包含 racer 写入；
-                # 只有一页数据，不会拖慢测试。
-                time.sleep(0.3)
+        def append_raced_before_first_replay(session_id, *, after_seq=0, limit=500):
+            # 已订阅、尚未执行首次回放查询的窗口内写入一条事件；
+            # 它会同时进回放结果和 live 队列，必须被去重。
+            if after_seq == 0 and "event" not in raced_box:
+                raced_box["event"] = runtime._append(
+                    session_id, "plan.updated", {"items": [{"id": "raced"}]},
+                )
             return original_list_events(session_id, after_seq=after_seq, limit=limit)
 
-        store.list_events = delayed_first_page
+        store.list_events = append_raced_before_first_replay
 
-        collected = {"ws1": [], "ws2": []}
+        def start_reader(socket):
+            frames: Queue = Queue()
 
-        def reader(name, socket):
-            try:
-                while True:
-                    collected[name].append(socket.receive_json())
-            except Exception:
-                pass
+            def read():
+                try:
+                    while True:
+                        frames.put(("msg", socket.receive_json()))
+                except Exception as exc:  # 连接关闭/断开
+                    frames.put(("end", exc))
+
+            thread = threading.Thread(target=read, daemon=False)
+            thread.start()
+            return frames, thread
+
+        def next_frame(frames: Queue) -> dict:
+            kind, payload = frames.get(timeout=5)
+            assert kind == "msg", f"socket closed before expected frame: {payload!r}"
+            return payload
+
+        def seqs_of(messages: list[dict]) -> list[int]:
+            return [m["seq"] for m in messages if isinstance(m.get("seq"), int)]
 
         with client.websocket_connect(f"/ws/sessions/{session_id}?after=0") as ws1:
-            t1 = threading.Thread(target=reader, args=("ws1", ws1), daemon=True)
-            t1.start()
-            with client.websocket_connect(f"/ws/sessions/{session_id}?after=0") as ws2:
-                t2 = threading.Thread(target=reader, args=("ws2", ws2), daemon=True)
-                t2.start()
-                time.sleep(1.0)  # 回放 + live 队列都处理完
-                try:
-                    ws2.close()
-                except Exception:
-                    pass
-            try:
-                ws1.close()
-            except Exception:
-                pass
-            t1.join(timeout=2)
-            t2.join(timeout=2)
-
-        raced = raced_box["event"]
-        for name, messages in collected.items():
-            seqs = [m["seq"] for m in messages if isinstance(m.get("seq"), int)]
-            assert seqs == sorted(seqs), f"{name} seq 乱序"
-            assert len(seqs) == len(set(seqs)), (
-                f"{name} 出现重复 seq: {sorted({s for s in seqs if seqs.count(s) > 1})}"
+            frames1, t1 = start_reader(ws1)
+            first_page: list[dict] = []
+            for _ in range(100):
+                message = next_frame(frames1)
+                first_page.append(message)
+                items = (message.get("data") or {}).get("items") or []
+                if items and items[0].get("id") == "raced":
+                    break
+            else:
+                raise AssertionError("首次连接未收到 raced 回放事件")
+            raced = raced_box["event"]
+            seqs1 = seqs_of(first_page)
+            assert seqs1 == list(range(1, raced["seq"] + 1))
+            assert seqs1.count(raced["seq"]) == 1
+            # 回放结束后写入的新事件必须紧接着到达；若去重失败，下一帧会是重复的 raced。
+            later = client.portal.call(
+                runtime._append, session_id, "plan.updated",
+                {"items": [{"id": "later"}]},
             )
-            assert seqs.count(raced["seq"]) == 1, f"{name} raced 事件应恰好收到 1 次"
-            assert set(seqs) == set(range(1, raced["seq"] + 1)), f"{name} 回放不完整"
+            next_live = next_frame(frames1)
+            assert next_live["seq"] == later["seq"]
+            assert next_live["data"]["items"][0]["id"] == "later"
+        t1.join(timeout=2)
+        assert not t1.is_alive(), "ws1 reader 未退出"
+
+        expected_seq = store.list_events(session_id, after_seq=0, limit=2000)[-1]["seq"]
+        with client.websocket_connect(f"/ws/sessions/{session_id}?after=0") as ws2:
+            frames2, t2 = start_reader(ws2)
+            page2 = [next_frame(frames2) for _ in range(expected_seq)]
+            seqs2 = seqs_of(page2)
+            assert seqs2 == list(range(1, expected_seq + 1))
+            assert seqs2.count(raced["seq"]) == 1
+            assert seqs2.count(later["seq"]) == 1
+        t2.join(timeout=2)
+        assert not t2.is_alive(), "ws2 reader 未退出"
 
 
 def test_reconcile_duplicate_text_claims_one_row_each(tmp_path):

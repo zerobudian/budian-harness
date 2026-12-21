@@ -27,10 +27,23 @@ from .tool_schema import for_model
 # escape(); this table is byte-identical to its default (only ``&``, ``<`` and
 # ``>`` are escaped, never quotes).
 _XML_ESCAPE_TABLE = str.maketrans({"&": "&amp;", "<": "&lt;", ">": "&gt;"})
+# XML 属性值还需要转义引号（双引号包属性值；单引号一并转义以保持稳定）。
+_XML_ATTR_ESCAPE_TABLE = str.maketrans({
+    "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#x27;",
+})
 
 
 def _xml_escape(text: str) -> str:
     return text.translate(_XML_ESCAPE_TABLE)
+
+
+def _xml_attr_escape(text: str) -> str:
+    return text.translate(_XML_ATTR_ESCAPE_TABLE)
+
+
+def _xml_cdata(text: str) -> str:
+    # CDATA 内不能出现 "]]>"；拆成相邻的两个 CDATA 段，解析后的文本不变。
+    return "<![CDATA[" + text.replace("]]>", "]]]]><![CDATA[>") + "]]>"
 
 
 def normalize_schema(schema: Any) -> dict[str, Any]:
@@ -110,11 +123,11 @@ class ToolIR:
 
     def as_xml(self) -> str:
         return (
-            f'<tool name="{_xml_escape(self.name)}"'
+            f'<tool name="{_xml_attr_escape(self.name)}"'
             f' read_only="{str(self.read_only).lower()}"'
             f' sensitive="{str(self.sensitive).lower()}">\n'
             f"  <description>{_xml_escape(self.description)}</description>\n"
-            f"  <parameters><![CDATA[{json.dumps(self.parameters, ensure_ascii=False)}]]></parameters>\n"
+            f"  <parameters>{_xml_cdata(json.dumps(self.parameters, ensure_ascii=False))}</parameters>\n"
             "</tool>"
         )
 

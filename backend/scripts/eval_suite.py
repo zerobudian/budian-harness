@@ -42,6 +42,7 @@ def test_add():
 REQUIRED_CATEGORIES = ("fix", "implement", "refactor", "doc-analysis", "long-context")
 MIN_TASKS = 12
 TERMINAL_TYPES = {"run.completed", "run.failed", "run.cancelled"}
+CANCEL_WAIT_SECONDS = 30.0
 
 
 def _py(code: str) -> list[str]:
@@ -775,6 +776,62 @@ def _wait(base: str, sid: str, timeout: float) -> tuple[str, list[dict]]:
     return "timeout", events
 
 
+def _cancel_and_wait(
+    base: str,
+    sid: str,
+    run_id: str | None,
+    timeout: float = CANCEL_WAIT_SECONDS,
+) -> list[dict]:
+    """Cancel a timed-out run and wait for its terminal event before verifying."""
+    if not sid:
+        return []
+    if run_id:
+        try:
+            _post(base, f"/api/runs/{run_id}/cancel", {})
+        except Exception:  # noqa: BLE001 - still poll for a terminal event
+            pass
+    deadline = time.monotonic() + timeout
+    events: list[dict] = []
+    while True:
+        try:
+            events = _fetch_events(base, sid)
+        except Exception:  # noqa: BLE001 - keep last snapshot if backend drops
+            pass
+        if not run_id or any(
+            event.get("type") in TERMINAL_TYPES
+            and (event.get("data") or {}).get("run_id") == run_id
+            for event in events
+        ):
+            return events
+        if time.monotonic() >= deadline:
+            return events
+        time.sleep(0.5)
+
+
+def _error_result(
+    task: dict[str, Any],
+    exc: Exception,
+    *,
+    duration_s: float = 0.0,
+    workspace: str = "",
+) -> dict[str, Any]:
+    status = "timeout" if isinstance(exc, TimeoutError) else "failed"
+    info: dict[str, Any] = {
+        "tokens": _usage_tokens({}),
+        "error": f"{type(exc).__name__}: {exc}",
+        "status": status,
+    }
+    return _build_result(
+        task,
+        status=status,
+        verified=False,
+        verify_output="",
+        duration_s=duration_s,
+        info=info,
+        workspace=workspace,
+    )
+
+
 def _write_task_files(task: dict[str, Any], workspace: Path) -> None:
     for name, content in task["files"].items():
         target = workspace / name
@@ -788,29 +845,67 @@ def run_task(base: str, task: dict, model: str, effort: str, timeout: float) -> 
     _write_task_files(task, workspace)
 
     started = time.monotonic()
-    session = _post(
-        base,
-        "/api/sessions",
-        {"title": f"eval-{task['name']}", "workspace": str(workspace)},
-    )
-    _post(base, f"/api/sessions/{session['id']}/messages", {
-        "text": task["prompt"], "model": model, "effort": effort, "mode": "full",
-    })
-    wait_status, events = _wait(base, session["id"], timeout)
+    session_id: str | None = None
+    run_id: str | None = None
+    events: list[dict] = []
+    wait_status = "failed"
+    error: Exception | None = None
+    try:
+        session = _post(
+            base,
+            "/api/sessions",
+            {"title": f"eval-{task['name']}", "workspace": str(workspace)},
+        )
+        session_id = session["id"]
+        posted = _post(base, f"/api/sessions/{session_id}/messages", {
+            "text": task["prompt"], "model": model, "effort": effort, "mode": "full",
+        })
+        if posted.get("queued"):
+            raise RuntimeError("message was queued unexpectedly")
+        run_id = (posted.get("run") or {}).get("id")
+        wait_status, events = _wait(base, session_id, timeout)
+        if wait_status == "timeout":
+            # 超时后先取消并等终态，避免仍在运行的代理继续改动工作区干扰校验。
+            events = _cancel_and_wait(base, session_id, run_id)
+    except Exception as exc:  # noqa: BLE001 - preserve this task's failure as a result
+        error = exc
+        if isinstance(exc, TimeoutError) or wait_status == "timeout":
+            wait_status = "timeout"
+        else:
+            wait_status = "failed"
+        if session_id and run_id:
+            try:
+                events = _cancel_and_wait(base, session_id, run_id)
+            except Exception:  # noqa: BLE001
+                events = []
     duration = round(time.monotonic() - started, 1)
+    if error is not None:
+        return _error_result(
+            task,
+            error,
+            duration_s=duration,
+            workspace=str(workspace),
+        ) | {"status": wait_status}
+
     info = summarize_events(events)
     status = info.get("status") or wait_status
     if wait_status == "timeout":
         status = "timeout"
 
-    verify = subprocess.run(
-        task["verify"], check=False, cwd=workspace, capture_output=True, text=True, timeout=120,
-    )
+    try:
+        verify = subprocess.run(
+            task["verify"], check=False, cwd=workspace, capture_output=True, text=True, timeout=120,
+        )
+        verified = verify.returncode == 0
+        verify_output = verify.stdout + verify.stderr
+    except subprocess.TimeoutExpired as exc:
+        verified = False
+        verify_output = f"verification timed out after {exc.timeout}s"
     return _build_result(
         task,
         status=status,
-        verified=verify.returncode == 0,
-        verify_output=verify.stdout + verify.stderr,
+        verified=verified,
+        verify_output=verify_output,
         duration_s=duration,
         info=info,
         workspace=str(workspace),
@@ -1000,7 +1095,15 @@ def main() -> int:
         return 2
     results = []
     for task in selected:
-        result = run_task(args.base, task, args.model, args.effort, args.timeout)
+        started = time.monotonic()
+        try:
+            result = run_task(args.base, task, args.model, args.effort, args.timeout)
+        except Exception as exc:  # noqa: BLE001 - one task must not abort the suite
+            result = _error_result(
+                task,
+                exc,
+                duration_s=round(time.monotonic() - started, 1),
+            )
         print(json.dumps(result, ensure_ascii=False))
         results.append(result)
 

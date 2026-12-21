@@ -92,6 +92,8 @@
     "后端同步失败：{detail}": "Backend sync failed: {detail}",
     "后端删除失败：网络错误": "Backend delete failed: network error",
     "后端删除失败：{detail}": "Backend delete failed: {detail}",
+    "操作失败：{detail}": "Action failed: {detail}",
+    "连接被拒绝：来源不受信任": "Connection refused: untrusted origin",
     "图片超过 10MB": "Image exceeds 10MB",
     "已附加图片": "Image attached",
     "图片上传失败": "Image upload failed",
@@ -220,6 +222,7 @@
     get contextTokens() { try { return typeof contextTokens === "undefined" ? 0 : contextTokens; } catch (_) { return 0; } },
     set contextTokens(v) { try { contextTokens = v; } catch (e) { warn("assign contextTokens", e); } },
     get runStartedAt() { try { return typeof runStartedAt === "undefined" ? null : runStartedAt; } catch (_) { return null; } },
+    set runStartedAt(v) { try { runStartedAt = v; } catch (e) { warn("assign runStartedAt", e); } },
     get activeRunMessage() { try { return typeof activeRunMessage === "undefined" ? null : activeRunMessage; } catch (_) { return null; } },
     set activeRunMessage(v) { try { activeRunMessage = v; } catch (e) { warn("assign activeRunMessage", e); } },
     get current() { try { return typeof current === "function" ? current : null; } catch (_) { return null; } }
@@ -251,6 +254,7 @@
     reconnectDelay: 1200,
     watcher: null,
     renderTimer: null,
+    serverClockOffset: null,
     replaying: false,
     replayIdleTimer: null,
     paintTimer: null,
@@ -272,9 +276,11 @@
     providerProtocols: new Map(),
     modelMeta: new Map(),
     usageInstalled: false,
+    lastGreetingUsageTotal: null,
     creatingSession: false,
     reconnectBlockedSession: null,
-    withdrawContext: null
+    withdrawContext: null,
+    queueNeedsRefresh: false
   };
 
   /* ------------------------------------------------------------------ *
@@ -290,10 +296,14 @@
   // 事件是不是「刚刚发生」的：重放历史时 created_at 是旧的，就不该播报给读屏。
   function isFreshEvent(event) {
     const at = event && (event.created_at || (event.data && event.data.created_at));
-    if (!at) return true;
+    if (!at) return !bridge.replaying;
     const ts = typeof at === "number" ? at : Date.parse(String(at));
-    if (!Number.isFinite(ts)) return true;
-    return Math.abs(Date.now() - ts) < 10000;
+    if (!Number.isFinite(ts)) return !bridge.replaying;
+    const offset = bridge.serverClockOffset;
+    const now = typeof offset === "number" && Number.isFinite(offset)
+      ? Date.now() + offset
+      : Date.now();
+    return Math.abs(now - ts) < 10000;
   }
 
   // 只给读屏用：写进视觉隐藏的 live region，不弹可见提示。
@@ -314,6 +324,8 @@
         stream: new Map(),
         reasoningPrompted: new Set(),
         activeRunId: null,
+        activeRunStartedAt: null,
+        activeRunMessage: null,
         // 每处理一个 run 终态自增；发送请求等异步回执用它判断期间是否已有更新的终态。
         terminalEpoch: 0,
         lastAssistant: null,
@@ -370,6 +382,13 @@
       let data = null;
       try { data = await response.json(); } catch (_) { data = null; }
       if (response.status === 401) reloadLanPage();
+      try {
+        const rawDate = response.headers && typeof response.headers.get === "function"
+          ? response.headers.get("date")
+          : null;
+        const serverTime = rawDate ? Date.parse(rawDate) : NaN;
+        if (Number.isFinite(serverTime)) bridge.serverClockOffset = serverTime - Date.now();
+      } catch (_) { /* Date header unavailable: keep local clock fallback */ }
       return { ok: response.ok, status: response.status, data: data };
     });
   }
@@ -416,6 +435,20 @@
 
   function stopClock() {
     try { if (typeof window.stopRunClock === "function") window.stopRunClock(); } catch (e) { warn("stopRunClock", e); }
+  }
+
+  // 程序化清空/恢复草稿后同步重算输入框高度，避免残留多行高度或截断。
+  function resizePromptAfterProgrammaticChange() {
+    try {
+      if (typeof window.resizePrompt === "function") { window.resizePrompt(); return; }
+      if (typeof resizePrompt === "function") resizePrompt();
+    } catch (e) { warn("resizePrompt", e); }
+  }
+
+  function setPromptValue(promptEl, value) {
+    if (!promptEl) return;
+    promptEl.value = value;
+    resizePromptAfterProgrammaticChange();
   }
 
   function scheduleRender(delay) {
@@ -548,11 +581,13 @@
     const route = window.BudianRouter ? window.BudianRouter.parseHash(hash) : null;
     const id = route ? (route.page === "session" ? route.id : null) : sessionIdFromRoute(hash);
     if (id && localSession(id)) {
+      const sessionChanged = bridge.sessionId !== id;
       if (typeof switchReferenceDraft === "function") switchReferenceDraft(id);
       A.active = id;
       A.isHome = false;
       A.activeRunMessage = null;
       bridge.sessionId = id;
+      if (sessionChanged) clearQueueForSessionChange();
       connectWS(id);
       refreshQueue(id);
       scheduleRender(0);
@@ -801,14 +836,20 @@
     A.active = id;
     if (A.isHome !== false) A.isHome = false;
     A.activeRunMessage = null;
-    const queue = A.queue;
-    if (Array.isArray(queue) && queue.length) {
-      queue.length = 0;
-      if (typeof window.renderQueue === "function") window.renderQueue();
-    }
+    clearQueueForSessionChange();
     connectWS(id);
     refreshQueue(id);
     scheduleRender(10);
+  }
+
+  function clearQueueForSessionChange() {
+    const queue = A.queue;
+    if (Array.isArray(queue) && queue.length) {
+      queue.length = 0;
+      try { if (typeof window.renderQueue === "function") window.renderQueue(); } catch (e) { warn("renderQueue", e); }
+    }
+    if (Array.isArray(bridge.queueIds)) bridge.queueIds.length = 0;
+    else bridge.queueIds = [];
   }
 
   function closeWS() {
@@ -933,6 +974,11 @@
         return;
       }
       if (bridge.sessionId !== id) return;
+      if (code === 1008) {
+        // 策略违规关闭（Host/Origin 不受信任）：属于终止性失败，继续重连只会无限退避。
+        blockReconnect(id, t("连接被拒绝：来源不受信任"));
+        return;
+      }
       if (code === 1006) probeSocketAccess(id);
       else scheduleReconnect(id);
     };
@@ -1044,10 +1090,41 @@
     }, 0);
   }, true);
 
+  // 首页没有可见会话：清掉当前会话的运行 UI（忙碌、时钟、队列），但保留 WS
+  // 对旧会话数据的更新；返回会话时再按该会话的 activeRunId 恢复，避免首页
+  // 残留运行态，也避免旧 run 事件重新点亮首页。
+  function resetHomeRunUi() {
+    setBusy(false);
+    stopClock();
+    A.activeRunMessage = null;
+    clearQueueForSessionChange();
+    bridge.queueNeedsRefresh = true;
+  }
+
+  function restoreVisibleRunUi(id) {
+    const meta = sessionMeta(id);
+    if (meta.activeRunId) {
+      setBusy(true);
+      startClock();
+      if (Number.isFinite(meta.activeRunStartedAt)) A.runStartedAt = meta.activeRunStartedAt;
+      A.activeRunMessage = meta.activeRunMessage;
+    } else {
+      setBusy(false);
+      stopClock();
+      A.activeRunMessage = null;
+    }
+    if (bridge.queueNeedsRefresh) {
+      bridge.queueNeedsRefresh = false;
+      refreshQueue(id);
+    }
+  }
+
   // c-app 在所有 active/isHome 变化处派发；切换后立即同步 bridge 会话，不等 400ms watcher。
   document.addEventListener("budian:active-session", () => {
     if (!bridge.ready) return;
-    syncVisibleSession();
+    const id = syncVisibleSession();
+    if (!id) resetHomeRunUi();
+    else restoreVisibleRunUi(id);
     syncSessionRoute();
   });
 
@@ -1208,10 +1285,21 @@
     return true;
   }
 
+  function isStopIntent() {
+    if (!A.busy) return false;
+    const promptEl = elementById("prompt");
+    if (promptEl && typeof promptEl.value === "string" && promptEl.value.trim()) return false;
+    const refs = A.refs;
+    return !(Array.isArray(refs) && refs.some(item => item && item.attachment));
+  }
+
   function installOverrides() {
     window.send = async function bridgeSend(queuedText) {
       // 真实 router 模式下缺 Key：在创建会话/发送前拦截并引导（保留 prompt 草稿）。
-      if (blockSendForMissingProviderKey()) return;
+      // 运行中空草稿点发送键是停止/取消运行，不是真实发送，不能拿缺 Key 拦下。
+      if (!isStopIntent()) {
+        if (blockSendForMissingProviderKey()) return;
+      }
       const origin = draftContext();
       try {
         return await sendImpl(queuedText);
@@ -1268,11 +1356,7 @@
       if (Array.isArray(refs)) refs.length = 0;
       try { if (typeof window.renderReferences === "function") window.renderReferences(); } catch (e) { warn("renderReferences", e); }
     }
-    const queue = A.queue;
-    if (Array.isArray(queue) && queue.length) {
-      queue.length = 0;
-      try { if (typeof window.renderQueue === "function") window.renderQueue(); } catch (_) { /* noop */ }
-    }
+    clearQueueForSessionChange();
     connectWS(created.id);
     renderNow();
     notifyActiveSessionChange();
@@ -1330,11 +1414,11 @@
       if (messageDraft) {
         const sid = syncVisibleSession();
         if (!sid || !isVisibleSession(sid)) return;
-        if (promptEl && promptEl.value === originalDraft) promptEl.value = "";
+        if (promptEl && promptEl.value === originalDraft) setPromptValue(promptEl, "");
         const accepted = await enqueueMessage(sid, withRefs(messageDraft), selected);
         if (accepted) clearSelected();
         if (!accepted && isVisibleSession(sid) && promptEl && !promptEl.value) {
-          promptEl.value = originalDraft;
+          setPromptValue(promptEl, originalDraft);
           if (typeof window.updateSendControl === "function") window.updateSendControl();
         }
         return;
@@ -1348,18 +1432,18 @@
     if (!text) return;
 
     if (text === "/compact" || text === "/压缩") {
-      if (promptEl) promptEl.value = "";
+      if (promptEl) setPromptValue(promptEl, "");
       await compactSession();
       return;
     }
     if (/^\/goal\s*$/.test(text)) {
-      if (promptEl) promptEl.value = "";
+      if (promptEl) setPromptValue(promptEl, "");
       try { if (typeof window.openInspector === "function") window.openInspector("goal"); } catch (e) { warn("openInspector", e); }
       return;
     }
     if (/^\/plan\s*$/.test(text)) {
       if (promptEl) {
-        promptEl.value = "/plan ";
+        setPromptValue(promptEl, "/plan ");
         promptEl.focus();
       }
       return;
@@ -1415,7 +1499,7 @@
     if (!backgroundCreation && isVisibleSession(sid)) {
       setBusy(true);
       startClock();
-      if (promptEl && queuedText === undefined && promptEl.value === originalDraft) promptEl.value = "";
+      if (promptEl && queuedText === undefined && promptEl.value === originalDraft) setPromptValue(promptEl, "");
       const suggestions = document.getElementById("suggestions");
       if (suggestions) suggestions.hidden = true;
     }
@@ -1438,7 +1522,7 @@
       } else {
         removePendingByMsg(msg);
         if (!msg.id) dropMessage(session, msg);
-        if (isVisibleSession(sid) && promptEl && !promptEl.value && queuedText === undefined) promptEl.value = originalDraft;
+        if (isVisibleSession(sid) && promptEl && !promptEl.value && queuedText === undefined) setPromptValue(promptEl, originalDraft);
         if (isVisibleSession(sid)) { setBusy(false); stopClock(); }
         say(t("发送失败：网络错误"));
         renderNow();
@@ -1462,7 +1546,7 @@
     if (!result.ok) {
       dropMessage(session, msg);
       removePendingByMsg(msg);
-      if (isVisibleSession(sid) && promptEl && !promptEl.value && queuedText === undefined) promptEl.value = originalDraft;
+      if (isVisibleSession(sid) && promptEl && !promptEl.value && queuedText === undefined) setPromptValue(promptEl, originalDraft);
       if (result.status === 409) {
         // 服务端已有运行：保持忙碌态，只提示队列已满
         say(t("队列已满，请等待当前任务完成"));
@@ -1490,7 +1574,7 @@
   }
 
   async function enqueueMessage(sid, text, selected = []) {
-    // 忙碌时追加消息（POST /messages 入队）同样走 Key 预检，避免绕过引导。
+    // 忙碌时追加消息（POST 入队）同样走 Key 预检，避免绕过引导。
     if (blockSendForMissingProviderKey()) return false;
     let result;
     try {
@@ -1660,6 +1744,8 @@
       // 以接口回执收尾，避免页面永久停在停止键。若期间已有新 run 开始则不能清。
       if (meta.activeRunId !== runId) return;
       meta.activeRunId = null;
+      meta.activeRunStartedAt = null;
+      meta.activeRunMessage = null;
       meta.terminalEpoch += 1;
       finishAllThinking();
       finalizeStreams(sid);
@@ -1872,7 +1958,12 @@
   }
 
   function finishAllThinking() {
-    bridge.thinkingSteps.forEach(item => { item.active = false; });
+    const now = Date.now();
+    bridge.thinkingSteps.forEach(item => {
+      if (!item || !item.active) return;
+      item.seconds = Math.max(1, Math.round((now - (item.startedAt || now)) / 1000));
+      item.active = false;
+    });
     if (A.activeRunMessage) finishThinking(A.activeRunMessage);
     bridge.thinkingSteps.clear();
   }
@@ -2111,6 +2202,11 @@
 
         case "run.started": {
           meta.activeRunId = data.run_id || null;
+          const startedRaw = data.started_at != null ? data.started_at
+            : (event.created_at != null ? event.created_at : data.created_at);
+          const startedAt = typeof startedRaw === "number" ? startedRaw : Date.parse(String(startedRaw || ""));
+          meta.activeRunStartedAt = Number.isFinite(startedAt) ? startedAt : Date.now();
+          meta.activeRunMessage = null;
           // /model 切换在 run.started 里回传实际采用的模型；普通运行同步一次也无副作用。
           if (isCurrent && data.model) applyRunModel(data.model, data.effort);
           if (isCurrent) {
@@ -2141,6 +2237,7 @@
           if (meta.lastThinkingMessage && meta.lastThinkingMessage !== message) finishThinking(meta.lastThinkingMessage);
           meta.lastThinkingMessage = message;
           startThinking(message, messageId, data.step);
+          meta.activeRunMessage = message;
           if (isCurrent) {
             A.activeRunMessage = message;
             scheduleRender(20);
@@ -2170,6 +2267,7 @@
           }
           meta.lastAssistant = message;
           meta.lastThinkingMessage = message;
+          meta.activeRunMessage = message;
           if (isCurrent) {
             A.activeRunMessage = message;
             // 已展开：原位追加；用户/自动收起：只更新内存，不做渲染。
@@ -2213,6 +2311,7 @@
           message.text = (message.text || "") + String(data.text == null ? "" : data.text);
           if (data.model) message.model = data.model;
           meta.lastAssistant = message;
+          meta.activeRunMessage = message;
           if (isCurrent) {
             A.activeRunMessage = message;
             if (!A.runStartedAt) startClock();
@@ -2283,6 +2382,7 @@
           }
           meta.msgIds.set(messageId, message);
           meta.lastAssistant = message;
+          meta.activeRunMessage = message;
           if (isCurrent) {
             A.activeRunMessage = message;
             if (typeof window.zdUpdateAnswerContent === "function") window.zdUpdateAnswerContent(message);
@@ -2295,6 +2395,7 @@
           const session = localSession(sid);
           if (!session) return;
           const message = ensureAssistant(session, meta);
+          meta.activeRunMessage = message;
           finishThinking(message);
           upsertCallStep(meta, message, data, event.seq);
           if (isCurrent) scheduleRender(20);
@@ -2399,7 +2500,7 @@
 
         case "context.updated": {
           const used = Number(data.used_tokens) || 0;
-          A.contextTokens = used;
+          if (isCurrent) A.contextTokens = used;
           const session = localSession(sid);
           if (session) {
             session.contextTokens = used;
@@ -2445,7 +2546,7 @@
 
         case "approval.resolved": {
           forgetInteraction(sid, "approval", data.approval_id);
-          if (isCurrent && data.decision === "timeout") say(t("审批超时，工具未执行"));
+          if (isCurrent && data.decision === "timeout" && isFreshEvent(event)) say(t("审批超时，工具未执行"));
           if (isCurrent) scheduleRender(30);
           break;
         }
@@ -2498,7 +2599,7 @@
         }
 
         case "goal.continuation.stopped": {
-          if (isCurrent) say(t("已停止目标自动续跑"));
+          if (isCurrent && isFreshEvent(event)) say(t("已停止目标自动续跑"));
           break;
         }
 
@@ -2584,8 +2685,10 @@
             });
           }
           if (isCurrent) {
-            if (type === "agent.completed") say(t("子代理「{name}」已完成", { name: data.name || "agent" }));
-            else if (type === "agent.failed") say(t("子代理「{name}」失败", { name: data.name || "agent" }));
+            if (isFreshEvent(event)) {
+              if (type === "agent.completed") say(t("子代理「{name}」已完成", { name: data.name || "agent" }));
+              else if (type === "agent.failed") say(t("子代理「{name}」失败", { name: data.name || "agent" }));
+            }
             scheduleRender(30);
           }
           break;
@@ -2597,6 +2700,8 @@
           // 必须走同一套收尾（否则页面停在 busy=true，新输入被吞、会话切不走）。
           const interrupted = type === "run.interrupted";
           meta.activeRunId = null;
+          meta.activeRunStartedAt = null;
+          meta.activeRunMessage = null;
           meta.terminalEpoch += 1;
           finishAllThinking();
           markLastTurnFinished(sid, interrupted ? "interrupted" : "completed", data);
@@ -2606,7 +2711,12 @@
             setBusy(false);
             stopClock();
             A.activeRunMessage = null;
-            if (interrupted) { say(t("运行因进程重启被中断")); announce(t("运行因进程重启被中断")); }
+            if (interrupted) {
+              if (isFreshEvent(event)) {
+                say(t("运行因进程重启被中断"));
+                announce(t("运行因进程重启被中断"));
+              }
+            }
             else if (isFreshEvent(event)) announce(t("回复已完成"));
             scheduleRunFinished(sid);
           }
@@ -2615,6 +2725,8 @@
 
         case "run.failed": {
           meta.activeRunId = null;
+          meta.activeRunStartedAt = null;
+          meta.activeRunMessage = null;
           meta.terminalEpoch += 1;
           finishAllThinking();
           finalizeStreams(sid);
@@ -2623,7 +2735,7 @@
             stopClock();
             A.activeRunMessage = null;
             const error = data.error ? String(data.error) : t("未知错误");
-            say(t("运行失败：{detail}", { detail: error.slice(0, 140) }));
+            if (isFreshEvent(event)) say(t("运行失败：{detail}", { detail: error.slice(0, 140) }));
             scheduleRunFinished(sid);
           }
           break;
@@ -2631,6 +2743,8 @@
 
         case "run.cancelled": {
           meta.activeRunId = null;
+          meta.activeRunStartedAt = null;
+          meta.activeRunMessage = null;
           meta.terminalEpoch += 1;
           finishAllThinking();
           finalizeStreams(sid);
@@ -2639,7 +2753,7 @@
             setBusy(false);
             stopClock();
             A.activeRunMessage = null;
-            say(t("已停止运行"));
+            if (isFreshEvent(event)) say(t("已停止运行"));
             scheduleRunFinished(sid);
           }
           break;
@@ -3530,6 +3644,45 @@
     return errText(result);
   }
 
+  // greeting.js 只监听 budian:usage，不直接请求接口；这里在真实用量读取点
+  // （设置页 / 用量页）拿到安全非负整数 total_tokens 后派发，并按值去重。
+  function isGreetingTokenUsagePath(path) {
+    const value = String(path || "");
+    const queryAt = value.indexOf("?");
+    const pathname = queryAt >= 0 ? value.slice(0, queryAt) : value;
+    return pathname === "/api/settings/token-usage" || pathname === "/api/settings/token-usage-details";
+  }
+
+  function greetingUsageTotal(result) {
+    if (!result || result.ok !== true || !result.data) return null;
+    const total = result.data.total_tokens;
+    if (typeof total !== "number" || !Number.isSafeInteger(total) || total < 0) return null;
+    return total;
+  }
+
+  function announceGreetingUsage(result) {
+    const total = greetingUsageTotal(result);
+    if (total === null || bridge.lastGreetingUsageTotal === total) return;
+    bridge.lastGreetingUsageTotal = total;
+    try {
+      document.dispatchEvent(new CustomEvent("budian:usage", { detail: { totalTokens: total } }));
+    } catch (e) { warn("budian:usage", e); }
+  }
+
+  function installGreetingUsageProducer() {
+    const current = window.providerApi;
+    if (typeof current !== "function" || current.__budianGreetingUsage) return;
+    const wrapped = async function budianUsageAwareProviderApi(path, options) {
+      const result = await current(path, options);
+      try {
+        if (isGreetingTokenUsagePath(path)) announceGreetingUsage(result);
+      } catch (e) { warn("greeting usage event", e); }
+      return result;
+    };
+    wrapped.__budianGreetingUsage = true;
+    window.providerApi = wrapped;
+  }
+
   function installUsageOverride() {
     if (bridge.usageInstalled) return;
     const cache = quotaMap();
@@ -3705,6 +3858,7 @@
   // defer 期间 readyState 已是 interactive，直接安装会被后加载的函数声明覆盖，
   // 因此再在 DOMContentLoaded / load 后强制重装一次。
   function startBridge() {
+    try { installGreetingUsageProducer(); } catch (e) { warn("install greeting usage producer", e); }
     try { installUsageOverride(); } catch (e) { warn("install usage override", e); }
     const reinstallUsage = () => {
       bridge.usageInstalled = false;
@@ -3714,6 +3868,20 @@
       window.addEventListener("load", reinstallUsage, { once: true });
     }
     boot();
+  }
+
+  // providerApi 定义在之后加载的 model-picker.js；defer 期间 readyState 可能已是
+  // interactive，因此始终注册 DOMContentLoaded，并在 load 时再补一次包装。
+  try { installGreetingUsageProducer(); } catch (e) { warn("install greeting usage producer", e); }
+  if (typeof document !== "undefined" && document && typeof document.addEventListener === "function") {
+    document.addEventListener("DOMContentLoaded", () => {
+      try { installGreetingUsageProducer(); } catch (e) { warn("install greeting usage producer", e); }
+    }, { once: true });
+  }
+  if (typeof window !== "undefined" && typeof window.addEventListener === "function") {
+    window.addEventListener("load", () => {
+      try { installGreetingUsageProducer(); } catch (e) { warn("install greeting usage producer", e); }
+    }, { once: true });
   }
 
   // Each chip owns its upload state and promise. Retrying reuses the original
@@ -3773,9 +3941,13 @@
   /* ---------------- 定时任务面板 ---------------- */
   let schedulePanel = null;
   let schedulePanelAnchor = null;
+  let scheduleListRequest = 0;
+  let scheduleFormOpen = false;
 
   function closeSchedulePanel(restoreFocus) {
     const anchor = schedulePanelAnchor;
+    scheduleListRequest += 1;
+    scheduleFormOpen = false;
     if (schedulePanel) { schedulePanel.remove(); schedulePanel = null; }
     schedulePanelAnchor = null;
     if (restoreFocus && anchor && typeof anchor.focus === "function") {
@@ -3937,6 +4109,8 @@
   }
 
   async function submitScheduleForm(form) {
+    const panel = schedulePanel;
+    const stillCurrent = () => schedulePanel === panel && Boolean(form && form.isConnected);
     const parsed = readScheduleForm(form);
     if (parsed.error) { showScheduleFormError(form, parsed.error); return; }
     const submit = form.querySelector('button[type="submit"]');
@@ -3945,18 +4119,22 @@
     try {
       const result = await api("/api/schedules", { method: "POST", body: parsed.payload });
       if (!result.ok) {
-        showScheduleFormError(form, t("创建失败：{detail}", { detail: errText(result) }));
+        if (stillCurrent()) {
+          showScheduleFormError(form, t("创建失败：{detail}", { detail: errText(result) }));
+        }
         return;
       }
       say(t("定时任务已创建"));
-      showScheduleList();
+      if (stillCurrent()) showScheduleList();
     } catch (error) {
-      showScheduleFormError(
-        form,
-        t("创建失败：{detail}", {
-          detail: error && error.message ? error.message : t("网络错误"),
-        }),
-      );
+      if (stillCurrent()) {
+        showScheduleFormError(
+          form,
+          t("创建失败：{detail}", {
+            detail: error && error.message ? error.message : t("网络错误"),
+          }),
+        );
+      }
     } finally {
       if (submit && submit.isConnected) {
         submit.disabled = false;
@@ -3967,6 +4145,8 @@
 
   function renderScheduleForm() {
     if (!schedulePanel) return;
+    scheduleListRequest += 1;
+    scheduleFormOpen = true;
     const body = schedulePanel.querySelector(".schedule-body");
     const add = schedulePanel.querySelector('[data-schedule="new"]');
     if (add) add.hidden = true;
@@ -4090,6 +4270,8 @@
   function showScheduleList() {
     if (!schedulePanel) return;
     const body = schedulePanel.querySelector(".schedule-body");
+    scheduleFormOpen = false;
+    const request = ++scheduleListRequest;
     const add = schedulePanel.querySelector('[data-schedule="new"]');
     if (add) add.hidden = false;
     body.textContent = "";
@@ -4099,16 +4281,24 @@
     body.appendChild(loading);
     if (add && !add.hidden) add.focus({ preventScroll: true });
     positionSchedulePanel();
-    loadSchedules();
+    loadSchedules(request);
   }
 
-  async function loadSchedules() {
-    if (!schedulePanel) return;
+  async function loadSchedules(request) {
+    if (!schedulePanel || scheduleFormOpen) return;
     const body = schedulePanel.querySelector(".schedule-body");
-    const result = await api("/api/schedules");
-    if (!schedulePanel || !body) return;
+    if (!body) return;
+    const token = request === undefined ? ++scheduleListRequest : request;
+    let result;
+    try {
+      result = await api("/api/schedules");
+    } catch (error) {
+      warn("load schedules", error);
+      result = { ok: false, status: 0, data: null };
+    }
+    if (!schedulePanel || !body || token !== scheduleListRequest || scheduleFormOpen) return;
     body.textContent = "";
-    if (!result.ok || !result.data) {
+    if (!result || !result.ok || !result.data) {
       const failed = document.createElement("p");
       failed.className = "schedule-empty";
       failed.textContent = t("读取失败，请稍后重试");
@@ -4165,7 +4355,7 @@
     schedulePanel = panel;
     positionSchedulePanel();
     panel.addEventListener("click", async (event) => {
-      const button = event.target.closest("[data-schedule]");
+      const button = event.target && event.target.closest ? event.target.closest("[data-schedule]") : null;
       if (!button) return;
       const action = button.dataset.schedule;
       if (action === "close") { closeSchedulePanel(true); return; }
@@ -4173,15 +4363,27 @@
       if (action === "cancel") { showScheduleList(); return; }
       const id = button.dataset.id;
       if (!id) return;
-      if (action === "toggle") {
-        await api("/api/schedules/" + encodeURIComponent(id), {
-          method: "PATCH",
-          body: JSON.stringify({ enabled: button.dataset.enabled !== "1" }),
-        });
-      } else if (action === "delete") {
-        await api("/api/schedules/" + encodeURIComponent(id), { method: "DELETE" });
+      if (action !== "toggle" && action !== "delete") return;
+      let result;
+      try {
+        if (action === "toggle") {
+          result = await api("/api/schedules/" + encodeURIComponent(id), {
+            method: "PATCH",
+            body: JSON.stringify({ enabled: button.dataset.enabled !== "1" }),
+          });
+        } else {
+          result = await api("/api/schedules/" + encodeURIComponent(id), { method: "DELETE" });
+        }
+      } catch (error) {
+        warn("schedule action", error);
+        say(t("操作失败：{detail}", { detail: error && error.message ? error.message : t("网络错误") }));
+        if (schedulePanel === panel) await loadSchedules();
+        return;
       }
-      loadSchedules();
+      if (!result || !result.ok) {
+        say(t("操作失败：{detail}", { detail: errText(result) }));
+      }
+      if (schedulePanel === panel) await loadSchedules();
     });
     panel.addEventListener("submit", (event) => {
       const form = event.target.closest(".schedule-form");

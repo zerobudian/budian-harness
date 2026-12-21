@@ -297,7 +297,9 @@ def test_normalize_rejects_oversized_payload_before_decode(tmp_path):
 
 
 def test_normalize_pixel_bound_is_around_40_megapixels():
-    assert 30_000_000 <= MAX_IMAGE_PIXELS <= 50_000_000
+    # 与下方 decompression-bomb 用例必须一致：45MP 必须超限，40MP 是明确契约。
+    assert MAX_IMAGE_PIXELS == 40_000_000
+    assert 5000 * 9000 > MAX_IMAGE_PIXELS
 
 
 def test_upload_accepts_png_bytes_named_jpg(upload_api):
@@ -357,13 +359,21 @@ def test_upload_accepts_gif(upload_api):
 
 
 def test_upload_rejects_corrupt_bytes_without_leaving_file(upload_api, tmp_path):
+    data_dir = upload_api.app.state.settings.data_dir
+    before = {
+        path.relative_to(data_dir)
+        for path in data_dir.rglob("*") if path.is_file()
+    } if data_dir.exists() else set()
     response = upload_api.post(
         "/api/uploads", files={"file": ("broken.png", b"not an image", "image/png")}
     )
     assert response.status_code == 400
     assert "无法解码" in response.json()["detail"]
-    upload_dir = tmp_path / "data" / "uploads"
-    assert not upload_dir.exists() or not list(upload_dir.iterdir())
+    after = {
+        path.relative_to(data_dir)
+        for path in data_dir.rglob("*") if path.is_file()
+    } if data_dir.exists() else set()
+    assert after == before, f"失败上传留下文件: {sorted(map(str, after - before))}"
 
 
 def test_upload_rejects_truly_unsupported_format(upload_api):

@@ -13,10 +13,12 @@
  *      “Goal” + 计时器跳动（续跑循环本体由 pytest test_goal_actions.py 覆盖）
  *
  * 依赖后端 http://127.0.0.1:8787（router/mock 均可；脚本会通过 UI/REST 触发运行与压缩）。
+ * 异常/信号退出会尽力停目标、取消运行、归档本轮新建会话并清理临时目录；现有 API
+ * 没有删除会话/共享工作区的端点，因此共享工作区列表里的临时条目可能仍为残余。
  * 用法：node backend/scripts/e2e-features.mjs
  */
 import { createRequire } from 'node:module';
-import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -28,6 +30,7 @@ const { chromium } = require('playwright');
 const BASE = (process.env.BUDIAN_E2E_URL || 'http://127.0.0.1:8787').replace(/\/+$/, '');
 const EVIDENCE = process.env.BUDIAN_E2E_EVIDENCE || '/root/workspace/audit/evidence';
 const CHROME = process.env.BUDIAN_E2E_CHROME || '/root/.cache/ms-playwright/chromium-1155/chrome-linux/chrome';
+const TEARDOWN_TIMEOUT_MS = 3000;
 
 const checks = [];
 function check(name, ok, detail = '') {
@@ -35,23 +38,151 @@ function check(name, ok, detail = '') {
   console.log(`${ok ? '[PASS]' : '[FAIL]'} ${name}${detail ? ' :: ' + detail : ''}`);
 }
 
-async function rest(method, p, body) {
-  const res = await fetch(BASE + p, {
-    method,
-    headers: body ? { 'Content-Type': 'application/json' } : undefined,
-    body: body ? JSON.stringify(body) : undefined,
-  });
-  let data = null;
-  try { data = await res.json(); } catch {}
-  return { status: res.status, data };
+async function rest(method, p, body, timeoutMs = 10000) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const res = await fetch(BASE + p, {
+      method,
+      headers: body ? { 'Content-Type': 'application/json' } : undefined,
+      body: body ? JSON.stringify(body) : undefined,
+      signal: controller.signal,
+    });
+    let data = null;
+    try { data = await res.json(); } catch {}
+    return { status: res.status, data };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function activeRunIds(sid, timeoutMs = TEARDOWN_TIMEOUT_MS) {
+  const response = await rest('GET', `/api/sessions/${sid}/events?limit=2000`, undefined, timeoutMs);
+  const events = Array.isArray(response.data?.events) ? response.data.events : [];
+  const started = new Set();
+  const terminal = new Set();
+  for (const event of events) {
+    const runId = event?.data?.run_id;
+    if (!runId) continue;
+    if (event.type === 'run.started') started.add(runId);
+    if (['run.completed', 'run.failed', 'run.cancelled'].includes(event.type)) terminal.add(runId);
+  }
+  return [...started].filter((runId) => !terminal.has(runId));
+}
+
+async function stopGoalSession(sid, knownRunIds = []) {
+  if (!sid) return;
+  try {
+    await rest('POST', `/api/sessions/${sid}/goal`, { action: 'delete' }, TEARDOWN_TIMEOUT_MS);
+  } catch {
+    /* best-effort cleanup */
+  }
+  const ids = new Set(knownRunIds.filter(Boolean));
+  for (let attempt = 0; attempt < 4; attempt += 1) {
+    try {
+      for (const runId of await activeRunIds(sid)) ids.add(runId);
+    } catch {
+      /* best-effort cleanup */
+    }
+    for (const runId of ids) {
+      try {
+        await rest('POST', `/api/runs/${runId}/cancel`, undefined, TEARDOWN_TIMEOUT_MS);
+      } catch {
+        /* best-effort cleanup */
+      }
+    }
+    let pending = [];
+    try {
+      pending = await activeRunIds(sid);
+    } catch {
+      pending = [];
+    }
+    if (!pending.length) break;
+    await new Promise((resolve) => setTimeout(resolve, 250));
+  }
+}
+
+function safeRemoveTemp(target) {
+  if (!target) return;
+  const resolved = path.resolve(target);
+  const root = path.resolve(tmpdir()) + path.sep;
+  if (!resolved.startsWith(root)) return;
+  const name = path.basename(resolved);
+  if (name !== 'budian-e2e-drag.txt' && !name.startsWith('budian-e2e-ws-')) return;
+  try {
+    rmSync(resolved, { recursive: true, force: true });
+  } catch {
+    /* best-effort cleanup */
+  }
 }
 
 async function main() {
   mkdirSync(EVIDENCE, { recursive: true });
   const tempFile = path.join(tmpdir(), 'budian-e2e-drag.txt');
   writeFileSync(tempFile, 'e2e drag sample\n');
-  const browser = await chromium.launch({ executablePath: CHROME, args: ['--no-sandbox', '--disable-dev-shm-usage'] });
-  const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
+  let browser = null;
+  let page = null;
+  let goalSid = null;
+  let wsDir = null;
+  let initialWorkspace = null;
+  let compactSid = null;
+  const goalRunIds = new Set();
+  const createdSessionIds = new Set();
+  let preexistingSessionIds = new Set();
+  let cleanupPromise = null;
+  const cleanup = () => {
+    if (cleanupPromise) return cleanupPromise;
+    cleanupPromise = (async () => {
+      await stopGoalSession(goalSid, [...goalRunIds]).catch(() => {});
+      for (const sessionId of createdSessionIds) {
+        if (!sessionId || preexistingSessionIds.has(sessionId)) continue;
+        // 现有 HTTP API 没有删除会话端点；用 PATCH archived 归档本轮创建的会话
+        //（与后端 ACP session/delete 的归档语义一致），不触碰已有会话。
+        await rest('PATCH', `/api/sessions/${sessionId}`, { archived: true }, TEARDOWN_TIMEOUT_MS).catch(() => {});
+      }
+      if (page && initialWorkspace) {
+        await page.evaluate((original) => {
+          try {
+            if (Array.isArray(original.names) && typeof workspaceNames !== 'undefined') {
+              workspaceNames.length = 0;
+              original.names.forEach((name) => workspaceNames.push(name));
+            }
+            if (original.stored === null) localStorage.removeItem('budian-workspaces');
+            else if (typeof original.stored === 'string') localStorage.setItem('budian-workspaces', original.stored);
+            if (typeof original.home === 'string') homeWorkspace = original.home;
+            window.budianWorkspacePath = original.path || '';
+            if (typeof notifyActiveSession === 'function') notifyActiveSession();
+            if (typeof renderStrip === 'function') renderStrip();
+            if (typeof renderSessions === 'function') renderSessions();
+          } catch {
+            /* best-effort restoration */
+          }
+        }, initialWorkspace).catch(() => {});
+      }
+      if (browser) await browser.close().catch(() => {});
+      if (wsDir) {
+        safeRemoveTemp(wsDir);
+        safeRemoveTemp(wsDir + '-created');
+      }
+      safeRemoveTemp(tempFile);
+    })();
+    return cleanupPromise;
+  };
+  const onSignal = (signalName) => {
+    const exitCode = signalName === 'SIGINT' ? 130 : 143;
+    const force = setTimeout(() => process.exit(exitCode), 6000);
+    cleanup().finally(() => {
+      clearTimeout(force);
+      process.exit(exitCode);
+    });
+  };
+  const onSigint = () => onSignal('SIGINT');
+  const onSigterm = () => onSignal('SIGTERM');
+  process.once('SIGINT', onSigint);
+  process.once('SIGTERM', onSigterm);
+  try {
+  browser = await chromium.launch({ executablePath: CHROME, args: ['--no-sandbox', '--disable-dev-shm-usage'] });
+  page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
   await page.addInitScript(() => { try { localStorage.setItem('budian-onboarded', 'true'); } catch (e) {} });
   const errors = [];
   page.on('pageerror', (e) => errors.push('pageerror: ' + e.message));
@@ -60,6 +191,20 @@ async function main() {
   page.on('response', (r) => { if (r.status() >= 400) errors.push('http ' + r.status() + ': ' + r.url()); });
   await page.goto(BASE + '/', { waitUntil: 'networkidle' });
   await page.waitForTimeout(1800);
+  initialWorkspace = await page.evaluate(() => ({
+    path: typeof window.budianWorkspacePath === 'string' ? window.budianWorkspacePath : '',
+    home: typeof homeWorkspace === 'string' ? homeWorkspace : '',
+    names: typeof workspaceNames !== 'undefined' && Array.isArray(workspaceNames) ? [...workspaceNames] : null,
+    stored: localStorage.getItem('budian-workspaces'),
+  }));
+  try {
+    const listed = await rest('GET', '/api/sessions', undefined, TEARDOWN_TIMEOUT_MS);
+    if (listed.status === 200 && Array.isArray(listed.data?.sessions)) {
+      preexistingSessionIds = new Set(listed.data.sessions.map((s) => s?.id).filter(Boolean));
+    }
+  } catch {
+    /* baseline snapshot is best-effort */
+  }
   check('后端可达', true, BASE);
 
   // ---------- a) 斜杠命令 ----------
@@ -106,6 +251,10 @@ async function main() {
   const created = await rest('POST', '/api/sessions', { title: 'e2e-features' });
   check('REST 创建会话', created.status === 200 && created.data?.id, String(created.status));
   const sid = created.data?.id;
+  if (sid) {
+    goalSid = sid;
+    if (!preexistingSessionIds.has(sid)) createdSessionIds.add(sid);
+  }
   await page.reload({ waitUntil: 'networkidle' });
   await page.waitForTimeout(1800);
   const row = page.locator('#sessions .session [data-do="session"][data-value="' + sid + '"]').first();
@@ -157,6 +306,7 @@ async function main() {
 
   // ---------- i) REST 设定 goal → 常驻目标 chip（Agent 长循环 UI 面） ----------
   const goal = await rest('POST', `/api/sessions/${sid}/goal`, { action: 'start', text: 'e2e 常驻目标核验' });
+  if (goal.data?.active_run_id) goalRunIds.add(goal.data.active_run_id);
   check('REST 启动目标', goal.status === 200 && goal.data?.goal?.status === 'active', JSON.stringify(goal.data?.goal?.status || goal.status));
   await page.waitForFunction(() => (document.querySelector('.context-chip.goal-chip')?.textContent || '').includes('Goal'), { timeout: 8000 }).catch(() => {});
   const chip1 = await page.evaluate(() => document.querySelector('.context-chip.goal-chip')?.textContent || '');
@@ -181,7 +331,10 @@ async function main() {
       return true;
     });
     const runId = goal.data?.active_run_id;
-    if (runId) await rest('POST', `/api/runs/${runId}/cancel`).catch(() => {});
+    if (runId) {
+      goalRunIds.add(runId);
+      await rest('POST', `/api/runs/${runId}/cancel`).catch(() => {});
+    }
     if (!dismissed && !runId) break;
     await page.waitForTimeout(600);
   }
@@ -201,8 +354,11 @@ async function main() {
       { timeout: 15000 },
     );
     await page.waitForTimeout(300);
+    const uiSid = await page.evaluate(() => (typeof current === 'function' ? current()?.id : '') || '');
+    if (uiSid && !preexistingSessionIds.has(uiSid)) createdSessionIds.add(uiSid);
   }
-  const compactSid = await page.evaluate(() => (typeof current === 'function' ? current()?.id : '') || '');
+  compactSid = await page.evaluate(() => (typeof current === 'function' ? current()?.id : '') || '');
+  if (compactSid && !preexistingSessionIds.has(compactSid)) createdSessionIds.add(compactSid);
   await page.fill('#prompt', '/compact');
   await page.press('#prompt', 'Enter');
   await page.waitForTimeout(800);
@@ -237,7 +393,7 @@ async function main() {
     `toast=${wsPicked.toast} chip=${wsPicked.chip.trim().slice(0, 30)}`);
 
   // ---------- g) 新建文件夹 ----------
-  const wsDir = await mkdtempSync(path.join(tmpdir(), 'budian-e2e-ws-'));
+  wsDir = await mkdtempSync(path.join(tmpdir(), 'budian-e2e-ws-'));
   const fresh = wsDir + '-created';
   await page.locator('#toolbarLeft [data-do="workspace"], #homeWorkspaceBtn').first().click();
   await page.waitForTimeout(300);
@@ -255,10 +411,17 @@ async function main() {
   check('全程无 console/page error', errors.length === 0, errors.slice(0, 3).join(' | '));
   await page.screenshot({ path: path.join(EVIDENCE, '24-e2e-features.png') });
   writeFileSync(path.join(EVIDENCE, '24-e2e-features-result.json'), JSON.stringify({ checks, errors }, null, 2));
-  await browser.close();
   const failed = checks.filter((c) => !c.ok).length;
   console.log(`\nassertions: ${checks.length - failed}/${checks.length}`);
-  process.exit(failed ? 1 : 0);
+  process.exitCode = failed ? 1 : 0;
+  } finally {
+    try {
+      await cleanup();
+    } finally {
+      process.off('SIGINT', onSigint);
+      process.off('SIGTERM', onSigterm);
+    }
+  }
 }
 
 main().catch((err) => { console.error('FATAL', err); process.exit(2); });

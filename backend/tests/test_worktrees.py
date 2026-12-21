@@ -458,14 +458,18 @@ def test_merge_applies_without_commit_and_retains_worktree(env: SimpleNamespace)
     paths = {item["path"] for item in result["files"]}
     assert {"a.txt", "new.txt"} <= paths
 
-    # Applied to the parent's working tree only: no commit, no staged changes.
+    # Applied to the parent without committing, with the index updated so the
+    # changes (including added files) are tracked in future snapshots.
     assert (env.repo / "a.txt").read_text(encoding="utf-8") == "child changed a\n"
     assert (env.repo / "new.txt").read_text(encoding="utf-8") == "child added\n"
     assert git_out(env.repo, "rev-parse", "HEAD") == parent_head_before
     parent_status = git_out(env.repo, "status", "--porcelain")
-    assert "M a.txt" in parent_status
-    assert "?? new.txt" in parent_status
-    assert git_out(env.repo, "diff", "--cached", "--name-only") == ""
+    assert "M  a.txt" in parent_status
+    assert "A  new.txt" in parent_status
+    assert set(git_out(env.repo, "diff", "--cached", "--name-only").splitlines()) == {
+        "a.txt",
+        "new.txt",
+    }
 
     # The child worktree is left exactly as it was.
     assert git_out(row["path"], "rev-parse", "HEAD") == child_head_before

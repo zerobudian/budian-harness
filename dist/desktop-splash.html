@@ -135,6 +135,7 @@
 <script>
   (() => {
     const BACKEND = 'http://127.0.0.1:8787';
+    const PROBE_TIMEOUT_MS = 2500;
     const started = Date.now();
     const note = document.getElementById('note');
     const welcome = document.getElementById('welcome');
@@ -238,15 +239,33 @@
     }
 
     async function probe() {
+      let controller = null;
       try {
-        const res = await fetch(BACKEND + '/api/health', { cache: 'no-store' });
+        if (typeof AbortController === 'function') controller = new AbortController();
+      } catch (_) { /* old WebView without AbortController */ }
+      let timeoutId = null;
+      const timeout = new Promise(function (_, reject) {
+        timeoutId = setTimeout(function () {
+          if (controller) {
+            try { controller.abort(); } catch (_) {}
+          }
+          reject(new Error('health probe timed out'));
+        }, PROBE_TIMEOUT_MS);
+      });
+      try {
+        const options = { cache: 'no-store' };
+        if (controller) options.signal = controller.signal;
+        const res = await Promise.race([fetch(BACKEND + '/api/health', options), timeout]);
         if (res.ok) {
           // 在桌面窗口内进入本地 Web UI；外部页面由 external-links.js 交给系统浏览器。
           stopWelcome();
           location.replace(BACKEND + '/');
           return;
         }
-      } catch (_) { /* backend not up yet */ }
+      } catch (_) { /* backend not up yet or health probe timed out */ }
+      finally {
+        if (timeoutId !== null && typeof clearTimeout === 'function') clearTimeout(timeoutId);
+      }
       const waited = Date.now() - started;
       if (waited >= 4500) {
         setNote('正在启动本地后台服务，首次启动约需 1 分钟，请稍候…', 'waiting');

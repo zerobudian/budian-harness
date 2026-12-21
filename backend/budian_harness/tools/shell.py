@@ -1,7 +1,9 @@
 from __future__ import annotations
 
 import asyncio
+import fnmatch
 import os
+import posixpath
 import re
 import shlex
 import signal
@@ -861,12 +863,16 @@ class ShellManager:
             # 但 leader 退出后同进程组的后代（例如 `npm run dev &`）可能仍在跑，
             # 仍需按保存的 pgid 兜底清理。
             if group_was_alive or job.process.returncode is None:
-                group_cleaned = group_was_alive
                 group_gone = await self._terminate_group_id(
                     pgid, job.process, grace=1.0,
                 )
+                group_cleaned = group_was_alive and group_gone
             await self._wait_job_task(job)
-            outcome = "already_stopped" if job.status == "stopped" else "already_finished"
+            if group_gone:
+                outcome = "already_stopped" if job.status == "stopped" else "already_finished"
+            else:
+                # 任务本体早已结束，但后代仍在进程组里：清理未完成，不能报成功。
+                outcome = "stop_failed"
         elif leader_already_exited:
             # 竞态：stop 到达时 leader 恰好已自然退出，drain 还没来得及改状态。
             exit_code = job.process.returncode
@@ -875,15 +881,15 @@ class ShellManager:
             if job.ended_at is None:
                 job.ended_at = _now()
             if group_was_alive:
-                group_cleaned = True
                 group_gone = await self._terminate_group_id(
                     pgid, job.process, grace=1.0,
                 )
+                group_cleaned = group_gone
             await self._wait_job_task(job)
-            outcome = "already_finished"
+            outcome = "already_finished" if group_gone else "stop_failed"
         else:
             group_gone = await self._terminate_group_id(pgid, job.process, grace=1.0)
-            group_cleaned = group_was_alive
+            group_cleaned = group_was_alive and group_gone
             if job.process.returncode is not None:
                 job.exit_code = job.process.returncode
                 job.status = "stopped"
@@ -972,6 +978,278 @@ def _clip_shell_output(text: str, limit: int = 8000) -> str:
     return f"{text[:head]}\n…[中间 {dropped} 字符见 tool.result / read_history]\n{text[-tail:]}"
 
 
+_BRACE_PATTERN = re.compile(r"\{([^{}]*)\}")
+
+
+def _brace_expand(text: str, *, limit: int = 64) -> set[str]:
+    """Very small static brace expansion (enough to reveal secret paths)."""
+
+    variants = {text}
+    for _ in range(4):
+        changed = False
+        expanded: list[str] = []
+        for variant in variants:
+            match = _BRACE_PATTERN.search(variant)
+            if match is None:
+                expanded.append(variant)
+                continue
+            changed = True
+            body = match.group(1)
+            alternatives = body.split(",") if "," in body else [body]
+            for alternative in alternatives[:16]:
+                expanded.append(
+                    variant[:match.start()] + alternative + variant[match.end():]
+                )
+                if len(expanded) >= limit:
+                    break
+            if len(expanded) >= limit:
+                break
+        variants = set(expanded[:limit])
+        if not changed or len(expanded) >= limit:
+            break
+    return variants
+
+
+def _shell_command_variants(command: str) -> list[str]:
+    """Tokenize a command for static, path-aware secret detection."""
+
+    try:
+        lexer = shlex.shlex(command, posix=True, punctuation_chars="();<>|&")
+        lexer.whitespace_split = True
+        lexer.commenters = ""
+        return list(lexer)
+    except ValueError:
+        try:
+            return shlex.split(command, posix=True)
+        except ValueError:
+            return command.split()
+
+
+_ASSIGNMENT_RE = re.compile(r"^([A-Za-z_][A-Za-z0-9_]*)=(.*)$", re.DOTALL)
+_VAR_REF_RE = re.compile(
+    r"\$(?:\{([A-Za-z_][A-Za-z0-9_]*)\}|([A-Za-z_][A-Za-z0-9_]*))"
+)
+_UNRESOLVED_VAR_RE = re.compile(
+    r"\$(?:\{[^}]*\}|[A-Za-z0-9_@*#?$!-]+)?|`"
+)
+
+
+def _resolve_shell_vars(text: str, assignments: dict[str, str]) -> str:
+    """Resolve HOME and simple NAME=value bindings visible in this command."""
+
+    resolved = text
+    for _ in range(8):
+        changed = False
+
+        def replace(match: re.Match[str]) -> str:
+            nonlocal changed
+            name = match.group(1) or match.group(2)
+            if name == "HOME":
+                changed = True
+                return "~"
+            value = assignments.get(name)
+            if value is not None:
+                changed = True
+                return value
+            return match.group(0)
+
+        updated = _VAR_REF_RE.sub(replace, resolved)
+        if not changed or updated == resolved:
+            break
+        resolved = updated
+    return resolved
+
+
+def _shell_path_candidates(token: str) -> list[str]:
+    candidates = [token]
+    if "=" in token:
+        suffix = token.split("=", 1)[1]
+        if suffix.startswith("~") or suffix.startswith("/"):
+            candidates.append(suffix)
+    return candidates
+
+
+def _secret_path_anchors(data_dir: Any) -> list[tuple[str, ...]]:
+    # Canonical home data dir (``~/.budian-harness``) plus the real configured
+    # directory. Relative ``.budian-harness`` paths in the workspace are not
+    # anchored and stay usable.
+    anchors: list[tuple[str, ...]] = [("~", ".budian-harness")]
+    if data_dir:
+        candidates: list[str] = []
+        try:
+            candidates.append(str(Path(data_dir).absolute()))
+        except OSError:
+            pass
+        try:
+            candidates.append(str(Path(data_dir).resolve()))
+        except OSError:
+            pass
+        if not candidates:
+            candidates.append(str(data_dir))
+        for candidate in candidates:
+            resolved = candidate.lower()
+            if not resolved.startswith("/"):
+                continue
+            parts = tuple([""] + [part for part in resolved.split("/") if part])
+            if parts not in anchors:
+                anchors.append(parts)
+    return anchors
+
+
+def _shell_pattern_component(component: str) -> str:
+    """Turn unresolved shell expansions in one path component into '*'."""
+
+    pattern = _UNRESOLVED_VAR_RE.sub("*", component)
+    pattern = pattern.replace("`", "*")
+    return pattern
+
+
+def _has_unresolved_expansion(text: str) -> bool:
+    return bool(_UNRESOLVED_VAR_RE.search(text))
+
+
+def _secret_pattern_matches(rest: str) -> bool:
+    """Whether a (possibly globbed) data-dir-relative path could be a secret."""
+
+    for name in _SECRET_FILES:
+        for depth in range(5):
+            target = name if depth == 0 else f"{'x/' * depth}{name}"
+            if fnmatch.fnmatchcase(target, rest):
+                return True
+    return False
+
+
+def _is_exempt_data_subpath(rest: str) -> bool:
+    return (
+        rest in ("uploads", "tool-outputs")
+        or rest.startswith("uploads/")
+        or rest.startswith("tool-outputs/")
+    )
+
+
+def _anchored_data_paths(
+    text: str,
+    anchors: list[tuple[str, ...]],
+) -> list[tuple[str, bool]]:
+    """Return (path-inside-data-dir, has-unresolved-expansion) tuples."""
+
+    found: list[tuple[str, bool]] = []
+    lowered = text.lower()
+    variants = set(_brace_expand(lowered))
+    # Brace ranges/nesting are not enumerated by _brace_expand; keep a
+    # wildcard view so e.g. ``~/.budian-{h..h}arness`` cannot slip through.
+    if (
+        re.search(r"\{[^{}]*\.\.[^{}]*\}", lowered)
+        or any("{" in variant or "}" in variant for variant in variants)
+    ):
+        variants.add(re.sub(r"\{[^{}]*\}", "*", lowered))
+    for variant in variants:
+        home_variant = variant
+        if home_variant.startswith("~") and not home_variant.startswith("~/"):
+            match = re.match(r"^~[^/]*", home_variant)
+            if match is not None:
+                home_variant = "~" + home_variant[match.end():]
+        anchored_abs = (
+            home_variant == "~"
+            or home_variant.startswith("~/")
+            or home_variant.startswith("/")
+        )
+        unresolved = _has_unresolved_expansion(variant)
+        if anchored_abs:
+            normalized = posixpath.normpath(home_variant)
+            if normalized == "~" or normalized.startswith("~/"):
+                components = ["~"] + [
+                    part for part in normalized[2:].split("/") if part
+                ]
+            elif normalized.startswith("/"):
+                components = [""] + [
+                    part for part in normalized.split("/") if part
+                ]
+            else:
+                continue
+            patterns = [_shell_pattern_component(part) for part in components]
+            for anchor in anchors:
+                if len(components) <= len(anchor):
+                    continue
+                if not all(
+                    fnmatch.fnmatchcase(anchor[index], patterns[index])
+                    for index in range(len(anchor))
+                ):
+                    continue
+                rest = posixpath.normpath("/".join(components[len(anchor):]))
+                if rest in ("", ".", "..") or rest.startswith("../"):
+                    continue
+                found.append((rest, unresolved))
+            continue
+        # Relative paths are not assumed to be the real data dir unless they
+        # explicitly contain the canonical ``.budian-harness`` directory.
+        relative = posixpath.normpath(variant)
+        relative_parts = [
+            part for part in relative.split("/") if part and part != "."
+        ]
+        marker_index = next(
+            (
+                index
+                for index, part in enumerate(relative_parts)
+                if re.sub(r"[\[\]]", "", part) == ".budian-harness"
+            ),
+            None,
+        )
+        if marker_index is None:
+            continue
+        rest_parts = relative_parts[marker_index + 1:]
+        if not rest_parts:
+            continue
+        rest = posixpath.normpath("/".join(rest_parts))
+        if rest in ("", ".", "..") or rest.startswith("../"):
+            continue
+        found.append((rest, unresolved))
+    return found
+
+
+def _command_has_blocked_secret(
+    command: str,
+    anchors: list[tuple[str, ...]],
+) -> bool:
+    assignments: dict[str, str] = {}
+    expect_assignment = True
+    export_mode = False
+    for token in _shell_command_variants(command):
+        if not token:
+            continue
+        if all(char in "();<>|&\n\r" for char in token):
+            expect_assignment = True
+            export_mode = False
+            continue
+        if token in ("export", "local", "declare", "readonly", "typeset"):
+            expect_assignment = True
+            export_mode = True
+            continue
+        match = _ASSIGNMENT_RE.match(token)
+        if match and (expect_assignment or export_mode):
+            name, raw_value = match.groups()
+            if raw_value:
+                assignments[name] = _resolve_shell_vars(raw_value, assignments)
+            else:
+                assignments.pop(name, None)
+            continue
+        if export_mode and token.startswith("-"):
+            continue
+        if expect_assignment:
+            expect_assignment = False
+        export_mode = False
+        resolved = _resolve_shell_vars(token, assignments)
+        for candidate in _shell_path_candidates(resolved):
+            for rest, unresolved in _anchored_data_paths(candidate, anchors):
+                if unresolved:
+                    return True
+                if _is_exempt_data_subpath(rest):
+                    continue
+                if _secret_pattern_matches(rest):
+                    return True
+    return False
+
+
 def _secret_command(command: str, data_dir: Any) -> str | None:
     """应用自己的密钥文件永远不交给 shell。
 
@@ -980,23 +1258,25 @@ def _secret_command(command: str, data_dir: Any) -> str | None:
     同名的普通文件不受影响。
     """
 
-    # 除了原样路径，还要挡住 shell 的 glob / 引号 / 转义拼接：
-    # `.*/[b]udian-harness/secrets[.]json`、`cat secrets'.'json` 等。
-    variants = {command.lower(), re.sub(r"[\[\]]", "", command.lower())}
-    try:
-        variants.add(" ".join(shlex.split(command, posix=True)).lower())
-    except ValueError:
-        pass
-    if not any(name in variant for name in _SECRET_FILES for variant in variants):
-        return None
-    markers = [".budian-harness"]
-    if data_dir:
-        try:
-            markers.append(str(Path(data_dir).resolve()).lower())
-        except OSError:
-            pass
-    if any(marker and marker in variant for marker in markers for variant in variants):
-        return "拒绝执行：命令指向应用密钥文件（secrets.json），它不属于工作区内容。"
+    # 除了原样路径，还要挡住 shell 的 glob / 引号 / 转义 / 花括号 / 变量拼接：
+    # `.*/[b]udian-harness/secrets[.]json`、`cat ~/.budian-harness/*`、
+    # `x=harness; cat ~/.budian-$x/secrets.json` 等。只检查真正落在数据目录
+    # （真实 data_dir 或 ~/.budian-harness）内的路径 token；uploads/tool-outputs
+    # 是允许读取的白名单子目录，相对路径也不受影响。
+    anchors = _secret_path_anchors(data_dir)
+    blocked = _command_has_blocked_secret(command, anchors)
+    if not blocked and ("$(" in command or "`" in command):
+        # Command substitutions can build the data-dir prefix or filename
+        # (``cat $(echo ~/.budian-harness)/secrets.json``). Re-check a flattened
+        # view with grouping punctuation/quotes removed and backticks kept as
+        # unresolved '$' so the path is still recognisable.
+        flattened = re.sub(r"[\"'()]", "", command).replace("`", "$")
+        blocked = _command_has_blocked_secret(flattened, anchors)
+    if blocked:
+        return (
+            "拒绝执行：命令指向应用密钥文件（secrets.json），"
+            "它不属于工作区内容。"
+        )
     return None
 
 
@@ -1155,6 +1435,10 @@ class ShellStopTool:
         if info is None:
             return ToolResult(f"后台任务不存在：{args['shell_id']}", is_error=True)
         outcome = str(info.get("stop_outcome") or "")
+        if outcome != "stop_failed" and info.get("group_gone") is False:
+            # Defensive: never claim a successful stop while the group still
+            # contains live descendants, even if a caller supplied stale info.
+            outcome = "stop_failed"
         base = (
             f"{info['shell_id']}（status: {info['status']} · "
             f"exit {info.get('exit_code')}）"

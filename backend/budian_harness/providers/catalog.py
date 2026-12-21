@@ -1,6 +1,10 @@
 from __future__ import annotations
 
+import asyncio
+import hashlib
+import threading
 import time
+import weakref
 from typing import Any
 
 from .effort import is_opencode_go_base_url
@@ -207,14 +211,88 @@ def normalize_deepseek_model(record: dict[str, Any]) -> dict[str, Any] | None:
     }
 
 
-class ModelCatalog:
-    def __init__(self, *, base_url: str, user_agent: str, ttl: float = 300):
-        self.base_url = base_url.rstrip("/")
-        self.user_agent = user_agent
+def _cache_key_for(api_key: str) -> str:
+    """Fingerprint the full credential without keeping the raw key around."""
+
+    return hashlib.sha256(api_key.encode("utf-8")).hexdigest()
+
+
+class _CacheCoordinator:
+    """Per-event-loop single-flight lock + thread-safe cache state guard.
+
+    The dict/set of cached models is only mutated without yielding to the
+    event loop, so a thread lock is enough to keep a catalog shared across
+    threads consistent; concurrent network refreshes on one loop are
+    serialized by an ``asyncio.Lock`` scoped to that loop.
+    """
+
+    def __init__(self, ttl: float) -> None:
         self.ttl = ttl
         self._cached_at = 0.0
         self._cached: list[dict[str, Any]] | None = None
         self._cache_key: str | None = None
+        self._state_lock = threading.Lock()
+        self._loop_locks: weakref.WeakKeyDictionary[Any, asyncio.Lock] = (
+            weakref.WeakKeyDictionary()
+        )
+
+    def cached_for(self, cache_key: str, now: float) -> list[dict[str, Any]] | None:
+        with self._state_lock:
+            if (
+                self._cached is not None
+                and self._cache_key == cache_key
+                and now - self._cached_at < self.ttl
+            ):
+                return self._cached
+            return None
+
+    def store(self, cache_key: str, models: list[dict[str, Any]], now: float) -> None:
+        with self._state_lock:
+            self._cached = models
+            self._cached_at = now
+            self._cache_key = cache_key
+
+    def request_lock(self) -> asyncio.Lock:
+        loop = asyncio.get_running_loop()
+        with self._state_lock:
+            lock = self._loop_locks.get(loop)
+            if lock is None:
+                lock = asyncio.Lock()
+                self._loop_locks[loop] = lock
+            return lock
+
+    def clear(self) -> None:
+        with self._state_lock:
+            self._cached = None
+            self._cached_at = 0.0
+            self._cache_key = None
+
+
+class ModelCatalog:
+    def __init__(self, *, base_url: str, user_agent: str, ttl: float = 300):
+        self.base_url = base_url.rstrip("/")
+        self.user_agent = user_agent
+        self._cache = _CacheCoordinator(ttl)
+
+    @property
+    def ttl(self) -> float:
+        return self._cache.ttl
+
+    @ttl.setter
+    def ttl(self, value: float) -> None:
+        self._cache.ttl = value
+
+    @property
+    def _cached_at(self) -> float:
+        return self._cache._cached_at
+
+    @property
+    def _cached(self) -> list[dict[str, Any]] | None:
+        return self._cache._cached
+
+    @property
+    def _cache_key(self) -> str | None:
+        return self._cache._cache_key
 
     def _fallback(self) -> list[dict[str, Any]]:
         """Only the official Go endpoint may fall back to Go preset models."""
@@ -230,48 +308,66 @@ class ModelCatalog:
         if not api_key:
             return self._fallback(), "preset"
 
-        cache_key = api_key[-8:]
-        now = time.monotonic()
-        if (
-            not force
-            and self._cached is not None
-            and self._cache_key == cache_key
-            and now - self._cached_at < self.ttl
-        ):
-            return self._cached, "live"
+        cache_key = _cache_key_for(api_key)
+        if not force:
+            cached = self._cache.cached_for(cache_key, time.monotonic())
+            if cached is not None:
+                return cached, "live"
 
-        headers = {"User-Agent": self.user_agent, "Authorization": f"Bearer {api_key}"}
-        import httpx  # deferred: importing the catalog must not load the HTTP stack
+        async with self._cache.request_lock():
+            now = time.monotonic()
+            if not force:
+                cached = self._cache.cached_for(cache_key, now)
+                if cached is not None:
+                    return cached, "live"
 
-        try:
-            async with httpx.AsyncClient(timeout=30) as client:
-                response = await client.get(f"{self.base_url}/v1/models", headers=headers)
-                response.raise_for_status()
-                payload = response.json()
-        except (httpx.HTTPError, ValueError):
-            return self._fallback(), "preset-fallback"
+            headers = {"User-Agent": self.user_agent, "Authorization": f"Bearer {api_key}"}
+            import httpx  # deferred: importing the catalog must not load the HTTP stack
 
-        records = payload.get("data") if isinstance(payload, dict) else None
-        if not isinstance(records, list):
-            return self._fallback(), "preset-fallback"
-        models = [normalized for record in records if isinstance(record, dict)
-                  if (normalized := normalize_live_model(record)) is not None]
-        if not models:
-            return self._fallback(), "preset-fallback"
-        self._cached = models
-        self._cached_at = now
-        self._cache_key = cache_key
-        return models, "live"
+            try:
+                async with httpx.AsyncClient(timeout=30) as client:
+                    response = await client.get(f"{self.base_url}/v1/models", headers=headers)
+                    response.raise_for_status()
+                    payload = response.json()
+            except (httpx.HTTPError, ValueError):
+                return self._fallback(), "preset-fallback"
+
+            records = payload.get("data") if isinstance(payload, dict) else None
+            if not isinstance(records, list):
+                return self._fallback(), "preset-fallback"
+            models = [normalized for record in records if isinstance(record, dict)
+                      if (normalized := normalize_live_model(record)) is not None]
+            if not models:
+                return self._fallback(), "preset-fallback"
+            self._cache.store(cache_key, models, now)
+            return models, "live"
 
 
 class DeepSeekCatalog:
     def __init__(self, *, base_url: str, user_agent: str, ttl: float = 300):
         self.base_url = base_url.rstrip("/")
         self.user_agent = user_agent
-        self.ttl = ttl
-        self._cached_at = 0.0
-        self._cached: list[dict[str, Any]] | None = None
-        self._cache_key: str | None = None
+        self._cache = _CacheCoordinator(ttl)
+
+    @property
+    def ttl(self) -> float:
+        return self._cache.ttl
+
+    @ttl.setter
+    def ttl(self, value: float) -> None:
+        self._cache.ttl = value
+
+    @property
+    def _cached_at(self) -> float:
+        return self._cache._cached_at
+
+    @property
+    def _cached(self) -> list[dict[str, Any]] | None:
+        return self._cache._cached
+
+    @property
+    def _cache_key(self) -> str | None:
+        return self._cache._cache_key
 
     async def list_models(
         self,
@@ -282,35 +378,36 @@ class DeepSeekCatalog:
         if not api_key:
             return deepseek_preset_models(), "preset"
 
-        cache_key = api_key[-8:]
-        now = time.monotonic()
-        if (
-            not force
-            and self._cached is not None
-            and self._cache_key == cache_key
-            and now - self._cached_at < self.ttl
-        ):
-            return self._cached, "live"
+        cache_key = _cache_key_for(api_key)
+        if not force:
+            cached = self._cache.cached_for(cache_key, time.monotonic())
+            if cached is not None:
+                return cached, "live"
 
-        headers = {"User-Agent": self.user_agent, "Authorization": f"Bearer {api_key}"}
-        import httpx  # deferred: importing the catalog must not load the HTTP stack
+        async with self._cache.request_lock():
+            now = time.monotonic()
+            if not force:
+                cached = self._cache.cached_for(cache_key, now)
+                if cached is not None:
+                    return cached, "live"
 
-        try:
-            async with httpx.AsyncClient(timeout=30) as client:
-                response = await client.get(f"{self.base_url}/models", headers=headers)
-                response.raise_for_status()
-                payload = response.json()
-        except (httpx.HTTPError, ValueError):
-            return deepseek_preset_models(), "preset-fallback"
+            headers = {"User-Agent": self.user_agent, "Authorization": f"Bearer {api_key}"}
+            import httpx  # deferred: importing the catalog must not load the HTTP stack
 
-        records = payload.get("data") if isinstance(payload, dict) else None
-        if not isinstance(records, list):
-            return deepseek_preset_models(), "preset-fallback"
-        models = [normalized for record in records if isinstance(record, dict)
-                  if (normalized := normalize_deepseek_model(record)) is not None]
-        if not models:
-            return deepseek_preset_models(), "preset-fallback"
-        self._cached = models
-        self._cached_at = now
-        self._cache_key = cache_key
-        return models, "live"
+            try:
+                async with httpx.AsyncClient(timeout=30) as client:
+                    response = await client.get(f"{self.base_url}/models", headers=headers)
+                    response.raise_for_status()
+                    payload = response.json()
+            except (httpx.HTTPError, ValueError):
+                return deepseek_preset_models(), "preset-fallback"
+
+            records = payload.get("data") if isinstance(payload, dict) else None
+            if not isinstance(records, list):
+                return deepseek_preset_models(), "preset-fallback"
+            models = [normalized for record in records if isinstance(record, dict)
+                      if (normalized := normalize_deepseek_model(record)) is not None]
+            if not models:
+                return deepseek_preset_models(), "preset-fallback"
+            self._cache.store(cache_key, models, now)
+            return models, "live"

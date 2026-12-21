@@ -222,22 +222,34 @@ class CachePrewarmer:
 
     async def _consume(self, provider: Any, request: ChatRequest) -> None:
         """读完整个流（让请求完整结束），只保留用量统计，丢弃正文。"""
+        prompt_tokens = 0
+        cache_hit_tokens = 0
+
+        def count(value: Any) -> int:
+            if isinstance(value, bool):
+                return 0
+            try:
+                return max(0, int(value or 0))
+            except (TypeError, ValueError):
+                return 0
+
         async for chunk in provider.stream(request):
             usage = getattr(chunk, "usage", None)
             if not isinstance(usage, dict):
                 continue
-            prompt_tokens = int(usage.get("prompt_tokens") or 0)
-            if prompt_tokens:
-                self._stats["prompt_tokens"] += prompt_tokens
+            # Anthropic 在 message_start / message_delta 各发一份累计 usage
+            # （prompt/cache 字段重复），同一流内按累计快照取最大值而不是相加。
+            prompt_tokens = max(prompt_tokens, count(usage.get("prompt_tokens")))
             # 不同供应商的缓存命中字段名不同：DeepSeek 用 prompt_cache_hit_tokens，
             # Anthropic 用 cache_read_input_tokens。
-            hit = int(
-                usage.get("prompt_cache_hit_tokens")
-                or usage.get("cache_read_input_tokens")
-                or 0
-            )
-            if hit:
-                self._stats["cache_hit_tokens"] += hit
+            hit = count(usage.get("prompt_cache_hit_tokens"))
+            if not hit:
+                hit = count(usage.get("cache_read_input_tokens"))
+            cache_hit_tokens = max(cache_hit_tokens, hit)
+        if prompt_tokens:
+            self._stats["prompt_tokens"] += prompt_tokens
+        if cache_hit_tokens:
+            self._stats["cache_hit_tokens"] += cache_hit_tokens
 
     # -- 后台循环 ---------------------------------------------------------
     async def loop(self) -> None:

@@ -6,11 +6,15 @@
 # 那种事故（真实发生过）四套 E2E 才能拦住。此脚本把 E2E 变成一等公民。
 #
 # 行为：
-#   * 自动起一个隔离的 mock 后端（默认 8865 + /tmp 一次性数据目录），
-#     绝不触碰用户在 8787 的真模型实例；
+#   * 自动探测 Playwright Chromium（优先 BUDIAN_E2E_CHROME 覆盖，其次
+#     PLAYWRIGHT_BROWSERS_PATH / ~/.cache/ms-playwright 下的完整 Chromium 或
+#     Playwright headless shell）；
+#   * node/Chromium/.venv 缺失时默认明确失败并以非 0 退出；只有显式设置
+#     BUDIAN_E2E_ALLOW_SKIP=1 才允许 SKIP 放行（test.sh 层的 SKIP_E2E=1 是独立 opt-out）；
+#   * 自动起一个隔离的 mock 后端（默认 8865 + 唯一 /tmp 一次性数据目录），
+#     启动前确认端口空闲、就绪期间确认子进程存活，绝不附着到已有实例；
 #   * e2e-run-interrupted 自带后端（8862）、e2e-queue-send-safe 自带 mock 服务，直接跑；
-#   * node / Chromium 不可用时打印 SKIP 并以 0 退出（裸环境不硬失败），
-#     但只要基础设施在，任何一套断言失败都会让本脚本以非 0 退出。
+#   * 退出只清理自己启动的后端进程与自己的数据目录；任何一套断言失败都会非 0 退出。
 set -eu
 
 script_dir=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
@@ -18,47 +22,135 @@ cd "$script_dir/.."
 
 PORT="${BUDIAN_E2E_PORT:-8865}"
 URL="${BUDIAN_E2E_URL:-http://127.0.0.1:$PORT}"
-CHROME="${BUDIAN_E2E_CHROME:-/root/.cache/ms-playwright/chromium-1155/chrome-linux/chrome}"
+
+skip_or_fail() {
+  message=$1
+  if [ "${BUDIAN_E2E_ALLOW_SKIP:-0}" = "1" ]; then
+    echo "SKIP e2e: $message（BUDIAN_E2E_ALLOW_SKIP=1 显式跳过）" >&2
+    exit 0
+  fi
+  echo "FAIL e2e: $message" >&2
+  echo "  修复依赖后请重跑；确实要跳过可显式设置 BUDIAN_E2E_ALLOW_SKIP=1（或在 test.sh 层设置 SKIP_E2E=1）。" >&2
+  exit 1
+}
 
 if ! command -v node >/dev/null 2>&1; then
-  echo "SKIP e2e: node 不可用" >&2
-  exit 0
-fi
-if [ ! -x "$CHROME" ]; then
-  echo "SKIP e2e: Chromium 不存在（$CHROME）" >&2
-  exit 0
-fi
-if [ ! -x .venv/bin/budian-harness ]; then
-  echo "SKIP e2e: 缺少 .venv（先 python3.12 -m venv .venv && .venv/bin/pip install -e '.[dev]'）" >&2
-  exit 0
+  skip_or_fail "node 不可用"
 fi
 
-# 只在用默认 URL 时才自己起后端；显式传入 BUDIAN_E2E_URL 则完全尊重调用方。
-SELF_STARTED=""
-if [ "${BUDIAN_E2E_URL:-}" = "" ]; then
-  DATA_DIR=$(mktemp -d /tmp/budian-e2e.XXXXXX)
-  echo "e2e: 启动隔离 mock 后端 :$PORT（数据 $DATA_DIR）"
-  .venv/bin/budian-harness --mock --data-dir "$DATA_DIR" --port "$PORT" >/tmp/budian-e2e-server.log 2>&1 &
-  SELF_STARTED=$!
-  cleanup() {
-    if [ -n "$SELF_STARTED" ]; then
-      kill -TERM "$SELF_STARTED" 2>/dev/null || true
-      wait "$SELF_STARTED" 2>/dev/null || true
-    fi
-    rm -rf "$DATA_DIR"
-  }
-  trap cleanup EXIT INT TERM
-  i=0
-  while [ $i -lt 40 ]; do
-    if .venv/bin/python -c "import urllib.request,sys; urllib.request.urlopen('$URL/api/health', timeout=2)" 2>/dev/null; then
+if [ ! -x .venv/bin/python ] || [ ! -x .venv/bin/budian-harness ]; then
+  skip_or_fail "缺少 .venv（先 python3.12 -m venv .venv && .venv/bin/pip install -e '.[dev]'）"
+fi
+
+CHROME="${BUDIAN_E2E_CHROME:-}"
+if [ -n "$CHROME" ]; then
+  if [ ! -x "$CHROME" ]; then
+    skip_or_fail "BUDIAN_E2E_CHROME 不可执行：$CHROME"
+  fi
+else
+  for cache in "${PLAYWRIGHT_BROWSERS_PATH:-}" "${HOME:-/root}/.cache/ms-playwright" /root/.cache/ms-playwright; do
+    [ -n "$cache" ] || continue
+    [ -d "$cache" ] || continue
+    CHROME=$(find "$cache" -maxdepth 3 -type f -path '*/chromium-*/chrome-linux*/chrome' -perm -111 2>/dev/null | sort -V | tail -n 1 || true)
+    if [ -n "$CHROME" ]; then
       break
+    fi
+    CHROME=$(find "$cache" -maxdepth 3 -type f -path '*/chromium_headless_shell-*/chrome-headless-shell-linux*/chrome-headless-shell' -perm -111 2>/dev/null | sort -V | tail -n 1 || true)
+    if [ -n "$CHROME" ]; then
+      break
+    fi
+  done
+  if [ -z "$CHROME" ]; then
+    skip_or_fail "未找到 Playwright Chromium；可用 BUDIAN_E2E_CHROME 指定，或设置 PLAYWRIGHT_BROWSERS_PATH 指向浏览器缓存目录"
+  fi
+fi
+
+SELF_STARTED=""
+DATA_DIR=""
+LOG_FILE=""
+cleanup() {
+  status=$?
+  trap - EXIT INT TERM
+  if [ -n "${SELF_STARTED:-}" ]; then
+    if kill -0 "$SELF_STARTED" 2>/dev/null; then
+      kill -TERM "$SELF_STARTED" 2>/dev/null || true
+      wait_i=0
+      while kill -0 "$SELF_STARTED" 2>/dev/null && [ "$wait_i" -lt 50 ]; do
+        sleep 0.1
+        wait_i=$((wait_i + 1))
+      done
+      if kill -0 "$SELF_STARTED" 2>/dev/null; then
+        kill -9 "$SELF_STARTED" 2>/dev/null || true
+      fi
+    fi
+    wait "$SELF_STARTED" 2>/dev/null || true
+  fi
+  if [ -n "${DATA_DIR:-}" ]; then
+    case "$DATA_DIR" in
+      /tmp/budian-e2e.*) rm -rf -- "$DATA_DIR" ;;
+    esac
+  fi
+  exit "$status"
+}
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+
+port_in_use() {
+  .venv/bin/python - "$PORT" <<'PY'
+import socket
+import sys
+
+sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+sock.settimeout(0.5)
+try:
+    raise SystemExit(0 if sock.connect_ex(("127.0.0.1", int(sys.argv[1]))) == 0 else 1)
+finally:
+    sock.close()
+PY
+}
+
+# 只在用默认 URL 时才自己起后端；显式传入 BUDIAN_E2E_URL 则完全尊重调用方。
+if [ "${BUDIAN_E2E_URL:-}" = "" ]; then
+  if port_in_use; then
+    echo "FAIL e2e: 端口 $PORT 已被占用，拒绝附着到已有实例（改 BUDIAN_E2E_PORT，或显式设置 BUDIAN_E2E_URL）" >&2
+    exit 1
+  fi
+  DATA_DIR=$(mktemp -d /tmp/budian-e2e.XXXXXX)
+  LOG_FILE="$DATA_DIR/server.log"
+  echo "e2e: 启动隔离 mock 后端 :$PORT（数据 $DATA_DIR）"
+  .venv/bin/budian-harness --mock --data-dir "$DATA_DIR" --port "$PORT" >"$LOG_FILE" 2>&1 &
+  SELF_STARTED=$!
+  ready=0
+  i=0
+  while [ "$i" -lt 40 ]; do
+    if ! kill -0 "$SELF_STARTED" 2>/dev/null; then
+      echo "e2e: 后端进程提前退出，日志尾部：" >&2
+      tail -20 "$LOG_FILE" >&2 || true
+      exit 1
+    fi
+    if .venv/bin/python - "$URL/api/health" <<'PY'
+import sys
+import urllib.request
+
+try:
+    with urllib.request.urlopen(sys.argv[1], timeout=2) as response:
+        raise SystemExit(0 if response.status == 200 else 1)
+except Exception:
+    raise SystemExit(1)
+PY
+    then
+      if kill -0 "$SELF_STARTED" 2>/dev/null; then
+        ready=1
+        break
+      fi
     fi
     i=$((i + 1))
     sleep 0.5
   done
-  if [ $i -ge 40 ]; then
+  if [ "$ready" -ne 1 ]; then
     echo "e2e: 后端 20s 内未就绪，日志尾部：" >&2
-    tail -5 /tmp/budian-e2e-server.log >&2 || true
+    tail -20 "$LOG_FILE" >&2 || true
     exit 1
   fi
 fi

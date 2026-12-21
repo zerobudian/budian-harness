@@ -158,6 +158,10 @@ def _moonshot_node(schema: Any) -> Any:
     if derived is not None:
         out["type"] = derived
     for key, value in schema.items():
+        if key == "type" and value is None:
+            # 显式 "type": null 不能覆盖上面由 enum 推断出的类型，也不能把
+            # 非法 null 写回输出；缺失时保持与未声明 type 一致。
+            continue
         if key in VALUES:
             out[key] = value
         elif key in SCHEMA_MAPS and _is_record(value):

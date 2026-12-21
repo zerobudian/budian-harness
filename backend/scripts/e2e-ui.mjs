@@ -790,13 +790,22 @@ async function main() {
       await shot(page, step, '21-e2e-09-approval-card.png');
 
       // 选择「允许本次」并确认
-      await page.click('.bridge-option input[type="radio"]');
-      await sleep(200);
-      const confirmEnabled = await page.evaluate(() => {
-        const b = document.querySelector('.bridge-sheet [data-act="confirm"]');
-        return Boolean(b) && !b.disabled;
+      const allowOnceOption = page.locator('.bridge-sheet .bridge-option').filter({
+        has: page.locator('strong', { hasText: /^允许本次$/ }),
       });
-      check('选择「允许本次」后确认按钮可用', confirmEnabled);
+      await allowOnceOption.locator('input[type="radio"]').check();
+      await sleep(200);
+      const choiceState = await page.evaluate(() => {
+        const b = document.querySelector('.bridge-sheet [data-act="confirm"]');
+        const checked = document.querySelector('.bridge-sheet .bridge-option input[type="radio"]:checked');
+        const label = (checked?.closest('.bridge-option')?.querySelector('strong')?.textContent || '').trim();
+        return { confirmEnabled: Boolean(b) && !b.disabled, label };
+      });
+      check(
+        '选择「允许本次」后确认按钮可用',
+        choiceState.confirmEnabled && choiceState.label === '允许本次',
+        `confirmEnabled=${choiceState.confirmEnabled} selected=${choiceState.label}`,
+      );
       const approvalRespPromise = page.waitForResponse(
         (r) => {
           try {

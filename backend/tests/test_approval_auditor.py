@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import re
 import tempfile
 from pathlib import Path
 
@@ -205,14 +206,36 @@ def test_regular_model_is_used_for_audit_unchanged(tmp_path: Path):
 
 def test_auditor_prompt_only_blocks_obvious_malice(tmp_path: Path):
     """策略（2026-12-14）：自动审批默认放行，只拦明显恶意，不再按「工作区外」拒绝。"""
+    import ast
+
     source = Path(__file__).resolve().parent.parent / "budian_harness" / "runtime.py"
     text = source.read_text(encoding="utf-8")
-    start = text.index("You are the automatic tool approver for Budian Harness")
-    prompt = text[start:start + 1600]
+    prompt = None
+    for node in ast.walk(ast.parse(text)):
+        if (
+            isinstance(node, ast.Assign)
+            and any(isinstance(target, ast.Name) and target.id == "system" for target in node.targets)
+            and isinstance(node.value, ast.Constant)
+            and isinstance(node.value.value, str)
+            and "automatic tool approver" in node.value.value
+        ):
+            prompt = node.value.value
+            break
+    assert prompt is not None, "approval auditor system prompt assignment not found"
     assert "only clearly malicious calls are blocked" in prompt
     assert "allow by default" in prompt
-    assert "including paths outside the workspace" in prompt
+    assert (
+        "for anything the user explicitly requested this turn "
+        "(including paths outside the workspace or deleting a file the user named)"
+        in prompt
+    )
+    assert (
+        "Do not deny a user's explicit request for merely formal reasons such as "
+        "'outside the workspace' or 'the command deletes something'."
+        in prompt
+    )
     assert "When unsure, allow." in prompt
     # 旧的「写入工作区外 → 拒绝」硬规则必须消失，否则与用户要求冲突。
-    assert "outside the workspace" in prompt
     assert "Deny calls outside the workspace" not in prompt
+    assert re.search(r"Deny[^.]*outside the workspace", prompt) is None
+    assert "Output exactly one JSON object" in prompt

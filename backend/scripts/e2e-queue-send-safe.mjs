@@ -13,7 +13,10 @@ const { chromium } = require('playwright');
 const chrome = process.env.BUDIAN_E2E_CHROME || '/root/.cache/ms-playwright/chromium-1155/chrome-linux/chrome';
 const mime = { '.html':'text/html', '.js':'text/javascript', '.css':'text/css', '.svg':'image/svg+xml' };
 const requests = [];
-const queued = [{ id:'queued-1', text:'A queued message', status:'queued' }];
+let queued = [{ id:'queued-1', text:'A queued message', status:'queued' }];
+let promoteStatus = null;
+let promoteBody = null;
+let promotedId = null;
 const server = createServer(async (req, res) => {
   try {
     const url = new URL(req.url, 'http://localhost');
@@ -27,8 +30,11 @@ const server = createServer(async (req, res) => {
       if (url.pathname === '/api/sessions/existing/queue' && req.method === 'GET') return json({messages:queued});
       if (/^\/api\/sessions\/existing\/queue\/[^/]+\/promote$/.test(url.pathname) && req.method === 'POST') {
         // 模拟原子提升成功：该条从队列移除（真实后端会标记 sent 并起运行）
+        promotedId = url.pathname.split('/')[5] || null;
         queued = queued.filter(item => !url.pathname.includes(item.id));
-        return json({ok:true, promoted:true, queue_id:'queued-1', status:'sent'});
+        promoteStatus = 200;
+        promoteBody = {ok:true, promoted:true, queue_id:'queued-1', status:'sent'};
+        return json(promoteBody);
       }
       // Mutations must never occur in this test. Return a response so a faulty
       // implementation can finish, while retaining the evidence in requests.
@@ -51,6 +57,12 @@ try {
     ['zh', '立即发送暂不可用；消息仍保留在队列中。'],
     ['en', 'Send now is temporarily unavailable; the message remains queued.'],
   ]) {
+    // 每轮语言独立状态：上一轮 promote 已消费 queued，不重置会让 en 轮 GET 为空并超时。
+    queued = [{ id:'queued-1', text:'A queued message', status:'queued' }];
+    promoteStatus = null;
+    promoteBody = null;
+    promotedId = null;
+    requests.length = 0;
     const page = await browser.newPage();
     await page.route('**/*', route => route.request().url().startsWith(base + '/') ? route.continue() : route.abort());
     await page.addInitScript(language => {
@@ -90,6 +102,17 @@ try {
       after.filter(r => r.method === 'DELETE' || /\/cancel(?:\/|$)/.test(r.path) || (r.method === 'POST' && /\/messages$/.test(r.path))),
       [],
       'Send now must not delete, cancel a run, or re-post the message',
+    );
+    assert.equal(promoteStatus, 200, `promote must succeed (status=${promoteStatus})`);
+    assert.equal(promoteBody?.ok, true, `promote response must report ok: ${JSON.stringify(promoteBody)}`);
+    assert.equal(promoteBody?.promoted, true, `promote response must report promoted: ${JSON.stringify(promoteBody)}`);
+    assert.equal(promotedId, 'queued-1', `promote must target queued-1, got ${promotedId}`);
+    assert.deepEqual(queued, [], 'server-side queued message must be consumed by promote');
+    await page.waitForFunction(() => !document.querySelector('.queue-item'), null, { timeout: 3000 });
+    await page.waitForFunction(
+      () => /插话已立即发送|Interjection sent immediately/.test(document.querySelector('#toast')?.textContent || ''),
+      null,
+      { timeout: 3000 },
     );
     console.log(`PASS ${lang}: single atomic promote by queue id; no DELETE, cancel, or re-post`);
     await page.close();

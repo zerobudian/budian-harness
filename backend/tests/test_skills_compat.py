@@ -18,8 +18,8 @@ VENDORED = (
 )
 
 
-@pytest.mark.skipif(not VENDORED.is_file(), reason="vendored agent-browser skill missing")
 def test_installs_vendored_agent_browser_skill(tmp_path: Path):
+    assert VENDORED.is_file(), f"vendored skill missing: {VENDORED}"
     manager = SkillManager(tmp_path)
     installed = manager.install(VENDORED)
     assert installed["name"] == "agent-browser"

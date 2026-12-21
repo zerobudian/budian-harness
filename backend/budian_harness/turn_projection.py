@@ -493,6 +493,19 @@ class TurnProjection:
         call_id = str(data.get("tool_call_id") or data.get("call_id") or "")
         if not call_id or call_id in self._closed_tools:
             return
+        if (
+            data.get("synthetic")
+            and str(data.get("reason") or "") == "cancelled"
+            and call_id in self._open_tools
+        ):
+            # Runtime closes aborted tool calls with a synthetic cancelled
+            # result just before run.cancelled.  Project it exactly like an
+            # open call at the terminal run event: one synthetic cancelled
+            # item.completed (and never a second one on run.cancelled).
+            self._close_tool_synthetic(
+                call_id, status="cancelled", reason="run_cancelled",
+            )
+            return
         state = self._open_tools.pop(call_id, None)
         orphan = state is None
         if state is None:

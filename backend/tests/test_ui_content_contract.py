@@ -8,7 +8,14 @@ Guards the UI-only copy change:
 """
 from __future__ import annotations
 
+import json
+import re
+import shutil
+import subprocess
+import tomllib
 from pathlib import Path
+
+from budian_harness import __version__ as PACKAGE_VERSION
 
 DIST = Path(__file__).resolve().parents[2] / "dist"
 
@@ -27,15 +34,78 @@ def _all_user_facing_text() -> str:
 
 def _function_body(source: str, name: str) -> str:
     start = source.index(f"function {name}(")
-    opening = source.index("{", start)
+    index = source.index("{", start)
+    opening = index
     depth = 0
-    for index in range(opening, len(source)):
-        if source[index] == "{":
+    mode: str | None = None
+    in_class = False
+    length = len(source)
+    while index < length:
+        char = source[index]
+        nxt = source[index + 1] if index + 1 < length else ""
+        if mode in {"'", '"', "`"}:
+            if char == "\\":
+                index += 2
+                continue
+            if char == mode:
+                mode = None
+            index += 1
+            continue
+        if mode == "//":
+            if char == "\n":
+                mode = None
+            index += 1
+            continue
+        if mode == "/*":
+            if char == "*" and nxt == "/":
+                mode = None
+                index += 2
+                continue
+            index += 1
+            continue
+        if mode == "regex":
+            if char == "\\":
+                index += 2
+                continue
+            if char == "[":
+                in_class = True
+            elif char == "]":
+                in_class = False
+            elif char == "/" and not in_class:
+                mode = None
+            elif char in "\r\n":
+                mode = None
+            index += 1
+            continue
+        if char in "'\"`":
+            mode = char
+            index += 1
+            continue
+        if char == "/" and nxt == "/":
+            mode = "//"
+            index += 2
+            continue
+        if char == "/" and nxt == "*":
+            mode = "/*"
+            index += 2
+            continue
+        if char == "/":
+            # A slash right after an expression boundary starts a regex.
+            prev = index - 1
+            while prev >= 0 and source[prev].isspace():
+                prev -= 1
+            if prev < 0 or source[prev] in "(,=:[!&|?{};+-*~^%<>":
+                mode = "regex"
+                in_class = False
+                index += 1
+                continue
+        if char == "{":
             depth += 1
-        elif source[index] == "}":
+        elif char == "}":
             depth -= 1
             if depth == 0:
                 return source[opening : index + 1]
+        index += 1
     raise AssertionError(f"unterminated function: {name}")
 
 
@@ -105,7 +175,14 @@ def test_agreement_is_formal_and_preserves_existing_facts():
 
 def test_release_version_is_shared_by_settings_and_about():
     settings = _read("settings-page.js")
-    assert "const APP_VERSION='1.2.5-1221';" in settings
+    pyproject = tomllib.loads(
+        (Path(__file__).resolve().parents[1] / "pyproject.toml").read_text(encoding="utf-8")
+    )
+    expected_version = pyproject["project"]["version"]
+    assert PACKAGE_VERSION == expected_version
+    match = re.search(r"const APP_VERSION='([^']+)';", settings)
+    assert match, "settings-page.js must declare APP_VERSION"
+    assert match.group(1) == expected_version
     assert "'正式版 · 版本 {version}'" in settings
 
     basic = _function_body(settings, "renderBasicSettings")
@@ -116,7 +193,7 @@ def test_release_version_is_shared_by_settings_and_about():
 
     # The version has one source in dist; no stale internal version display remains.
     text = _all_user_facing_text()
-    assert text.count("1.2.5-1221") == 1
+    assert text.count(expected_version) == 1
     for stale in (
         "0.1.0",
         "1.0.0",
@@ -195,13 +272,57 @@ def test_open_about_website_routes_through_ipwho_is_with_fallbacks():
     settings = _read("settings-page.js")
     body = _function_body(settings, "openAboutWebsite")
 
-    assert "const fallback='https://www.youtube.com/watch?v=dQw4w9WgXcQ';" in body
-    assert "const mainland='https://b23.tv/F1ty7bh';" in body
-    assert "fetch('https://ipwho.is/',{signal:controller.signal,credentials:'omit',referrerPolicy:'no-referrer',cache:'no-store',redirect:'error'})" in body
-    assert "setTimeout(()=>{controller.abort();resolve(null);},2500);" in body
-    assert "data.success===true&&typeof data.country_code==='string'" in body
-    assert "country==='CN'?mainland:fallback" in body
-    assert "popup.opener=null" in body
-    assert "popup.location.replace(destination)" in body
-    assert "window.location.assign(destination)" in body
     assert "/api/" not in body
+    node = shutil.which("node")
+    if node is None:
+        import pytest
+
+        pytest.skip("node is not installed")
+    script = f"""
+const makeFn = new Function(
+  "window", "fetch", "AbortController", "setTimeout", "clearTimeout",
+  "return async function ()" + {json.dumps(body)}
+);
+async function run(fetchImpl, blocked) {{
+  const opened = [];
+  let popupUrl = null, tabUrl = null;
+  const popup = {{
+    closed: false, opener: "sentinel",
+    location: {{replace(url) {{ popupUrl = url; }}}}
+  }};
+  const window = {{
+    open(url, target) {{ opened.push([url, target]); return blocked ? null : popup; }},
+    location: {{assign(url) {{ tabUrl = url; }}}},
+  }};
+  const fn = makeFn(window, fetchImpl, AbortController, setTimeout, clearTimeout);
+  await fn();
+  return {{opened, popupUrl, tabUrl, opener: popup.opener}};
+}}
+(async () => {{
+  try {{
+    const cn = await run(async () => ({{ok: true, json: async () => ({{success: true, country_code: "CN"}})}}), false);
+    const us = await run(async () => ({{ok: true, json: async () => ({{success: true, country_code: "US"}})}}), false);
+    const blocked = await run(async () => ({{ok: true, json: async () => ({{success: true, country_code: "CN"}})}}), true);
+    const failure = await run(async () => {{ throw new Error("network down"); }}, false);
+    console.log("__RESULT__" + JSON.stringify({{cn, us, blocked, failure}}));
+  }} catch (err) {{
+    console.error(err);
+    process.exit(1);
+  }}
+}})();
+"""
+    completed = subprocess.run(
+        [node, "-e", script], capture_output=True, text=True, check=True, timeout=20
+    )
+    line = next(
+        raw for raw in completed.stdout.splitlines() if raw.startswith("__RESULT__")
+    )
+    data = json.loads(line[len("__RESULT__") :])
+    assert data["cn"]["opened"] == [["about:blank", "_blank"]]
+    assert data["cn"]["popupUrl"] == "https://b23.tv/F1ty7bh"
+    assert data["cn"]["tabUrl"] is None and data["cn"]["opener"] is None
+    assert data["us"]["popupUrl"] == "https://www.youtube.com/watch?v=dQw4w9WgXcQ"
+    assert data["us"]["tabUrl"] is None
+    assert data["blocked"]["popupUrl"] is None
+    assert data["blocked"]["tabUrl"] == "https://b23.tv/F1ty7bh"
+    assert data["failure"]["popupUrl"] == "https://www.youtube.com/watch?v=dQw4w9WgXcQ"

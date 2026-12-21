@@ -36,14 +36,20 @@ def test_unclosed_title_extraction_is_bounded_and_linear():
 
 
 def test_tag_count_limit_bounds_work():
-    page = "<div>" * (web_mod.MAX_HTML_TAGS + 50_000)
+    # 标签上限之后追加可见内容，确保“截断后不再解析”真的生效，而不是空标签页天然得到空文本。
+    page = (
+        "<p>head</p>"
+        + "<i>" * web_mod.MAX_HTML_TAGS
+        + "<p>after-limit-marker</p>"
+    )
 
     started = time.monotonic()
     _, text = web_mod._html_to_text(page)
     elapsed = time.monotonic() - started
 
     assert elapsed < 3.0
-    assert len(text) <= web_mod.MAX_TEXT_CHARS + len("\n\n[truncated]")
+    assert text == "head"
+    assert "after-limit-marker" not in text
 
 
 def test_input_size_limit_truncates_before_parsing():

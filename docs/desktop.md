@@ -28,9 +28,11 @@ budian harness 的桌面客户端是一个 **薄壳**：启动本机后端后，
 `http://127.0.0.1:8787/api/health`；就绪后在**当前桌面窗口内**跳转到
 `http://127.0.0.1:8787/`，窗口继续显示 Web UI（启动时不自动拉起系统浏览器）。
 
-外链由 `dist/external-links.js` 接管（仅在桌面端 `__TAURI__` 环境生效）：普通/中键
-点击外部链接、`window.open(外链)`、以及「先开 about:blank 再 replace 到目标」的官网
-跳转，都会调用 Tauri 命令 `open_external_url`（只接受 http/https）交给系统默认浏览器；
+外链由 `dist/external-links.js` 接管（桌面端优先使用 Tauri 2 始终注入的
+`__TAURI_INTERNALS__`，并兼容回退到旧版 `__TAURI__.core`；`tauri.conf.json` 已设
+`withGlobalTauri: false`，不再向页面暴露 `__TAURI__`）：普通/中键点击外部链接、
+`window.open(外链)`、以及「先开 about:blank 再 replace 到目标」的官网跳转，都会调用
+Tauri 命令 `open_external_url`（只接受 http/https）交给系统默认浏览器；
 同源链接（相对路径、`#` 锚点、下载链接）留在窗口内。首次启动窗口默认 **1080×720**
 （最小 **900×600**），可在 `src-tauri/tauri.conf.json` 调整。窗口另配
 `hiddenTitle: true`（隐藏 macOS 原生标题栏文字，保留红黄绿按钮）与
@@ -90,6 +92,11 @@ sidecar（可用 `BUDIAN_BACKEND_BIN` 显式指定可执行文件）。桌面端
 则尊重外部值。首次使用会走页面内的供应商配置引导。没有 sidecar 的开发构建保持
 "后端先启动"的契约。
 
+sidecar 默认以 `--host 127.0.0.1` 启动，只监听本机；只有显式设置 `BUDIAN_HOST`
+（例如 `BUDIAN_HOST=0.0.0.0`）才会绑定局域网地址，且远程访问仍需在应用内开启局域网
+共享开关并通过配对门禁。`tauri.conf.json` 已启用显式 CSP（`withGlobalTauri: false`），
+本地 splash 的内联脚本/样式由精确 hash/nonce 兼容。
+
 ```sh
 # 先起后端（任选一种，详见根 README）
 cd backend
@@ -142,7 +149,7 @@ cd backend
 2. 手动场景：Actions → desktop-build → Run workflow → 选分支 → 运行。
 3. 约 10–20 分钟后（首次无缓存偏慢），在该 run 页底部 Artifacts 区下载
    `budian-harness-{linux,windows,macos-arm64,macos-x64}`。
-4. 发版场景：`git tag v1.2.5-1221 && git push origin v1.2.5-1221`，跑完后在 Releases 页
+4. 发版场景：`git tag v1.2.7-1221 && git push origin v1.2.7-1221`，跑完后在 Releases 页
    把 draft 改成 publish。
 
 ## 构建路径 B：桌面机本地一条命令
@@ -206,6 +213,12 @@ Tauri 通过 `bundle.resources`（`binaries/budian-harness-sidecar/` → `sideca
 把它复制到应用资源目录；桌面壳用 `app.path().resource_dir()/sidecar/` 定位并
 启动它。`tauri.conf.json` 不再使用 `externalBin`，也不需要 target-triple 后缀。
 
+```sh
+./desktop/build-sidecar.sh              # 默认输出 src-tauri/binaries/budian-harness-sidecar/
+./desktop/build-sidecar.sh /tmp/out     # 可选：指定输出目录
+cargo tauri build                       # 打包完成后才得到安装包
+```
+
 为什么不用 onefile：macOS 会对首次加载的新路径二进制逐个做安全评估。onefile
 每次启动都解包到全新的 `_MEI*` 临时目录（240 个文件、85 个原生库），实测每次
 冷启动要 35–45 秒；onedir 放在固定的应用资源路径后只需评估一次，之后冷启动约
@@ -213,7 +226,13 @@ Tauri 通过 `bundle.resources`（`binaries/budian-harness-sidecar/` → `sideca
 30–45 秒，视机器安全扫描而定），之后恢复正常；本机构建后可以先运行一次
 `<app>/Contents/Resources/sidecar/budian-harness-sidecar --help` 预热。
 
-- 打包机需要 Python 3.12+；PyInstaller 与后端依赖在打包时安装，不进仓库。
+- 打包机需要 Python 3.12+（`PYTHON` 可覆盖解释器）与 Node.js 22+（含 `npm`）：
+  脚本创建临时 venv 安装后端依赖与 PyInstaller（不进仓库），再用 `npm install`
+  安装固定版本 `agent-browser` 并把原生 CLI 复制进 sidecar。
+- 脚本是 bash；Windows 上通过 Git Bash 运行（`desktop-build.yml` 的 Windows
+  runner 即使用 bash）。
+- macOS 打包机还需 Xcode Command Line Tools：脚本用 `install_name_tool` 修
+  rpath、用 `codesign` 做 ad-hoc 重签。
 - 脚本用 `--add-data "<repo>/dist:dist"` 把前端一并塞进 onedir 的 `_internal/`；
   `sidecar_entry.py` 会把 `BUDIAN_UI_DIR` 指向解包目录里的 `dist/`，
   `config.resolve_ui_dir()` 也会在读不到环境变量时回退到 `sys._MEIPASS/dist`。

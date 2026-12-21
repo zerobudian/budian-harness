@@ -10,6 +10,15 @@
   const rand = (min, max) => min + Math.random() * (max - min);
   const pick = (list) => list[Math.floor(Math.random() * list.length)];
 
+  /* 宿主写入默认位置时用 x/y:null；空字符串与布尔值也不算有效坐标，但 0 和负数要保留。 */
+  function readPositionCoord(value) {
+    if (value === null || value === undefined) return null;
+    if (typeof value === 'string' && !value.trim()) return null;
+    if (typeof value === 'boolean') return null;
+    const num = Number(value);
+    return Number.isFinite(num) ? num : null;
+  }
+
   const reduceQuery = window.matchMedia('(prefers-reduced-motion: reduce)');
   const params = new URLSearchParams(location.search);
   const hostMode = String(window.__XIAOLAN_MODE__ || '');
@@ -22,6 +31,21 @@
   function postWebHost(message) {
     if (!WEB_EMBED) return;
     try { window.parent.postMessage(message, location.origin); } catch (_) {}
+  }
+
+  /* 命令只接受同源窗口（含 file:// 的 opaque origin）与本应用桌面壳来源。 */
+  const TRUSTED_MESSAGE_ORIGINS = new Set([
+    'http://127.0.0.1:8787',
+    'http://localhost:8787',
+    'tauri://localhost',
+    'http://tauri.localhost',
+    'https://tauri.localhost'
+  ]);
+  function isTrustedMessageOrigin(origin) {
+    if (typeof origin !== 'string') return false;
+    if (origin === location.origin) return true;
+    if (origin === 'null' && location.protocol === 'file:') return true;
+    return TRUSTED_MESSAGE_ORIGINS.has(origin);
   }
 
   const STORE_KEY = 'budian.xiaolanPet.v1';
@@ -46,8 +70,8 @@
     settings.size = clamp(Math.round((Number(stored.size) || 48) / 4) * 4, 48, 72);
     settings.bubble = stored.bubble !== false;
     settings.sleepAfter = [0, 60000, 180000, 300000].includes(Number(stored.sleepAfter)) ? Number(stored.sleepAfter) : 180000;
-    settings.x = Number.isFinite(Number(stored.x)) ? Number(stored.x) : null;
-    settings.y = Number.isFinite(Number(stored.y)) ? Number(stored.y) : null;
+    settings.x = readPositionCoord(stored.x);
+    settings.y = readPositionCoord(stored.y);
     settings.reduce = reduceOverride === null ? reduceQuery.matches : reduceOverride;
   }
   loadProductSettings();
@@ -184,6 +208,7 @@
 
   function triggerMood(name) {
     if (!['daze', 'stretch', 'hop'].includes(name)) return;
+    if (settings.reduce) return;
     if (sleeping || base !== 'idle' || transient) return;
     const now = performance.now();
     mood = { name, start: now, until: now + DURATION[name] };
@@ -202,15 +227,20 @@
     syncUi();
   }
 
+  function sleepNow() {
+    if (sleeping) return;
+    base = 'idle';
+    baseSetAt = performance.now();
+    goSleep();
+    syncUi();
+  }
+
   function forceSleep() {
     if (sleeping) {
       wake();
       return;
     }
-    base = 'idle';
-    baseSetAt = performance.now();
-    goSleep();
-    syncUi();
+    sleepNow();
   }
 
   function autoSleepCheck(now) {
@@ -870,8 +900,9 @@
       sleepAfter: settings.sleepAfter
     });
     if (!HOSTED_MODE) {
-      data.x = hasSavedPosition() ? settings.x : stageLeft;
-      data.y = hasSavedPosition() ? settings.y : stageTop;
+      const hasPos = hasSavedPosition();
+      data.x = hasPos ? settings.x : null;
+      data.y = hasPos ? settings.y : null;
     }
     try { localStorage.setItem(STORE_KEY, JSON.stringify(data)); } catch (_) {}
   }
@@ -1006,6 +1037,7 @@
   function onPetPointerDown(e) {
     if (e.button !== undefined && e.button !== 0) return;
     e.preventDefault();
+    if (dragSession) endDrag(null, true);
     const now = performance.now();
     lastActivity = now;
     if (sleeping) wake();
@@ -1056,8 +1088,8 @@
     const moved = dragSession.moved;
     const pointerId = dragSession.pointerId;
     dragSession = null;
+    dragging = false;
     if (moved) {
-      dragging = false;
       if (SHELL_MODE && bridge && typeof bridge.dragEnd === 'function') {
         bridge.dragEnd();
       } else if (WEB_EMBED) {
@@ -1240,7 +1272,7 @@
       else if (cmd.value === 'dispatch') dispatch();
       else if (cmd.value === 'message') message();
       else if (cmd.value === 'finishMini') finishMini();
-      else if (cmd.value === 'sleep') forceSleep();
+      else if (cmd.value === 'sleep') sleepNow();
       else if (cmd.value === 'wake') wake();
       else setBase(cmd.value);
       return true;
@@ -1301,7 +1333,9 @@
   }
 
   window.addEventListener('message', (event) => {
+    if (!event) return;
     if (event.source !== window.parent && event.source !== window.opener) return;
+    if (!isTrustedMessageOrigin(event.origin)) return;
     const data = event.data;
     if (!data || data.type !== 'xiaolan:command') return;
     receiveRemote(data);
@@ -1373,6 +1407,10 @@
     sprite.addEventListener('pointermove', onPetPointerMove);
     sprite.addEventListener('pointerup', (e) => endDrag(e, false));
     sprite.addEventListener('pointercancel', (e) => endDrag(e, true));
+    sprite.addEventListener('lostpointercapture', (e) => endDrag(e, true));
+    window.addEventListener('pointerup', (e) => endDrag(e, false));
+    window.addEventListener('pointercancel', (e) => endDrag(e, true));
+    window.addEventListener('blur', () => endDrag(null, true));
     window.addEventListener('pointermove', onGlobalPointerMove, { passive: true });
     window.addEventListener('resize', onResize);
     stage.addEventListener('contextmenu', onContextMenu);

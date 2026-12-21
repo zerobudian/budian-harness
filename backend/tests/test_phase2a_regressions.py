@@ -1008,7 +1008,13 @@ async def test_retry_after_non_visible_chunks_only(first_chunks):
         )
     ]
     assert inner.calls == 2
-    assert any(c.type == "text" and c.text == "after-retry" for c in chunks)
+    # 失败尝试的非可见 chunk 只透传一次，随后成功尝试的文本与 done 顺序到达；
+    # 既不能吞掉/重复 usage/provider_state，也不能把它们混进重试后的可见输出。
+    expected_types = [c.type for c in first_chunks] + ["text", "done"]
+    assert [c.type for c in chunks] == expected_types
+    for original, received in zip(first_chunks, chunks):
+        assert received == original
+    assert chunks[-2].text == "after-retry"
     assert chunks[-1].type == "done"
 
 
@@ -1134,9 +1140,11 @@ def test_settings_migration_updates_glm_53_image_without_touching_enabled(tmp_pa
         for model in provider["models"]:
             model.pop("effort_field", None)
             if provider["id"] == "opencode-go" and model["id"] == "glm-5.3":
-                model["image"] = False
+                # 故意写成与 v4 修复相反的值，迁移必须把它纠正回 text-only。
+                model["image"] = True
                 model["enabled"] = False
             if provider["id"] == "opencode-go" and model["id"] == "glm-5.4":
+                model["image"] = False
                 model["enabled"] = True
     settings_path.write_text(json.dumps(data), encoding="utf-8")
 
@@ -1148,6 +1156,7 @@ def test_settings_migration_updates_glm_53_image_without_touching_enabled(tmp_pa
     )
     models = {model.id: model for model in opencode.models}
     assert models["glm-5.3"].image is False
+    assert models["glm-5.4"].image is True
     assert models["glm-5.3"].enabled is False
     assert models["glm-5.4"].enabled is True
     assert models["glm-5.3"].effort_field == "reasoning_effort"

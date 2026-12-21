@@ -138,7 +138,12 @@ async def test_dangerous_or_composite_shell_still_asks(tmp_path, command):
         arguments={"command": command},
         mode="approval",
     ))
-    await asyncio.sleep(0.05)
+    deadline = asyncio.get_running_loop().time() + 2
+    while not any(event["type"] == "approval.requested" for event in events):
+        assert asyncio.get_running_loop().time() < deadline, (
+            f"approval.requested 未在超时内出现: {[e['type'] for e in events]}"
+        )
+        await asyncio.sleep(0)
     assert any(event["type"] == "approval.requested" for event in events)
     task.cancel()
     with pytest.raises(asyncio.CancelledError):

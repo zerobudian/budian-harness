@@ -250,6 +250,42 @@ console.log("__RESULT__" + JSON.stringify({{seen, replaced, fadeSeen, poolSize: 
     assert data["fadeSeen"] is True
     assert data["replaced"] is False
 
+    # 后端就绪分支必须真正执行：停止欢迎轮播、清掉计时器并跳转一次。
+    ready_script = f"""
+const vm = require("node:vm");
+const script = {json.dumps(inline)};
+const timers = new Map();
+let nextId = 1, now = 0, replaced = null;
+const note = {{hidden:true,textContent:""}};
+const makeClassList = () => {{
+  const set = new Set();
+  return {{add(n){{set.add(n);}},remove(n){{set.delete(n);}},contains(n){{return set.has(n);}}}};
+}};
+const welcome = {{textContent:"",classList:makeClassList()}};
+const sandbox = {{
+  Math,
+  Date: {{now: () => now}},
+  console,
+  fetch: () => Promise.resolve({{ok:true,status:200}}),
+  setTimeout(fn, ms) {{ const id=nextId++; timers.set(id,{{fn,due:now+(Number(ms)||0)}}); return id; }},
+  clearTimeout(id) {{ timers.delete(id); }},
+  requestAnimationFrame(fn) {{ fn(); return 1; }},
+  document: {{getElementById(id) {{ return id === "welcome" ? welcome : id === "note" ? note : null; }}}},
+  location: {{replace(url) {{ replaced = url; }}}},
+}};
+vm.runInNewContext(script, sandbox, {{filename:"desktop-splash-ready.js"}});
+setTimeout(() => {{
+  console.log("__RESULT__" + JSON.stringify({{
+    replaced, visible: welcome.classList.contains("is-visible"),
+    timers: timers.size, text: welcome.textContent,
+  }}));
+}}, 20);
+"""
+    ready = _node_script(ready_script)
+    assert ready["replaced"] == "http://127.0.0.1:8787/"
+    assert ready["visible"] is False
+    assert ready["timers"] == 0
+
 
 def test_process_spacing_and_fold_styles():
     css = _read("zd-conversation.css")

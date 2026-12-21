@@ -17,6 +17,24 @@ SCHEMA_PARSE_NOTE = (
 )
 
 
+def _clip_result_text(text: str) -> str:
+    if len(text) <= MAX_RESULT_CHARS:
+        return text
+    omitted = len(text) - MAX_RESULT_CHARS
+    return text[:MAX_RESULT_CHARS] + f"\n\n[truncated: {omitted} chars omitted]"
+
+
+def _structured_data(result: dict[str, Any]) -> dict[str, Any]:
+    """Keep ``structuredContent`` inside ToolResult.data's dict contract."""
+
+    structured = result.get("structuredContent")
+    if structured is None:
+        return {}
+    if isinstance(structured, dict):
+        return structured
+    return {"value": structured}
+
+
 def _render_call_result(result: dict[str, Any]) -> tuple[str, bool]:
     """Turn an MCP ``tools/call`` result into text the model can read.
 
@@ -28,7 +46,7 @@ def _render_call_result(result: dict[str, Any]) -> tuple[str, bool]:
     blocks = result.get("content")
     if not isinstance(blocks, list):
         serialized = json.dumps(result, ensure_ascii=False, indent=2)
-        return serialized[:MAX_RESULT_CHARS], is_error
+        return _clip_result_text(serialized), is_error
     parts: list[str] = []
     for block in blocks:
         if not isinstance(block, dict):
@@ -46,9 +64,7 @@ def _render_call_result(result: dict[str, Any]) -> tuple[str, bool]:
         else:
             parts.append(json.dumps(block, ensure_ascii=False))
     text = "\n".join(parts)
-    if len(text) > MAX_RESULT_CHARS:
-        text = text[:MAX_RESULT_CHARS] + f"\n\n[truncated: {len(text) - MAX_RESULT_CHARS} chars omitted]"
-    return text, is_error
+    return _clip_result_text(text), is_error
 
 
 class MCPListTool:
@@ -138,11 +154,13 @@ class MCPCallTool:
             return ToolResult(content=wrap_untrusted(str(exc)), is_error=True)
         text, is_error = _render_call_result(result)
         if not text:
-            return ToolResult(content="（空结果）", is_error=is_error, data=result.get("structuredContent") or {})
+            return ToolResult(
+                content="（空结果）", is_error=is_error, data=_structured_data(result),
+            )
         # MCP output is third-party data: sensitive=True means "needs approval",
         # not "trusted". Wrap every non-empty payload, including isError text.
         return ToolResult(
             content=wrap_untrusted(text),
             is_error=is_error,
-            data=result.get("structuredContent") or {},
+            data=_structured_data(result),
         )

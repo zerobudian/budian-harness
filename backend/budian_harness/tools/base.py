@@ -141,6 +141,26 @@ def _receipt_slices(text: str) -> tuple[str, str]:
     return head, tail
 
 
+def _create_private_temp(directory: Path, safe_stem: str) -> tuple[int, Path]:
+    """Create an exclusive 0600 temp file for the non-O_NOFOLLOW fallback."""
+
+    flags = (
+        os.O_WRONLY
+        | os.O_CREAT
+        | os.O_EXCL
+        | getattr(os, "O_CLOEXEC", 0)
+        | getattr(os, "O_NOFOLLOW", 0)
+    )
+    for _ in range(32):
+        candidate = directory / f".{safe_stem}.{os.urandom(8).hex()}.tmp"
+        try:
+            fd = os.open(candidate, flags, 0o600)
+        except FileExistsError:
+            continue
+        return fd, candidate
+    raise OSError("无法创建临时输出文件")
+
+
 def externalize_tool_output(
     text: str,
     *,
@@ -155,24 +175,86 @@ def externalize_tool_output(
     safe_stem = "".join(
         ch if (ch.isalnum() or ch in "-_.") else "_" for ch in stem
     ).strip("._") or "output"
+    filename = f"{safe_stem}.txt"
     path: Path | None = None
+    payload = text.encode("utf-8")
+    dir_fd: int | None = None
+    fd: int | None = None
+    temp_path: Path | None = None
+    safe_target = False
     try:
         directory.mkdir(parents=True, exist_ok=True, mode=0o700)
-        path = (directory / f"{safe_stem}.txt").resolve()
-        payload = text.encode("utf-8")
-        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-        with os.fdopen(fd, "wb") as stream:
-            stream.write(payload)
-        # 已存在的旧文件可能带着更宽的权限；O_CREAT 的 mode 不会改它。
-        os.chmod(path, stat.S_IRUSR | stat.S_IWUSR)
+        resolved_dir = directory.resolve()
+        path = resolved_dir / filename
+        flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, "O_CLOEXEC", 0)
+        nofollow = getattr(os, "O_NOFOLLOW", 0)
+        supports_dir_fd = os.open in getattr(os, "supports_dir_fd", ())
+        if supports_dir_fd and nofollow:
+            dir_fd = os.open(
+                resolved_dir,
+                os.O_RDONLY
+                | getattr(os, "O_DIRECTORY", 0)
+                | getattr(os, "O_CLOEXEC", 0),
+            )
+            fd = os.open(filename, flags | nofollow, 0o600, dir_fd=dir_fd)
+            info = os.fstat(fd)
+            if not stat.S_ISREG(info.st_mode):
+                raise OSError(f"输出目标不是普通文件：{path}")
+            # From here on the fd is known to reference a regular output file
+            # opened without following a final symlink; only this path may be
+            # cleaned up if writing fails.
+            safe_target = True
+            stream = os.fdopen(fd, "wb")
+            fd = None
+            with stream:
+                stream.write(payload)
+                # 已存在的旧文件可能带着更宽的权限；O_CREAT 的 mode 不会改它。
+                if hasattr(os, "fchmod"):
+                    os.fchmod(stream.fileno(), stat.S_IRUSR | stat.S_IWUSR)
+                else:
+                    os.chmod(path, stat.S_IRUSR | stat.S_IWUSR)
+        else:
+            # 无 dir_fd/O_NOFOLLOW 的平台不能对最终路径直接 O_TRUNC：
+            # 先独占创建私有临时文件，写完并设权后再原子 replace。
+            # replace 替换符号链接本身而不跟随，因此不会碰到受害者文件。
+            fd, temp_path = _create_private_temp(resolved_dir, safe_stem)
+            stream = os.fdopen(fd, "wb")
+            fd = None
+            with stream:
+                stream.write(payload)
+                if hasattr(os, "fchmod"):
+                    os.fchmod(stream.fileno(), stat.S_IRUSR | stat.S_IWUSR)
+                else:
+                    os.chmod(temp_path, stat.S_IRUSR | stat.S_IWUSR)
+            os.replace(temp_path, path)
+            temp_path = None
     except OSError:
         # 半截文件没有被任何事件引用，清掉，避免留下不可读的残骸。
-        if path is not None:
+        if fd is not None:
             try:
-                path.unlink(missing_ok=True)
+                os.close(fd)
+            except OSError:
+                pass
+        if safe_target and path is not None:
+            try:
+                if dir_fd is not None and os.unlink in os.supports_dir_fd:
+                    os.unlink(filename, dir_fd=dir_fd)
+                else:
+                    path.unlink(missing_ok=True)
+            except OSError:
+                pass
+        elif temp_path is not None:
+            try:
+                temp_path.unlink(missing_ok=True)
             except OSError:
                 pass
         return None
+    finally:
+        if dir_fd is not None:
+            try:
+                os.close(dir_fd)
+            except OSError:
+                pass
     assert path is not None
     return ExternalizedOutput(
         receipt=build_output_receipt(text, len(text), path=path),

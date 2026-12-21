@@ -94,19 +94,35 @@ async def test_bus_integration_budgets_stalled_subscriber():
     bus = EventBus()
     stalled = bus.subscribe("ses_stalled")
     active = bus.subscribe("ses_stalled")
-    total = 0
-    for _ in range(8):
-        event = _event(1_200_000)  # 每条 ~1.2MB，8 条 ~9.6MB > 8MB 预算
-        bus.publish("ses_stalled", event)
-        total += _size(event)
-    assert total > stalled._max_bytes  # 确实灌了超过预算的量
-    assert stalled.dropped_events > 0, "停滞订阅者必须触发丢最旧"
-    assert stalled._bytes <= stalled._max_bytes
-    # 活跃消费者正常收到事件且是字典
-    first = await asyncio.wait_for(active.get(), timeout=1)
-    assert isinstance(first, dict)
-    bus.unsubscribe("ses_stalled", stalled)
-    bus.unsubscribe("ses_stalled", active)
+    try:
+        total = 0
+        count = 8
+        for index in range(count):
+            # 每条 ~1.2MB，8 条 ~9.6MB > 8MB 预算；每条内容唯一以校验顺序与完整性。
+            event = _event(1_200_000)
+            event["seq"] = index + 1
+            event["data"]["content"] = f"{index}:" + "x" * 1_200_000
+            total += _size(event)
+            bus.publish("ses_stalled", event)
+            received = await asyncio.wait_for(active.get(), timeout=1)
+            assert isinstance(received, dict)
+            assert received["seq"] == index + 1, f"活跃订阅者顺序错乱：{received.get('seq')}"
+            assert received["data"]["content"] == event["data"]["content"], "活跃订阅者收到损坏内容"
+            assert active.dropped_events == 0 and active._bytes == 0
+        assert total > stalled._max_bytes  # 确实灌了超过预算的量
+        assert stalled.dropped_events > 0, "停滞订阅者必须触发丢最旧"
+        assert stalled._bytes <= stalled._max_bytes
+        remaining = []
+        while not stalled.empty():
+            remaining.append(stalled.get_nowait())
+        remaining_seqs = [item.get("seq") for item in remaining]
+        assert remaining_seqs == list(range(count - len(remaining) + 1, count + 1)), remaining_seqs
+        assert stalled.dropped_events == count - len(remaining)
+        assert stalled._bytes == 0
+        assert active.dropped_events == 0
+    finally:
+        bus.unsubscribe("ses_stalled", stalled)
+        bus.unsubscribe("ses_stalled", active)
 
 
 @pytest.mark.asyncio

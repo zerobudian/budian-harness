@@ -48,10 +48,12 @@ def test_sync_merges_and_never_drops_entitled_models(tmp_path, monkeypatch):
             models=[
                 ModelConfig(id="claude-haiku-5-5", name="Claude Haiku 5.5", context=1000,
                             efforts=["low"], default_effort="low",
-                            protocol="anthropic-messages"),
+                            protocol="anthropic-messages", enabled=False,
+                            native_search=True, economy_context=True),
                 ModelConfig(id="deepseek-v4.1-flash", name="old name", context=1000,
                             efforts=["low"], default_effort="low",
-                            protocol="openai-chat"),
+                            protocol="openai-chat", enabled=False, native_search=True,
+                            economy_context=True),
             ],
         ), api_key="test-key")
 
@@ -63,6 +65,21 @@ def test_sync_merges_and_never_drops_entitled_models(tmp_path, monkeypatch):
         assert ids == ["claude-haiku-5-5", "deepseek-v4.1-flash", "glm-5.4"]
         assert data["provider"]["models"][1]["name"] == "DeepSeek V4.1 Flash"
         assert data["provider"]["models"][1]["image"] is True
+        assert data["provider"]["models"][0]["enabled"] is False
+        assert data["provider"]["models"][0]["protocol"] == "anthropic-messages"
+        assert data["provider"]["models"][0]["efforts"] == ["low"]
+        assert data["provider"]["models"][0]["default_effort"] == "low"
+        assert data["provider"]["models"][0]["native_search"] is True
+        assert data["provider"]["models"][0]["economy_context"] is True
+        # 命中目录的模型：更新元数据，但用户开关/保留字段及默认 effort 不能丢。
+        assert data["provider"]["models"][1]["enabled"] is False
+        assert data["provider"]["models"][1]["native_search"] is True
+        assert data["provider"]["models"][1]["economy_context"] is True
+        assert data["provider"]["models"][1]["efforts"] == ["low", "high", "max"]
+        assert data["provider"]["models"][1]["default_effort"] == "low"
+        assert data["provider"]["models"][1]["protocol"] == "openai-chat"
+        # 新目录追加项保持启用。
+        assert data["provider"]["models"][2]["enabled"] is True
         assert data["added"] == ["glm-5.4"]
         assert "claude-haiku-5-5" not in data["updated"]
 

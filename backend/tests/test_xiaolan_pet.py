@@ -345,10 +345,13 @@ function makeEnv(options) {
 
   // Desktop boot with enabled=true restores the pet window automatically.
   const restoredStore = JSON.stringify({ enabled: true, size: 104, bubble: true, reduceMotion: null, sleepAfter: 180000, x: 50, y: 60 });
-  const restored = makeEnv({ desktop: true });
-  restored.store.set('budian.xiaolanPet.v1', restoredStore);
-  // Re-run init path is not called after module load in makeEnv; verify explicit host read instead.
-  result.restoredStored = restored.env.xiaolanPetHost.getSettings();
+  const restored = makeEnv({ desktop: true, stored: { 'budian.xiaolanPet.v1': restoredStore } });
+  await Promise.resolve();
+  result.restored = {
+    settings: restored.env.xiaolanPetHost.getSettings(),
+    opened: restored.invoked.find((entry) => entry[0] === 'xiaolan_open') || null,
+    closed: restored.invoked.some((entry) => entry[0] === 'xiaolan_close'),
+  };
 
   // Event mapping and ask persistence.
   const events = makeEnv({ desktop: true });
@@ -440,10 +443,14 @@ def test_xiaolan_host_behavior():
     assert data["desktop"]["stored"]["enabled"] is False
     assert data["desktop"]["stored"]["size"] == 72
 
-    assert data["restoredStored"] == {
+    assert data["restored"]["settings"] == {
         "enabled": True, "size": 72, "bubble": True, "reduceMotion": None,
         "sleepAfter": 180000, "x": 50, "y": 60,
     }
+    assert data["restored"]["opened"] == [
+        "xiaolan_open", {"size": 72, "x": 50, "y": 60},
+    ]
+    assert data["restored"]["closed"] is False
 
     states1 = [c["value"] for c in data["events"]["m1"] if c["type"] == "state"]
     assert states1 == ["thinking", "coding"]

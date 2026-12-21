@@ -4,9 +4,10 @@
 #   test.sh              → pytest 全量 + 浏览器 E2E 全套件（默认，交付前跑这个）
 #   test.sh <pytest 参数> → 只跑 pytest（旧行为，调试用）
 #   SKIP_E2E=1 test.sh    → 只跑 pytest
+#   BUDIAN_E2E_ALLOW_SKIP=1 test.sh → E2E 依赖缺失时显式 SKIP 放行
 #
 # E2E 由 scripts/test-e2e.sh 驱动：自动起隔离 mock 后端，绝不动用户在 8787 的实例；
-# node/Chromium 缺失时会打印 SKIP 并放行（裸环境不硬失败）。
+# node/Chromium 缺失时默认失败（非 0），需要显式 opt-out 才会 SKIP，避免 CI 假绿。
 set -eu
 
 script_dir=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
@@ -34,6 +35,7 @@ if command -v node >/dev/null 2>&1; then
   node scripts/test-provider-key-guard.mjs
   node scripts/test-send-control.mjs
   node scripts/test-scroll-follow.mjs
+  node scripts/test-website-routing.mjs
 else
   echo "SKIP: frontend contracts require node"
 fi

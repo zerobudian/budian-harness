@@ -10,7 +10,11 @@
   let activeSessionId = null;
   let eventVersion = 0;
   let errorTimer = 0;
-  let dragOrSizePending = false;
+  let sizeSyncInFlight = false;
+  let pendingPetSize = null;
+  let snapshotActive = null;
+  let snapshotPending = false;
+  let snapshotRequest = 0;
   const WEB_PET_ID = 'xiaolanWebPet';
   const WEB_PET_MARGIN = 24;
   const WEB_PET_PAGE = '/xiaolan/index.html?web=1&v=20261217b';
@@ -241,7 +245,10 @@
   function applyChange(prev, next) {
     const invoke = tauriInvoke();
     if (next.enabled !== prev.enabled) {
-      if (next.enabled) openPet();
+      if (next.enabled) {
+        openPet();
+        if (activeSessionId) refreshSnapshot(activeSessionId);
+      }
       else closePet();
       return;
     }
@@ -251,11 +258,27 @@
         setWebPetSize(next);
         return;
       }
-      if (!dragOrSizePending) {
-        dragOrSizePending = true;
-        invoke('xiaolan_set_size', { size: next.size }).catch(() => {}).then(() => { dragOrSizePending = false; });
-      }
+      syncNativePetSize(next.size);
     }
+  }
+
+  function syncNativePetSize(size) {
+    const invoke = tauriInvoke();
+    if (!invoke) return;
+    if (sizeSyncInFlight) {
+      pendingPetSize = size;
+      return;
+    }
+    sizeSyncInFlight = true;
+    invoke('xiaolan_set_size', { size }).catch(() => {}).then(() => {
+      sizeSyncInFlight = false;
+      const queued = pendingPetSize;
+      pendingPetSize = null;
+      const latest = readSettings();
+      if (!latest.enabled) return;
+      const desired = latest.size !== size ? latest.size : (queued !== null ? queued : size);
+      if (desired !== size) syncNativePetSize(desired);
+    });
   }
 
   function writeSettings(patch, options) {
@@ -280,16 +303,53 @@
     emit();
   }
 
+  function affectsSnapshot(type) {
+    switch (type) {
+      case 'run.started':
+      case 'run.completed':
+      case 'run.failed':
+      case 'run.interrupted':
+      case 'run.cancelled':
+      case 'question.asked':
+      case 'question.answered':
+      case 'question.timeout':
+      case 'approval.requested':
+      case 'approval.resolved':
+      case 'agent.spawned':
+      case 'agent.completed':
+      case 'agent.failed':
+      case 'agent.killed':
+      case 'user.message':
+      case 'shell.background.started':
+      case 'shell.background.completed':
+        return true;
+      default:
+        return false;
+    }
+  }
+
   async function refreshSnapshot(sid) {
     if (!sid || sid !== activeSessionId) return;
     const version = eventVersion;
+    if (snapshotActive && snapshotActive.sid === sid) {
+      if (snapshotActive.version === version) return;
+      snapshotPending = true;
+      return;
+    }
+    snapshotPending = false;
+    const token = ++snapshotRequest;
+    snapshotActive = { sid, version, token };
+    let retry = false;
     try {
       const response = await fetch('/api/sessions/' + encodeURIComponent(sid) + '/pet-state', {
         headers: { Accept: 'application/json' },
         cache: 'no-store'
       });
-      if (!response.ok || sid !== activeSessionId || version !== eventVersion) return;
+      if (!response.ok || sid !== activeSessionId) return;
+      if (version !== eventVersion) { retry = true; return; }
       const data = await response.json();
+      if (sid !== activeSessionId) return;
+      if (version !== eventVersion) { retry = true; return; }
       runtime.activeRun = Boolean(data.active_run_id);
       runtime.pendingApprovals = Number(data.pending_approvals) || 0;
       runtime.pendingQuestions = Number(data.pending_questions) || 0;
@@ -298,6 +358,15 @@
       runtime.base = data.state === 'ask' ? 'ask' : (data.state === 'thinking' ? 'thinking' : 'idle');
       sendSnapshot();
     } catch (_) { /* 后端不可用时保留事件状态 */ }
+    finally {
+      if (snapshotActive && snapshotActive.token === token) {
+        snapshotActive = null;
+        if (sid === activeSessionId && (retry || snapshotPending)) {
+          snapshotPending = false;
+          refreshSnapshot(sid);
+        }
+      }
+    }
   }
 
   function selectSession(sid) {
@@ -326,9 +395,9 @@
   function onHostEvent(sid, event, meta) {
     if (!sid || sid !== activeSessionId || !event || !event.type) return;
     const replaying = !!(meta && meta.replaying);
-    if (!replaying) eventVersion += 1;
     const type = event.type;
     const data = event.data || {};
+    if (affectsSnapshot(type)) eventVersion += 1;
     const active = readSettings().enabled;
     if (!active || replaying) {
       // 回放期间只累积内部状态；replay.completed 后由宿主发一次静态快照，绝不重放撒花/爱心/临时态。
@@ -428,6 +497,9 @@
       case 'assistant.delta':
         if (runtime.base !== 'ask') runtime.base = 'coding';
         break;
+      case 'assistant.reasoning.delta':
+        if (runtime.base !== 'ask') runtime.base = 'thinking';
+        break;
       case 'agent.spawned':
         runtime.agents += 1;
         break;
@@ -460,6 +532,9 @@
         runtime.base = runtime.pendingApprovals + runtime.pendingQuestions > 0 ? 'ask' : 'idle';
         break;
       case 'shell.background.completed':
+        if (runtime.base !== 'ask') runtime.base = 'thinking';
+        break;
+      case 'tool.result':
         if (runtime.base !== 'ask') runtime.base = 'thinking';
         break;
       default:

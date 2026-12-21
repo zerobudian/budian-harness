@@ -6,7 +6,7 @@
 
 轻量、把 Agent 与底层一起优化到极致的本地运行时。
 
-当前界面版本：**1.2.5-1221**
+当前界面版本：**1.2.7-1221**
 
 - **模型效率** — 提示差量更新、压缩交接、按模型 384K 模式。
 - **工具安全** — 真实执行、可审批、可中断、可回放。
@@ -26,7 +26,7 @@ cd budian-harness
 BUDIAN_HTTPS=1 ./start.sh
 ```
 
-一个脚本完成首次环境安装、准备内置浏览器 CLI、启动后端并自动打开浏览器（默认 `http://127.0.0.1:8787`）。默认使用页面里配置的供应商（router 模式，首次请按引导配置供应商和 Key）；`real` 与默认相同，仍可显式指定；`mock` 显式离线，即使本机已存 Key 也不会切到真实 API。`BUDIAN_DATA_DIR`（默认 `backend/.runtime`）、`BUDIAN_HOST`、`BUDIAN_PORT` 可覆盖数据目录和监听地址；`BUDIAN_HTTPS=1` 启用内网 CA 的 HTTPS（服务器仍监听同一端口，协议整体切换为 HTTPS）；`start.sh` 默认监听 `0.0.0.0`，直接运行 CLI 默认只监听 `127.0.0.1`。
+一个脚本完成首次环境安装、准备内置浏览器 CLI、启动后端并自动打开浏览器（默认 `http://127.0.0.1:8787`）。默认使用页面里配置的供应商（router 模式，首次请按引导配置供应商和 Key）；`real` 与默认相同，仍可显式指定；`mock` 显式离线，即使本机已存 Key 也不会切到真实 API。`BUDIAN_DATA_DIR`（默认 `backend/.runtime`）、`BUDIAN_HOST`、`BUDIAN_PORT` 可覆盖数据目录和监听地址；`BUDIAN_HTTPS=1` 启用内网 CA 的 HTTPS（服务器仍监听同一端口，协议整体切换为 HTTPS）；`start.sh` 默认监听 `0.0.0.0`，直接运行 CLI 与桌面端 App 启动的 sidecar 默认只监听 `127.0.0.1`（桌面端仅显式设置 `BUDIAN_HOST` 才开放局域网，且仍需应用内开启局域网共享并配对）。
 
 ## 能力
 
@@ -67,6 +67,25 @@ BUDIAN_HTTPS=1 ./start.sh
 
 这是面向局域网的内网 CA 方案，不是公网受信任证书；Windows/macOS 桌面端自带的 sidecar 仍按默认 HTTP 启动，需要 HTTPS 时请用上述 Web 启动方式。
 
+## 桌面客户端与 sidecar 构建
+
+桌面客户端（Tauri 2）的构建路径与验收清单见 [`docs/desktop.md`](docs/desktop.md)；CI 由 `.github/workflows/desktop-build.yml` 在 macOS arm64 / Intel、Windows、Linux 四端构建并校验产物 checksum。
+
+```sh
+# ① 在目标平台生成 onedir sidecar：src-tauri/binaries/budian-harness-sidecar/
+./desktop/build-sidecar.sh
+
+# ② 再用 Tauri CLI 打包桌面安装包（Linux 产物在 bundle/deb/）
+cargo tauri build
+```
+
+构建环境要求：
+
+- Python 3.12+（可用 `PYTHON` 指定解释器）：`build-sidecar.sh` 在临时 venv 中安装 PyInstaller 与后端依赖，并把 `dist/` 前端与固定版本 `agent-browser` CLI 一并打进 sidecar。
+- Node.js 22+（含 `npm`）：构建 sidecar 时用于安装固定版本的 `agent-browser` 原生 CLI。
+- Rust stable 与 Tauri 2 CLI（`cargo install tauri-cli --version '^2'`）；macOS 需 Xcode Command Line Tools（`install_name_tool` / `codesign`），Linux 需 `libwebkit2gtk-4.1-dev`、`libxdo-dev`、`libssl-dev`、`libayatana-appindicator3-dev`、`librsvg2-dev` 与 `objdump`（`binutils`）。
+- 每个平台在目标平台上分别构建（不跨平台复用 sidecar）；缺 sidecar 或未把 `dist/` 打入时，桌面窗口会无后端可启动或首页 404 白屏。
+
 ## 性能
 
 | 指标 | 优化前 | 现在 | 倍率 |
@@ -83,6 +102,12 @@ BUDIAN_HTTPS=1 ./start.sh
 数据来源：[`docs/optimization-report.md`](docs/optimization-report.md)；验收记录见 [`docs/ui-qa/final-qa-report.md`](docs/ui-qa/final-qa-report.md)。
 
 ## 更新日志
+
+### 1.2.7-1221
+
+- 完成 340 个文件、114,156 行第一方代码的逐行审计，处理 201 项审计发现，并额外修复 2 个由加强回归暴露的源缺陷（已完成运行的取消幂等、调度参数严格整数校验）。
+- 集中修复安全审批、工具/Shell/MCP/浏览器边界、流式协议与用量、运行时取消与清理、存储/更新可靠性、桌面 CSP 与前端状态/布局等问题，并修复大量假绿测试、补齐回归测试。
+- 版本统一为 1.2.7-1221，macOS arm64 / Intel、Windows、Linux 四端构建同步更新。
 
 ### 1.2.5-1221
 

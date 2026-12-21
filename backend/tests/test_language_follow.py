@@ -42,9 +42,11 @@ def test_system_prompt_language_lines():
     assert "Current language: English" in en
     assert "当前语言：中文（简体）" not in en
     # 语言行不改变其余基础纪律。
-    assert zh.replace("当前语言：中文（简体）", "X") .split("X")[0] == en.replace(
-        "Current language: English (the user's interface language is English; reply in English by default unless the user writes Chinese).", "X"
-    ).split("X")[0]
+    import re
+
+    zh_norm = re.sub(r"当前语言：中文（简体）", "<LANG>", zh)
+    en_norm = re.sub(r"Current language: English[^\n]*", "<LANG>", en)
+    assert zh_norm == en_norm
 
 
 @pytest.mark.asyncio
@@ -54,8 +56,8 @@ async def test_message_language_reaches_system_prompt():
         provider = Scripted()
         runtime = _runtime(tmp, provider)
         sid = runtime.store.create_session(title="lang", workspace=str(tmp), mode="full")["id"]
-        await runtime.start_run(sid, text="hello", model="m", effort="high", mode="full", language="en")
-        await asyncio.sleep(0.3)
+        result = await runtime.start_run(sid, text="hello", model="m", effort="high", mode="full", language="en")
+        await asyncio.wait_for(runtime._tasks[result["run"]["id"]], 5)
         await runtime.shutdown()
         system = provider.requests[0].messages[0].content
         assert "Current language: English" in system
@@ -73,8 +75,14 @@ async def test_language_persists_for_synthetic_continuation():
             "goal_id": "g1", "text": "finish delivery", "status": "active",
         })
         # 用户消息带 en → 记入会话语言；随后自动续跑（synthetic）必须沿用。
-        await runtime.start_run(sid, text="begin", model="m", effort="high", mode="full", language="en")
-        await asyncio.sleep(1.0)
+        result = await runtime.start_run(sid, text="begin", model="m", effort="high", mode="full", language="en")
+        await asyncio.wait_for(runtime._tasks[result["run"]["id"]], 5)
+        deadline = asyncio.get_running_loop().time() + 5
+        while len(provider.requests) < 2 and asyncio.get_running_loop().time() < deadline:
+            await asyncio.sleep(0.01)
+        for task in list(runtime._tasks.values()):
+            if not task.done():
+                await asyncio.wait_for(task, 5)
         await runtime.shutdown()
         assert len(provider.requests) >= 2, f"continuation not started: {len(provider.requests)}"
         cont = provider.requests[-1].messages[0].content
@@ -92,12 +100,21 @@ async def test_child_agent_inherits_parent_language():
         spawned = await runtime.spawn_agent(
             sid, name="scanner", description="scan", prompt="scan the repo", permission="read-only",
         )
-        await asyncio.sleep(0.5)
+        child_id = spawned["agent_id"]
+        deadline = asyncio.get_running_loop().time() + 5
+        while asyncio.get_running_loop().time() < deadline:
+            child_requests = [r for r in provider.requests if r.session_id == child_id]
+            if child_requests and any(
+                e["type"] == "run.completed" for e in runtime.store.all_events(child_id)
+            ):
+                break
+            await asyncio.sleep(0.01)
         await runtime.shutdown()
-        child_systems = [r.messages[0].content for r in provider.requests[1:]]
-        assert child_systems, "child run did not start"
-        assert "Current language: English" in child_systems[0]
-        assert "只读" in child_systems[0] or "read-only" in child_systems[0].lower()
+        child_requests = [r for r in provider.requests if r.session_id == child_id]
+        assert child_requests, "child run did not start"
+        child_system = child_requests[0].messages[0].content
+        assert "Current language: English" in child_system
+        assert "只读" in child_system or "read-only" in child_system.lower()
 
 
 @pytest.mark.asyncio
@@ -249,8 +266,8 @@ def test_zh_default_unchanged_without_language():
         async def main():
             runtime = _runtime(tmp, provider)
             sid = runtime.store.create_session(title="zh", workspace=str(tmp), mode="full")["id"]
-            await runtime.start_run(sid, text="你好", model="m", effort="high", mode="full")
-            await asyncio.sleep(0.3)
+            result = await runtime.start_run(sid, text="你好", model="m", effort="high", mode="full")
+            await asyncio.wait_for(runtime._tasks[result["run"]["id"]], 5)
             await runtime.shutdown()
             return provider.requests[0].messages[0].content
 

@@ -46,6 +46,60 @@
   }
 
   const originalOpen = typeof window.open === "function" ? window.open.bind(window) : null;
+
+  function navigateBlankPopup(next, target, features) {
+    const raw = String(next === null || next === undefined ? "" : next).trim();
+    if (!raw || raw.toLowerCase() === "about:blank") return;
+    const dest = externalHttpUrl(raw);
+    if (dest) {
+      openExternal(dest);
+      return;
+    }
+    // 同源或非 http 导航不交给系统浏览器；保持与直接 window.open 一致的回退。
+    if (originalOpen) {
+      try { originalOpen(String(next), target, features); } catch (_) {}
+    }
+  }
+
+  function createBlankPopup(target, features) {
+    let closed = false;
+    const popupDocument = {
+      readyState: "complete",
+      title: "",
+      open() { return popupDocument; },
+      close() {},
+      write() {},
+      writeln() {},
+      body: { innerHTML: "", textContent: "", appendChild() {} },
+      documentElement: {},
+    };
+    const popupLocation = {
+      get href() { return "about:blank"; },
+      set href(next) { navigateBlankPopup(next, target, features); },
+      replace(next) { navigateBlankPopup(next, target, features); },
+      assign(next) { navigateBlankPopup(next, target, features); },
+      toString() { return "about:blank"; },
+    };
+    const popup = {
+      get closed() { return closed; },
+      opener: null,
+      focus() {},
+      blur() {},
+      close() { closed = true; },
+      document: popupDocument,
+    };
+    Object.defineProperty(popup, "location", {
+      enumerable: true,
+      configurable: true,
+      get() { return popupLocation; },
+      set(next) { navigateBlankPopup(next, target, features); },
+    });
+    popup.window = popup;
+    popup.self = popup;
+    popupDocument.defaultView = popup;
+    return popup;
+  }
+
   window.open = function (url, target, features) {
     const href = externalHttpUrl(url);
     if (href) {
@@ -56,14 +110,7 @@
     if (raw === "" || raw === "about:blank") {
       // about:blank 通常会被紧接着定位到真正的目标；返回轻量替身，把
       // location.replace/assign 交给系统浏览器，避免把桌面窗口导航走。
-      return {
-        closed: false,
-        opener: null,
-        location: {
-          replace(next) { const dest = externalHttpUrl(next); if (dest) openExternal(dest); },
-          assign(next) { const dest = externalHttpUrl(next); if (dest) openExternal(dest); },
-        },
-      };
+      return createBlankPopup(target, features);
     }
     return originalOpen ? originalOpen(url, target, features) : null;
   };

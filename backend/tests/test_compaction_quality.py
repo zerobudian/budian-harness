@@ -55,7 +55,8 @@ def test_compaction_keeps_image_paths_in_the_handoff():
     ]
     for i in range(4, 8):
         assert f'[Image reference] "/tmp/image-{i}.png"' not in result.summary
-    assert '[Image reference] "/tmp/image-0.png"' in result.summary
+    for i in range(4):
+        assert f'[Image reference] "/tmp/image-{i}.png"' in result.summary
 
 
 def test_compaction_ratio_and_recovery_accuracy():
@@ -89,8 +90,8 @@ def test_compaction_ratio_and_recovery_accuracy():
     summary = result.summary
     assert "把压缩率做成可量化的验收项" in summary, "goal 文本未进摘要"
     assert "量化压缩率" in summary, "plan 项未进摘要"
-    assert "app.py" in summary and "15" in summary and "3" in summary, "文件 +15/−3 未进摘要"
-    assert "1200" in summary, "思考时长未进摘要"
+    assert "path=app.py" in summary and "+15 -3" in summary, "文件 +15/-3 未进摘要"
+    assert "1200 ms" in summary, "思考时长未进摘要"
 
     # --- 4) 工具产出以摘要形式保留，并带 trace 回读标记 ---
     assert "[trace:" in result.summary, "工具产出缺少 [trace:] 回读标记"

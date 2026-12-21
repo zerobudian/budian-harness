@@ -113,14 +113,19 @@ async function loadModels() {
 }
 
 async function newSession() {
-  if (ws) { ws.close(); ws = null; }
-  $('log').innerHTML = '';
-  lastSeq = 0; seen.clear(); activeAssistant = null;
   try {
     const data = await api('/api/sessions', {method: 'POST', body: JSON.stringify({
       title: 'Playground', workspace: $('workspace').value, mode: $('mode').value,
       model: $('model').value, effort: $('effort').value,
     })});
+    if (ws) {
+      const previousWs = ws;
+      ws = null;
+      previousWs.onopen = previousWs.onclose = previousWs.onerror = previousWs.onmessage = null;
+      previousWs.close();
+    }
+    $('log').innerHTML = '';
+    lastSeq = 0; seen.clear(); activeAssistant = null;
     sessionId = data.id;
     setStatus('会话已创建', 'ok');
     connect();
@@ -235,8 +240,10 @@ function questionCard(data) {
 }
 
 async function send() {
-  const text = $('text').value.trim();
+  const draft = $('text').value;
+  const text = draft.trim();
   if (!text || !sessionId) return;
+  const previousAssistant = activeAssistant;
   $('text').value = '';
   activeAssistant = null;
   try {
@@ -245,6 +252,8 @@ async function send() {
     })});
     if (data.queued) addTool('消息已排队，将在本轮结束后发出');
   } catch (err) {
+    if (!$('text').value) $('text').value = draft;
+    if (activeAssistant === null) activeAssistant = previousAssistant;
     add(`发送失败：${esc(err.message)}`, 'err');
   }
 }

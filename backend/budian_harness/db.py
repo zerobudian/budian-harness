@@ -1,10 +1,11 @@
 from __future__ import annotations
 
+import re
 import sqlite3
 import threading
 from pathlib import Path
 
-SCHEMA_VERSION = 5
+SCHEMA_VERSION = 6
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS sessions (
@@ -140,7 +141,7 @@ CREATE TABLE IF NOT EXISTS workspace_worktrees (
     session_id TEXT,
     parent_session_id TEXT,
     repo_root TEXT NOT NULL,
-    path TEXT NOT NULL UNIQUE,
+    path TEXT NOT NULL,
     branch TEXT NOT NULL,
     base_commit TEXT NOT NULL,
     base_tree TEXT NOT NULL,
@@ -153,6 +154,8 @@ CREATE INDEX IF NOT EXISTS idx_worktrees_session
     ON workspace_worktrees(session_id);
 CREATE INDEX IF NOT EXISTS idx_worktrees_parent
     ON workspace_worktrees(parent_session_id);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_worktrees_path_active
+    ON workspace_worktrees(path) WHERE status != 'removed';
 
 CREATE TABLE IF NOT EXISTS assignments (
     id TEXT PRIMARY KEY,
@@ -344,6 +347,7 @@ def init_db(db_path: Path) -> None:
     conn = connect(db_path)
     try:
         conn.execute("PRAGMA journal_mode=WAL")
+        prior_version = _read_schema_version(conn)
         _backup_before_migration(conn, db_path)
         conn.executescript(SCHEMA)
         existing = {row["name"] for row in conn.execute("PRAGMA table_info(sessions)")}
@@ -365,14 +369,108 @@ def init_db(db_path: Path) -> None:
         for column, ddl in (("interval_hours", "INTEGER"), ("at_minute", "INTEGER")):
             if column not in schedule_columns:
                 conn.execute(f"ALTER TABLE schedules ADD COLUMN {column} {ddl}")
+        if prior_version is None or prior_version < SCHEMA_VERSION:
+            _migrate_worktrees_path_unique(conn)
+        meta_version = SCHEMA_VERSION
+        if prior_version is not None and prior_version > SCHEMA_VERSION:
+            # An older app opening a newer database must not downgrade the
+            # recorded schema version; keep the newer marker intact.
+            meta_version = prior_version
         conn.execute(
             "INSERT INTO meta(key, value) VALUES('schema_version', ?) "
             "ON CONFLICT(key) DO UPDATE SET value=excluded.value",
-            (str(SCHEMA_VERSION),),
+            (str(meta_version),),
         )
         conn.commit()
     finally:
         conn.close()
+
+
+def _read_schema_version(conn: sqlite3.Connection) -> int | None:
+    try:
+        row = conn.execute(
+            "SELECT value FROM meta WHERE key='schema_version'"
+        ).fetchone()
+    except sqlite3.Error:
+        return None
+    if row is None:
+        return None
+    try:
+        return int(row[0])
+    except (TypeError, ValueError):
+        return None
+
+
+def _migrate_worktrees_path_unique(conn: sqlite3.Connection) -> None:
+    """Replace the legacy inline ``UNIQUE(path)`` with a partial unique index.
+
+    Removed worktrees are retained for audit, but their deterministic path must
+    be reusable by a new row once the old worktree has been removed.
+    """
+
+    row = conn.execute(
+        "SELECT sql FROM sqlite_master WHERE type='table' AND name='workspace_worktrees'"
+    ).fetchone()
+    if row is None:
+        return
+    ddl = row["sql"] or ""
+    legacy_unique = bool(
+        re.search(r"\bpath\s+TEXT\s+NOT\s+NULL\s+UNIQUE\b", ddl, re.IGNORECASE)
+        or re.search(r"UNIQUE\s*\(\s*path\s*\)", ddl, re.IGNORECASE)
+    )
+    if not legacy_unique:
+        return
+    columns = (
+        "id, project_id, project_root_id, session_id, parent_session_id, "
+        "repo_root, path, branch, base_commit, base_tree, status, "
+        "created_at, updated_at, removed_at"
+    )
+    if conn.in_transaction:
+        conn.commit()
+    conn.execute("BEGIN IMMEDIATE")
+    try:
+        conn.execute(
+            "CREATE TABLE workspace_worktrees__v6 ("
+            "id TEXT PRIMARY KEY, "
+            "project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE, "
+            "project_root_id TEXT NOT NULL REFERENCES project_roots(id) ON DELETE CASCADE, "
+            "session_id TEXT, "
+            "parent_session_id TEXT, "
+            "repo_root TEXT NOT NULL, "
+            "path TEXT NOT NULL, "
+            "branch TEXT NOT NULL, "
+            "base_commit TEXT NOT NULL, "
+            "base_tree TEXT NOT NULL, "
+            "status TEXT NOT NULL DEFAULT 'creating', "
+            "created_at TEXT NOT NULL, "
+            "updated_at TEXT NOT NULL, "
+            "removed_at TEXT)"
+        )
+        conn.execute(
+            f"INSERT INTO workspace_worktrees__v6 ({columns}) "
+            f"SELECT {columns} FROM workspace_worktrees"
+        )
+        conn.execute("DROP TABLE workspace_worktrees")
+        conn.execute(
+            "ALTER TABLE workspace_worktrees__v6 RENAME TO workspace_worktrees"
+        )
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_worktrees_session "
+            "ON workspace_worktrees(session_id)"
+        )
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_worktrees_parent "
+            "ON workspace_worktrees(parent_session_id)"
+        )
+        conn.execute(
+            "CREATE UNIQUE INDEX IF NOT EXISTS idx_worktrees_path_active "
+            "ON workspace_worktrees(path) WHERE status != 'removed'"
+        )
+    except BaseException:
+        conn.rollback()
+        raise
+    else:
+        conn.commit()
 
 
 def _backup_before_migration(conn: sqlite3.Connection, db_path: Path) -> None:

@@ -8,6 +8,7 @@ if TYPE_CHECKING:  # pragma: no cover - typing only
     import httpx
 
 from .base import ChatRequest, Chunk, ProviderError
+from .effort import is_opencode_go_base_url
 
 
 def _content_text(value: Any) -> str:
@@ -87,7 +88,7 @@ class OpenAIChatProvider:
             "User-Agent": self.user_agent,
         }
         # 该头是 OpenCode Go 的客户端要求；其它端点（如 DeepSeek）不发送。
-        if "opencode.ai" in str(getattr(self, "base_url", "")):
+        if is_opencode_go_base_url(self.base_url):
             headers["x-opencode-session"] = session_id
         if self.api_key:
             headers["Authorization"] = f"Bearer {self.api_key}"
@@ -185,6 +186,8 @@ class OpenAIChatProvider:
                         retryable=retryable,
                     )
 
+                finish_reason: str | None = None
+                completed = False
                 async for line in response.aiter_lines():
                     if not line:
                         continue
@@ -196,7 +199,9 @@ class OpenAIChatProvider:
                     if not payload:
                         continue
                     if payload == "[DONE]":
-                        yield Chunk(type="done")
+                        if not completed:
+                            completed = True
+                            yield Chunk(type="done", finish_reason=finish_reason)
                         return
                     try:
                         event = json.loads(payload)
@@ -219,9 +224,9 @@ class OpenAIChatProvider:
                         continue
                     choice = choices[0] or {}
                     delta = choice.get("delta") or choice.get("message") or {}
-                    finish_reason = choice.get("finish_reason")
-                    if finish_reason:
-                        yield Chunk(type="done", finish_reason=finish_reason)
+                    choice_finish_reason = choice.get("finish_reason")
+                    if choice_finish_reason:
+                        finish_reason = choice_finish_reason
 
                     reasoning = delta.get("reasoning_content") or delta.get("reasoning")
                     if isinstance(reasoning, str) and reasoning:
@@ -236,6 +241,17 @@ class OpenAIChatProvider:
                         for call in tool_calls:
                             if isinstance(call, dict):
                                 yield Chunk(type="tool_call", tool_call=call)
+                if not completed:
+                    if finish_reason is not None:
+                        # Some compatible gateways omit [DONE] once they have
+                        # sent a finish_reason; treat that as a clean terminal.
+                        completed = True
+                        yield Chunk(type="done", finish_reason=finish_reason)
+                    else:
+                        raise ProviderError(
+                            "OpenAI chat stream ended before completion",
+                            retryable=True,
+                        )
         finally:
             if owns_client:
                 await client.aclose()

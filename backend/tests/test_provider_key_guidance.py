@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import shutil
 import subprocess
+import re
 from pathlib import Path
 
 import pytest
@@ -31,11 +32,20 @@ def test_send_precheck_contracts():
     assert "function providerKeyBlock()" in bridge
     assert "if (serving.some(provider => provider.api_key_configured === true)) return null;" in bridge
     assert "providerKeyBlock();" in bridge
-    # All real send entry points are guarded: bridgeSend, enqueueMessage, sendQueuedNow.
+    # All real send entry points are guarded before their request/impl call.
     send_fn = bridge[bridge.index("window.send = async function bridgeSend"):]
     assert send_fn.index("blockSendForMissingProviderKey()") < send_fn.index("const origin = draftContext();")
-    assert "async function enqueueMessage(sid, text, selected = []) {\n    // 忙碌时追加消息" in bridge
-    assert bridge.count("if (blockSendForMissingProviderKey())") >= 3
+    for start_marker, gate in (
+        ("async function sendQueuedNow(sid, queueId) {", "/promote"),
+        ("window.send = async function bridgeSend", "await sendImpl("),
+        ("async function enqueueMessage(sid, text, selected = []) {", "/messages"),
+    ):
+        start = bridge.index(start_marker)
+        end = bridge.index(gate, start)
+        body = bridge[start:end]
+        assert re.search(
+            r"if \(blockSendForMissingProviderKey\(\)\) return\b", body
+        ), start_marker
     # Prompt is preserved: the guard returns before sendImpl can clear #prompt / set busy.
     assert "if (blockSendForMissingProviderKey()) return;" in bridge
     # Guidance has a registered English translation in the bridge's own i18n map.

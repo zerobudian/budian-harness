@@ -6,9 +6,26 @@ import time
 import pytest
 
 from budian_harness.config import Settings
+from budian_harness.providers.base import Chunk
 from budian_harness.providers.mock import MockProvider
 from budian_harness.runtime import Runtime
 from budian_harness.store import EventStore
+
+
+class _GatedProvider:
+    """所有子代理的流都卡在同一个闸门上，杜绝时序导致的“已完成”竞态。"""
+
+    name = "gated"
+
+    def __init__(self):
+        self.release = asyncio.Event()
+        self.started = 0
+
+    async def stream(self, request):
+        self.started += 1
+        yield Chunk(type="text", text="ok")
+        await self.release.wait()
+        yield Chunk(type="done")
 
 
 @pytest.mark.asyncio
@@ -20,9 +37,10 @@ async def test_eight_concurrent_children_and_ninth_rejected(tmp_path):
         serve_ui=False,
         goal_auto_continue=False,
     )
+    provider = _GatedProvider()
     runtime = Runtime(
         store,
-        MockProvider(delay=0.15),
+        provider,
         settings,
         default_model="mock-model",
         model_contexts={"mock-model": 1_000_000},
@@ -41,6 +59,11 @@ async def test_eight_concurrent_children_and_ninth_rejected(tmp_path):
             )
             assert record["status"] == "running"
 
+        deadline = time.monotonic() + 5
+        while provider.started < 8 and time.monotonic() < deadline:
+            await asyncio.sleep(0)
+        assert provider.started == 8, "8 个子代理的模型流都应处于运行中"
+
         with pytest.raises(RuntimeError) as caught:
             await runtime.spawn_agent(
                 parent["id"],
@@ -51,6 +74,8 @@ async def test_eight_concurrent_children_and_ninth_rejected(tmp_path):
             )
         assert "8" in str(caught.value)
 
+        # 只有显式放行，8 个子代理才可能完成；此前第 9 个必须一直被拒绝。
+        provider.release.set()
         deadline = time.monotonic() + 10
         children = []
         while time.monotonic() < deadline:

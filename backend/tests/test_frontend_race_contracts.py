@@ -35,9 +35,26 @@ def test_failed_event_rolls_back_last_seq():
     bridge = _read("api-bridge.js")
     assert "const prevSeq = meta.lastSeq;" in bridge
     assert "meta.lastSeq = prevSeq;" in bridge
-    # 回滚必须发生在 catch 里，而不是正常路径
-    tail = bridge[bridge.index('warn("event " + type, e);') - 200 :]
-    assert "meta.lastSeq = prevSeq;" in tail
+    # 回滚必须发生在捕获事件处理异常的 catch 块内部，而不是任意后续位置
+    warn_at = bridge.index('warn("event " + type, e);')
+    catch_at = bridge.rfind("catch", 0, warn_at)
+    assert catch_at != -1, "warning must live in a catch block"
+    open_brace = bridge.index("{", catch_at)
+    depth = 0
+    end = None
+    for index in range(open_brace, len(bridge)):
+        char = bridge[index]
+        if char == "{":
+            depth += 1
+        elif char == "}":
+            depth -= 1
+            if depth == 0:
+                end = index
+                break
+    assert end is not None
+    block = bridge[open_brace:end + 1]
+    assert 'warn("event " + type, e);' in block
+    assert "meta.lastSeq = prevSeq;" in block
 
 
 def test_replay_backfill_render_batching():

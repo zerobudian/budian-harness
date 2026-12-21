@@ -45,6 +45,18 @@ def _contrast(foreground: str, background: str) -> float:
     return (max(a, b) + 0.05) / (min(a, b) + 0.05)
 
 
+def _root_tokens(css: str) -> dict[bool, dict[str, str]]:
+    """按声明顺序解析 :root 与 :root[data-theme="dark"] 的最终有效 token。"""
+    themes: dict[bool, dict[str, str]] = {False: {}, True: {}}
+    for match in re.finditer(
+        r'(?m)^:root(\[data-theme="dark"\])?\s*\{([^}]*)\}', css
+    ):
+        dark = bool(match.group(1))
+        for name, value in re.findall(r"(--[\w-]+)\s*:\s*([^;]+);", match.group(2)):
+            themes[dark][name] = value.strip()
+    return themes
+
+
 # ---------------------------------------------------------------------------
 # M18: cache prewarm failure must not cause a request/render storm
 # ---------------------------------------------------------------------------
@@ -275,22 +287,41 @@ console.log(JSON.stringify({{registered,missing}}));
 def test_settings_theme_labels_use_readable_contrast():
     css = _read("model-picker.css")
     ui = _read("ui.css")
-    enabled = re.search(r"\.settings-page \.model-enabled-state\s*\{([^}]*)\}", css)
+    tokens = _root_tokens(ui)
+    for dark in (False, True):
+        theme = tokens[dark]
+        for name in ("--accent-text", "--accent-bg", "--hint", "--soft"):
+            assert re.fullmatch(r"#[0-9a-fA-F]{6}", theme.get(name, "")), (
+                name,
+                theme.get(name),
+            )
+        ratio = _contrast(theme["--accent-text"], theme["--accent-bg"])
+        assert ratio >= 4.5, f"theme dark={dark} accent-text/accent-bg {ratio:.2f}:1"
+        hint_ratio = _contrast(theme["--hint"], theme["--soft"])
+        assert hint_ratio >= 4.5, f"theme dark={dark} hint/soft {hint_ratio:.2f}:1"
+
+    enabled = re.search(
+        r"\.settings-page \.model-enabled-state\s*\{([^}]*)\}", css, re.S
+    )
     pressed = re.search(
         r'\.settings-page \.model-economy-toggle\[aria-pressed="true"\]\s*\{([^}]*)\}',
         css,
+        re.S,
     )
-    assert enabled and pressed
-    assert "color:var(--accent-text,var(--accent))" in enabled.group(1)
-    assert "font-size:var(--fs-11)" in enabled.group(1)
-    assert "color:var(--accent-text,var(--accent))" in pressed.group(1)
-    # Light and dark accent-text tokens on accent-bg must clear WCAG AA (4.5:1).
-    assert "--accent-text:#2b66c9;" in ui
-    assert "--accent-text:#a8c6fb;" in ui
-    assert "--accent-bg:#eaf1fc;" in ui
-    assert "--accent-bg:#253750;" in ui
-    assert _contrast("#2b66c9", "#eaf1fc") >= 4.5
-    assert _contrast("#a8c6fb", "#253750") >= 4.5
+    off = re.search(
+        r"\.settings-page \.model-enabled-state\.off\s*\{([^}]*)\}", css, re.S
+    )
+    assert enabled and pressed and off
+    enabled_body = re.sub(r"\s+", "", enabled.group(1))
+    pressed_body = re.sub(r"\s+", "", pressed.group(1))
+    off_body = re.sub(r"\s+", "", off.group(1))
+    assert "color:var(--accent-text,var(--accent))" in enabled_body
+    assert "background:var(--accent-bg)" in enabled_body
+    assert "font-size:var(--fs-11)" in enabled_body
+    assert "color:var(--accent-text,var(--accent))" in pressed_body
+    assert "background:var(--accent-bg)" in pressed_body
+    assert "color:var(--hint)" in off_body
+    assert "background:var(--soft)" in off_body
 
 
 # ---------------------------------------------------------------------------

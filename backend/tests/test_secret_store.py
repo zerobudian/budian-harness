@@ -83,8 +83,8 @@ def test_save_provider_with_api_key_on_linux(tmp_path: Path):
         assert revealed.json()["api_key"] == "sk-live-abc"
         # 密钥文件不可全局读
         secrets_path = tmp_path / "data" / "secrets.json"
-        if secrets_path.exists():
-            assert secrets_path.stat().st_mode & 0o777 == 0o600
+        assert secrets_path.is_file(), f"secrets file missing: {secrets_path}"
+        assert secrets_path.stat().st_mode & 0o777 == 0o600
 
 
 def test_provider_upsert_rejects_persistent_ultra(tmp_path: Path):

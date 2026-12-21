@@ -134,7 +134,11 @@ async def test_runtime_injects_local_ui_version_not_remote(tmp_path: Path):
         title="version", workspace=str(tmp_path), mode="full"
     )["id"]
     await runtime.start_run(sid, text="hello", model="m", effort="high", mode="full")
-    await asyncio.sleep(0.3)
+    active_run = runtime.store.active_run(sid)
+    if active_run is not None:
+        task = runtime._tasks.get(active_run["id"])
+        if task is not None:
+            await asyncio.wait_for(task, timeout=5)
     await runtime.shutdown()
     system = provider.requests[0].messages[0].content
     assert "Budian Harness version: 9.9.9-local" in system

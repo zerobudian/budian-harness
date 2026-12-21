@@ -705,18 +705,24 @@ async function scenarioRunningSessionSwitch() {
   h.getElementById("prompt").value = "long running";
   h.evalInContext("window.send().catch(()=>{})");
   await h.flushMicrotasks(20);
+  const ws = h.wsInstances[h.wsInstances.length - 1];
+  ws.message({ type: "run.started", seq: 1, data: { run_id: "r1" } });
+  await h.flushMicrotasks(10);
   const running = JSON.parse(h.evalInContext("JSON.stringify({busy, active, isHome})"));
+
+  await switchToSessionViaClick(h, "s2");
+  const directBlocked = JSON.parse(h.evalInContext("JSON.stringify({busy, active, isHome, toast: document.getElementById('toast').textContent})"));
 
   h.fireDocument("click", { target: actionTarget("home", "") });
   await h.flushMicrotasks(5);
   const home = JSON.parse(h.evalInContext("JSON.stringify({busy, active, isHome})"));
 
   await switchToSessionViaClick(h, "s2");
-  const blocked = JSON.parse(h.evalInContext("JSON.stringify({busy, active, isHome, toast: document.getElementById('toast').textContent})"));
+  const awayFromHome = JSON.parse(h.evalInContext("JSON.stringify({busy, active, isHome})"));
 
   await switchToSessionViaClick(h, "s1");
-  const allowed = JSON.parse(h.evalInContext("JSON.stringify({busy, active, isHome})"));
-  return { running, home, blocked, allowed };
+  const returning = JSON.parse(h.evalInContext("JSON.stringify({busy, active, isHome})"));
+  return { running, directBlocked, home, awayFromHome, returning };
 }
 
 async function scenarioQueueWithdrawById() {

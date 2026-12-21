@@ -28,7 +28,7 @@ from .experience import (
 from .ids import new_id
 from .media import MediaError, build_content, image_part
 from .model_capabilities import SYNTHETIC_EFFORTS, prompt_mode, wire_effort
-from .permissions import PermissionManager
+from .permissions import PermissionManager, dynamic_sensitive_reason
 from .prompt_guidance import (
     PERSISTENT_BUDGET_SECONDS,
     PERSISTENT_REFRESH_SECONDS,
@@ -74,6 +74,49 @@ class QueuePromoteError(RuntimeError):
 
 class QueueItemMissing(KeyError):
     """队列里根本没有这个 id（区别于"存在但已发送"）。"""
+
+
+_INTERNAL_ASSIGNMENT_ACTOR = object()
+_READ_CACHE_MAX_ENTRIES = 256
+
+
+def _slash_command_argument(raw: str, command: str) -> str | None:
+    """Return the argument for an exact slash command or whitespace-separated prefix.
+
+    Commands must not swallow longer words: ``/planning`` is regular user text,
+    not ``/plan`` with the argument ``ning``.
+    """
+    if raw == command:
+        return ""
+    if raw.startswith(command) and len(raw) > len(command) and raw[len(command)].isspace():
+        return raw[len(command):].strip()
+    return None
+
+
+def _render_mention_blocks(text: str, mentions: Any) -> str:
+    """Match the provider-history projection for @file/@skill mentions."""
+    if not isinstance(mentions, list) or not mentions:
+        return text
+    blocks: list[str] = []
+    for mention in mentions:
+        if not isinstance(mention, dict):
+            continue
+        if mention.get("kind", "file") == "file":
+            blocks.append(
+                "[引用 file " + str(mention.get("name", "")) + "]\n"
+                "[File reference] " + json.dumps(
+                    {"name": mention.get("name", ""), "path": mention.get("path", "")},
+                    ensure_ascii=True,
+                )
+            )
+        else:
+            blocks.append(
+                f"[引用 {mention.get('kind', 'file')} {mention.get('name', '')}]\n"
+                f"{mention.get('content', '')}"
+            )
+    if not blocks:
+        return text
+    return text + "\n\n" + "\n\n".join(blocks)
 
 
 class ActiveRunError(RuntimeError):
@@ -643,6 +686,10 @@ class Runtime:
         self._loose_tasks: set[asyncio.Task[Any]] = set()
         self._session_locks: dict[str, asyncio.Lock] = {}
         self._goal_continuations: dict[str, int] = {}
+        # Mid-run queued slash commands that need the async execute loop or
+        # attention at the next model step.
+        self._pending_midrun_compactions: set[str] = set()
+        self._pending_midrun_plan: set[str] = set()
         self._pending_injections: dict[str, list[str]] = {}
         # 与 _pending_injections 同序的注入 id（用于崩溃对账的 delivered 标记）。
         self._pending_injection_ids: dict[str, list[str]] = {}
@@ -673,8 +720,12 @@ class Runtime:
         # 系统提示里的技能/MCP 清单只在会话首次与上下文重建时更新；
         # 中途安装技能或改 MCP 不重写 system（保住前缀缓存），只在尾部通知。
         self._prompt_freeze: dict[str, dict[str, Any]] = {}
-        # read_file 短路：文件自上次读取后 mtime/size 未变时直接复用上次结果。
-        self._read_cache: dict[tuple[str, str, int, int], tuple[tuple[int, int], ToolResult]] = {}
+        # read_file 短路：文件自上次读取后 stat 身份/时间/大小均未变且未被本进程
+        # 写/改工具失效时直接复用上次结果。
+        self._read_cache: dict[
+            tuple[str, str, int, int],
+            tuple[tuple[int, int, int, int, int], ToolResult],
+        ] = {}
         # basic.json 统一缓存：键为 ((mtime_ns, size, ino), 进程内保存代次)。
         self._basic_settings_cache: tuple[Any, dict[str, Any]] | None = None
         # 上下文重建（压缩/换模型）后排队的会话：下一次系统提示并入最新指令。
@@ -689,6 +740,16 @@ class Runtime:
             lock = asyncio.Lock()
             self._session_locks[session_id] = lock
         return lock
+
+    def _clear_pending_midrun(self, session_id: str) -> None:
+        """Drop mid-run queue actions that this run will no longer execute.
+
+        Callers clear flags before persisting the run's terminal event and
+        again in the terminal ``finally`` so a pending compaction/plan can
+        never leak into an unrelated later run on the same session.
+        """
+        self._pending_midrun_compactions.discard(session_id)
+        self._pending_midrun_plan.discard(session_id)
 
     def _continuation_mode(self, session_id: str) -> str:
         """Mode a synthetic continuation of this session must use.
@@ -844,8 +905,14 @@ class Runtime:
     def _flush_buffered_events(
         self, session_id: str, events: list[tuple[str, dict[str, Any]]]
     ) -> None:
+        # Buffered events are diagnostic/evidence side effects.  A store or
+        # sink failure on one event must not abort sibling events, mask the
+        # primary tool/run exception, or skip synthetic tool-result closing.
         for event_type, data in events:
-            self._append(session_id, event_type, data)
+            try:
+                self._append(session_id, event_type, data)
+            except Exception:
+                pass
 
     def _shell_event(self, event_type: str, data: dict[str, Any]) -> None:
         session_id = data.get("session_id")
@@ -1317,6 +1384,7 @@ class Runtime:
                 triggered = projected >= self.settings.compact_threshold * limit
             else:
                 triggered = before_tokens >= self.settings.compact_threshold * limit
+        history: list[dict[str, Any]] | None = None
         if triggered:
             raw_events = self.store.all_events(session_id)
             events = [event for event in raw_events if event.get("type") != "context.compacted"]
@@ -1329,7 +1397,6 @@ class Runtime:
                 measure_after=False,
             )
             if result.triggered:
-                self._rebuild_pending.add(session_id)
                 summary = result.summary[: self.COMPACTION_SUMMARY_CHARS]
                 after_tokens = self._compaction_after_tokens(result.messages, summary)
                 next_replay_after_seq = self._replay_after_seq(
@@ -1338,28 +1405,30 @@ class Runtime:
                     self.store.last_event_seq(session_id),
                     getattr(result, "boundary_seq", None),
                 )
-                self._last_compaction_summaries[session_id] = summary
-                same_projection = bool(
-                    compaction_summary == summary
-                    and compaction_data.get("after_tokens") == after_tokens
-                    and compaction_data.get("replay_after_seq") == next_replay_after_seq
-                )
-                if not same_projection:
-                    compact_event = self._append(session_id, "context.compacted", {
-                        "model": model,
-                        "before_tokens": result.before_tokens,
-                        "after_tokens": after_tokens,
-                        "threshold": self.settings.compact_threshold,
-                        "kept_events": len(result.kept_event_ids),
-                        "compacted_events": len(result.compacted_event_ids),
-                        "summary": summary,
-                        "replay_after_seq": next_replay_after_seq,
-                    })
-                    self._unrefined_compactions[session_id] = compact_event["id"]
-                history = result.messages
-            else:
-                history = self._provider_history(session_id)
-        else:
+                # No-gain compaction must not overwrite the last useful boundary
+                # or keep re-appending identical/empty markers on every request.
+                if after_tokens < result.before_tokens:
+                    self._rebuild_pending.add(session_id)
+                    self._last_compaction_summaries[session_id] = summary
+                    same_projection = bool(
+                        compaction_summary == summary
+                        and compaction_data.get("after_tokens") == after_tokens
+                        and compaction_data.get("replay_after_seq") == next_replay_after_seq
+                    )
+                    if not same_projection:
+                        compact_event = self._append(session_id, "context.compacted", {
+                            "model": model,
+                            "before_tokens": result.before_tokens,
+                            "after_tokens": after_tokens,
+                            "threshold": self.settings.compact_threshold,
+                            "kept_events": len(result.kept_event_ids),
+                            "compacted_events": len(result.compacted_event_ids),
+                            "summary": summary,
+                            "replay_after_seq": next_replay_after_seq,
+                        })
+                        self._unrefined_compactions[session_id] = compact_event["id"]
+                    history = result.messages
+        if history is None:
             if compaction_summary and compaction_seq:
                 if compaction_data.get("summary_mode") == "model":
                     # Model-maintained summary: all old trajectory (including
@@ -1594,6 +1663,16 @@ class Runtime:
             self.store.last_event_seq(session_id),
             getattr(result, "boundary_seq", None),
         )
+        if (
+            after_tokens >= result.before_tokens
+            and (result.before_tokens >= limit or after_tokens >= limit)
+        ):
+            # No gain at the context limit (for example a huge active user
+            # turn cannot be folded): return False so the overflow retry loop
+            # stops instead of writing a useless marker and retrying again
+            # without reducing context.  Tiny sessions whose provider reports
+            # a spurious overflow still get the single recovery compaction.
+            return False
         self._last_compaction_summaries[session_id] = summary
         self._rebuild_pending.add(session_id)
         self._append(session_id, "context.compacted", {
@@ -1667,13 +1746,17 @@ class Runtime:
         command_arg = ""
         plan_mode = bool(forced_plan_mode)
         raw = text.strip()
-        if raw.startswith("/plan"):
+        plan_arg = _slash_command_argument(raw, "/plan")
+        goal_arg = _slash_command_argument(raw, "/goal")
+        model_arg = _slash_command_argument(raw, "/model")
+        context_arg = _slash_command_argument(raw, "/context")
+        if plan_arg is not None:
             command = "plan"
             plan_mode = True
-            text = raw[len("/plan"):].strip() or "Investigate the workspace first, write plan.md, and wait for the user's approval."
-        elif raw.startswith("/goal"):
+            text = plan_arg or "Investigate the workspace first, write plan.md, and wait for the user's approval."
+        elif goal_arg is not None:
             command = "goal"
-            goal_text = raw[len("/goal"):].strip()
+            goal_text = goal_arg
             if not goal_text:
                 raise ValueError("/goal 后面需要目标内容")
             self._append(session_id, "goal.updated", {
@@ -1687,12 +1770,12 @@ class Runtime:
             text = f"Current goal: {goal_text}\nStart working on it and end the goal when it is complete."
         elif raw in {"/compact", "/compress"}:
             command = "compact"
-        elif raw == "/model" or raw.startswith("/model "):
+        elif model_arg is not None:
             command = "model"
-            command_arg = raw[len("/model"):].strip()
-        elif raw == "/context" or raw.startswith("/context "):
+            command_arg = model_arg
+        elif context_arg is not None:
             command = "context"
-            command_arg = raw[len("/context"):].strip()
+            command_arg = context_arg
 
         # /model and /context are local commands: they never call the provider,
         # never write the raw command as a user turn, and finish synchronously.
@@ -1736,6 +1819,13 @@ class Runtime:
             "injection": injection,
             "mentions": mentions,
         }
+        if command == "compact":
+            # A local command is not a real user turn: mark it synthetic and
+            # attach command_result so the UI renders a command note and the
+            # model never sees the raw "/compact" text.
+            user_payload["text"] = "上下文压缩"
+            user_payload["synthetic"] = True
+            user_payload["command_result"] = "compact"
         if resume_of:
             user_payload["resume_of"] = resume_of
             user_payload["recovery"] = True
@@ -2218,6 +2308,18 @@ class Runtime:
                             delay=self.settings.retry_delay,
                         )
                     provider_key = (model, effort)
+                if session_id in self._pending_midrun_compactions:
+                    self._pending_midrun_compactions.discard(session_id)
+                    try:
+                        await self.compact_session(session_id, model)
+                    except Exception as exc:  # noqa: BLE001 - queued command must not kill the run
+                        self._append(session_id, "user.message", {
+                            "message_id": new_id("msg"),
+                            "text": f"上下文压缩失败：{str(exc)[:1000]}",
+                            "synthetic": True,
+                            "command_result": "compact",
+                        })
+                    messages = self._history_messages(session_id, model)
                 # 运行中重压缩：历史只在 run 开始时压一次，长工具循环（审计实测 13 步
                 # 从 2KB 涨到 603KB）会在中途顶爆上下文。这里用上一轮真实的
                 # prompt_tokens 判断是否越过阈值，越过就重建一次历史（会触发压缩）。
@@ -2640,7 +2742,12 @@ class Runtime:
                                 "attempt": length_continuations,
                                 "run_id": run_id,
                             })
-                            messages.append(Message(role="assistant", content=current_text))
+                            messages.append(Message(
+                                role="assistant",
+                                content=current_text,
+                                reasoning_content="".join(reasoning_parts) or None,
+                                provider_state=current_provider_state,
+                            ))
                             messages.append(Message(role="user", content=reminder))
                             continue
                         terminal_limit = "output_limit"
@@ -2763,6 +2870,9 @@ class Runtime:
                 model, effort, mode = self._deliver_queued_midrun(
                     session_id, messages, model=model, effort=effort, mode=mode,
                 )
+                if session_id in self._pending_midrun_plan:
+                    self._pending_midrun_plan.discard(session_id)
+                    plan_mode = True
                 last_assistant_id = current_assistant_id
             else:
                 raise LimitExceededError(
@@ -2773,6 +2883,7 @@ class Runtime:
             # 注意：这里【不要】清 questions——非阻塞契约（C9/PRD:247）要求问题在
             # run 结束后仍可回答，答案在下一轮工具调用时注入（三个既有测试锁定此行为）。
             # 取消/失败路径的 cancel_run 保留：那两种终态下答案已无处可注入。
+            self._clear_pending_midrun(session_id)
             duration_ms = int((asyncio.get_running_loop().time() - started) * 1000)
             completed_payload: dict[str, Any] = {
                 "run_id": run_id,
@@ -2832,6 +2943,7 @@ class Runtime:
             # 与下面 Exception 分支保持同一规则（F-07）。
             if is_terminal_run_status((self.store.get_run(run_id) or {}).get("status")):
                 raise
+            self._clear_pending_midrun(session_id)
             if parent_session_id:
                 self.store.update_session(session_id, agent_status="killed")
             if current_text and not current_persisted and current_assistant_id:
@@ -2862,6 +2974,7 @@ class Runtime:
             # completed 改写成 failed。store.finish_run 也会拒绝，这里提前退出。
             if is_terminal_run_status((self.store.get_run(run_id) or {}).get("status")):
                 return
+            self._clear_pending_midrun(session_id)
             if parent_session_id:
                 self.store.update_session(session_id, agent_status="failed")
                 try:
@@ -2897,6 +3010,12 @@ class Runtime:
                 plan_mode=plan_mode, mode=mode,
             )
         finally:
+            try:
+                active = self.store.active_run(session_id)
+            except Exception:
+                active = None
+            if active is None or str(active.get("id") or "") == run_id:
+                self._clear_pending_midrun(session_id)
             self._tasks.pop(run_id, None)
 
     def _basic_settings(self) -> dict[str, Any]:
@@ -3043,21 +3162,56 @@ class Runtime:
             return None
         return self._parse_audit_verdict(text)
 
+    @staticmethod
+    def _read_cache_target(workspace: Path, path_value: str) -> Path:
+        target = Path(path_value)
+        if not target.is_absolute():
+            target = workspace / target
+        try:
+            return target.resolve()
+        except OSError:
+            return target.absolute()
+
+    @staticmethod
+    def _read_cache_stamp(stat: Any) -> tuple[int, int, int, int, int]:
+        # mtime/size alone miss same-timestamp rewrites (FAT/FUSE coarse clocks
+        # and same-size in-place edits); inode/ctime/dev catch replacement and
+        # metadata changes, and write/edit tools additionally invalidate below.
+        return (
+            int(stat.st_mtime_ns),
+            int(stat.st_size),
+            int(getattr(stat, "st_ino", 0)),
+            int(getattr(stat, "st_ctime_ns", 0)),
+            int(getattr(stat, "st_dev", 0)),
+        )
+
+    def _invalidate_read_cache(self, workspace: Path, path_value: str) -> None:
+        try:
+            target = str(self._read_cache_target(workspace, path_value))
+        except Exception:
+            return
+        for key in [key for key in self._read_cache if key[1] == target]:
+            self._read_cache.pop(key, None)
+
     def _cached_read(self, workspace: Path, args: dict[str, Any]) -> ToolResult | None:
         path = args.get("path")
         if not isinstance(path, str) or not path.strip():
             return None
-        target = Path(path)
-        if not target.is_absolute():
-            target = workspace / target
+        target = self._read_cache_target(workspace, path)
         try:
             stat = target.stat()
         except OSError:
             return None
         key = (str(workspace), str(target), int(args.get("offset") or 0), int(args.get("limit") or 0))
         entry = self._read_cache.get(key)
-        if entry is None or entry[0] != (stat.st_mtime_ns, stat.st_size):
+        if entry is None:
             return None
+        if entry[0] != self._read_cache_stamp(stat):
+            self._read_cache.pop(key, None)
+            return None
+        # Touch for simple insertion-order LRU bounded eviction.
+        self._read_cache.pop(key, None)
+        self._read_cache[key] = entry
         cached = entry[1]
         return ToolResult(
             content="[File unchanged since the last read; reusing the previous result]\n" + cached.content,
@@ -3069,15 +3223,16 @@ class Runtime:
         path = args.get("path")
         if not isinstance(path, str) or not path.strip():
             return
-        target = Path(path)
-        if not target.is_absolute():
-            target = workspace / target
+        target = self._read_cache_target(workspace, path)
         try:
             stat = target.stat()
         except OSError:
             return
         key = (str(workspace), str(target), int(args.get("offset") or 0), int(args.get("limit") or 0))
-        self._read_cache[key] = ((stat.st_mtime_ns, stat.st_size), result)
+        self._read_cache.pop(key, None)
+        self._read_cache[key] = (self._read_cache_stamp(stat), result)
+        while len(self._read_cache) > _READ_CACHE_MAX_ENTRIES:
+            self._read_cache.pop(next(iter(self._read_cache)))
 
     @staticmethod
     def _tool_repeat_signature(call: dict[str, Any], result_content: Any) -> str:
@@ -3124,11 +3279,15 @@ class Runtime:
             return None
         return value if isinstance(value, dict) else None
 
-    def _tool_is_parallel_safe(self, call: dict[str, Any]) -> bool:
+    def _tool_is_parallel_safe(
+        self, call: dict[str, Any], workspace: Path | str | None = None,
+    ) -> bool:
         """可并行的只读调用：spec 明示 read_only，或 shell 命令被规则判为只读。
 
         只读工具之间没有顺序约束，可以并发；写入/敏感工具仍走串行+审批。
         规则判定沿用 approval_rules 的保守白名单（不能证明只读的一律不并行）。
+        动态敏感（凭据/工区外读取、联网外发、仓库风险 shell）即使 spec 声明
+        read_only 也强制回串行审批路径，避免审批等待被私有事件 sink 缓冲死锁。
         """
         function = call.get("function") or {}
         name = function.get("name")
@@ -3137,14 +3296,16 @@ class Runtime:
         spec = self.tools.spec(name)
         if spec is None:
             return False
+        arguments = self._tool_call_arguments(call)
+        if arguments is None:
+            return False
+        if dynamic_sensitive_reason(name, arguments or {}, workspace=workspace) is not None:
+            return False
         if bool(spec.read_only):
             # 只读但需要人工审批的工具不能并行：它会在任务里等 approval.requested，
             # 而并发事件是缓冲后统一冲刷的，审批卡就永远发不出去。审批优先，回串行组。
             return not bool(spec.sensitive)
-        arguments = self._tool_call_arguments(call)
-        if arguments is None:
-            return False
-        ruled = classify_by_rule(name, arguments)
+        ruled = classify_by_rule(name, arguments, workspace=workspace)
         return bool(ruled is not None and ruled[0])
 
     def _emit_tool_call_event(
@@ -3209,13 +3370,117 @@ class Runtime:
         """按 tool_calls 顺序等待只读任务并冲刷事件；失败时也不漏已产生的事件。"""
         try:
             value = await task
-        except asyncio.CancelledError:
+        except BaseException:
+            if sink:
+                try:
+                    self._flush_buffered_events(session_id, sink)
+                except Exception:
+                    pass
+                finally:
+                    sink.clear()
             raise
-        except Exception:
-            self._flush_buffered_events(session_id, sink)
-            raise
-        self._flush_buffered_events(session_id, sink)
+        if sink:
+            try:
+                self._flush_buffered_events(session_id, sink)
+            except Exception:
+                pass
+            finally:
+                sink.clear()
         return value
+
+    def _recorded_tool_event_ids(self, session_id: str, event_type: str) -> set[str]:
+        if not session_id:
+            return set()
+        try:
+            return {
+                str((event.get("data") or {}).get("tool_call_id") or "")
+                for event in self.store.all_events(session_id)
+                if event.get("type") == event_type
+            }
+        except Exception:
+            return set()
+
+    def _close_failed_tool_calls(
+        self,
+        *,
+        session_id: str,
+        run_id: str,
+        step: Any,
+        calls: list[dict[str, Any]],
+        call_ids: list[str],
+        primary_exc: BaseException,
+    ) -> None:
+        """Give every tool.call from the failed batch a closing tool.result.
+
+        Failed/cancelled and never-started calls after an earlier exception
+        already have a persisted tool.call; leaving them open corrupts the
+        provider history and hides what happened from the UI.  The primary
+        exception is always re-raised by the caller, so cleanup errors must
+        never mask it.
+        """
+        if not session_id:
+            return
+        cancelled = isinstance(primary_exc, asyncio.CancelledError)
+        detail = (
+            "运行已取消"
+            if cancelled
+            else (str(primary_exc).strip() or primary_exc.__class__.__name__)
+        )
+        content = (
+            "Synthetic terminal result: run_cancelled"
+            if cancelled
+            else f"工具调用未完成：{detail[:1000]}"
+        )
+        try:
+            called = self._recorded_tool_event_ids(session_id, "tool.call")
+            recorded = self._recorded_tool_event_ids(session_id, "tool.result")
+        except Exception:
+            return
+        for call, call_id in zip(calls, call_ids):
+            if call_id not in called or call_id in recorded:
+                continue
+            function = call.get("function") or {}
+            try:
+                self._append(session_id, "tool.result", {
+                    "tool_call_id": call_id,
+                    "run_id": run_id,
+                    "name": str(function.get("name") or ""),
+                    "content": content,
+                    "is_error": True,
+                    "duration_ms": 0,
+                    "step": step,
+                    "trace_id": new_id("trc"),
+                    "content_chars": len(content),
+                    "storage_truncated": False,
+                    "synthetic": True,
+                    "reason": "cancelled" if cancelled else "aborted",
+                })
+            except Exception:
+                pass
+
+    async def _execute_serial_tool_calls(
+        self,
+        calls: list[dict[str, Any]],
+        call_ids: list[str],
+        **kwargs: Any,
+    ) -> list[str | list[dict[str, Any]]]:
+        results: list[str | list[dict[str, Any]]] = []
+        try:
+            for index, call in enumerate(calls):
+                results.append(await self._execute_tool_call(
+                    call, call_id=call_ids[index], **kwargs,
+                ))
+        except BaseException as exc:
+            self._close_failed_tool_calls(
+                session_id=str(kwargs.get("session_id") or ""),
+                run_id=str(kwargs.get("run_id") or ""),
+                step=kwargs.get("step"),
+                calls=calls,
+                call_ids=call_ids,
+                primary_exc=exc,
+            )
+            raise
+        return results
 
     async def _execute_tool_calls(
         self, calls: list[dict[str, Any]], **kwargs: Any
@@ -3234,25 +3499,30 @@ class Runtime:
         事件先缓冲，再按 tool_calls 顺序冲刷，因此同一输入的两次运行事件序列
         完全一致。返回数组顺序永远等于 tool_calls 顺序。
         """
+        if not calls:
+            return []
+        call_ids = [str(call.get("id") or new_id("call")) for call in calls]
         if len(calls) <= 1:
-            return [await self._execute_tool_call(call, **kwargs) for call in calls]
+            return await self._execute_serial_tool_calls(calls, call_ids, **kwargs)
 
         read_only_indices = [
-            index for index, call in enumerate(calls) if self._tool_is_parallel_safe(call)
+            index
+            for index, call in enumerate(calls)
+            if self._tool_is_parallel_safe(call, workspace=kwargs.get("workspace"))
         ]
         if not read_only_indices:
             # 全部敏感/写入：完全保留原串行路径（含事件交错顺序）。
-            return [await self._execute_tool_call(call, **kwargs) for call in calls]
+            return await self._execute_serial_tool_calls(calls, call_ids, **kwargs)
 
         session_id = str(kwargs["session_id"])
         run_id = str(kwargs["run_id"])
         step = kwargs["step"]
 
         # 先按模型顺序发出整轮 tool.call，事件顺序不依赖执行/完成先后。
-        call_ids = [
-            self._emit_tool_call_event(call, session_id=session_id, run_id=run_id, step=step)
-            for call in calls
-        ]
+        for call, call_id in zip(calls, call_ids):
+            self._emit_tool_call_event(
+                call, session_id=session_id, run_id=run_id, step=step, call_id=call_id,
+            )
 
         results: list[str | list[dict[str, Any]] | None] = [None] * len(calls)
         sinks: dict[int, list[tuple[str, dict[str, Any]]]] = {
@@ -3286,12 +3556,34 @@ class Runtime:
                 results[index] = await self._finish_read_only_tool_call(
                     tasks[index], sink=sinks[index], session_id=session_id,
                 )
-        except BaseException:
+        except BaseException as exc:
             # 取消/异常路径：撤掉仍在跑的只读任务，绝不留悬挂 task 或死锁。
-            for task in tasks.values():
-                if not task.done():
-                    task.cancel()
-            await asyncio.gather(*tasks.values(), return_exceptions=True)
+            try:
+                for task in tasks.values():
+                    if not task.done():
+                        task.cancel()
+                if tasks:
+                    await asyncio.gather(*tasks.values(), return_exceptions=True)
+                # 已完成的只读任务可能仅在私有 sink 里产生了证据；按模型顺序
+                # 冲刷，再给所有缺失结果的 tool.call 补一条收尾 result。
+                for index in read_only_indices:
+                    sink = sinks.get(index)
+                    if sink:
+                        try:
+                            self._flush_buffered_events(session_id, sink)
+                        except Exception:
+                            pass
+                        finally:
+                            sink.clear()
+            finally:
+                self._close_failed_tool_calls(
+                    session_id=session_id,
+                    run_id=run_id,
+                    step=step,
+                    calls=calls,
+                    call_ids=call_ids,
+                    primary_exc=exc,
+                )
             raise
         return results  # type: ignore[return-value]
 
@@ -3383,6 +3675,9 @@ class Runtime:
         duration_ms = int((asyncio.get_running_loop().time() - started) * 1000)
         change = result.data.get("file_change") if isinstance(result.data, dict) else None
         if isinstance(change, dict):
+            cache_path = change.get("absolute_path") or change.get("path")
+            if isinstance(cache_path, str) and cache_path:
+                self._invalidate_read_cache(workspace, cache_path)
             change = dict(change)
             change.update({
                 "run_id": run_id,
@@ -4045,7 +4340,7 @@ class Runtime:
                 # only being observed after a restart stays disarmed.
                 existing = ckpt.set_goal_continuation(
                     self.store, session_id, goal_id=goal_id, revision=revision,
-                    armed=True, rounds=0, budget=budget,
+                    armed=bool(arm_if_missing), rounds=0, budget=budget,
                 )
             if not existing.get("armed"):
                 self._append(session_id, "goal.continuation.stopped", {
@@ -4262,53 +4557,228 @@ class Runtime:
         The model/effort/mode carried by the queued message take effect for the
         following steps of this run, not just as event metadata (audit L3).
         """
+        queue = self.queues.get(session_id)
+        session = self.store.get_session(session_id)
+        workspace = (
+            Path(str(session.get("workspace"))).expanduser()
+            if session is not None and session.get("workspace")
+            else Path.cwd()
+        )
+
+        def publish_status(queue_id: str, status: str, error: str | None = None) -> None:
+            data: dict[str, Any] = {"queue_id": queue_id, "status": status}
+            if error:
+                data["error"] = error[:2000]
+            self.bus.publish(session_id, {
+                "type": "queue.updated", "session_id": session_id,
+                "transient": True, "created_at": utc_now(),
+                "data": data,
+            })
+
+        def fail_item(item: Any, error: Any) -> None:
+            detail = str(error)[:2000]
+            queue.mark_failed(item.id, detail)
+            publish_status(item.id, "failed", detail)
+
         while True:
-            queued = self.queues.get(session_id).pop_next()
+            queued = queue.pop_next()
             if queued is None:
                 return model, effort, mode
             try:
-                content = build_content(queued.text, [Path(path) for path in queued.images])
+                build_content(queued.text, [Path(path) for path in queued.images])
                 break
             except MediaError as exc:
-                self.queues.get(session_id).mark_failed(queued.id, str(exc)[:2000])
-                self.bus.publish(session_id, {
-                    "type": "queue.updated", "session_id": session_id,
-                    "transient": True, "created_at": utc_now(),
-                    "data": {"queue_id": queued.id, "status": "failed", "error": str(exc)[:2000]},
-                })
+                fail_item(queued, exc)
         effective_model = queued.model or model
         effective_effort = queued.effort if queued.effort is not None else effort
         effective_mode = queued.mode or mode
+        raw = queued.text.strip()
+        plan_arg = _slash_command_argument(raw, "/plan")
+        goal_arg = _slash_command_argument(raw, "/goal")
+        model_arg = _slash_command_argument(raw, "/model")
+        context_arg = _slash_command_argument(raw, "/context")
+        command: str | None = None
+        if plan_arg is not None:
+            command = "plan"
+        elif goal_arg is not None:
+            command = "goal"
+        elif raw in {"/compact", "/compress"}:
+            command = "compact"
+        elif model_arg is not None:
+            command = "model"
+        elif context_arg is not None:
+            command = "context"
+
+        def apply_selection() -> None:
+            nonlocal session
+            session = self.store.get_session(session_id)
+            if session is not None and (
+                effective_model != session.get("model")
+                or effective_effort != session.get("effort")
+            ):
+                self.store.update_session(
+                    session_id, model=effective_model, effort=effective_effort,
+                )
+
+        if command == "model":
+            try:
+                target = self._resolve_model_choice(model_arg or "")
+            except Exception as exc:  # noqa: BLE001 - broken command must not kill the run
+                fail_item(queued, exc)
+                return self._deliver_queued_midrun(
+                    session_id, messages, model=model, effort=effort, mode=mode,
+                )
+            previous_model = (
+                self._session_models.get(session_id)
+                or (session.get("model") if session is not None else None)
+                or self.default_model
+                or effective_model
+            )
+            if previous_model and previous_model != target:
+                self._note_model_change(session_id, previous_model, target)
+                note_text = (
+                    f"模型已切换：{previous_model} → {target}。"
+                    "下一次请求起生效，并已安排上下文重建（系统提示与会话指令重新并入）。"
+                )
+            else:
+                note_text = f"当前会话模型已经是 {target}，无需切换。"
+            self._session_models[session_id] = target
+            self.store.update_session(session_id, model=target)
+            effective_model = target
+            apply_selection()
+            self._append(session_id, "user.message", {
+                "message_id": new_id("msg"),
+                "text": note_text,
+                "model": effective_model,
+                "effort": effective_effort,
+                "mode": effective_mode,
+                "synthetic": True,
+                "command_result": "model",
+                "queued": True,
+                "queue_id": queued.id,
+            })
+            publish_status(queued.id, "sent")
+            return self._deliver_queued_midrun(
+                session_id, messages,
+                model=effective_model, effort=effective_effort, mode=effective_mode,
+            )
+
+        if command == "context":
+            apply_selection()
+            self._append(session_id, "user.message", {
+                "message_id": new_id("msg"),
+                "text": self._context_status_text(session_id, effective_model),
+                "model": effective_model,
+                "effort": effective_effort,
+                "mode": effective_mode,
+                "synthetic": True,
+                "command_result": "context",
+                "queued": True,
+                "queue_id": queued.id,
+            })
+            publish_status(queued.id, "sent")
+            return self._deliver_queued_midrun(
+                session_id, messages,
+                model=effective_model, effort=effective_effort, mode=effective_mode,
+            )
+
+        if command == "compact":
+            apply_selection()
+            self._append(session_id, "user.message", {
+                "message_id": new_id("msg"),
+                "text": "上下文压缩",
+                "model": effective_model,
+                "effort": effective_effort,
+                "mode": effective_mode,
+                "synthetic": True,
+                "command_result": "compact",
+                "queued": True,
+                "queue_id": queued.id,
+            })
+            self._pending_midrun_compactions.add(session_id)
+            publish_status(queued.id, "sent")
+            # Stop this delivery round here: the next model step runs the
+            # pending compaction before consuming any later queued message.
+            # Recursively delivering later items would append/mark them sent
+            # before compression and strand the pending flag if the run ends
+            # before the next step (max_tool_steps=1, cancel, or error).
+            return effective_model, effective_effort, effective_mode
+
+        if command == "plan":
+            text_value = (
+                plan_arg
+                or "Investigate the workspace first, write plan.md, and wait for the user's approval."
+            )
+            self._pending_midrun_plan.add(session_id)
+        elif command == "goal":
+            goal_text = goal_arg or ""
+            if not goal_text:
+                fail_item(queued, ValueError("/goal 后面需要目标内容"))
+                return self._deliver_queued_midrun(
+                    session_id, messages, model=model, effort=effort, mode=mode,
+                )
+            self._append(session_id, "goal.updated", {
+                "goal_id": new_id("goal"),
+                "text": goal_text,
+                "status": "active",
+                "source": "command",
+                "started_at": utc_now(),
+                "updated_at": utc_now(),
+            })
+            goal_event = self.store.latest_event(session_id, "goal.updated")
+            goal_data = (goal_event or {}).get("data") or {}
+            if goal_data.get("status") == "active" and goal_data.get("goal_id"):
+                ckpt.set_goal_continuation(
+                    self.store,
+                    session_id,
+                    goal_id=str(goal_data["goal_id"]),
+                    revision=int((goal_event or {}).get("seq") or 0),
+                    armed=True,
+                    rounds=0,
+                    budget=int(self.settings.max_goal_continuations),
+                )
+            self._goal_continuations[session_id] = 0
+            text_value = (
+                f"Current goal: {goal_text}\n"
+                "Start working on it and end the goal when it is complete."
+            )
+        else:
+            text_value = queued.text
+
+        mentions: list[dict[str, Any]] = []
+        try:
+            resolved = resolve_mentions(text_value, workspace, self.skill_manager)
+            mentions = resolved.get("mentions") or []
+        except Exception:
+            mentions = []
+        provider_text = _render_mention_blocks(text_value, mentions)
+        try:
+            content = build_content(provider_text, [Path(path) for path in queued.images])
+        except MediaError as exc:
+            fail_item(queued, exc)
+            return self._deliver_queued_midrun(
+                session_id, messages,
+                model=effective_model, effort=effective_effort, mode=effective_mode,
+            )
         message_id = new_id("msg")
         self._append(session_id, "user.message", {
             "message_id": message_id,
-            "text": queued.text,
+            "text": text_value,
             "model": effective_model,
             "effort": effective_effort,
             "mode": effective_mode,
             "synthetic": False,
+            "goal_continuation": False,
             "queued": True,
             "queue_id": queued.id,
             "images": queued.images or [],
+            "mentions": mentions,
         })
         if queued.language in {"zh", "en"}:
             self.set_session_language(session_id, queued.language)
-        session = self.store.get_session(session_id)
-        if session is not None and (
-            effective_model != session.get("model")
-            or effective_effort != session.get("effort")
-        ):
-            self.store.update_session(
-                session_id, model=effective_model, effort=effective_effort,
-            )
+        apply_selection()
         messages.append(Message(role="user", content=content))
-        self.bus.publish(session_id, {
-            "type": "queue.updated",
-            "session_id": session_id,
-            "transient": True,
-            "created_at": utc_now(),
-            "data": {"queue_id": queued.id, "status": "sent"},
-        })
+        publish_status(queued.id, "sent")
         return effective_model, effective_effort, effective_mode
 
     async def _drain_queue(
@@ -4818,10 +5288,20 @@ class Runtime:
         }
 
     def _require_assignment_parent(
-        self, assignment_id: str, actor_session_id: str | None
+        self,
+        assignment_id: str,
+        actor_session_id: Any = _INTERNAL_ASSIGNMENT_ACTOR,
     ) -> dict[str, Any]:
         assignment = self.assignments.get(assignment_id)
-        if actor_session_id is not None and assignment["parent_session_id"] != actor_session_id:
+        if actor_session_id is _INTERNAL_ASSIGNMENT_ACTOR:
+            # Omitted actor is the trusted local HTTP surface (global auth already
+            # checked by app.py).  An explicit actor must match the parent.
+            return assignment
+        if (
+            not isinstance(actor_session_id, str)
+            or not actor_session_id
+            or assignment["parent_session_id"] != actor_session_id
+        ):
             raise AssignmentError(
                 "not_assignment_parent",
                 "只有派发该 assignment 的父会话可以执行此验收操作",
@@ -4834,7 +5314,7 @@ class Runtime:
         assignment_id: str,
         *,
         review: Any = None,
-        actor_session_id: str | None = None,
+        actor_session_id: Any = _INTERNAL_ASSIGNMENT_ACTOR,
     ) -> dict[str, Any]:
         self._require_assignment_parent(assignment_id, actor_session_id)
         return self.assignments.accept(assignment_id, review=review)
@@ -4845,41 +5325,51 @@ class Runtime:
         *,
         feedback: str | None = None,
         review: Any = None,
-        actor_session_id: str | None = None,
+        actor_session_id: Any = _INTERNAL_ASSIGNMENT_ACTOR,
     ) -> dict[str, Any]:
         assignment = self._require_assignment_parent(assignment_id, actor_session_id)
         child = self.store.get_session(assignment["child_session_id"])
         if child is None:
             raise AssignmentError("session_not_found", "子会话不存在", 404)
-        active = self.store.active_run(child["id"])
-        if active is not None:
-            raise AssignmentError("child_busy", "子代理仍在运行，不能打回", 409)
-        assignment = self.assignments.request_rework(
-            assignment_id, feedback=feedback, review=review
-        )
-        assignment = self.assignments.start(assignment["id"])
-        self.store.update_session(child["id"], agent_status="running")
-        note = (feedback or "").strip() or "未提供具体反馈，请按验收意见修正并重新提交完整证据和报告。"
-        try:
-            await self.start_run(
-                child["id"],
-                text=(
-                    "[验收打回 / needs_rework]\n"
-                    f"{note}\n\n"
-                    "请逐项修正后重新提交完整报告、证据与交付物；不要只回复一句完成。"
-                ),
-                model=child.get("model"),
-                effort=child.get("effort"),
-                mode=child.get("mode") or "approval",
-                synthetic=True,
+        child_id = child["id"]
+        async with self._lock_for(child_id):
+            child = self.store.get_session(child_id) or child
+            active = self.store.active_run(child_id)
+            if active is not None:
+                raise AssignmentError("child_busy", "子代理仍在运行，不能打回", 409)
+            assignment = self.assignments.request_rework(
+                assignment_id, feedback=feedback, review=review
             )
-        except Exception as exc:
+            assignment = self.assignments.start(assignment["id"])
+            self.store.update_session(child_id, agent_status="running")
+            note = (
+                (feedback or "").strip()
+                or "未提供具体反馈，请按验收意见修正并重新提交完整证据和报告。"
+            )
             try:
-                self.assignments.fail(assignment["id"], error=f"返工启动失败：{exc}")
-            except Exception:
-                pass
-            self.store.update_session(child["id"], agent_status="failed")
-            raise
+                await self._start_run_locked(
+                    child_id,
+                    text=(
+                        "[验收打回 / needs_rework]\n"
+                        f"{note}\n\n"
+                        "请逐项修正后重新提交完整报告、证据与交付物；不要只回复一句完成。"
+                    ),
+                    model=child.get("model"),
+                    effort=child.get("effort"),
+                    mode=child.get("mode") or "approval",
+                    synthetic=True,
+                )
+            except ActiveRunError:
+                # A concurrent run won the session lock before we started.  Keep
+                # that live run and its agent status untouched.
+                raise
+            except Exception as exc:
+                try:
+                    self.assignments.fail(assignment["id"], error=f"返工启动失败：{exc}")
+                except Exception:
+                    pass
+                self.store.update_session(child_id, agent_status="failed")
+                raise
         return self.assignments.get(assignment["id"])
 
     async def cancel_assignment(
@@ -4887,7 +5377,7 @@ class Runtime:
         assignment_id: str,
         *,
         reason: str | None = None,
-        actor_session_id: str | None = None,
+        actor_session_id: Any = _INTERNAL_ASSIGNMENT_ACTOR,
     ) -> dict[str, Any]:
         assignment = self._require_assignment_parent(assignment_id, actor_session_id)
         child = self.store.get_session(assignment["child_session_id"])
@@ -4895,7 +5385,7 @@ class Runtime:
         if child is not None and child.get("agent_status") in {"running", "idle"}:
             active = self.store.active_run(child["id"])
             if active is not None:
-                await self.cancel(active["id"])
+                await self.cancel(active["id"], notify_parent=False)
             self.store.update_session(child["id"], agent_status="killed")
             self._append(assignment["parent_session_id"], "agent.killed", {
                 "agent_id": child["id"],
@@ -4909,7 +5399,7 @@ class Runtime:
         self,
         assignment_id: str,
         *,
-        actor_session_id: str | None = None,
+        actor_session_id: Any = _INTERNAL_ASSIGNMENT_ACTOR,
     ) -> dict[str, Any]:
         self._require_assignment_parent(assignment_id, actor_session_id)
         return self.assignments.merge(assignment_id)
@@ -4919,8 +5409,11 @@ class Runtime:
 
         family: set[str] = {session_id}
         current = session_id
-        for _ in range(8):  # 深度上限，防数据损坏时成环
-            parent = None
+        seen_ancestors: set[str] = set()
+        for _ in range(64):  # 深度上限，防数据损坏时成环
+            if current in seen_ancestors:
+                break
+            seen_ancestors.add(current)
             try:
                 session = self.store.get_session(current)
             except Exception:
@@ -4932,25 +5425,31 @@ class Runtime:
                 break
             family.add(parent)
             current = parent
-        root = None
         try:
             root, _ = self._agents_root(session_id)
         except Exception:
             root = None
         base = root or session_id
-        try:
-            for child in self.store.list_children(base):
-                if child.get("id"):
-                    family.add(child["id"])
-        except Exception:
-            pass
-        try:
-            for member in family:
-                for child in self.store.list_children(member):
-                    if child.get("id"):
-                        family.add(child["id"])
-        except Exception:
-            pass
+        if base:
+            family.add(base)
+        # Breadth-first descendants over a snapshot; never mutate a set while
+        # iterating it and never let one corrupt branch stop the rest.
+        pending = list(family)
+        visited: set[str] = set()
+        while pending:
+            member = pending.pop(0)
+            if member in visited:
+                continue
+            visited.add(member)
+            try:
+                children = self.store.list_children(member)
+            except Exception:
+                continue
+            for child in children:
+                child_id = child.get("id")
+                if child_id and child_id not in family:
+                    family.add(child_id)
+                    pending.append(child_id)
         family.discard("")
         return family
 
@@ -4958,7 +5457,20 @@ class Runtime:
         session = self.store.get_session(session_id)
         if session is None:
             return session_id, None
-        root_id = session.get("parent_session_id") or session_id
+        root_id = session_id
+        current_id = session_id
+        seen: set[str] = set()
+        while current_id and current_id not in seen:
+            seen.add(current_id)
+            current = self.store.get_session(current_id)
+            if current is None:
+                break
+            parent = current.get("parent_session_id")
+            if not parent:
+                root_id = current_id
+                break
+            root_id = parent
+            current_id = parent
         return root_id, session
 
     def _agent_roster(self, session_id: str, descriptions: dict[str, str]) -> list[dict[str, Any]]:
@@ -4994,6 +5506,40 @@ class Runtime:
         live = [child for child in matches if child.get("agent_status") in {"running", "idle"}]
         pool = live or matches
         return pool[-1]  # list_children 按 created_at 升序，取最新的那个
+
+    def _find_descendant(self, session_id: str, target: str) -> dict[str, Any] | None:
+        """Resolve a target only inside the caller's own descendant subtree."""
+        descendants: list[dict[str, Any]] = []
+        pending = [session_id]
+        visited: set[str] = set()
+        while pending:
+            current = pending.pop(0)
+            if current in visited:
+                continue
+            visited.add(current)
+            try:
+                children = self.store.list_children(current)
+            except Exception:
+                continue
+            for child in children:
+                child_id = child.get("id")
+                if child_id and child_id not in visited:
+                    descendants.append(child)
+                    pending.append(child_id)
+        for child in descendants:
+            if child.get("id") == target:
+                return child
+        matches = [
+            child for child in descendants if child.get("agent_name") == target
+        ]
+        if not matches:
+            return None
+        live = [
+            child for child in matches
+            if child.get("agent_status") in {"running", "idle"}
+        ]
+        pool = live or matches
+        return pool[-1]
 
     async def send_agent_message(
         self,
@@ -5178,16 +5724,18 @@ class Runtime:
         root_id, session = self._agents_root(session_id)
         if session is None:
             return []
-        allowed = {session_id, root_id}
         try:
-            allowed.update(child["id"] for child in self.store.list_children(root_id))
+            allowed = self._session_family(session_id)
         except Exception:
-            pass
+            allowed = {session_id, root_id}
         tasks = []
         for job in list(self.shells.jobs.values()):
             if getattr(job, "status", "") != "running":
                 continue
-            if getattr(job, "session_id", "") and job.session_id not in allowed:
+            job_session = getattr(job, "session_id", "")
+            if not isinstance(job_session, str) or not job_session:
+                continue
+            if job_session not in allowed:
                 continue
             tasks.append({
                 "shell_id": job.id,
@@ -5211,15 +5759,19 @@ class Runtime:
         }
 
     async def kill_agent(self, session_id: str, target: str) -> dict[str, Any] | None:
-        root_id, _ = self._agents_root(session_id)
-        child = self._find_child(root_id, target)
+        root_id, caller = self._agents_root(session_id)
+        if caller is None:
+            return None
+        # A caller may only kill agents strictly below it in the agent tree:
+        # never itself, a parent, a sibling, or an unrelated session.
+        child = self._find_descendant(session_id, target)
         if child is None:
             return None
         if child.get("agent_status") in {"completed", "failed", "killed"}:
             raise RuntimeError("子代理已结束，不能停止")
         active = self.store.active_run(child["id"])
         if active is not None:
-            await self.cancel(active["id"])
+            await self.cancel(active["id"], notify_parent=False)
         self.store.update_session(child["id"], agent_status="killed")
         try:
             assignment = self.assignments.get_by_child(child["id"])
@@ -5238,34 +5790,176 @@ class Runtime:
         })
         return {"agent_id": child["id"], "name": child.get("agent_name") or child.get("title")}
 
-    async def cancel(self, run_id: str) -> bool:
-        task = self._tasks.get(run_id)
-        if task is None or task.done():
+    async def _notify_child_run_aborted(
+        self,
+        run_id: str,
+        run: dict[str, Any],
+        *,
+        cancelled: bool,
+        error: Any = None,
+    ) -> None:
+        session_id = str(run.get("session_id") or "")
+        session = self.store.get_session(session_id)
+        if session is None or not session.get("parent_session_id"):
+            return
+        if cancelled:
+            if session.get("agent_status") not in {"completed", "failed", "killed"}:
+                self.store.update_session(session_id, agent_status="killed")
+            final_text = "子代理运行已取消。"
+        else:
+            if session.get("agent_status") not in {"completed", "failed", "killed"}:
+                self.store.update_session(session_id, agent_status="failed")
+            final_text = f"子代理执行失败：{str(error or '未知错误')[:1000]}"
+        session = self.store.get_session(session_id) or session
+        assignment: dict[str, Any] | None = None
+        try:
+            assignment = self.assignments.get_by_child(session_id)
+        except AssignmentError:
+            assignment = None
+        if assignment is not None and assignment.get("state") not in {
+            "accepted", "failed", "cancelled",
+        }:
+            try:
+                if cancelled:
+                    self.assignments.cancel(
+                        assignment["id"], reason="子代理运行已取消",
+                    )
+                else:
+                    self.assignments.fail(
+                        assignment["id"], error=final_text[:1000],
+                    )
+            except Exception:
+                pass
+        try:
+            await self._notify_parent(
+                session,
+                final_text=final_text,
+                usage=self._usage_totals(session_id),
+                model=str(
+                    run.get("model")
+                    or session.get("model")
+                    or self.default_model
+                    or ""
+                ),
+                effort=session.get("effort"),
+                failed=True,
+            )
+        except Exception:
+            pass
+
+    async def cancel(self, run_id: str, *, notify_parent: bool = True) -> bool:
+        # Serialize concurrent cancel() calls for the same run.  The winner
+        # observes the live/nonterminal state, transitions it, and notifies
+        # parents; every waiter re-reads terminal state under the lock and
+        # returns False without duplicating terminal events or agent.failed.
+        async with self._lock_for(f"cancel:{run_id}"):
+            return await self._cancel_locked(run_id, notify_parent=notify_parent)
+
+    async def _cancel_locked(self, run_id: str, *, notify_parent: bool = True) -> bool:
+        initial_run = self.store.get_run(run_id)
+        if initial_run is None:
             return False
+        was_terminal = is_terminal_run_status(initial_run.get("status"))
+        if was_terminal:
+            # Already-completed/cancelled runs are immutable and idempotent,
+            # even while their background post-run flush task is still finishing.
+            return False
+        task = self._tasks.get(run_id)
+        active_task = task is not None and not task.done()
+        if not active_task:
+            # A nonterminal run with no live task (or a task that already died)
+            # can never finish itself; backfill a truthful terminal state.
+            task_error: Exception | None = None
+            cancelled = True
+            if task is not None and task.done():
+                if not task.cancelled():
+                    try:
+                        exc = task.exception()
+                    except Exception as error:
+                        exc = error
+                    if exc is None:
+                        exc = RuntimeError("运行任务已结束但没有记录终态")
+                    task_error = exc
+                    cancelled = False
+            self.permissions.cancel_run(run_id)
+            self.questions.cancel_run(run_id)
+            if cancelled:
+                self._append(initial_run["session_id"], "run.cancelled", {"run_id": run_id})
+                self.store.finish_run(run_id, status="cancelled")
+            else:
+                message = str(task_error) or "运行任务异常结束"
+                self._append(initial_run["session_id"], "run.failed", {
+                    "run_id": run_id, "error": message[:2000],
+                })
+                self.store.finish_run(run_id, status="failed", error=message[:2000])
+            if notify_parent:
+                final = self.store.get_run(run_id) or initial_run
+                await self._notify_child_run_aborted(
+                    run_id, final,
+                    cancelled=cancelled, error=task_error,
+                )
+            return True
         self.permissions.cancel_run(run_id)
         task.cancel()
+        task_error: Exception | None = None
         try:
             await task
         except asyncio.CancelledError:
             pass
-        # 任务可能在真正进入 _execute 前就被取消：此时它的 except 分支不会
-        # 执行，run 行会永远停在 running。取消 API 的契约是返回后终态已落库，
-        # 所以这里补一次幂等的终态收尾。
-        current = self.store.get_run(run_id)
-        if current is not None and not is_terminal_run_status(current["status"]):
-            self._append(current["session_id"], "run.cancelled", {"run_id": run_id})
-            self.store.finish_run(run_id, status="cancelled")
+        except Exception as exc:
+            task_error = exc
+        # 任务可能在真正进入 _execute 前就被取消，或逃出了 run 边界异常处理：
+        # run 行不能永远停在 running。取消 API 的契约是返回后终态已落库。
+        current = self.store.get_run(run_id) or initial_run
+        backfilled_failed = False
+        if not is_terminal_run_status(current.get("status")):
             self.permissions.cancel_run(run_id)
             self.questions.cancel_run(run_id)
+            if task_error is not None:
+                message = str(task_error) or task_error.__class__.__name__
+                self._append(current["session_id"], "run.failed", {
+                    "run_id": run_id, "error": message[:2000],
+                })
+                self.store.finish_run(run_id, status="failed", error=message[:2000])
+                backfilled_failed = True
+            else:
+                self._append(current["session_id"], "run.cancelled", {"run_id": run_id})
+                self.store.finish_run(run_id, status="cancelled")
+            current = self.store.get_run(run_id) or current
+        if notify_parent and not was_terminal:
+            if current.get("status") == "cancelled":
+                await self._notify_child_run_aborted(
+                    run_id, current, cancelled=True,
+                )
+            elif backfilled_failed:
+                await self._notify_child_run_aborted(
+                    run_id, current, cancelled=False, error=task_error,
+                )
         return True
 
     async def shutdown(self) -> None:
         tasks = [*self._tasks.values(), *self._loose_tasks]
-        for task in tasks:
-            task.cancel()
-        if tasks:
-            await asyncio.gather(*tasks, return_exceptions=True)
-        self._tasks.clear()
-        self._loose_tasks.clear()
-        await self.shells.shutdown()
-        await self.mcp.close()
+        first_error: BaseException | None = None
+        try:
+            for task in tasks:
+                if not task.done():
+                    task.cancel()
+            if tasks:
+                await asyncio.gather(*tasks, return_exceptions=True)
+        except BaseException as exc:
+            first_error = exc
+        finally:
+            self._tasks.clear()
+            self._loose_tasks.clear()
+        try:
+            await self.shells.shutdown()
+        except BaseException as exc:
+            if first_error is None:
+                first_error = exc
+        try:
+            await self.mcp.close()
+        except BaseException as exc:
+            if first_error is None:
+                first_error = exc
+        if first_error is not None:
+            raise first_error

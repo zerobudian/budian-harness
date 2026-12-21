@@ -195,18 +195,6 @@ def test_active_goal_is_resident_in_context_reminder(tmp_path):
             self.requests.append(request)
             yield Chunk(type="text", text="ok")
 
-    async def main():
-        tmp = Path(tempfile.mkdtemp())
-        store = EventStore(tmp / "h.sqlite3")
-        sid = store.create_session(title="resident", workspace=str(tmp), mode="full")["id"]
-        store.append_event(sid, "goal.updated", {"goal_id": "g1", "text": "交付可视化总结", "status": "active"})
-        settings = Settings(data_dir=tmp, provider="mock", serve_ui=False, goal_auto_continue=False)
-        runtime = Runtime(store, Scripted(), settings, default_model="m", model_contexts={"m": 100000})
-        await runtime.start_run(sid, text="开始", model="m", effort="high", mode="full")
-        await asyncio.sleep(0.3)
-        system = runtime_store_requests(runtime) if False else None
-        await runtime.shutdown()
-
     # 直接捕获：用一个带 requests 的 provider
     async def run_check():
         tmp = Path(tempfile.mkdtemp())
@@ -216,9 +204,16 @@ def test_active_goal_is_resident_in_context_reminder(tmp_path):
         provider = Scripted()
         settings = Settings(data_dir=tmp, provider="mock", serve_ui=False, goal_auto_continue=False)
         runtime = Runtime(store, provider, settings, default_model="m", model_contexts={"m": 100000})
-        await runtime.start_run(sid, text="开始", model="m", effort="high", mode="full")
-        await asyncio.sleep(0.3)
-        await runtime.shutdown()
+        try:
+            result = await runtime.start_run(sid, text="开始", model="m", effort="high", mode="full")
+            run_id = result["run"]["id"]
+            deadline = asyncio.get_running_loop().time() + 5
+            while not provider.requests and asyncio.get_running_loop().time() < deadline:
+                await asyncio.sleep(0.01)
+            assert provider.requests, "provider 未在超时内收到请求"
+            assert store.get_run(run_id)["status"] == "completed"
+        finally:
+            await runtime.shutdown()
         reminder = next(
             m for m in provider.requests[0].messages
             if m.role == "user" and "<context-reminder>" in str(m.content)

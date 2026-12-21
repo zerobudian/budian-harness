@@ -214,7 +214,7 @@ class FileSecretStore:
         except FileNotFoundError:
             self._cache = {}
             return self._cache
-        except (OSError, json.JSONDecodeError) as exc:
+        except (OSError, UnicodeError, json.JSONDecodeError) as exc:
             raise SettingsError(f"无法读取密钥存储：{exc}") from exc
         if not isinstance(raw, dict):
             raise SettingsError("密钥存储格式损坏")
@@ -229,7 +229,7 @@ class FileSecretStore:
                 json.dump(data, handle, ensure_ascii=False, indent=2)
             os.chmod(temp_name, 0o600)
             os.replace(temp_name, self.path)
-        except OSError as exc:
+        except (OSError, UnicodeError) as exc:
             try:
                 os.unlink(temp_name)
             except OSError:
@@ -678,7 +678,7 @@ class SettingsStore:
 
             try:
                 raw = self.path.read_text(encoding="utf-8")
-            except OSError as exc:
+            except (OSError, UnicodeError) as exc:
                 return self._recover_corrupt_settings(
                     "无法读取设置文件", exc
                 )
@@ -789,12 +789,12 @@ class SettingsStore:
         try:
             raw = self.path.read_text(encoding="utf-8")
             data = json.loads(raw)
-        except (OSError, json.JSONDecodeError):
+        except (OSError, UnicodeError, json.JSONDecodeError):
             return False
         if not isinstance(data, Mapping):
             return False
         version = data.get("version", 1)
-        if version >= SETTINGS_VERSION:
+        if type(version) is not int or version >= SETTINGS_VERSION:
             return False
         try:
             providers = self.load()
@@ -947,7 +947,7 @@ class SettingsStore:
             os.chmod(temp_path, 0o600)
             os.replace(temp_path, self.path)
             os.chmod(self.path, 0o600)
-        except OSError as exc:
+        except (OSError, UnicodeError) as exc:
             try:
                 temp_path.unlink(missing_ok=True)
             except OSError:
@@ -997,9 +997,36 @@ class SettingsStore:
             else:
                 raise SettingsError("config must be a ProviderConfig")
 
+            # 行为档专属报错优先（保持既有文案），但只在结构可安全读取时；
+            # 畸形 models / efforts=None 等留给完整校验报 SettingsError，避免
+            # 访问属性抛出 AttributeError/TypeError。
+            if (
+                isinstance(candidate, ProviderConfig)
+                and isinstance(candidate.models, Sequence)
+                and not isinstance(candidate.models, (str, bytes))
+            ):
+                for model in candidate.models:
+                    if not isinstance(model, ModelConfig):
+                        break
+                    efforts = model.efforts
+                    if (
+                        isinstance(efforts, Sequence)
+                        and not isinstance(efforts, (str, bytes))
+                        and efforts
+                        and all(isinstance(level, str) for level in efforts)
+                        and all(level in BEHAVIOR_EFFORTS for level in efforts)
+                    ):
+                        raise SettingsError(
+                            f"model {model.id!r} 只配置了行为档（ultra/persistent）；行为档不能持久化，请至少保留一个原生档位"
+                        )
+
+            # 先做完整校验：Mapping / 畸形 models / efforts=None 等必须得到
+            # SettingsError，而不是在下面访问属性时抛出 AttributeError/TypeError。
+            validated = _validate_provider(candidate, self.max_models)
+
             # ultra / persistent 是行为档（挂载提示词；API 侧分别发 high / max），
             # 不落进供应商配置。
-            for model in candidate.models:
+            for model in validated.models:
                 if any(level in BEHAVIOR_EFFORTS for level in model.efforts):
                     kept = [level for level in model.efforts if level not in BEHAVIOR_EFFORTS]
                     if not kept:
@@ -1009,7 +1036,6 @@ class SettingsStore:
                     if model.default_effort in BEHAVIOR_EFFORTS:
                         model.default_effort = kept[-1]
                     model.efforts = kept
-            validated = _validate_provider(candidate, self.max_models)
             existing = self._providers.get(validated.id)
 
             secret_changes: list[tuple[str, str | None]] = []
@@ -1212,7 +1238,7 @@ def save_basic_settings(data_dir: Path, values: dict[str, Any]) -> dict[str, Any
             os.chmod(temp_path, 0o600)
             os.replace(temp_path, path)
             os.chmod(path, 0o600)
-        except OSError as exc:
+        except (OSError, UnicodeError) as exc:
             try:
                 temp_path.unlink(missing_ok=True)
             except OSError:

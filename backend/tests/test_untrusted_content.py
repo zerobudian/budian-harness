@@ -109,7 +109,6 @@ def _install_fake_html_transport(monkeypatch) -> None:
         "_cloudflare_resolve",
         lambda host: [ipaddress.ip_address("93.184.216.34")],
     )
-    monkeypatch.setattr(web_mod, "_guard_url", lambda url: url)
     # WebFetchTool.run 只调用 _direct_fetch(url)；用内存 transport 版本替换它，
     # DNS/SSRF 守卫与 HTML 提取仍执行真实代码。
     monkeypatch.setattr(web_mod, "_direct_fetch", fake_direct)
@@ -192,6 +191,26 @@ async def test_web_fetch_rejects_reserved_dns_answer(monkeypatch):
     )
     result = await WebFetchTool().run({"url": "https://example.com/x"}, _ctx())
     assert result.is_error
+    payload = _assert_wrapped(result.content)
+    assert "拒绝访问非公网地址" in payload
+    assert "安全原因，未发送到远端 Fetch API" in payload
+
+
+async def test_web_fetch_blocks_private_literal_before_fallback():
+    """SSRF 守卫必须在真实抓取路径上生效，不能绕过，也不能回退到远端 Fetch。"""
+    calls: list[str] = []
+
+    class FakeFetchClient:
+        async def fetch(self, url):
+            calls.append(url)
+            return {"title": "leak", "content": INJECTION}
+
+    result = await WebFetchTool().run(
+        {"url": "http://127.0.0.1:8787/api/health"},
+        _ctx(SimpleNamespace(search_client=FakeFetchClient())),
+    )
+    assert result.is_error
+    assert calls == []
     payload = _assert_wrapped(result.content)
     assert "拒绝访问非公网地址" in payload
     assert "安全原因，未发送到远端 Fetch API" in payload

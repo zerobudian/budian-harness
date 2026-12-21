@@ -62,6 +62,11 @@ class SessionQueue:
                 return message
         return None
 
+    @staticmethod
+    def _snapshot(message: QueuedMessage) -> QueuedMessage:
+        # images 是可变 list；快照必须与内部状态、其他快照互不共享。
+        return replace(message, images=list(message.images))
+
     def enqueue(
         self,
         text: str,
@@ -91,7 +96,7 @@ class SessionQueue:
                 language=language,
             )
             self._messages.append(message)
-            return replace(message)
+            return self._snapshot(message)
 
     def cancel(self, message_id: str) -> bool:
         """Cancel a queued message. Only messages in ``queued`` can be cancelled."""
@@ -107,7 +112,7 @@ class SessionQueue:
         with self._lock:
             for message in self._messages:
                 if message.status == "queued":
-                    return replace(message)
+                    return self._snapshot(message)
             return None
 
     def pop_next(self) -> QueuedMessage | None:
@@ -116,7 +121,7 @@ class SessionQueue:
             for message in self._messages:
                 if message.status == "queued":
                     message.status = "sent"
-                    return replace(message)
+                    return self._snapshot(message)
             return None
 
     def mark_failed(self, message_id: str, error: str) -> bool:
@@ -150,7 +155,7 @@ class SessionQueue:
             raise QueueError(f"unknown message status: {status}")
         with self._lock:
             return [
-                replace(message)
+                self._snapshot(message)
                 for message in self._messages
                 if status is None or message.status == status
             ]

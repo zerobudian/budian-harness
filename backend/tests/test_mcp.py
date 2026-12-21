@@ -104,9 +104,11 @@ async def test_tools_surface_text_and_errors(tmp_path):
         assert payload == "echo:你好"
 
         bad = await MCPCallTool(manager).run(
-            {"server": "fake", "tool": "echo", "arguments": {"text": "x"}}, _ctx(tmp_path)
+            {"server": "fake", "tool": "missing", "arguments": {}}, _ctx(tmp_path)
         )
-        assert not bad.is_error
+        assert bad.is_error
+        assert bad.content.startswith(UNTRUSTED_PREFIX)
+        assert "unknown tool" in bad.content
 
         unknown = await MCPCallTool(manager).run(
             {"server": "nope", "tool": "x", "arguments": {}}, _ctx(tmp_path)

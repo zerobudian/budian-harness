@@ -18,6 +18,7 @@ from typing import Any, Awaitable, Callable
 from urllib.parse import unquote, urlsplit
 from uuid import uuid4
 
+from . import __version__ as VERSION
 from .config import Settings
 from .ids import new_id
 from .media import DEFAULT_MAX_IMAGE_BYTES, MediaError
@@ -29,8 +30,14 @@ from .turn_projection import TurnProjection
 logger = logging.getLogger(__name__)
 
 PROTOCOL_VERSION = 1
-VERSION = "1.2.5-1221"
 MAX_TOOL_RESULT_CHARS = 20_000
+MAX_STREAMED_ENTRIES = 128
+MAX_STREAMED_MESSAGE_CHARS = 32_000
+MAX_STREAMED_TOTAL_CHARS = 256_000
+
+_MAX_TOKEN_FINISH_REASONS = frozenset({
+    "length", "max_tokens", "max_output_tokens",
+})
 
 PARSE_ERROR = -32700
 INVALID_REQUEST = -32600
@@ -315,6 +322,62 @@ def _effort_label(effort: str) -> str:
     }.get(effort, effort)
 
 
+def _compact_result_text(result: dict[str, Any]) -> str:
+    """Render the persisted ``/compact`` outcome as visible ACP text."""
+    before = result.get("before_tokens")
+    after = result.get("after_tokens")
+    tokens = ""
+    if (
+        isinstance(before, (int, float))
+        and not isinstance(before, bool)
+        and isinstance(after, (int, float))
+        and not isinstance(after, bool)
+    ):
+        tokens = f"（{int(before)} → {int(after)} tokens）"
+    reason = result.get("reason")
+    if result.get("triggered") is False or reason:
+        if reason == "no_gain":
+            return f"上下文压缩未执行：压缩后上下文不会更小{tokens}。"
+        return f"上下文压缩未执行{tokens}。"
+    return f"上下文已压缩{tokens}。"
+
+
+def _terminal_tool_reason(event_type: str, data: dict[str, Any]) -> str:
+    if event_type == "run.completed":
+        limit = data.get("limit_exceeded")
+        if isinstance(limit, dict) and limit.get("kind"):
+            return f"run_{limit.get('kind')}"
+        return "missing_tool_result"
+    if event_type == "run.failed":
+        return "run_failed"
+    if event_type == "run.cancelled":
+        return "run_cancelled"
+    if event_type == "run.interrupted":
+        return "run_interrupted"
+    return "missing_tool_result"
+
+
+def _terminal_tool_update(call_id: str, reason: str) -> dict[str, Any]:
+    return {
+        "sessionUpdate": "tool_call_update",
+        "toolCallId": call_id,
+        "status": "failed",
+        "content": [{
+            "type": "content",
+            "content": {"type": "text", "text": f"Synthetic terminal result: {reason}"},
+        }],
+    }
+
+
+def _stop_reason_from_finish_reason(value: Any) -> str:
+    if (
+        isinstance(value, str)
+        and value.strip().lower() in _MAX_TOKEN_FINISH_REASONS
+    ):
+        return "max_tokens"
+    return "end_turn"
+
+
 class SessionBridge:
     """Bridges one budian session's EventBus stream to ACP session updates."""
 
@@ -323,9 +386,11 @@ class SessionBridge:
         self.session_id = session_id
         self.runtime = server.runtime
         self.store = server.store
+        self._seq = self.store.last_event_seq(session_id)
         self.queue = self.runtime.bus.subscribe(session_id)
         self._pump_task = asyncio.create_task(self._pump(), name=f"acp-pump:{session_id}")
         self._ui_tasks: set[asyncio.Task[Any]] = set()
+        self._ui_task_meta: dict[asyncio.Task[Any], tuple[str, str]] = {}
         self._tool_calls: dict[tuple[str, str], list[str]] = {}
         self._tool_meta: dict[str, dict[str, Any]] = {}
         self._last_ask_call: dict[str, str] = {}
@@ -341,8 +406,17 @@ class SessionBridge:
     async def _pump(self) -> None:
         try:
             while True:
+                if self.queue.dropped_events > 0:
+                    await self._resync_from_store()
+                    continue
                 event = await self.queue.get()
-                if event is BudgetedEventQueue.OVERFLOW_WAKEUP or not isinstance(event, dict):
+                if (
+                    event is BudgetedEventQueue.OVERFLOW_WAKEUP
+                    or self.queue.dropped_events > 0
+                ):
+                    await self._resync_from_store()
+                    continue
+                if not isinstance(event, dict):
                     continue
                 try:
                     await self._handle_event(event)
@@ -352,6 +426,53 @@ class SessionBridge:
                     logger.exception("ACP event mapping failed")
         except asyncio.CancelledError:
             pass
+
+    async def _resync_from_store(self) -> None:
+        """Replay persisted events after queue overflow instead of losing updates."""
+        pending: list[dict[str, Any]] = []
+        while True:
+            try:
+                item = self.queue.get_nowait()
+            except asyncio.QueueEmpty:
+                break
+            if isinstance(item, dict):
+                pending.append(item)
+        # Reset before reading so drops that happen while replaying are seen again.
+        self.queue.dropped_events = 0
+        cursor = self._seq
+        while True:
+            batch = self.store.list_events(
+                self.session_id, after_seq=cursor, limit=2000,
+            )
+            if not batch:
+                break
+            for event in batch:
+                seq = event.get("seq")
+                if isinstance(seq, int):
+                    cursor = max(cursor, seq)
+                try:
+                    await self._handle_event(event)
+                except asyncio.CancelledError:
+                    raise
+                except Exception:  # noqa: BLE001 - keep resyncing remaining events
+                    logger.exception("ACP overflow replay failed")
+            if len(batch) < 2000:
+                break
+        for item in pending:
+            seq = item.get("seq")
+            if isinstance(seq, int):
+                if seq <= self._seq:
+                    continue
+            else:
+                anchor = item.get("anchor_seq")
+                if isinstance(anchor, int) and anchor < self._seq:
+                    continue
+            try:
+                await self._handle_event(item)
+            except asyncio.CancelledError:
+                raise
+            except Exception:  # noqa: BLE001
+                logger.exception("ACP queued event replay failed")
 
     async def _send_update(self, update: dict[str, Any]) -> None:
         await self.server.send_notification("session/update", {
@@ -388,10 +509,31 @@ class SessionBridge:
         self._outcome_waiters.setdefault(run_id, []).append(waiter)
         return await waiter
 
-    def _spawn_ui_task(self, coro: Awaitable[Any], name: str) -> None:
+    def _spawn_ui_task(
+        self,
+        coro: Awaitable[Any],
+        name: str,
+        *,
+        run_id: str = "",
+        kind: str = "",
+    ) -> None:
         task = asyncio.create_task(coro, name=name)
         self._ui_tasks.add(task)
-        task.add_done_callback(self._ui_tasks.discard)
+        self._ui_task_meta[task] = (run_id, kind)
+
+        def _cleanup(done: asyncio.Task[Any]) -> None:
+            self._ui_tasks.discard(done)
+            self._ui_task_meta.pop(done, None)
+
+        task.add_done_callback(_cleanup)
+
+    def _cancel_run_ui_tasks(self, run_id: str, *, include_questions: bool) -> None:
+        for task, (task_run, kind) in list(self._ui_task_meta.items()):
+            if task_run != run_id or task.done():
+                continue
+            if kind == "question" and not include_questions:
+                continue
+            task.cancel()
 
     async def _emit_projection_events(self, projected: list[dict[str, Any]]) -> None:
         for item in projected:
@@ -456,24 +598,98 @@ class SessionBridge:
             meta["error"] = error
         return meta
 
+    def _streamed_total_chars(self) -> int:
+        total = 0
+        for entry in self._streamed.values():
+            for field in ("text", "reasoning"):
+                stored = entry.get(field)
+                if isinstance(stored, str):
+                    total += len(stored)
+        return total
+
+    def _append_streamed_delta(
+        self, message_id: str, field: str, text: str,
+    ) -> dict[str, Any]:
+        entry = self._streamed.get(message_id)
+        if entry is None:
+            while len(self._streamed) >= MAX_STREAMED_ENTRIES:
+                oldest = next(iter(self._streamed))
+                self._streamed.pop(oldest, None)
+            entry = {}
+            self._streamed[message_id] = entry
+        count_key = f"{field}_chars"
+        entry[count_key] = int(entry.get(count_key) or 0) + len(text)
+        stored = entry.get(field)
+        stored = stored if isinstance(stored, str) else ""
+        entry_chars = sum(
+            len(value)
+            for key, value in entry.items()
+            if key in {"text", "reasoning"} and isinstance(value, str)
+        )
+        room = MAX_STREAMED_MESSAGE_CHARS - entry_chars
+        if room > 0:
+            entry[field] = stored + text[:room]
+        while self._streamed_total_chars() > MAX_STREAMED_TOTAL_CHARS:
+            victim = next(
+                (mid for mid in self._streamed if mid != message_id),
+                None,
+            )
+            if victim is None:
+                break
+            self._streamed.pop(victim, None)
+        return entry
+
+    @staticmethod
+    def _streamed_remainder(
+        entry: dict[str, Any], field: str, final_text: str,
+    ) -> str:
+        stored = entry.get(field)
+        stored = stored if isinstance(stored, str) else ""
+        total = entry.get(f"{field}_chars")
+        if not isinstance(total, int) or isinstance(total, bool) or total < 0:
+            total = len(stored)
+        if total < len(stored):
+            total = len(stored)
+        if not final_text.startswith(stored) or len(final_text) < total:
+            return ""
+        return final_text[total:]
+
     async def _handle_event(self, event: dict[str, Any]) -> None:
         event_type = event.get("type")
         data = event.get("data")
         if not isinstance(event_type, str) or not isinstance(data, dict):
             return
+        seq = event.get("seq")
+        if isinstance(seq, int):
+            if seq <= self._seq:
+                return
+            self._seq = seq
+        else:
+            anchor = event.get("anchor_seq")
+            if isinstance(anchor, int) and anchor < self._seq:
+                return
         turn = self._turn
         if turn is not None and not turn.sealed:
-            seq = event.get("seq")
             if not isinstance(seq, int) or seq > self._turn_after_seq:
                 await self._emit_projection_events(turn.consume(event))
+
+        if event_type == "user.message":
+            text = data.get("text")
+            if not isinstance(text, str) or not text:
+                return
+            if data.get("command_result"):
+                await self._send_update({
+                    "sessionUpdate": "agent_message_chunk",
+                    "messageId": str(data.get("message_id") or "") or None,
+                    "content": {"type": "text", "text": text},
+                })
+            return
 
         if event_type == "assistant.delta":
             text = data.get("text")
             if isinstance(text, str) and text:
                 message_id = str(data.get("message_id") or "")
-                self._streamed.setdefault(message_id, {})["text"] = (
-                    self._streamed.get(message_id, {}).get("text", "") + text
-                )
+                self._append_streamed_delta(message_id, "text", text)
                 await self._send_update({
                     "sessionUpdate": "agent_message_chunk",
                     "messageId": message_id or None,
@@ -485,9 +701,7 @@ class SessionBridge:
             text = data.get("text")
             if isinstance(text, str) and text:
                 message_id = str(data.get("message_id") or "")
-                self._streamed.setdefault(message_id, {})["reasoning"] = (
-                    self._streamed.get(message_id, {}).get("reasoning", "") + text
-                )
+                self._append_streamed_delta(message_id, "reasoning", text)
                 await self._send_update({
                     "sessionUpdate": "agent_thought_chunk",
                     "messageId": f"{message_id}:thinking" if message_id else None,
@@ -497,18 +711,11 @@ class SessionBridge:
 
         if event_type == "assistant.message":
             message_id = str(data.get("message_id") or "")
-            seen = self._streamed.setdefault(message_id, {})
+            seen = self._streamed.get(message_id) or {}
             text = data.get("text")
             if isinstance(text, str) and text:
-                streamed = seen.get("text", "")
-                if text.startswith(streamed):
-                    remainder = text[len(streamed):]
-                elif not streamed:
-                    remainder = text
-                else:
-                    remainder = ""
+                remainder = self._streamed_remainder(seen, "text", text)
                 if remainder:
-                    seen["text"] = streamed + remainder
                     await self._send_update({
                         "sessionUpdate": "agent_message_chunk",
                         "messageId": message_id or None,
@@ -516,15 +723,8 @@ class SessionBridge:
                     })
             reasoning = data.get("reasoning")
             if isinstance(reasoning, str) and reasoning:
-                streamed = seen.get("reasoning", "")
-                if reasoning.startswith(streamed):
-                    remainder = reasoning[len(streamed):]
-                elif not streamed:
-                    remainder = reasoning
-                else:
-                    remainder = ""
+                remainder = self._streamed_remainder(seen, "reasoning", reasoning)
                 if remainder:
-                    seen["reasoning"] = streamed + remainder
                     await self._send_update({
                         "sessionUpdate": "agent_thought_chunk",
                         "messageId": f"{message_id}:thinking" if message_id else None,
@@ -533,6 +733,7 @@ class SessionBridge:
             finish_reason = data.get("finish_reason")
             if isinstance(finish_reason, str):
                 self._last_finish_reason = finish_reason
+            self._streamed.pop(message_id, None)
             return
 
         if event_type == "tool.call":
@@ -606,6 +807,8 @@ class SessionBridge:
                     approval_id, run_id, tool, call_id, data.get("options"),
                 ),
                 name=f"acp-approval:{approval_id}",
+                run_id=run_id,
+                kind="approval",
             )
             return
 
@@ -618,6 +821,8 @@ class SessionBridge:
             self._spawn_ui_task(
                 self._ask_question(question_id, run_id, questions),
                 name=f"acp-question:{question_id}",
+                run_id=run_id,
+                kind="question",
             )
             return
 
@@ -656,22 +861,37 @@ class SessionBridge:
 
         if event_type == "run.completed":
             run_id = str(data.get("run_id") or "")
+            payload_reason = data.get("finish_reason")
+            finish_reason = (
+                payload_reason
+                if isinstance(payload_reason, str)
+                else self._last_finish_reason
+            )
+            stop_reason = _stop_reason_from_finish_reason(finish_reason)
+            self._last_finish_reason = None
+            self._streamed.clear()
             if run_id:
-                finish_reason = self._last_finish_reason
-                stop_reason = (
-                    "max_tokens"
-                    if finish_reason in {"length", "max_tokens"}
-                    else "end_turn"
-                )
-                self._last_finish_reason = None
+                self._cancel_run_ui_tasks(run_id, include_questions=False)
                 outcome = {"stopReason": stop_reason}
                 if isinstance(data.get("limit_exceeded"), dict):
                     outcome["limit_exceeded"] = data["limit_exceeded"]
                 self._record_outcome(run_id, outcome)
+            if data.get("command") == "compact" and isinstance(data.get("result"), dict):
+                result_text = _compact_result_text(data["result"])
+                if result_text:
+                    await self._send_update({
+                        "sessionUpdate": "agent_message_chunk",
+                        "messageId": f"compact:{run_id}" if run_id else None,
+                        "content": {"type": "text", "text": result_text},
+                    })
             return
 
         if event_type == "run.failed":
             run_id = str(data.get("run_id") or "")
+            self._last_finish_reason = None
+            self._streamed.clear()
+            if run_id:
+                self._cancel_run_ui_tasks(run_id, include_questions=True)
             if run_id:
                 outcome = {
                     "error": str(data.get("error") or "run failed"),
@@ -686,7 +906,20 @@ class SessionBridge:
 
         if event_type == "run.cancelled":
             run_id = str(data.get("run_id") or "")
+            self._last_finish_reason = None
+            self._streamed.clear()
             if run_id:
+                self._cancel_run_ui_tasks(run_id, include_questions=True)
+            if run_id:
+                self._record_outcome(run_id, {"stopReason": "cancelled"})
+            return
+
+        if event_type == "run.interrupted":
+            run_id = str(data.get("run_id") or "")
+            self._last_finish_reason = None
+            self._streamed.clear()
+            if run_id:
+                self._cancel_run_ui_tasks(run_id, include_questions=True)
                 self._record_outcome(run_id, {"stopReason": "cancelled"})
             return
 
@@ -736,11 +969,18 @@ class SessionBridge:
             }
             if "rawInput" in meta:
                 tool_call["rawInput"] = meta["rawInput"]
-            result = await self.server.request_client("session/request_permission", {
-                "sessionId": self.session_id,
-                "toolCall": tool_call,
-                "options": acp_options,
-            })
+            timeout = self._bounded_timeout(
+                getattr(self.runtime.permissions, "timeout", None)
+            )
+            result = await self.server.request_client(
+                "session/request_permission",
+                {
+                    "sessionId": self.session_id,
+                    "toolCall": tool_call,
+                    "options": acp_options,
+                },
+                timeout=timeout,
+            )
             outcome = result.get("outcome") if isinstance(result, dict) else None
             if isinstance(outcome, dict) and outcome.get("outcome") == "selected":
                 option_id = outcome.get("optionId")
@@ -749,11 +989,72 @@ class SessionBridge:
         except asyncio.CancelledError:
             self.runtime.permissions.resolve(approval_id, "deny")
             raise
+        except asyncio.TimeoutError:
+            logger.warning("ACP permission request timed out: %s", approval_id)
         except Exception:  # noqa: BLE001 - permission failures deny safely
             logger.exception("ACP permission flow failed")
         finally:
             if not asyncio.current_task().cancelling():
                 self.runtime.permissions.resolve(approval_id, decision)
+
+    @staticmethod
+    def _bounded_timeout(value: Any) -> float:
+        if (
+            isinstance(value, (int, float))
+            and not isinstance(value, bool)
+            and value > 0
+        ):
+            return float(value)
+        return 600.0
+
+    def _cancel_question(self, question_id: str, run_id: str, reason: str) -> bool:
+        """Remove one pending question so it can never stay unanswerable."""
+        manager = self.runtime.questions
+        meta = getattr(manager, "_meta", None)
+        payload = meta.pop(question_id, None) if isinstance(meta, dict) else None
+        pending = getattr(manager, "_pending", None)
+        future = pending.pop(question_id, None) if isinstance(pending, dict) else None
+        run_pending = getattr(manager, "_run_pending", None)
+        if isinstance(run_pending, dict):
+            ids = run_pending.get(run_id)
+            if isinstance(ids, set) and question_id in ids:
+                ids.discard(question_id)
+                if not ids:
+                    run_pending.pop(run_id, None)
+        if payload is None:
+            return False
+        if future is not None:
+            if future.done():
+                return True
+            # Give ``ask()`` its neutral cancelled sentinel so it returns a
+            # timeout result without emitting a second timeout event.
+            from .questions import _CANCELLED as QUESTION_CANCELLED
+
+            future.set_result(QUESTION_CANCELLED)
+        try:
+            manager._emit(
+                str(payload.get("session_id") or self.session_id),
+                "question.timeout",
+                {**payload, "reason": reason},
+            )
+        except Exception:  # noqa: BLE001 - cleanup must not kill the pump
+            logger.exception("failed to emit ACP question cancellation")
+        return True
+
+    async def _decline_question(
+        self,
+        question_id: str,
+        run_id: str,
+        prompt_text: str,
+        reason: str,
+    ) -> None:
+        text = prompt_text or "需要你回答问题。"
+        text += f"\n\n（当前 ACP 客户端无法回答该问题：{reason}；已取消此提问。）"
+        await self._send_update({
+            "sessionUpdate": "agent_message_chunk",
+            "content": {"type": "text", "text": text},
+        })
+        self._cancel_question(question_id, run_id, "cancelled")
 
     async def _ask_question(
         self,
@@ -764,6 +1065,7 @@ class SessionBridge:
         try:
             normalized = [q for q in questions if isinstance(q, dict)]
             if not normalized:
+                self._cancel_question(question_id, run_id, "cancelled")
                 return
             lines = []
             for index, question in enumerate(normalized, start=1):
@@ -778,64 +1080,86 @@ class SessionBridge:
                     lines.append(f"   {option_index}. {label}{suffix}")
             prompt_text = "需要你回答问题：\n" + "\n".join(lines)
 
-            single = normalized[0] if len(normalized) == 1 else None
-            options = single.get("options") if isinstance(single, dict) else None
-            if single is None or not isinstance(options, list) or not options:
-                await self._send_update({
-                    "sessionUpdate": "agent_message_chunk",
-                    "content": {"type": "text", "text": prompt_text},
-                })
-                return
+            prepared: list[tuple[str, str, list[dict[str, str]], dict[str, str]]] = []
+            for index, question in enumerate(normalized, start=1):
+                options = question.get("options")
+                if not isinstance(options, list):
+                    options = []
+                acp_options: list[dict[str, str]] = []
+                labels: dict[str, str] = {}
+                for option_index, option in enumerate(options, start=1):
+                    if not isinstance(option, dict):
+                        continue
+                    label = str(option.get("label") or "").strip()
+                    if not label:
+                        continue
+                    option_id = f"q{option_index}"
+                    labels[option_id] = label
+                    acp_options.append({
+                        "optionId": option_id,
+                        "name": label,
+                        "kind": "allow_once",
+                    })
+                if not acp_options:
+                    await self._decline_question(
+                        question_id,
+                        run_id,
+                        prompt_text,
+                        "该问题没有可供选择的预设选项，自由输入无法通过 ACP 权限请求传递",
+                    )
+                    return
+                prepared.append((
+                    str(question.get("id") or f"q{index}"),
+                    str(question.get("question") or "提问"),
+                    acp_options,
+                    labels,
+                ))
 
             call_id = self._last_ask_call.get(run_id) or f"question:{question_id}"
-            acp_options = []
-            labels: dict[str, str] = {}
-            for index, option in enumerate(options, start=1):
-                if not isinstance(option, dict):
-                    continue
-                label = str(option.get("label") or "").strip()
-                if not label:
-                    continue
-                option_id = f"q{index}"
-                labels[option_id] = label
-                acp_options.append({
-                    "optionId": option_id,
-                    "name": label,
-                    "kind": "allow_once",
-                })
-            if not acp_options:
-                await self._send_update({
-                    "sessionUpdate": "agent_message_chunk",
-                    "content": {"type": "text", "text": prompt_text},
-                })
-                return
-            tool_call = {
-                "toolCallId": call_id,
-                "title": str(single.get("question") or "提问"),
-                "kind": "other",
-                "status": "pending",
-                "rawInput": {"questions": normalized},
-            }
-            result = await self.server.request_client("session/request_permission", {
-                "sessionId": self.session_id,
-                "toolCall": tool_call,
-                "options": acp_options,
-            })
-            outcome = result.get("outcome") if isinstance(result, dict) else None
-            if not (isinstance(outcome, dict) and outcome.get("outcome") == "selected"):
-                return
-            label = labels.get(str(outcome.get("optionId") or ""))
-            if label is None:
-                return
-            question_key = str(single.get("id") or "q1")
-            answers = [{"question_id": question_key, "choice": label}]
+            timeout = self._bounded_timeout(
+                getattr(self.runtime.questions, "timeout", None)
+            )
+            answers: list[dict[str, Any]] = []
+            for question_key, title, acp_options, labels in prepared:
+                tool_call = {
+                    "toolCallId": call_id,
+                    "title": title,
+                    "kind": "other",
+                    "status": "pending",
+                    "rawInput": {"questions": normalized},
+                }
+                result = await self.server.request_client(
+                    "session/request_permission",
+                    {
+                        "sessionId": self.session_id,
+                        "toolCall": tool_call,
+                        "options": acp_options,
+                    },
+                    timeout=timeout,
+                )
+                outcome = result.get("outcome") if isinstance(result, dict) else None
+                if not (isinstance(outcome, dict) and outcome.get("outcome") == "selected"):
+                    self._cancel_question(question_id, run_id, "cancelled")
+                    return
+                label = labels.get(str(outcome.get("optionId") or ""))
+                if label is None:
+                    self._cancel_question(question_id, run_id, "cancelled")
+                    return
+                answers.append({"question_id": question_key, "choice": label})
+
             if not self.runtime.questions.answer(question_id, answers):
+                self._cancel_question(question_id, run_id, "cancelled")
                 return
             await self.runtime.on_question_answered(self.session_id, question_id, answers)
         except asyncio.CancelledError:
+            self._cancel_question(question_id, run_id, "cancelled")
             raise
+        except asyncio.TimeoutError:
+            logger.warning("ACP question request timed out: %s", question_id)
+            self._cancel_question(question_id, run_id, "timeout")
         except Exception:  # noqa: BLE001 - question UI failures must not kill the pump
             logger.exception("ACP question flow failed")
+            self._cancel_question(question_id, run_id, "cancelled")
 
     async def prompt(self, blocks: Any) -> dict[str, Any]:
         if self._turn_lock.locked():
@@ -884,20 +1208,37 @@ class SessionBridge:
             usage = self._turn_usage(self._turn)
             if outcome.get("error") is not None:
                 error = str(outcome["error"])
-                projected = self._turn.finish(status="failed", error=error)
+                error_code = outcome.get("error_code")
+                limit_exceeded = outcome.get("limit_exceeded")
+                projected = self._turn.finish(
+                    status="failed",
+                    error=error,
+                    limit_exceeded=limit_exceeded if isinstance(limit_exceeded, dict) else None,
+                )
                 await self._emit_projection_events(projected)
                 meta = self._turn_meta(
                     self._turn, status="failed", usage=usage, error=error
                 )
                 self._turn = None
+                data: dict[str, Any] = {
+                    "run_id": run_id,
+                    "usage": usage,
+                    "_meta": {"budian/turn": meta},
+                }
+                details: list[str] = []
+                if error_code is not None:
+                    data["error_code"] = str(error_code)
+                    details.append(f"error_code={error_code}")
+                if isinstance(limit_exceeded, dict):
+                    data["limit_exceeded"] = limit_exceeded
+                    kind = limit_exceeded.get("kind")
+                    if kind is not None:
+                        details.append(f"limit_exceeded={kind}")
+                message = f"{error} ({', '.join(details)})" if details else error
                 raise AcpError(
                     INTERNAL_ERROR,
-                    error,
-                    {
-                        "run_id": run_id,
-                        "usage": usage,
-                        "_meta": {"budian/turn": meta},
-                    },
+                    message,
+                    data,
                 )
             stop_reason = outcome.get("stopReason") or "end_turn"
             status = "cancelled" if stop_reason == "cancelled" else "completed"
@@ -987,7 +1328,18 @@ class AcpServer:
     async def send_notification(self, method: str, params: dict[str, Any]) -> None:
         await self.send({"jsonrpc": "2.0", "method": method, "params": params})
 
-    async def request_client(self, method: str, params: dict[str, Any]) -> dict[str, Any]:
+    async def request_client(
+        self,
+        method: str,
+        params: dict[str, Any],
+        *,
+        timeout: float | None = None,
+    ) -> dict[str, Any]:
+        if timeout is None:
+            timeout = self._client_timeout(
+                getattr(self.settings, "approval_timeout", None)
+            )
+        timeout = self._client_timeout(timeout)
         request_id = self._next_client_request_id
         self._next_client_request_id += 1
         loop = asyncio.get_running_loop()
@@ -1000,11 +1352,26 @@ class AcpServer:
                 "method": method,
                 "params": params,
             })
-            message = await future
+            try:
+                message = await asyncio.wait_for(future, timeout=timeout)
+            except asyncio.TimeoutError:
+                raise asyncio.TimeoutError(
+                    f"client request timed out: {method}"
+                ) from None
             result = message.get("result")
             return result if isinstance(result, dict) else {}
         finally:
             self._client_requests.pop(request_id, None)
+
+    @staticmethod
+    def _client_timeout(value: Any) -> float:
+        if (
+            isinstance(value, (int, float))
+            and not isinstance(value, bool)
+            and value > 0
+        ):
+            return float(value)
+        return 600.0
 
     def _handle_client_response(self, message: dict[str, Any]) -> None:
         request_id = message.get("id")
@@ -1252,67 +1619,90 @@ class AcpServer:
         }
 
     async def _replay_history(self, session_id: str) -> None:
+        open_tools: dict[str, str] = {}
+        closed_tools: set[str] = set()
+
+        async def send_update(update: dict[str, Any]) -> None:
+            await self.send_notification("session/update", {
+                "sessionId": session_id,
+                "update": update,
+            })
+
+        async def close_open_tools(event_type: str, data: dict[str, Any]) -> None:
+            run_id = str(data.get("run_id") or "")
+            reason = _terminal_tool_reason(event_type, data)
+            for call_id, call_run in list(open_tools.items()):
+                if run_id and call_run and call_run != run_id:
+                    continue
+                open_tools.pop(call_id, None)
+                closed_tools.add(call_id)
+                await send_update(_terminal_tool_update(call_id, reason))
+
         for event in self.store.all_events(session_id):
             event_type = event.get("type")
             data = event.get("data")
             if not isinstance(data, dict):
                 continue
             if event_type == "user.message":
-                if data.get("synthetic") or data.get("injection"):
+                if data.get("injection"):
                     continue
                 text = data.get("text")
-                if isinstance(text, str) and text:
-                    await self.send_notification("session/update", {
-                        "sessionId": session_id,
-                        "update": {
-                            "sessionUpdate": "user_message_chunk",
-                            "messageId": str(data.get("message_id") or "") or None,
-                            "content": {"type": "text", "text": text},
-                        },
+                if not isinstance(text, str) or not text:
+                    continue
+                message_id = str(data.get("message_id") or "") or None
+                if data.get("command_result"):
+                    await send_update({
+                        "sessionUpdate": "agent_message_chunk",
+                        "messageId": message_id,
+                        "content": {"type": "text", "text": text},
+                    })
+                elif not data.get("synthetic"):
+                    await send_update({
+                        "sessionUpdate": "user_message_chunk",
+                        "messageId": message_id,
+                        "content": {"type": "text", "text": text},
                     })
             elif event_type == "assistant.message":
                 message_id = str(data.get("message_id") or "")
                 text = data.get("text")
                 if isinstance(text, str) and text:
-                    await self.send_notification("session/update", {
-                        "sessionId": session_id,
-                        "update": {
-                            "sessionUpdate": "agent_message_chunk",
-                            "messageId": message_id or None,
-                            "content": {"type": "text", "text": text},
-                        },
+                    await send_update({
+                        "sessionUpdate": "agent_message_chunk",
+                        "messageId": message_id or None,
+                        "content": {"type": "text", "text": text},
                     })
                 reasoning = data.get("reasoning")
                 if isinstance(reasoning, str) and reasoning:
-                    await self.send_notification("session/update", {
-                        "sessionId": session_id,
-                        "update": {
-                            "sessionUpdate": "agent_thought_chunk",
-                            "messageId": f"{message_id}:thinking" if message_id else None,
-                            "content": {"type": "text", "text": reasoning},
-                        },
+                    await send_update({
+                        "sessionUpdate": "agent_thought_chunk",
+                        "messageId": f"{message_id}:thinking" if message_id else None,
+                        "content": {"type": "text", "text": reasoning},
                     })
             elif event_type == "tool.call":
                 call_id = data.get("tool_call_id")
                 if not isinstance(call_id, str) or not call_id:
                     continue
+                if call_id in closed_tools:
+                    continue
                 name = str(data.get("name") or "")
                 parsed, raw_input = _parse_tool_arguments(data.get("arguments"))
-                await self.send_notification("session/update", {
-                    "sessionId": session_id,
-                    "update": {
-                        "sessionUpdate": "tool_call",
-                        "toolCallId": call_id,
-                        "title": _tool_title(name, parsed),
-                        "kind": _tool_kind(name),
-                        "status": "pending",
-                        "rawInput": raw_input,
-                    },
+                open_tools[call_id] = str(data.get("run_id") or "")
+                await send_update({
+                    "sessionUpdate": "tool_call",
+                    "toolCallId": call_id,
+                    "title": _tool_title(name, parsed),
+                    "kind": _tool_kind(name),
+                    "status": "pending",
+                    "rawInput": raw_input,
                 })
             elif event_type == "tool.result":
                 call_id = data.get("tool_call_id")
                 if not isinstance(call_id, str) or not call_id:
                     continue
+                if call_id in closed_tools:
+                    continue
+                open_tools.pop(call_id, None)
+                closed_tools.add(call_id)
                 content = data.get("content")
                 if isinstance(content, str):
                     text = content
@@ -1323,17 +1713,14 @@ class AcpServer:
                         text = str(content)
                 if len(text) > MAX_TOOL_RESULT_CHARS:
                     text = text[:MAX_TOOL_RESULT_CHARS] + "\n…（输出已截断）"
-                await self.send_notification("session/update", {
-                    "sessionId": session_id,
-                    "update": {
-                        "sessionUpdate": "tool_call_update",
-                        "toolCallId": call_id,
-                        "status": "failed" if data.get("is_error") else "completed",
-                        "content": [{
-                            "type": "content",
-                            "content": {"type": "text", "text": text},
-                        }],
-                    },
+                await send_update({
+                    "sessionUpdate": "tool_call_update",
+                    "toolCallId": call_id,
+                    "status": "failed" if data.get("is_error") else "completed",
+                    "content": [{
+                        "type": "content",
+                        "content": {"type": "text", "text": text},
+                    }],
                 })
             elif event_type == "plan.updated":
                 items = data.get("items")
@@ -1351,10 +1738,25 @@ class AcpServer:
                         "priority": "medium",
                         "status": status,
                     })
-                await self.send_notification("session/update", {
-                    "sessionId": session_id,
-                    "update": {"sessionUpdate": "plan", "entries": entries},
-                })
+                await send_update({"sessionUpdate": "plan", "entries": entries})
+            elif event_type in {
+                "run.completed", "run.failed", "run.cancelled", "run.interrupted",
+            }:
+                if event_type == "run.completed" and data.get("command") == "compact":
+                    result = data.get("result")
+                    if isinstance(result, dict):
+                        result_text = _compact_result_text(result)
+                        if result_text:
+                            await send_update({
+                                "sessionUpdate": "agent_message_chunk",
+                                "messageId": f"compact:{data.get('run_id') or ''}",
+                                "content": {"type": "text", "text": result_text},
+                            })
+                await close_open_tools(event_type, data)
+        for call_id in list(open_tools):
+            open_tools.pop(call_id, None)
+            closed_tools.add(call_id)
+            await send_update(_terminal_tool_update(call_id, "missing_tool_result"))
 
     def _model_entry(self, model_id: str | None) -> dict[str, Any] | None:
         if not model_id:
@@ -1422,6 +1824,8 @@ class AcpServer:
         cwd = params.get("cwd")
         if not isinstance(cwd, str) or not Path(cwd).is_absolute():
             raise AcpError(INVALID_PARAMS, "cwd must be an absolute path")
+        if not Path(cwd).is_dir():
+            raise AcpError(INVALID_PARAMS, f"cwd is not a directory: {cwd}")
         session_id = params.get("sessionId")
         if session_id is not None:
             if not isinstance(session_id, str) or self.store.get_session(session_id) is None:

@@ -85,6 +85,9 @@
   var pollTimer = null;
   var heartbeatTimer = null;
   var heartbeatBound = false;
+  var refreshSeq = 0;
+  var appliedRefreshSeq = 0;
+  var stateEpoch = 0;
 
   function $(id) { return document.getElementById(id); }
   function esc(value) {
@@ -281,7 +284,7 @@
   function render() {
     if (!rootEl) return;
     if (!state) {
-      rootEl.innerHTML = '<div class="remote-loading">' + esc(t("正在读取共享状态…")) + '</div>';
+      setRootHtml('<div class="remote-loading">' + esc(t("正在读取共享状态…")) + '</div>');
       return;
     }
     var s = state;
@@ -308,22 +311,119 @@
           esc(t("HTTP 明文传输：同一局域网中的其他人可能窃取或篡改消息、文件和工作区内容。")) + '</p>') +
         (hostNote ? '<p class="remote-note warn">' + esc(hostNote) + '</p>' : "");
     }
-    rootEl.innerHTML = hero + body;
+    setRootHtml(hero + body);
   }
 
   function renderLoadError(message) {
     if (!rootEl) return;
-    rootEl.innerHTML = '<div class="remote-error"><div>' +
+    setRootHtml('<div class="remote-error"><div>' +
       esc(t("读取共享状态失败：{detail}", { detail: message })) + '</div>' +
-      '<button type="button" class="remote-btn" data-remote-action="retry">' + esc(t("重试")) + '</button></div>';
+      '<button type="button" class="remote-btn" data-remote-action="retry">' + esc(t("重试")) + '</button></div>');
+  }
+
+  // ---- focus preservation across innerHTML updates -------------------
+  function captureFocus() {
+    if (!rootEl || typeof document === "undefined") return null;
+    var active = document.activeElement;
+    if (!active || active === rootEl || !rootEl.contains || !rootEl.contains(active)) return null;
+    var descriptor = {
+      id: active.id || "",
+      action: active.getAttribute ? (active.getAttribute("data-remote-action") || "") : "",
+      remoteId: active.getAttribute ? (active.getAttribute("data-remote-id") || "") : "",
+      copy: active.getAttribute ? (active.getAttribute("data-remote-copy") || "") : ""
+    };
+    try {
+      if (typeof active.selectionStart === "number") {
+        descriptor.selectionStart = active.selectionStart;
+        descriptor.selectionEnd = active.selectionEnd;
+      }
+    } catch (_) {}
+    return descriptor;
+  }
+
+  function findFocusTarget(descriptor) {
+    if (!rootEl || !descriptor) return null;
+    var target = null;
+    if (descriptor.id) {
+      target = $(descriptor.id);
+      if (target && !(rootEl.contains && rootEl.contains(target))) target = null;
+    }
+    if (target || !descriptor.action) return target;
+    var nodes = rootEl.querySelectorAll ? rootEl.querySelectorAll("[data-remote-action]") : [];
+    for (var index = 0; index < nodes.length; index += 1) {
+      var node = nodes[index];
+      if (node.getAttribute("data-remote-action") !== descriptor.action) continue;
+      if (descriptor.action === "copy" && (node.getAttribute("data-remote-copy") || "") !== descriptor.copy) continue;
+      if (descriptor.remoteId && (node.getAttribute("data-remote-id") || "") !== descriptor.remoteId) continue;
+      if (!descriptor.remoteId && node.hasAttribute && node.hasAttribute("data-remote-id")) continue;
+      return node;
+    }
+    return null;
+  }
+
+  function isFocusableControl(target) {
+    if (!target || typeof target.focus !== "function") return false;
+    if (target.disabled) return false;
+    if (target.hasAttribute && target.hasAttribute("disabled")) return false;
+    if (target.getAttribute) {
+      if (target.getAttribute("type") === "hidden") return false;
+      var tabindex = target.getAttribute("tabindex");
+      if (tabindex !== null && Number(tabindex) < 0) return false;
+    }
+    return true;
+  }
+
+  function firstAvailableControl() {
+    if (!rootEl || typeof rootEl.querySelectorAll !== "function") return null;
+    var candidates = rootEl.querySelectorAll("button, input, textarea, select, [tabindex]");
+    for (var index = 0; index < candidates.length; index += 1) {
+      if (isFocusableControl(candidates[index])) return candidates[index];
+    }
+    return null;
+  }
+
+  function focusControl(target, descriptor) {
+    try {
+      target.focus({ preventScroll: true });
+      if (descriptor && typeof descriptor.selectionStart === "number" && typeof target.setSelectionRange === "function") {
+        target.setSelectionRange(descriptor.selectionStart, descriptor.selectionEnd);
+      }
+    } catch (_) {
+      try { target.focus(); } catch (_) {}
+    }
+  }
+
+  function restoreFocus(descriptor) {
+    if (!descriptor || !rootEl) return;
+    var target = findFocusTarget(descriptor);
+    if (target && isFocusableControl(target)) {
+      focusControl(target, descriptor);
+      return;
+    }
+    if (target) {
+      var fallback = firstAvailableControl();
+      if (fallback) focusControl(fallback);
+    }
+  }
+
+  function setRootHtml(html) {
+    if (!rootEl) return;
+    var focus = captureFocus();
+    rootEl.innerHTML = html;
+    restoreFocus(focus);
   }
 
   // ---- actions -------------------------------------------------------
   async function refreshState(silent) {
     if (!rootEl) return false;
+    var root = rootEl;
+    var seq = ++refreshSeq;
+    var epochAtStart = stateEpoch;
     var result = await request("/api/remote");
-    if (!rootEl) return false;
+    if (!rootEl || rootEl !== root || seq < appliedRefreshSeq) return false;
+    if (epochAtStart !== stateEpoch) return false;
     if (result.ok && result.data && typeof result.data === "object") {
+      appliedRefreshSeq = seq;
       state = result.data;
       render();
       return true;
@@ -335,20 +435,28 @@
     return false;
   }
 
+  function applyActionState(next) {
+    if (!rootEl) return false;
+    stateEpoch += 1;
+    state = next;
+    render();
+    return true;
+  }
+
   async function enableShare() {
     if (!state || busy) return;
+    var root = rootEl;
     busy = true;
     if (rootEl) render();
     var result = await request("/api/remote/enable", {
       method: "POST",
       body: { max_online: Number(state.max_online) || 3 }
     });
+    if (!rootEl || rootEl !== root) return;
     busy = false;
-    if (!rootEl) return;
     if (result.ok) {
-      state = result.data;
       warningOpen = false;
-      render();
+      applyActionState(result.data);
       notify(t("局域网共享已开启"));
       return;
     }
@@ -358,15 +466,15 @@
 
   async function disableShare() {
     if (!state || busy) return;
+    var root = rootEl;
     busy = true;
     if (rootEl) render();
     var result = await request("/api/remote/disable", { method: "POST", body: {} });
+    if (!rootEl || rootEl !== root) return;
     busy = false;
-    if (!rootEl) return;
     if (result.ok) {
-      state = result.data;
       warningOpen = false;
-      render();
+      applyActionState(result.data);
       notify(t("已关闭局域网共享"));
       return;
     }
@@ -377,6 +485,7 @@
   async function saveLimit() {
     var input = $("remoteMaxOnline");
     if (!input || !state) return;
+    var root = rootEl;
     var value = Number(input.value);
     var min = Number(state.max_online_min) || 1;
     var cap = Number(state.max_online_cap) || 10;
@@ -387,11 +496,10 @@
     }
     busy = true;
     var result = await request("/api/remote", { method: "PATCH", body: { max_online: value } });
+    if (!rootEl || rootEl !== root) return;
     busy = false;
-    if (!rootEl) return;
     if (result.ok) {
-      state = result.data;
-      render();
+      applyActionState(result.data);
       notify(t("已保存最高同时在线设备数"));
       return;
     }
@@ -401,13 +509,13 @@
 
   async function rotateCode() {
     if (busy) return;
+    var root = rootEl;
     busy = true;
     var result = await request("/api/remote/rotate-code", { method: "POST", body: {} });
+    if (!rootEl || rootEl !== root) return;
     busy = false;
-    if (!rootEl) return;
     if (result.ok) {
-      state = result.data;
-      render();
+      applyActionState(result.data);
       notify(t("已刷新配对码"));
       return;
     }
@@ -426,13 +534,13 @@
     } else {
       options = { method: "DELETE" };
     }
+    var root = rootEl;
     busy = true;
     var result = await request(path + (action === "disconnect" ? "/disconnect" : "/trust"), options);
+    if (!rootEl || rootEl !== root) return;
     busy = false;
-    if (!rootEl) return;
     if (result.ok) {
-      state = result.data;
-      render();
+      applyActionState(result.data);
       notify(t(action === "disconnect" ? "已断开该设备" : action === "trust" ? "已设置为免配对设备" : "已取消免配对"));
       return;
     }

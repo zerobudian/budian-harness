@@ -71,9 +71,21 @@ def historical_upload_paths(db_path: Path) -> set[str]:
         return referenced
     conn = connect(db_path)
     try:
-        rows = conn.execute("SELECT data FROM events WHERE type='user.message'").fetchall()
+        rows = conn.execute(
+            "SELECT type, data FROM events "
+            "WHERE type IN ('user.message', 'tool.result')"
+        ).fetchall()
     finally:
         conn.close()
+
+    def add_path(value: Any) -> None:
+        if not isinstance(value, str) or not value:
+            return
+        try:
+            referenced.add(str(Path(value).expanduser().resolve()))
+        except (ValueError, OSError, RuntimeError):
+            pass
+
     for row in rows:
         try:
             data = json.loads(row["data"])
@@ -81,17 +93,20 @@ def historical_upload_paths(db_path: Path) -> set[str]:
             continue
         if not isinstance(data, dict):
             continue
-        text = data.get("text")
-        if isinstance(text, str):
-            referenced.update(_file_references(text))
         images = data.get("images")
         if isinstance(images, list):
             for path in images:
-                if isinstance(path, str) and path:
-                    try:
-                        referenced.add(str(Path(path).expanduser().resolve()))
-                    except (ValueError, OSError, RuntimeError):
-                        continue
+                add_path(path)
+        if row["type"] != "user.message":
+            continue
+        text = data.get("text")
+        if isinstance(text, str):
+            referenced.update(_file_references(text))
+        mentions = data.get("mentions")
+        if isinstance(mentions, list):
+            for mention in mentions:
+                if isinstance(mention, dict):
+                    add_path(mention.get("path"))
     return referenced
 
 

@@ -602,6 +602,11 @@ class WebSearchTool:
 class WebFetchTool:
     """读取已知 URL 的网页正文。
 
+    审批策略（2026-12-21）：approval 模式下联网外发工具每次都需要显式人工
+    审批（由 ``permissions.dynamic_sensitive_reason`` 判定，不继承 origin 级
+    allow_always 规则），避免模型把刚读到的本地凭据/私有内容放进 URL 查询串
+    静默外带；full 模式与用户在审批卡上的显式 allow 流程不受影响。
+
     主路径为后端原生直连抓取（模型只传 url，不依赖任何搜索 API，任何供应商可用）；
     直连以非安全原因失败且配置了 DeepSeek Key 时，自动回退 DeepSeek Fetch API（可渲染 JS 页）。
     SSRF 守卫：只允许公网地址，内网/本机一律拒绝；被安全策略拒绝的地址不会发送到远端。

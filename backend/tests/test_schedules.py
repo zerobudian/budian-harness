@@ -368,13 +368,13 @@ def test_schedule_rest_edit(schedule_client):
 def test_parse_every_hours_and_minute():
     assert parse_every_hours(2) == 2
     assert parse_every_hours("6") == 6
-    for bad in (0, 25, "x", True, 1.5 and "1h"):
+    for bad in (0, 25, "x", True, 1.5, "1h"):
         with pytest.raises(ScheduleError):
             parse_every_hours(bad)
     assert parse_minute(None) == 0
     assert parse_minute(30) == 30
     assert parse_minute("05") == 5
-    for bad in (60, -1, "x", True):
+    for bad in (60, -1, "x", True, 1.5):
         with pytest.raises(ScheduleError):
             parse_minute(bad)
 

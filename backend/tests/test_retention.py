@@ -82,7 +82,8 @@ def test_queued_uploads_recognize_windows_separators(tmp_path):
         )
     conn.close()
 
-    assert queued_upload_paths(settings.db_path)
+    paths = queued_upload_paths(settings.db_path)
+    assert str(Path(windows_path).expanduser().resolve()) in paths
 
 
 def test_session_and_queued_file_references_survive_gc(tmp_path):

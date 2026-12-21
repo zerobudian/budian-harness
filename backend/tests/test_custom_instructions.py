@@ -61,10 +61,31 @@ def test_custom_instructions_reach_child_agents_too(tmp_path):
     sid = store.create_session(title="parent", workspace=str(tmp_path), mode="full")["id"]
 
     async def main():
-        await runtime.spawn_agent(sid, name="w", description="d", prompt="p", permission="read-only")
-        await asyncio.sleep(0.4)
-        await runtime.shutdown()
+        try:
+            child_ids = []
+            for index in range(2):
+                record = await runtime.spawn_agent(
+                    sid, name=f"w{index}", description="d", prompt="p", permission="read-only",
+                )
+                child_ids.append(record["agent_id"])
+            deadline = asyncio.get_running_loop().time() + 5
+            while asyncio.get_running_loop().time() < deadline:
+                if all(
+                    any(r.session_id == child_id for r in provider.requests)
+                    and any(e["type"] == "run.completed" for e in store.all_events(child_id))
+                    for child_id in child_ids
+                ):
+                    break
+                await asyncio.sleep(0.01)
+            for child_id in child_ids:
+                requests = [r for r in provider.requests if r.session_id == child_id]
+                assert requests, f"子代理 {child_id} 未调用到 provider"
+                system = next(
+                    str(m.content) for m in requests[0].messages if m.role == "system"
+                )
+                assert "User custom instructions" in system
+                assert "子代理也要遵守" in system
+        finally:
+            await runtime.shutdown()
 
     asyncio.run(main())
-    child_systems = [r.messages[0].content for r in provider.requests[1:]]
-    assert child_systems and "子代理也要遵守" in child_systems[0]

@@ -113,15 +113,29 @@
     const state = buildHistoryState(targetHash, opts);
     const historyRef = historyObject();
     const loc = locationObject();
-    try {
-      if (historyRef && typeof historyRef.pushState === "function") {
+    let updated = false;
+    if (historyRef) {
+      try {
         const base = (loc && loc.pathname || "/") + (loc && loc.search || "");
-        if (opts.push) historyRef.pushState(state, "", base + targetHash);
-        else historyRef.replaceState(state, "", base + targetHash);
-      } else if (loc && "hash" in loc) {
-        try { loc.hash = targetHash; } catch (_) { /* virtual location may be read-only */ }
-      }
-    } catch (_) { /* history may be unavailable (tests / embedded views) */ }
+        if (opts.push && typeof historyRef.pushState === "function") {
+          historyRef.pushState(state, "", base + targetHash);
+          updated = true;
+        } else if (!opts.push && typeof historyRef.replaceState === "function") {
+          historyRef.replaceState(state, "", base + targetHash);
+          updated = true;
+        }
+      } catch (_) { /* history may be unavailable (tests / embedded views) */ }
+    }
+    if (!updated && loc && "hash" in loc) {
+      try {
+        if (loc.hash !== targetHash) loc.hash = targetHash;
+        updated = typeof loc.hash === "string" && loc.hash === targetHash;
+      } catch (_) { /* virtual location may be read-only */ }
+    }
+    if (!updated) {
+      // History 被拒且 hash 也无法更新时不能发布新路由，否则 store 与地址栏脱节。
+      return null;
+    }
     publishRoute(route, state);
     return state;
   }

@@ -19,6 +19,7 @@ from .ids import new_id
 
 MAX_OPTIONS = 6
 _LETTERS = "ABCDEF"
+_CANCELLED = object()
 
 
 class QuestionError(Exception):
@@ -39,7 +40,7 @@ class QuestionManager:
     ):
         self.emit = emit
         self.timeout = timeout
-        self._pending: dict[str, asyncio.Future[list[dict[str, Any]] | None]] = {}
+        self._pending: dict[str, asyncio.Future[Any]] = {}
         self._run_pending: dict[str, set[str]] = {}
         self._meta: dict[str, dict[str, Any]] = {}
 
@@ -62,7 +63,11 @@ class QuestionManager:
         }
         self._meta[question_id] = payload
         self._run_pending.setdefault(run_id, set()).add(question_id)
-        self._emit(session_id, "question.asked", payload)
+        try:
+            self._emit(session_id, "question.asked", payload)
+        except BaseException:
+            self._discard(question_id, run_id)
+            raise
         return payload
 
     async def ask(
@@ -73,33 +78,75 @@ class QuestionManager:
     ) -> dict[str, Any]:
         """Ask the user and block until answered or timed out."""
 
-        payload = self.create(session_id, run_id, questions)
-        question_id = payload["question_id"]
-        future: asyncio.Future[list[dict[str, Any]] | None] = (
-            asyncio.get_running_loop().create_future()
-        )
+        normalized = self._normalize_questions(questions)
+        question_id = new_id("q")
+        payload = {
+            "question_id": question_id,
+            "session_id": session_id,
+            "run_id": run_id,
+            "questions": normalized,
+        }
+        future: asyncio.Future[Any] = asyncio.get_running_loop().create_future()
+        # 先登记 future 再发 question.asked：同步的 emit 处理器可能在事件回调里
+        # 立即 answer/cancel_run，不能让那次结果落在尚未注册的 future 上。
+        self._meta[question_id] = payload
         self._pending[question_id] = future
+        self._run_pending.setdefault(run_id, set()).add(question_id)
+        try:
+            self._emit(session_id, "question.asked", payload)
+        except BaseException:
+            self._discard(question_id, run_id)
+            if not future.done():
+                future.cancel()
+            raise
+        question_id = payload["question_id"]
 
         timed_out = False
+        timed_out_owned = False
         try:
             try:
                 answers = await asyncio.wait_for(future, timeout=self.timeout)
             except asyncio.TimeoutError:
                 timed_out = True
+                # wait_for 取消 future 后，cancel_run 可能已在本次协程恢复前
+                # 摘掉 meta 并发出 timeout(cancelled)。只有仍由本次持有 payload
+                # 时才发最终 timeout，避免单次 ask 出现两条 timeout 事件。
+                timed_out_owned = self._meta.get(question_id) is payload
                 answers = None
+        except asyncio.CancelledError:
+            still_pending = self._meta.get(question_id) is payload
+            self._discard(question_id, run_id)
+            if still_pending:
+                self._emit(session_id, "question.timeout", {
+                    **payload,
+                    "reason": "cancelled",
+                })
+            raise
         finally:
-            self._pending.pop(question_id, None)
-            self._meta.pop(question_id, None)
-            pending = self._run_pending.get(run_id)
-            if pending is not None:
-                pending.discard(question_id)
-                if not pending:
-                    self._run_pending.pop(run_id, None)
+            self._discard(question_id, run_id)
 
-        if timed_out or answers is None:
+        if timed_out:
+            if timed_out_owned:
+                self._emit(session_id, "question.timeout", {
+                    **payload,
+                    "reason": "timeout",
+                })
+            return {
+                "status": "timeout",
+                "question_id": question_id,
+                "answers": [],
+            }
+        if answers is _CANCELLED:
+            # cancel_run 已发出 question.timeout(reason=cancelled)，不再重复发。
+            return {
+                "status": "timeout",
+                "question_id": question_id,
+                "answers": [],
+            }
+        if answers is None:
             self._emit(session_id, "question.timeout", {
                 **payload,
-                "reason": "timeout" if timed_out else "cancelled",
+                "reason": "cancelled",
             })
             return {
                 "status": "timeout",
@@ -124,20 +171,15 @@ class QuestionManager:
             return False
 
         normalized = self._normalize_answers(payload["questions"], answers)
-        if future is not None:
+        run_id = payload.get("run_id")
+        # 先清理状态再发 answered：即使 emit 抛错也不会留下幽灵 pending。
+        self._discard(question_id, run_id)
+        if future is not None and not future.done():
             future.set_result(normalized)
         self._emit(payload["session_id"], "question.answered", {
             **payload,
             "answers": normalized,
         })
-        self._meta.pop(question_id, None)
-        run_id = payload.get("run_id")
-        if isinstance(run_id, str):
-            pending = self._run_pending.get(run_id)
-            if pending is not None:
-                pending.discard(question_id)
-                if not pending:
-                    self._run_pending.pop(run_id, None)
         return True
 
     def pending(self, session_id: str | None = None) -> list[dict[str, Any]]:
@@ -152,14 +194,31 @@ class QuestionManager:
     def cancel_run(self, run_id: str) -> None:
         """Unblock every question waiting for a cancelled run."""
 
+        cancelled: list[dict[str, Any]] = []
         for question_id in list(self._run_pending.get(run_id, ())):
+            payload = self._meta.pop(question_id, None)
             future = self._pending.pop(question_id, None)
-            self._meta.pop(question_id, None)
             if future is not None and not future.done():
                 # A sentinel result (instead of Future.cancel) keeps the tool
                 # ``await`` from turning into a task cancellation.
-                future.set_result(None)
+                future.set_result(_CANCELLED)
+            if payload is not None:
+                cancelled.append(payload)
         self._run_pending.pop(run_id, None)
+        for payload in cancelled:
+            self._emit(payload["session_id"], "question.timeout", {
+                **payload,
+                "reason": "cancelled",
+            })
+
+    def _discard(self, question_id: str, run_id: Any) -> None:
+        self._pending.pop(question_id, None)
+        self._meta.pop(question_id, None)
+        pending = self._run_pending.get(run_id)
+        if pending is not None:
+            pending.discard(question_id)
+            if not pending:
+                self._run_pending.pop(run_id, None)
 
     # -- validation -------------------------------------------------------
 
@@ -212,6 +271,10 @@ class QuestionManager:
             if not isinstance(allow_custom, bool):
                 raise QuestionError(
                     f"第 {index} 个问题的 allow_custom 必须是布尔值。"
+                )
+            if not options and not allow_custom:
+                raise QuestionError(
+                    f"第 {index} 个问题没有选项时必须允许自定义回答（allow_custom=true）。"
                 )
 
             normalized.append({

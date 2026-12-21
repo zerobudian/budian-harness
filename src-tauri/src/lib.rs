@@ -72,6 +72,21 @@ fn sidecar_path(app: &AppHandle) -> Option<PathBuf> {
     None
 }
 
+/// Bind host for the packaged backend sidecar.
+///
+/// Loopback is the safe default: every desktop window talks to
+/// `127.0.0.1:8787`. Exposing the port on other interfaces requires an
+/// explicit `BUDIAN_HOST` opt-in (for example `BUDIAN_HOST=0.0.0.0` when
+/// launching from a terminal), and remote clients are still gated by the
+/// in-app LAN sharing switch + pairing code.
+fn sidecar_bind_host() -> String {
+    std::env::var("BUDIAN_HOST")
+        .ok()
+        .map(|value| value.trim().to_string())
+        .filter(|value| !value.is_empty())
+        .unwrap_or_else(|| "127.0.0.1".to_string())
+}
+
 /// Start the packaged backend once, without blocking app startup.
 fn ensure_backend(app: &AppHandle) {
     if port_is_open(BACKEND_ADDR) {
@@ -83,11 +98,13 @@ fn ensure_backend(app: &AppHandle) {
     };
     // 把父进程 pid 交给 sidecar：桌面端崩溃/强退时由它的看门狗自杀，
     // 避免留下一个占着 8787 的孤儿后端（审计 2026-12-14）。
-    // 同一 8787 服务监听所有网卡；局域网访问由应用内共享开关 + 配对门禁控制。
+    // 默认只监听 127.0.0.1；需要局域网访问时由用户显式设置 BUDIAN_HOST，
+    // 且仍需应用内共享开关 + 配对门禁放行。
+    let bind_host = sidecar_bind_host();
     let mut command = Command::new(binary);
     command
         .arg("--host")
-        .arg("0.0.0.0")
+        .arg(&bind_host)
         .arg("--port")
         .arg("8787")
         .arg("--parent-pid")
@@ -119,30 +136,91 @@ fn open_external_url(url: String) -> Result<(), String> {
         "http" | "https" => {}
         scheme => return Err(format!("unsupported external url scheme: {scheme}")),
     }
-    let target = parsed.as_str();
-    let mut command = if cfg!(target_os = "macos") {
-        Command::new("open")
-    } else if cfg!(target_os = "windows") {
-        let mut command = Command::new("cmd");
-        command.args(["/C", "start", ""]);
+    launch_external_url(parsed.as_str())
+}
+
+/// Hand an already validated URL to the OS default browser without a shell.
+fn launch_external_url(target: &str) -> Result<(), String> {
+    #[cfg(target_os = "windows")]
+    {
+        windows_shell_execute(target)
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let mut command = if cfg!(target_os = "macos") {
+            Command::new("open")
+        } else {
+            Command::new("xdg-open")
+        };
         command
-    } else {
-        Command::new("xdg-open")
+            .arg(target)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .map_err(|error| error.to_string())
+            .and_then(|status| {
+                if status.success() {
+                    Ok(())
+                } else {
+                    Err(format!("browser launcher exited with {status}"))
+                }
+            })
+    }
+}
+
+#[cfg(target_os = "windows")]
+#[link(name = "shell32")]
+extern "system" {
+    fn ShellExecuteW(
+        hwnd: *mut core::ffi::c_void,
+        lp_operation: *const u16,
+        lp_file: *const u16,
+        lp_parameters: *const u16,
+        lp_directory: *const u16,
+        show_cmd: i32,
+    ) -> *mut core::ffi::c_void;
+}
+
+/// Windows: call `ShellExecuteW` directly instead of going through
+/// `cmd /C start`. `cmd` parses `&`, `|`, `^`, `%VAR%` and quotes in the URL
+/// as shell syntax, which both truncates URLs with query strings and allows
+/// command injection. Passing the validated URL as a single UTF-16 `lpFile`
+/// string never involves a shell and keeps the whole URL intact.
+#[cfg(target_os = "windows")]
+fn windows_shell_execute(target: &str) -> Result<(), String> {
+    use std::ffi::OsStr;
+    use std::os::windows::ffi::OsStrExt;
+    use std::ptr;
+
+    const SW_SHOWNORMAL: i32 = 1;
+    fn wide(value: &str) -> Vec<u16> {
+        OsStr::new(value)
+            .encode_wide()
+            .chain(std::iter::once(0))
+            .collect()
+    }
+
+    let operation = wide("open");
+    let file = wide(target);
+    let result = unsafe {
+        ShellExecuteW(
+            ptr::null_mut(),
+            operation.as_ptr(),
+            file.as_ptr(),
+            ptr::null(),
+            ptr::null(),
+            SW_SHOWNORMAL,
+        )
     };
-    command
-        .arg(target)
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status()
-        .map_err(|error| error.to_string())
-        .and_then(|status| {
-            if status.success() {
-                Ok(())
-            } else {
-                Err(format!("browser launcher exited with {status}"))
-            }
-        })
+    // ShellExecuteW returns a value greater than 32 on success; <= 32 is an
+    // error code (out of memory, no association, missing handler, ...).
+    let code = result as isize;
+    if code > 32 {
+        Ok(())
+    } else {
+        Err(format!("ShellExecuteW failed with code {code}"))
+    }
 }
 
 /// Open the native system folder picker for the web UI.

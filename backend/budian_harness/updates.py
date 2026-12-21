@@ -14,14 +14,21 @@ import os
 import re
 import subprocess
 import sys
+import tempfile
 import time
 import uuid
 import urllib.error
 import urllib.request
+from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
+
+try:
+    import fcntl
+except ImportError:  # pragma: no cover - non-POSIX hosts
+    fcntl = None  # type: ignore[assignment]
 
 DEFAULT_MANIFEST_URL = "https://budian-updates.pages.dev/latest.json"
 PINNED_REPO_URL = "https://github.com/zerobudian/budian-harness"
@@ -223,6 +230,7 @@ class UpdateManager:
         manifest_url: str | None = None,
         now: Any = None,
         fetcher: Any = None,
+        https: bool | None = None,
     ) -> None:
         self.data_dir = Path(data_dir).expanduser().resolve()
         self.ui_dir = Path(ui_dir).expanduser().resolve() if ui_dir else None
@@ -238,6 +246,15 @@ class UpdateManager:
         )
         self._now = now or time.time
         self._fetcher = fetcher or (lambda url: fetch_manifest(url))
+        if https is None:
+            env_flag = os.getenv("BUDIAN_HTTPS", "").strip().lower() in {
+                "1",
+                "true",
+                "yes",
+                "on",
+            }
+            https = "--https" in sys.argv[1:] or env_flag
+        self.https = bool(https)
         self.state_path = self.data_dir / "update-state.json"
         self.status_path = self.data_dir / "update-status.json"
         self.lock_path = self.data_dir / "update.lock"
@@ -371,6 +388,10 @@ class UpdateManager:
             "updated_at": None,
         }
         defaults.update(status)
+        if defaults.get("state") == "completed":
+            # Success status files written by an older worker carried the
+            # pre-update version.  Always surface the live checkout version.
+            defaults["current_version"] = self.current_version()
         return defaults
 
     def _write_status(self, **fields: Any) -> dict[str, Any]:
@@ -387,6 +408,56 @@ class UpdateManager:
             return False
         return True
 
+    @contextmanager
+    def _lock_guard(self):
+        """Serialize lock publication/stale cleanup across updater processes."""
+
+        fd: int | None = None
+        try:
+            fd = os.open(str(self.data_dir), os.O_RDONLY)
+        except OSError:
+            fd = None
+        if fd is not None and fcntl is not None:
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX)
+            except OSError:
+                os.close(fd)
+                fd = None
+        try:
+            yield
+        finally:
+            if fd is not None:
+                if fcntl is not None:
+                    try:
+                        fcntl.flock(fd, fcntl.LOCK_UN)
+                    except OSError:
+                        pass
+                os.close(fd)
+
+    def _publish_lock(self, payload: dict[str, Any]) -> None:
+        """Atomically create the lock file with its complete JSON body."""
+
+        temp_path: Path | None = None
+        try:
+            fd, name = tempfile.mkstemp(
+                prefix=f".{self.lock_path.name}.", dir=str(self.data_dir)
+            )
+            temp_path = Path(name)
+            with os.fdopen(fd, "w", encoding="utf-8") as handle:
+                json.dump(payload, handle, ensure_ascii=False)
+                handle.flush()
+                try:
+                    os.fsync(handle.fileno())
+                except OSError:
+                    pass
+            os.link(temp_path, self.lock_path)
+        finally:
+            if temp_path is not None:
+                try:
+                    temp_path.unlink()
+                except FileNotFoundError:
+                    pass
+
     def _acquire_lock(self, token: str, version: str) -> None:
         self.data_dir.mkdir(parents=True, exist_ok=True)
         payload = {
@@ -396,31 +467,32 @@ class UpdateManager:
             "started_at": utc_iso(float(self._now())),
             "started_epoch": float(self._now()),
         }
-        for _ in range(2):
-            try:
-                fd = os.open(self.lock_path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
-            except FileExistsError:
-                if self._lock_is_stale():
+        with self._lock_guard():
+            for _ in range(2):
+                if os.path.lexists(self.lock_path):
+                    if not self._lock_is_stale():
+                        raise UpdateError("已有更新进程正在进行")
                     try:
                         self.lock_path.unlink()
                     except FileNotFoundError:
                         pass
+                try:
+                    self._publish_lock(payload)
+                    return
+                except FileExistsError:
                     continue
-                raise UpdateError("已有更新进程正在进行")
-            except OSError as exc:
-                raise UpdateError("无法创建更新锁") from exc
-            with os.fdopen(fd, "w", encoding="utf-8") as handle:
-                json.dump(payload, handle, ensure_ascii=False)
-            return
-        raise UpdateError("已有更新进程正在进行")
+                except OSError as exc:
+                    raise UpdateError("无法创建更新锁") from exc
+            raise UpdateError("已有更新进程正在进行")
 
     def release_lock(self, token: str) -> None:
-        data = load_json(self.lock_path)
-        if data.get("token") == token:
-            try:
-                self.lock_path.unlink()
-            except FileNotFoundError:
-                pass
+        with self._lock_guard():
+            data = load_json(self.lock_path)
+            if data.get("token") == token:
+                try:
+                    self.lock_path.unlink()
+                except FileNotFoundError:
+                    pass
 
     # ---- apply ----------------------------------------------------------
     def _health_url(self) -> str:
@@ -429,7 +501,8 @@ class UpdateManager:
             host = "127.0.0.1"
         elif ":" in host and not host.startswith("["):
             host = f"[{host}]"
-        return f"http://{host}:{self.port}/api/health"
+        scheme = "https" if self.https else "http"
+        return f"{scheme}://{host}:{self.port}/api/health"
 
     def _restart_argv(self) -> list[str]:
         argv = [
@@ -447,6 +520,8 @@ class UpdateManager:
             argv.append("--mock")
         if not self.serve_ui:
             argv.append("--no-ui")
+        if self.https:
+            argv.append("--https")
         if self.open_browser:
             argv.append("--open")
         if self.parent_pid:

@@ -73,6 +73,30 @@ class _FakeTool:
         return ToolResult(f"out:{self.spec.name}")
 
 
+class _CallbackTool:
+    """由测试回调控制运行过程的工具，仍走 runtime 真实的调用/事件路径。"""
+
+    def __init__(
+        self,
+        name: str,
+        callback,
+        *,
+        read_only: bool = False,
+        sensitive: bool = False,
+    ) -> None:
+        self.spec = ToolSpec(
+            name=name,
+            description=name,
+            parameters={"type": "object", "properties": {}},
+            read_only=read_only,
+            sensitive=sensitive,
+        )
+        self.callback = callback
+
+    async def run(self, args: dict[str, Any], ctx: Any) -> ToolResult:
+        return ToolResult(await self.callback(self.spec.name))
+
+
 def _tool_events(runtime: Runtime, session_id: str = "s") -> list[tuple[str, str]]:
     return [
         (event["type"], str(event["data"].get("tool_call_id")))
@@ -95,14 +119,27 @@ async def _wait_for_event(runtime: Runtime, event_type: str, timeout: float = 2.
 async def test_three_read_only_parallel_next_to_sensitive(tmp_path: Path):
     """3 个只读 + 1 个敏感：只读组并发，敏感组同时流水，整轮远快于串行。"""
     runtime = _runtime(tmp_path)
-    spans: dict[str, list[tuple[float, float]]] = {}
+    all_reads_started = asyncio.Event()
+    write_started = asyncio.Event()
+    started_reads = 0
+    read_ends: list[float] = []
+    write_start_at: list[float] = []
 
     async def fake(call, **kwargs):
+        nonlocal started_reads
         name = call["function"]["name"]
-        delay = 0.02 if name == "write_file" else 0.15
-        started = time.perf_counter()
-        await asyncio.sleep(delay)
-        spans.setdefault(call["id"], []).append((started, time.perf_counter()))
+        if name == "write_file":
+            write_start_at.append(time.perf_counter())
+            write_started.set()
+            return call["id"]
+        started_reads += 1
+        if started_reads == 3:
+            all_reads_started.set()
+        # 三个只读必须同时进场，否则永远等不到 all_reads_started。
+        await asyncio.wait_for(all_reads_started.wait(), 1.0)
+        # 敏感调用必须在只读组结束前就开始（不是等只读全跑完才串行执行）。
+        await asyncio.wait_for(write_started.wait(), 1.0)
+        read_ends.append(time.perf_counter())
         return call["id"]
 
     runtime._execute_tool_call = fake  # type: ignore[method-assign]
@@ -114,19 +151,11 @@ async def test_three_read_only_parallel_next_to_sensitive(tmp_path: Path):
     ]
     started = time.perf_counter()
     results = await runtime._execute_tool_calls(calls, **_kwargs(tmp_path))
-    elapsed = time.perf_counter() - started
 
     assert results == ["a", "b", "c", "w"]
-    serial_total = 0.15 * 3 + 0.02
-    assert elapsed < serial_total * 0.6, f"mixed round not parallel: {elapsed:.3f}s"
-
-    # 三个只读调用确实重叠：最晚的开始早于最早的结束。
-    read_spans = [spans[cid][0] for cid in ("a", "b", "c")]
-    assert max(start for start, _ in read_spans) < min(end for _, end in read_spans)
-    # 敏感调用与只读调用也在流水执行（不是等只读组全部结束才开始）。
-    write_start, write_end = spans["w"][0]
-    assert write_start < max(end for _, end in read_spans)
-    assert write_end > min(start for start, _ in read_spans)
+    assert started_reads == 3
+    assert len(read_ends) == 3
+    assert write_start_at and write_start_at[0] < min(read_ends)
 
 
 @pytest.mark.asyncio
@@ -183,7 +212,10 @@ async def test_sensitive_tool_still_asks_while_read_only_finishes(tmp_path: Path
 
     approval = await _wait_for_event(runtime, "approval.requested")
     # 审批还挂起：写入尚未开始，但只读调用已经完成。
-    await asyncio.sleep(0.1)
+    deadline = time.perf_counter() + 2.0
+    while not any(kind == "end" and name == "read_net" for kind, name, _ in log):
+        assert time.perf_counter() < deadline, "只读调用未在审批挂起期间完成"
+        await asyncio.sleep(0.005)
     assert ("end", "read_net") in [(kind, name) for kind, name, _ in log]
     assert not any(name == "write_disk" and kind == "start" for kind, name, _ in log)
 
@@ -239,17 +271,32 @@ async def test_cancelled_round_cleans_up_parallel_tasks(tmp_path: Path):
 async def test_all_read_only_still_parallel_and_ordered(tmp_path: Path):
     """全部只读的原有情形：仍然并发，顺序不变。"""
     runtime = _runtime(tmp_path)
+    started = 0
+    active = 0
+    peak = 0
+    all_started = asyncio.Event()
+
+    async def run(name: str) -> str:
+        nonlocal started, active, peak
+        started += 1
+        active += 1
+        peak = max(peak, active)
+        if started == 3:
+            all_started.set()
+        try:
+            await asyncio.wait_for(all_started.wait(), 1.0)
+        finally:
+            active -= 1
+        return "out:" + name
+
     runtime.tools = ToolRegistry([
-        _FakeTool("read_a", delay=0.1, read_only=True),
-        _FakeTool("read_b", delay=0.1, read_only=True),
-        _FakeTool("read_c", delay=0.1, read_only=True),
+        _CallbackTool(name, run, read_only=True)
+        for name in ("read_a", "read_b", "read_c")
     ])
     calls = [_call("read_a", "a"), _call("read_b", "b"), _call("read_c", "c")]
-    started = time.perf_counter()
     results = await runtime._execute_tool_calls(calls, **_kwargs(tmp_path))
-    elapsed = time.perf_counter() - started
     assert results == ["out:read_a", "out:read_b", "out:read_c"]
-    assert elapsed < 0.25, f"read-only round not parallel: {elapsed:.3f}s"
+    assert peak == 3, "三个只读调用必须同时运行"
     assert _tool_events(runtime) == [
         ("tool.call", "a"),
         ("tool.call", "b"),
@@ -264,17 +311,33 @@ async def test_all_read_only_still_parallel_and_ordered(tmp_path: Path):
 async def test_all_sensitive_still_serial(tmp_path: Path):
     """全部敏感/写入的原有情形：严格串行，事件按 call→result 逐条交错。"""
     runtime = _runtime(tmp_path)
+    active = 0
+    peak = 0
+    starts: list[tuple[str, str]] = []
+
+    async def run(name: str) -> str:
+        nonlocal active, peak
+        active += 1
+        peak = max(peak, active)
+        starts.append(("start", name))
+        await asyncio.sleep(0)
+        starts.append(("end", name))
+        active -= 1
+        return "out:" + name
+
     runtime.tools = ToolRegistry([
-        _FakeTool("write_a", delay=0.06, sensitive=True),
-        _FakeTool("write_b", delay=0.06, sensitive=True),
-        _FakeTool("write_c", delay=0.06, sensitive=True),
+        _CallbackTool(name, run, sensitive=True)
+        for name in ("write_a", "write_b", "write_c")
     ])
     calls = [_call("write_a", "a"), _call("write_b", "b"), _call("write_c", "c")]
-    started = time.perf_counter()
     results = await runtime._execute_tool_calls(calls, **_kwargs(tmp_path))
-    elapsed = time.perf_counter() - started
     assert results == ["out:write_a", "out:write_b", "out:write_c"]
-    assert elapsed >= 0.15, f"sensitive round must stay serial: {elapsed:.3f}s"
+    assert peak == 1, f"敏感调用不得并发，peak={peak}"
+    assert starts == [
+        ("start", "write_a"), ("end", "write_a"),
+        ("start", "write_b"), ("end", "write_b"),
+        ("start", "write_c"), ("end", "write_c"),
+    ]
     assert _tool_events(runtime) == [
         ("tool.call", "a"),
         ("tool.result", "a"),
@@ -290,13 +353,20 @@ async def test_read_only_concurrency_capped_at_four(tmp_path: Path):
     runtime = _runtime(tmp_path)
     active = 0
     peak = 0
+    four_full = asyncio.Event()
 
     async def fake(call, **kwargs):
         nonlocal active, peak
         active += 1
         peak = max(peak, active)
         try:
-            await asyncio.sleep(0.05)
+            if active == 4:
+                # 若是 5 路并发，第五个会在这两次让出期间把 active 抬到 5。
+                await asyncio.sleep(0)
+                await asyncio.sleep(0)
+                assert active == 4, f"只读并发超过上限 4：active={active}"
+                four_full.set()
+            await asyncio.wait_for(four_full.wait(), 1.0)
         finally:
             active -= 1
         return call["id"]
@@ -305,8 +375,9 @@ async def test_read_only_concurrency_capped_at_four(tmp_path: Path):
     calls = [_call("read_file", f"r{i}") for i in range(8)]
     results = await runtime._execute_tool_calls(calls, **_kwargs(tmp_path))
     assert results == [f"r{i}" for i in range(8)]
-    assert peak <= MAX_PARALLEL_READ_ONLY_TOOL_CALLS
-    assert peak >= 2, "expected concurrent execution"
+    assert MAX_PARALLEL_READ_ONLY_TOOL_CALLS == 4
+    assert peak == MAX_PARALLEL_READ_ONLY_TOOL_CALLS
+    assert four_full.is_set()
 
 
 def test_shell_parallel_safety_follows_read_only_rules(tmp_path: Path):

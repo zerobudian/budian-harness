@@ -16,7 +16,7 @@ from ..updates import (
     read_app_version,
     version_is_newer,
 )
-from .base import ToolContext, ToolResult, ToolSpec
+from .base import ToolContext, ToolResult, ToolSpec, wrap_untrusted
 
 
 README_MAX_BYTES = 256 * 1024
@@ -194,14 +194,20 @@ class CheckHarnessUpdateTool:
                 lines.append("状态：已是最新")
             lines.append(f"更新清单：{self.manifest_url}")
             if released_at:
-                lines.append(f"CF 更新站发布时间：{released_at}")
+                lines.append(
+                    f"CF 更新站发布时间：{wrap_untrusted(str(released_at))}"
+                )
             if changes_text:
-                lines.extend(["", "CF 更新站更新日志：", changes_text])
+                lines.extend(["", "CF 更新站更新日志：", wrap_untrusted(changes_text)])
         else:
             lines.append(f"CF 更新站检查失败：{manifest_error}")
             lines.append(f"更新清单：{self.manifest_url}")
         if readme_text:
-            lines.extend(["", f"GitHub 最新 README（{branch} 分支）：", readme_text])
+            lines.extend([
+                "",
+                f"GitHub 最新 README（{branch} 分支）：",
+                wrap_untrusted(readme_text),
+            ])
         elif readme_error:
             lines.extend(["", f"GitHub README 获取失败：{readme_error}"])
         return ToolResult(

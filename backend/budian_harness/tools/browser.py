@@ -27,7 +27,10 @@ from __future__ import annotations
 import asyncio
 import os
 import shlex
+import signal
+import subprocess
 import sys
+import time
 from pathlib import Path
 from typing import Any
 
@@ -127,6 +130,61 @@ def _clip(text: str, limit: int = MAX_OUTPUT_CHARS) -> tuple[str, bool]:
     if len(text) <= limit:
         return text, False
     return text[:limit] + f"\n\n[truncated: {len(text) - limit} chars omitted]", True
+
+
+def _group_launch_kwargs() -> dict[str, Any]:
+    """Run the CLI in its own process group so timeout can kill descendants."""
+    if os.name == "posix":
+        return {"start_new_session": True}
+    if os.name == "nt":
+        return {
+            "creationflags": getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0),
+        }
+    return {}
+
+
+async def _terminate_process_tree(process: asyncio.subprocess.Process) -> None:
+    """Best-effort cleanup of the CLI and every descendant it spawned."""
+    pid = getattr(process, "pid", None)
+    pgid = 0
+    if os.name == "posix" and pid:
+        try:
+            pgid = os.getpgid(pid)
+        except OSError:
+            pgid = pid
+        if pgid > 1 and pgid != os.getpgrp():
+            try:
+                os.killpg(pgid, getattr(signal, "SIGKILL", signal.SIGTERM))
+            except (ProcessLookupError, PermissionError, OSError):
+                pass
+    elif os.name == "nt" and pid:
+        try:
+            killer = await asyncio.create_subprocess_exec(
+                "taskkill", "/PID", str(pid), "/T", "/F",
+                stdout=asyncio.subprocess.DEVNULL,
+                stderr=asyncio.subprocess.DEVNULL,
+            )
+            await asyncio.wait_for(killer.wait(), timeout=5)
+        except (OSError, asyncio.TimeoutError):
+            pass
+    try:
+        if process.returncode is None:
+            process.kill()
+    except (ProcessLookupError, OSError):
+        pass
+    try:
+        await asyncio.wait_for(process.wait(), timeout=2)
+    except (ProcessLookupError, asyncio.TimeoutError):
+        pass
+    if pgid > 1 and pgid != os.getpgrp():
+        # Give the OS a bounded moment to finish reaping the killed group.
+        deadline = time.monotonic() + 1.0
+        while time.monotonic() < deadline:
+            try:
+                os.killpg(pgid, 0)
+            except (ProcessLookupError, PermissionError, OSError):
+                break
+            await asyncio.sleep(0.02)
 
 
 def _auto_install_enabled() -> bool:
@@ -314,14 +372,17 @@ class BrowserTool:
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE,
                 env=run_env,
+                **_group_launch_kwargs(),
             )
             try:
                 stdout, stderr = await asyncio.wait_for(
                     process.communicate(), timeout=limit_ms / 1000
                 )
             except asyncio.TimeoutError:
-                process.kill()
-                await process.wait()
+                await _terminate_process_tree(process)
+                raise
+            except asyncio.CancelledError:
+                await _terminate_process_tree(process)
                 raise
             return (
                 process.returncode,

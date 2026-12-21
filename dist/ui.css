@@ -541,7 +541,6 @@ dialog::backdrop { background:#00000028;backdrop-filter:none; }
 .provider-head { flex-wrap:nowrap; }
 .provider-head .field-control { min-width:0;flex:1; }
 /* 2026-12-06 手写稿 P09：环形图标统一黑=已用/灰=剩余，金色变体删除 */
-.metric-box .progress-bar span { background:#c9a74e; }
 #providerForm > .actions { justify-content:flex-end;margin-top:16px; }
 .stage:has(#questionForm) #prompt { min-height:30px;height:30px!important; }
 /* Visual refinement of the PRD layout. */
@@ -1763,6 +1762,16 @@ body { font-size:13px; line-height:1.55; }
 @media(min-width:911px) { .conversation .answer { font-size:14px; line-height:1.6; } }
 .user-message, .conversation .user-message { font-size:14px; line-height:1.55; }
 #prompt, .home-mode #prompt, .chat-mode #prompt, .composer textarea { font-size:14px; line-height:1.55; }
+/* iOS 聚焦输入框若 <16px 会整页放大；高特异性压过后加载的 zd-composer，
+   仅恢复 iOS 与窄屏的字号，桌面仍按密度层 14px，其他 textarea 样式不变。 */
+@supports (-webkit-touch-callout: none) {
+  :root #app .composer #prompt,
+  :root #app .composer #prompt:focus { font-size:16px; }
+}
+@media (max-width:650px) {
+  :root #app .composer #prompt,
+  :root #app .composer #prompt:focus { font-size:16px; }
+}
 h1 { font-size:clamp(19px,1.8vw,22px); line-height:1.3; }
 .home-intro h1, .home-mode .home-intro h1 { font-size:clamp(21px,2.1vw,25px); line-height:1.25; letter-spacing:-.025em; font-weight:600; }
 .welcome h2, #onboardingContent h2 { font-size:21px; line-height:1.3; }
@@ -2096,12 +2105,6 @@ body:has(.app.home-mode), body:has(.app.chat-mode) { background: var(--bg); }
 .composer textarea { min-height: 44px; padding: 4px 5px; font-size: var(--fs-15); }
 .composer-toolbar { gap: 6px; }
 .composer .text-btn { font-size: var(--fs-12); font-weight: 500; padding: 4px 7px; min-height: 30px; }
-.composer .send {
-  width: 34px; height: 34px; border: 0; border-radius: 50%;
-  background: var(--accent); color: #fff;
-  box-shadow: 0 4px 14px color-mix(in srgb, var(--accent) 32%, transparent);
-}
-.composer .send:hover { background: color-mix(in srgb, var(--accent) 88%, #000); }
 
 .nav-group { margin-top: 12px; }
 .workspace-group > summary {

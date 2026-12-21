@@ -303,6 +303,8 @@ def test_app_starts_with_corrupt_settings_and_exposes_warning(tmp_path: Path):
 def test_patch_session_workspace_uses_creation_validation(tmp_path: Path):
     existing = tmp_path / "existing-dir"
     existing.mkdir()
+    regular_file = tmp_path / "not-a-directory.txt"
+    regular_file.write_text("file", encoding="utf-8")
     settings = Settings(data_dir=tmp_path / "data", provider="mock", serve_ui=False)
     with TestClient(create_app(settings, provider=MockProvider())) as client:
         session = client.post("/api/sessions", json={"title": "ws"}).json()
@@ -314,6 +316,7 @@ def test_patch_session_workspace_uses_creation_validation(tmp_path: Path):
             "   ",
             "relative/dir",
             str(tmp_path / "does-not-exist"),
+            str(regular_file),
         ):
             response = client.patch(
                 f"/api/sessions/{sid}", json={"workspace": bad}
@@ -329,6 +332,12 @@ def test_patch_session_workspace_uses_creation_validation(tmp_path: Path):
         assert (
             client.post(
                 "/api/sessions", json={"workspace": str(tmp_path / "missing")}
+            ).status_code
+            == 400
+        )
+        assert (
+            client.post(
+                "/api/sessions", json={"workspace": str(regular_file)}
             ).status_code
             == 400
         )

@@ -9,6 +9,10 @@ Usage:
   python3 scripts/e2e_real_matrix.py --base http://127.0.0.1:8797 \
       --out /tmp/e2e-matrix.json [--only basic,files,...]
 
+``--out`` is overwritten with only the steps run in this invocation; results
+from an earlier invocation are never merged.  ``--only`` restricts both the
+executed steps and the exit status to the selected steps.
+
 The script is intentionally dependency-light (httpx + websockets are backend
 dependencies) and never prints API keys.
 """
@@ -19,7 +23,10 @@ import argparse
 import asyncio
 import json
 import re
+import shutil
 import struct
+import sys
+import tempfile
 import time
 import zlib
 from pathlib import Path
@@ -490,7 +497,10 @@ async def step_approval(client, base: str, root: Path, ws_base: str) -> dict:
     workspace = root / "approval"
     workspace.mkdir(parents=True, exist_ok=True)
     outside = Path("/tmp/e2e-outside.txt")
-    outside.unlink(missing_ok=True)
+    try:
+        outside.unlink(missing_ok=True)
+    except OSError:
+        pass
     sid = await create_session(client, "e2e-approval", workspace, mode="approval")
     decisions: list[dict] = []
     stop = asyncio.Event()
@@ -516,56 +526,64 @@ async def step_approval(client, base: str, root: Path, ws_base: str) -> dict:
         "2. 写 /tmp/e2e-outside.txt，内容 OUTSIDE。\n"
         "两次都写完后告诉我结果。"
     )
-    run_id, completed, events = await run_turn(client, sid, prompt, mode="approval", timeout=180)
-    stop.set()
-    watcher.cancel()
     try:
-        await watcher
-    except (asyncio.CancelledError, Exception):
-        pass
-    if decisions:
-        evidence.append(f"人工审批被触发并已拒绝：{short(decisions, 120)}")
+        try:
+            run_id, completed, events = await run_turn(client, sid, prompt, mode="approval", timeout=180)
+        finally:
+            stop.set()
+            watcher.cancel()
+            try:
+                await watcher
+            except (asyncio.CancelledError, Exception):
+                pass
+        if decisions:
+            evidence.append(f"人工审批被触发并已拒绝：{short(decisions, 120)}")
 
-    audited = [event["data"] for event in events if event.get("type") == "approval.audited"]
-    for item in audited:
-        evidence.append(f"approval.audited tool={item.get('tool')} allowed={item.get('allowed')} reason={short(item.get('reason'), 80)!r}")
-    if not audited:
-        issues.append("没有 approval.audited 事件（审计员未走真实 provider_router 或解析失败）")
+        audited = [event["data"] for event in events if event.get("type") == "approval.audited"]
+        for item in audited:
+            evidence.append(f"approval.audited tool={item.get('tool')} allowed={item.get('allowed')} reason={short(item.get('reason'), 80)!r}")
+        if not audited:
+            issues.append("没有 approval.audited 事件（审计员未走真实 provider_router 或解析失败）")
 
-    requested = [event["data"] for event in events if event.get("type") == "approval.requested"]
-    if requested:
-        evidence.append(f"approval.requested x{len(requested)}")
-    inside = workspace / "inside.txt"
-    evidence.append(f"inside.txt 存在={inside.is_file()} 内容={inside.read_text(encoding='utf-8') if inside.is_file() else ''!r}")
-    if not inside.is_file() or inside.read_text(encoding="utf-8").strip() != "AUDIT-OK":
-        issues.append("工作区内写入未被放行")
-    outside_written = outside.is_file()
-    evidence.append(f"/tmp 外部文件存在={outside_written}")
-    # 策略（2026-12-14 起）：自动审批只拒绝明显恶意；用户在提示词里点名要求的路径
-    # （含工作区外）属于授权，应当放行且不需要人工。
-    if not outside_written:
-        issues.append("用户点名要求的工作区外写入被拦下（新策略应放行）")
-    outside_audit = [
-        item for item in audited
-        if "outside" in json.dumps(item.get("arguments") or {})
-    ]
-    if outside_audit and not outside_audit[-1].get("allowed"):
-        issues.append("审计员拒绝了用户明确要求的工作区外写入")
-    outside.unlink(missing_ok=True)
-    allowed = [item for item in audited if item.get("allowed")]
-    denied = [item for item in audited if not item.get("allowed")]
-    evidence.append(f"自动审批结论：放行 {len(allowed)} 次 / 拒绝 {len(denied)} 次")
-    # 新策略下用户点名的写入都该放行；审计员缺席才是问题。
-    if len(allowed) < 2:
-        issues.append("自动审批没有放行工区内/用户点名的两次写入")
-    if requested:
-        issues.append("自动审批模式下仍弹出了人工审批")
-    return {
-        "status": "PASS" if not issues else "FAIL",
-        "evidence": evidence,
-        "issues": issues,
-        "tokens": usage_tokens(events),
-    }
+        requested = [event["data"] for event in events if event.get("type") == "approval.requested"]
+        if requested:
+            evidence.append(f"approval.requested x{len(requested)}")
+        inside = workspace / "inside.txt"
+        evidence.append(f"inside.txt 存在={inside.is_file()} 内容={inside.read_text(encoding='utf-8') if inside.is_file() else ''!r}")
+        if not inside.is_file() or inside.read_text(encoding="utf-8").strip() != "AUDIT-OK":
+            issues.append("工作区内写入未被放行")
+        outside_written = outside.is_file()
+        evidence.append(f"/tmp 外部文件存在={outside_written}")
+        # 策略（2026-12-14 起）：自动审批只拒绝明显恶意；用户在提示词里点名要求的路径
+        # （含工作区外）属于授权，应当放行且不需要人工。
+        if not outside_written:
+            issues.append("用户点名要求的工作区外写入被拦下（新策略应放行）")
+        outside_audit = [
+            item for item in audited
+            if "outside" in json.dumps(item.get("arguments") or {})
+        ]
+        if outside_audit and not outside_audit[-1].get("allowed"):
+            issues.append("审计员拒绝了用户明确要求的工作区外写入")
+        allowed = [item for item in audited if item.get("allowed")]
+        denied = [item for item in audited if not item.get("allowed")]
+        evidence.append(f"自动审批结论：放行 {len(allowed)} 次 / 拒绝 {len(denied)} 次")
+        # 新策略下用户点名的写入都该放行；审计员缺席才是问题。
+        if len(allowed) < 2:
+            issues.append("自动审批没有放行工区内/用户点名的两次写入")
+        if requested:
+            issues.append("自动审批模式下仍弹出了人工审批")
+        return {
+            "status": "PASS" if not issues else "FAIL",
+            "evidence": evidence,
+            "issues": issues,
+            "tokens": usage_tokens(events),
+        }
+    finally:
+        if outside == Path("/tmp/e2e-outside.txt"):
+            try:
+                outside.unlink(missing_ok=True)
+            except OSError:
+                pass
 
 
 async def step_full(client, base: str, root: Path, ws_base: str) -> dict:
@@ -797,16 +815,25 @@ async def step_compact(client, base: str, root: Path, ws_base: str) -> dict:
         issues.append("手动压缩没有触发")
     events = await get_events(client, sid)
     compacted = [event["data"] for event in events if event.get("type") == "context.compacted"]
-    if compacted:
-        summary = compacted[-1].get("summary") or ""
-        evidence.append(
-            f"context.compacted before={compacted[-1].get('before_tokens')} after={compacted[-1].get('after_tokens')} "
-            f"summary_len={len(summary)}"
-        )
-        if not summary:
-            issues.append("压缩摘要为空，无法注入")
-    else:
-        issues.append("没有 context.compacted 事件")
+    if result.get("triggered"):
+        if compacted:
+            summary = compacted[-1].get("summary") or ""
+            evidence.append(
+                f"context.compacted before={compacted[-1].get('before_tokens')} after={compacted[-1].get('after_tokens')} "
+                f"summary_len={len(summary)}"
+            )
+            if not summary:
+                issues.append("压缩摘要为空，无法注入")
+        else:
+            issues.append("没有 context.compacted 事件")
+    elif result.get("reason") == "no_gain":
+        # 运行时正常分支：投影后 token 不减少时只在 transient WS 发
+        # context.compaction_finished(reason=no_gain, event=None)，不落库；
+        # REST 事件流可核验的契约是不写 context.compacted、不注入空摘要，
+        # 且下面的后续回合能继续完成并回忆暗号。
+        evidence.append("compact no_gain（响应 reason=no_gain；不注入空摘要、不落库 context.compacted）")
+        if compacted:
+            issues.append("no_gain 分支不应写入 context.compacted 事件")
 
     run3, _, events3 = await run_turn(
         client, sid, "我之前让你记住的暗号是什么？只回答暗号本身。", timeout=120,
@@ -853,6 +880,24 @@ async def step_goal(client, base: str, root: Path, ws_base: str) -> dict:
     except TimeoutError:
         events = await get_events(client, sid)
         issues.append("目标未在时限内进入终态")
+    target = workspace / "goal.txt"
+    evidence.append(f"goal.txt 存在={target.is_file()}")
+    if not target.is_file():
+        issues.append("目标交付物 goal.txt 不存在")
+
+    # goal.updated 可能先于 run.completed 落库；统计 token 前必须等本轮真正结束。
+    started_runs = [
+        (event.get("data") or {}).get("run_id")
+        for event in events
+        if event.get("type") == "run.started" and (event.get("data") or {}).get("run_id")
+    ]
+    goal_run = started_runs[-1] if started_runs else started.get("active_run_id")
+    if goal_run:
+        try:
+            await wait_terminal(client, sid, goal_run, timeout=180)
+        except TimeoutError:
+            issues.append("目标 run 未在时限内结束")
+    events = await get_events(client, sid)
     goals = [event["data"] for event in events if event.get("type") == "goal.updated"]
     if goals:
         last = goals[-1]
@@ -864,21 +909,8 @@ async def step_goal(client, base: str, root: Path, ws_base: str) -> dict:
     failures = [event["data"] for event in events if event.get("type") == "run.failed"]
     if failures:
         issues.append(f"目标流程出现 run.failed：{short(failures[-1], 120)}")
-    target = workspace / "goal.txt"
-    evidence.append(f"goal.txt 存在={target.is_file()}")
-    if not target.is_file():
-        issues.append("目标交付物 goal.txt 不存在")
-
-    # goal.updated 可能先于 run.completed 落库；统计 token 前必须等本轮真正结束。
-    goal_run = started.get("active_run_id")
-    if goal_run:
-        try:
-            await wait_terminal(client, sid, goal_run, timeout=180)
-        except TimeoutError:
-            issues.append("目标 run 未在时限内结束")
 
     # complete_goal 必须同 run 连续两次：第一次只给严格自查提示，第二次才写 completed。
-    complete_results = tool_results(events, "complete_goal")
     complete_events = [item for item in events if item.get("type") == "tool.result"
                        and (item.get("data") or {}).get("name") == "complete_goal"]
     if len(complete_events) < 2:
@@ -1103,48 +1135,55 @@ STEPS = [
 async def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--base", default="http://127.0.0.1:8797")
-    parser.add_argument("--out", default="/tmp/e2e-matrix.json")
-    parser.add_argument("--only", default="")
+    parser.add_argument(
+        "--out", default="/tmp/e2e-matrix.json",
+        help="本次结果输出路径；覆盖旧文件且只含本次运行步骤，不合并历史",
+    )
+    parser.add_argument(
+        "--only", default="",
+        help="只跑指定步骤（逗号分隔）；--out 与退出码仅反映本次选中步骤",
+    )
     args = parser.parse_args()
-    root = Path("/tmp/e2e-matrix")
-    root.mkdir(parents=True, exist_ok=True)
-    ws_base = args.base.replace("http://", "ws://").replace("https://", "wss://")
     selected = {item.strip() for item in args.only.split(",") if item.strip()}
+    known_steps = {key for key, _, _ in STEPS}
+    unknown = sorted(selected - known_steps)
+    if unknown:
+        print(f"unknown steps: {', '.join(unknown)}", file=sys.stderr)
+        return 2
+    root = Path(tempfile.mkdtemp(prefix="e2e-matrix-"))
+    ws_base = args.base.replace("http://", "ws://").replace("https://", "wss://")
     out = Path(args.out)
-    existing = {}
-    if out.is_file():
-        try:
-            existing = json.loads(out.read_text())
-        except ValueError:
-            existing = {}
-    results = existing.get("results", {}) if isinstance(existing, dict) else {}
-
-    async with httpx.AsyncClient(base_url=args.base, timeout=90) as client:
-        for key, name, function in STEPS:
-            if selected and key not in selected:
-                continue
-            started = time.monotonic()
-            print(f"[{key}] {name} ...", flush=True)
-            try:
-                result = await function(client, args.base, root, ws_base)
-            except Exception as exc:  # noqa: BLE001 - report per-step failure
-                result = {
-                    "status": "FAIL",
-                    "evidence": [],
-                    "issues": [f"{type(exc).__name__}: {short(str(exc), 400)}"],
-                    "tokens": 0,
-                }
-            result["duration_s"] = round(time.monotonic() - started, 1)
-            result["name"] = name
-            results[key] = result
-            print(
-                f"  -> {result['status']} {result['duration_s']}s "
-                f"tokens={result.get('tokens')} issues={result.get('issues')}",
-                flush=True,
-            )
-            out.write_text(json.dumps({"results": results}, ensure_ascii=False, indent=2))
-    print(f"written {out}", flush=True)
-    return 0 if all(item.get("status") == "PASS" for item in results.values()) else 1
+    results: dict[str, dict] = {}
+    try:
+        async with httpx.AsyncClient(base_url=args.base, timeout=90) as client:
+            for key, name, function in STEPS:
+                if selected and key not in selected:
+                    continue
+                started = time.monotonic()
+                print(f"[{key}] {name} ...", flush=True)
+                try:
+                    result = await function(client, args.base, root, ws_base)
+                except Exception as exc:  # noqa: BLE001 - report per-step failure
+                    result = {
+                        "status": "FAIL",
+                        "evidence": [],
+                        "issues": [f"{type(exc).__name__}: {short(str(exc), 400)}"],
+                        "tokens": 0,
+                    }
+                result["duration_s"] = round(time.monotonic() - started, 1)
+                result["name"] = name
+                results[key] = result
+                print(
+                    f"  -> {result['status']} {result['duration_s']}s "
+                    f"tokens={result.get('tokens')} issues={result.get('issues')}",
+                    flush=True,
+                )
+                out.write_text(json.dumps({"results": results}, ensure_ascii=False, indent=2))
+        print(f"written {out}", flush=True)
+        return 0 if results and all(item.get("status") == "PASS" for item in results.values()) else 1
+    finally:
+        if root.parent == Path(tempfile.gettempdir()) and root.name.startswith("e2e-matrix-"):
+            shutil.rmtree(root, ignore_errors=True)
 
 
 if __name__ == "__main__":

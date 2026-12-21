@@ -8,6 +8,7 @@ if TYPE_CHECKING:  # pragma: no cover - typing only
     import httpx
 
 from .base import ChatRequest, Chunk, ProviderError
+from .effort import is_opencode_go_base_url
 
 DEFAULT_MAX_TOKENS = 4096
 
@@ -149,7 +150,7 @@ class AnthropicMessagesProvider:
 
         }
         # 该头是 OpenCode Go 的客户端要求；其它端点不发送（P2-17，与 chat 适配器一致）。
-        if "opencode.ai" in str(getattr(self, "base_url", "")):
+        if is_opencode_go_base_url(self.base_url):
             headers["x-opencode-session"] = session_id
         if self.api_key:
             headers["Authorization" if self.bearer_auth else "x-api-key"] = f"Bearer {self.api_key}" if self.bearer_auth else self.api_key

@@ -85,9 +85,14 @@ def test_unknown_and_escaping_tokens_are_unresolved(tmp_path: Path):
     assert result["unresolved"] == ["missing.md", "../outside.txt"]
 
 
-def test_large_file_resolves_as_reference_without_reading(tmp_path: Path):
+def test_large_file_resolves_as_reference_without_reading(tmp_path: Path, monkeypatch):
     (tmp_path / "big.log").write_bytes(b"a" * (MAX_CONTENT_BYTES + 4096))
 
+    def forbidden_read(self, *args, **kwargs):
+        raise AssertionError(f"文件引用解析不应读取正文: {self}")
+
+    monkeypatch.setattr(Path, "read_bytes", forbidden_read)
+    monkeypatch.setattr(Path, "read_text", forbidden_read)
     result = resolve_mentions("@big.log", tmp_path)
 
     assert len(result["mentions"]) == 1

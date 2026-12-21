@@ -1,7 +1,9 @@
 """后台化标记：tool.result 事件必须带 background，重开会话才能恢复「已转入后台」。"""
 from __future__ import annotations
 
+import asyncio
 import json
+import time
 
 import pytest
 from fastapi.testclient import TestClient
@@ -46,6 +48,58 @@ async def test_backgrounded_result_event_carries_marker(tmp_path):
         assert data["background"] == {"shell_id": "sh_test", "status": "backgrounded"}
         # 不得把整段输出重复塞进标记里
         assert set(data["background"]) == {"shell_id", "status"}
+
+
+@pytest.mark.asyncio
+async def test_real_shell_detach_writes_background_marker(tmp_path):
+    """走真实 ShellTool/ShellManager：真实转入后台后事件才带标记。"""
+    settings = Settings(data_dir=tmp_path / "data", provider="mock", serve_ui=False)
+    app = create_app(settings, provider=MockProvider())
+    call_id = "call_real_bg"
+    with TestClient(app):
+        runtime = app.state.runtime
+        store = app.state.store
+        sid = store.create_session(title="bg-real")["id"]
+        task = asyncio.create_task(
+            runtime._execute_tool_call(
+                {
+                    "id": call_id,
+                    "function": {
+                        "name": "shell",
+                        "arguments": json.dumps({"command": "echo REAL-BG-READY; sleep 30"}),
+                    },
+                },
+                session_id=sid,
+                run_id="run_real_bg",
+                workspace=tmp_path,
+                mode="full",
+                step=1,
+            )
+        )
+        shell_id = ""
+        try:
+            deadline = time.monotonic() + 5
+            while call_id not in runtime.shells._foreground_calls:
+                assert time.monotonic() < deadline, "shell 前台调用未启动"
+                await asyncio.sleep(0.01)
+            assert runtime.shells.request_detach(sid, call_id) is True
+            await asyncio.wait_for(task, timeout=10)
+            events = store.list_events(sid, after_seq=0, limit=100)
+            results = [e for e in events if e["type"] == "tool.result"]
+            assert results, "没有写入 tool.result"
+            data = results[-1]["data"]
+            assert data["background"]["status"] == "backgrounded"
+            assert data["background"]["shell_id"]
+            assert data["background"]["shell_id"] == data["background"]["shell_id"].strip()
+            assert "已将该命令转入后台" in data["content"]
+            shell_id = data["background"]["shell_id"]
+            assert shell_id in runtime.shells.jobs
+        finally:
+            if shell_id:
+                await runtime.shells.stop(shell_id, session_id=sid)
+            if not task.done():
+                task.cancel()
+                await asyncio.gather(task, return_exceptions=True)
 
 
 def test_frontend_restores_background_card_on_replay():

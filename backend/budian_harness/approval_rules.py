@@ -14,9 +14,13 @@
 
 from __future__ import annotations
 
+import os
 import re
 import shlex
+from pathlib import Path
 from typing import Any
+
+from .path_policy import is_credential_path, is_pseudo_fs
 
 # 只在完全没有 shell 语法时判定，避免 ``ls; rm -rf /`` 这类绕过。
 # 方括号也是 glob：``.[b]udian-harness`` 可绕开后面的字面密钥路径拦截。
@@ -80,6 +84,37 @@ _SECRET_MARKERS = (
 
 _PSEUDO_FS_ROOTS = ("/proc", "/sys", "/dev")
 
+# Git 处理仓库/全局配置时可能触发外部程序的键/环境变量。只读子命令也可能
+# 触发 fsmonitor、textconv、external diff 或 filter；发现风险就拒绝自动放行，
+# 交给人工审批（不尝试在判定层改写用户的命令）。
+_GIT_RISKY_ENV = frozenset({
+    "GIT_EXTERNAL_DIFF",
+    "GIT_CONFIG_PARAMETERS",
+    "GIT_CONFIG_COUNT",
+    "GIT_CONFIG_GLOBAL",
+    "GIT_CONFIG_SYSTEM",
+    "GIT_DIR",
+    "GIT_WORK_TREE",
+    "GIT_COMMON_DIR",
+    "GIT_OBJECT_DIRECTORY",
+    "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+    "GIT_INDEX_FILE",
+})
+
+_GIT_RISKY_CONFIG_KEYS = frozenset({
+    "diff.external",
+    "core.fsmonitor",
+    "core.fsmonitorhookversion",
+    "core.hookspath",
+})
+
+_GIT_FALSE_VALUES = frozenset({"", "false", "no", "off", "0"})
+
+_SECTION_RE = re.compile(
+    r'^\s*\[([A-Za-z0-9.-]+)(?:\s+"((?:[^"\\]|\\.)*)")?\]\s*(?:[#;].*)?$'
+)
+_KEY_RE = re.compile(r"^\s*([A-Za-z][A-Za-z0-9-]*)\s*(?:=\s*(.*))?$")
+
 
 def _mentions_pseudo_fs(text: str) -> bool:
     lowered = text.lower()
@@ -111,11 +146,39 @@ def _positionals(verb: str, args: list[str]) -> list[str]:
     return out
 
 
-def _denied_by_argv(verb: str, args: list[str]) -> bool:
-    for arg in args:
-        for prefix in _DENY_FLAGS.get(verb, ()):
-            if arg == prefix or arg.startswith(prefix + "="):
+def _matches_sensitive_option(arg: str, options: tuple[str, ...]) -> bool:
+    """Whether ``arg`` names (or is an unambiguous prefix of) a denied option.
+
+    GNU long options accept unambiguous abbreviations and ``--opt=value``;
+    checking only the full spelling lets ``date --se=...`` or
+    ``sort --out=...`` slip through. For long options compare the name before
+    ``=`` with every sensitive long option. Short options keep the historical
+    exact/prefix behavior (including bundled flags such as ``-ofile``).
+    """
+
+    if arg.startswith("--"):
+        name = arg.split("=", 1)[0]
+        if len(name) <= 2:
+            return False
+        for option in options:
+            if not option.startswith("--"):
+                continue
+            if name == option or option.startswith(name):
                 return True
+        return False
+    if not arg.startswith("-"):
+        return False
+    for option in options:
+        if not option.startswith("--") and arg.startswith(option):
+            return True
+    return False
+
+
+def _denied_by_argv(verb: str, args: list[str]) -> bool:
+    options = tuple(_DENY_FLAGS.get(verb, ())) + _WRITING_FLAGS
+    for arg in args:
+        if _matches_sensitive_option(arg, options):
+            return True
         if verb == "git" and arg.startswith("-O"):
             # -O 可粘连分页器名：`git grep -Oless`、`git log -O/tmp/x`。
             return True
@@ -143,9 +206,7 @@ def _touches_secrets(command: str, argv: list[str]) -> bool:
     return _mentions_pseudo_fs(command) or any(_mentions_pseudo_fs(arg) for arg in argv)
 
 
-def classify_shell(command: Any) -> tuple[bool, str] | None:
-    """Return ``(True, reason)`` for a provably read-only command, else ``None``."""
-
+def _parse_shell(command: Any) -> tuple[list[str], str, list[str]] | None:
     if not isinstance(command, str) or not command.strip():
         return None
     if _UNSAFE_SYNTAX.search(command):
@@ -157,23 +218,253 @@ def classify_shell(command: Any) -> tuple[bool, str] | None:
     if not argv:
         return None
     verb = argv[0].rsplit("/", 1)[-1]
-    args = argv[1:]
+    return argv, verb, argv[1:]
+
+
+def _credential_access_reason(argv: list[str], workspace: Any = None) -> str | None:
+    """Detect path-like arguments naming credential/token/key locations."""
+
+    try:
+        base = Path(workspace).expanduser() if workspace is not None else Path.cwd()
+    except (OSError, RuntimeError, ValueError):
+        base = Path.cwd()
+    for arg in argv[1:]:
+        candidates = [arg]
+        if arg.startswith("-") and "=" in arg:
+            candidates.append(arg.split("=", 1)[1])
+        for raw in candidates:
+            if not raw or raw.startswith("-"):
+                continue
+            # 避免把 grep 的普通搜索词（如 secret）误判成文件路径；路径样式的
+            # 参数（含 /、. 前缀、带扩展名）或明确密钥文件名才检查。
+            lowered = raw.lower()
+            path_like = (
+                "/" in raw
+                or raw.startswith(".")
+                or "." in raw
+                or lowered in {
+                    "id_rsa", "id_dsa", "id_ecdsa", "id_ed25519",
+                    "id_ecdsa_sk", "id_ed25519_sk", "credentials",
+                }
+            )
+            if not path_like:
+                continue
+            try:
+                expanded = os.path.expanduser(raw)
+                candidate = Path(expanded)
+                if not candidate.is_absolute():
+                    candidate = base / candidate
+                if is_pseudo_fs(candidate) or is_credential_path(candidate):
+                    return f"敏感凭据/系统路径：{raw}"
+            except (OSError, RuntimeError, ValueError):
+                return f"无法验证路径：{raw}"
+    return None
+
+
+def _git_env_risk() -> str | None:
+    for key, value in os.environ.items():
+        upper = key.upper()
+        if upper not in _GIT_RISKY_ENV and not upper.startswith("GIT_CONFIG_KEY_"):
+            continue
+        if upper == "GIT_CONFIG_COUNT" and value.strip() in {"", "0"}:
+            continue
+        if value.strip():
+            return f"环境变量 {key}"
+    return None
+
+
+def _find_git_dir(base: Path) -> Path | None:
+    try:
+        current = base.resolve()
+    except (OSError, RuntimeError, ValueError):
+        current = base.absolute()
+    for directory in (current, *current.parents):
+        dotgit = directory / ".git"
+        try:
+            if dotgit.is_dir():
+                return dotgit
+            if dotgit.is_file():
+                for line in dotgit.read_text(encoding="utf-8", errors="replace").splitlines():
+                    if line.lower().startswith("gitdir:"):
+                        raw = line.split(":", 1)[1].strip()
+                        if not raw:
+                            return None
+                        path = Path(os.path.expanduser(raw))
+                        if not path.is_absolute():
+                            path = directory / path
+                        return path.resolve(strict=False)
+        except (OSError, RuntimeError, ValueError):
+            return dotgit
+    return None
+
+
+def _config_value(raw: str | None) -> str:
+    if raw is None:
+        return ""
+    text = raw.strip()
+    if not text:
+        return ""
+    try:
+        parts = shlex.split(text, comments=True, posix=True)
+    except ValueError:
+        parts = [text]
+    return " ".join(parts).strip()
+
+
+def _read_git_config(
+    path: Path,
+    *,
+    seen: set[Path],
+    depth: int,
+) -> tuple[list[tuple[str, str]], str | None]:
+    try:
+        resolved = path.resolve(strict=False)
+    except (OSError, RuntimeError, ValueError):
+        resolved = path.absolute()
+    if depth > 8:
+        return [], "git 配置 include 嵌套过深"
+    if resolved in seen:
+        return [], "git 配置 include 循环"
+    try:
+        text = resolved.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return [], None
+    seen.add(resolved)
+    entries: list[tuple[str, str]] = []
+    section = ""
+    section_sub = ""
+    for raw_line in text.splitlines():
+        line = raw_line.strip()
+        if not line or line.startswith(("#", ";")):
+            continue
+        match = _SECTION_RE.match(raw_line)
+        if match:
+            section = match.group(1).lower()
+            section_sub = (match.group(2) or "").replace('\\"', '"').replace("\\\\", "\\").lower()
+            continue
+        match = _KEY_RE.match(raw_line)
+        if not match or not section:
+            continue
+        key = match.group(1).lower()
+        value = _config_value(match.group(2))
+        if section_sub:
+            full_key = f"{section}.{section_sub}.{key}"
+        else:
+            full_key = f"{section}.{key}"
+        entries.append((full_key, value))
+        if (section == "include" and key == "path") or (
+            section.startswith("includeif") and key == "path"
+        ) and value:
+            include_path = Path(os.path.expanduser(value))
+            if not include_path.is_absolute():
+                include_path = resolved.parent / include_path
+            included, risk = _read_git_config(
+                include_path, seen=seen, depth=depth + 1,
+            )
+            if risk:
+                return entries + included, risk
+            entries.extend(included)
+    return entries, None
+
+
+def _git_config_risk(entries: list[tuple[str, str]]) -> str | None:
+    for key, value in entries:
+        lowered = value.strip().lower()
+        if key in _GIT_RISKY_CONFIG_KEYS:
+            if key == "core.fsmonitor" and lowered in _GIT_FALSE_VALUES:
+                continue
+            if key in {"diff.external", "core.hookspath"} and not value.strip():
+                continue
+            if key == "core.fsmonitorhookversion":
+                continue
+            return f"git 风险配置 {key}"
+        if key.startswith("diff.") and key.endswith((".textconv", ".command")) and value.strip():
+            return f"git 风险配置 {key}"
+        if (
+            key.startswith("filter.")
+            and key.endswith((".clean", ".smudge", ".process"))
+            and value.strip()
+        ):
+            return f"git 风险配置 {key}"
+    return None
+
+
+def _git_repo_risk(workspace: Any = None) -> str | None:
+    env_risk = _git_env_risk()
+    if env_risk:
+        return env_risk
+    try:
+        base = Path(workspace).expanduser() if workspace is not None else Path.cwd()
+    except (OSError, RuntimeError, ValueError):
+        base = Path.cwd()
+    config_paths: list[Path] = []
+    git_dir = _find_git_dir(base)
+    if git_dir is not None:
+        config_paths.extend([git_dir / "config", git_dir / "config.worktree"])
+    home = Path(os.path.expanduser("~"))
+    xdg = os.environ.get("XDG_CONFIG_HOME")
+    xdg_base = Path(xdg).expanduser() if xdg else home / ".config"
+    config_paths.extend([xdg_base / "git" / "config", home / ".gitconfig"])
+    if not os.environ.get("GIT_CONFIG_NOSYSTEM", "").strip():
+        config_paths.append(Path("/etc/gitconfig"))
+    seen: set[Path] = set()
+    entries: list[tuple[str, str]] = []
+    for path in config_paths:
+        try:
+            if not path.is_file():
+                continue
+        except OSError:
+            continue
+        parsed, risk = _read_git_config(path, seen=seen, depth=0)
+        entries.extend(parsed)
+        if risk:
+            return risk
+    return _git_config_risk(entries)
+
+
+def shell_explicit_approval_reason(command: Any, workspace: Any = None) -> str | None:
+    """Why a shell command must be explicitly approved rather than auto/ruled.
+
+    Only returns a reason for security-relevant cases (credential paths, risky
+    git repo/config/env).  Ordinary non-whitelisted commands return ``None`` so
+    the existing auditor/human flow is unchanged.
+    """
+
+    parsed = _parse_shell(command)
+    if parsed is None:
+        return None
+    argv, verb, args = parsed
+    credential_reason = _credential_access_reason(argv, workspace)
+    if credential_reason:
+        return credential_reason
+    if verb == "git" and args and args[0] in _READ_ONLY_GIT_SUBCOMMANDS:
+        return _git_repo_risk(workspace)
+    return None
+
+
+def classify_shell(command: Any, workspace: Any = None) -> tuple[bool, str] | None:
+    """Return ``(True, reason)`` for a provably read-only command, else ``None``."""
+
+    parsed = _parse_shell(command)
+    if parsed is None:
+        return None
+    argv, verb, args = parsed
 
     if _touches_secrets(command, argv):
+        return None
+    if _credential_access_reason(argv, workspace):
         return None
 
     if verb == "git":
         if not args or args[0] not in _READ_ONLY_GIT_SUBCOMMANDS:
             return None
-        if any(arg.startswith(_WRITING_FLAGS) for arg in args):
-            return None
         if _denied_by_argv(verb, args):
+            return None
+        if _git_repo_risk(workspace):
             return None
         return True, f"read-only git {args[0]}"
 
     if verb in _READ_ONLY_COMMANDS:
-        if any(arg.startswith(_WRITING_FLAGS) for arg in args):
-            return None
         if _denied_by_argv(verb, args):
             return None
         return True, f"read-only {verb}"
@@ -181,9 +472,13 @@ def classify_shell(command: Any) -> tuple[bool, str] | None:
     return None
 
 
-def classify(tool: str, arguments: dict[str, Any] | None) -> tuple[bool, str] | None:
+def classify(
+    tool: str,
+    arguments: dict[str, Any] | None,
+    workspace: Any = None,
+) -> tuple[bool, str] | None:
     if not isinstance(arguments, dict):
         return None
     if tool == "shell":
-        return classify_shell(arguments.get("command"))
+        return classify_shell(arguments.get("command"), workspace=workspace)
     return None

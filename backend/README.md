@@ -73,7 +73,7 @@ sh scripts/test.sh -k goal       # 追加参数透传给 pytest
 | 变量 | 默认 | 说明 |
 | --- | --- | --- |
 | `BUDIAN_DATA_DIR` | `~/.budian-harness` | SQLite、设置、Skill 目录 |
-| `BUDIAN_HOST` / `BUDIAN_PORT` | `127.0.0.1` / `8787` | 直接 CLI 默认只绑本机；`start.sh` 默认 `0.0.0.0`，可用 `BUDIAN_HOST` 覆盖 |
+| `BUDIAN_HOST` / `BUDIAN_PORT` | `127.0.0.1` / `8787` | 直接 CLI 与桌面端 sidecar 默认只绑本机；`start.sh` 默认 `0.0.0.0`；均可用 `BUDIAN_HOST` 覆盖（桌面端需显式设置才开放局域网） |
 | `BUDIAN_HTTPS` | `0` | `1` 时 `start.sh` 加 `--https`；直接 CLI 用 `--https` |
 | `BUDIAN_API_TOKEN` | 无 | 浏览器登录后使用同源会话；REST 和非浏览器 WS 支持 Bearer |
 | `BUDIAN_PROVIDER` | `router` | `mock`、`deepseek`、`opencode-go`、`router` |
@@ -235,7 +235,7 @@ sh scripts/test.sh
 
 - 前端通过 `dist/api-bridge.js` 接 REST/WS（后端不可用时回退静态原型）；接入契约见 `docs/frontend-integration.md`。
 - DeepSeek 直连支持服务端原生搜索；OpenCode Go 文档未提供搜索能力，实测 Go 的搜索参数被忽略，因此 Go 模型不启用原生搜索，需要搜索时请配置 DeepSeek Key 使用 `web_search` / `web_fetch` 客户端工具。设置页的 `native_search` 勾选也只对 `api.deepseek.com` 主机模型生效。
-- 局域网共享复用同一个 8787 FastAPI 服务、同一套前端和 WebSocket：非本机请求必须先在 `/lan-pair` 输入 `XXX-XXX` 形式的 6 位配对码（大小写不限、可省略连字符）。配对码 15 分钟有效，有效期内可给多台设备使用；自动轮换或手动刷新只影响后续配对，不影响已配对会话。同一 IP 15 分钟内最多尝试 15 次，超限后 15 分钟内拒绝配对。共享默认关闭，可在本机“远程控制”弹窗中开启，最高同时在线默认 3 台，支持按设备断开、记住设备免配对和取消免配对：断开未记住设备后需重新输入配对码，已记住设备可用设备 cookie 免码恢复，取消免配对后失效；关闭共享会清空会话与信任。共享状态仅保存在进程内存中，重启后回到关闭状态。默认走 HTTP 明文，远程控制弹窗会提示消息、文件与工作区内容可能被窃取或篡改；启用 `--https` 后改用内网 CA 加密，弹窗改为提示信任 CA。主端鉴权/供应商 Key/更新等管理接口仅本机可用。`start.sh` 与桌面端启动时绑定 `0.0.0.0`；直接运行 CLI 时默认仍只监听 `127.0.0.1`，需加 `--host 0.0.0.0` 才能被局域网访问。HTTPS 需要本机 `openssl`：CA 与服务器证书位于数据目录的 `tls/`，CA 复用、服务器证书每次启动重新签发；删除或更换 CA 后所有访问设备需重新信任。共享工作区列表持久化在数据目录的 `workspaces.json`。
+- 局域网共享复用同一个 8787 FastAPI 服务、同一套前端和 WebSocket：非本机请求必须先在 `/lan-pair` 输入 `XXX-XXX` 形式的 6 位配对码（大小写不限、可省略连字符）。配对码 15 分钟有效，有效期内可给多台设备使用；自动轮换或手动刷新只影响后续配对，不影响已配对会话。同一 IP 15 分钟内最多尝试 15 次，超限后 15 分钟内拒绝配对。共享默认关闭，可在本机“远程控制”弹窗中开启，最高同时在线默认 3 台，支持按设备断开、记住设备免配对和取消免配对：断开未记住设备后需重新输入配对码，已记住设备可用设备 cookie 免码恢复，取消免配对后失效；关闭共享会清空会话与信任。共享状态仅保存在进程内存中，重启后回到关闭状态。默认走 HTTP 明文，远程控制弹窗会提示消息、文件与工作区内容可能被窃取或篡改；启用 `--https` 后改用内网 CA 加密，弹窗改为提示信任 CA。主端鉴权/供应商 Key/更新等管理接口仅本机可用。`start.sh` 默认绑定 `0.0.0.0`（可用 `BUDIAN_HOST` 覆盖）；桌面端启动的 sidecar 与直接运行 CLI 默认只监听 `127.0.0.1`，桌面端仅在显式设置 `BUDIAN_HOST`（如 `BUDIAN_HOST=0.0.0.0`）时才绑定局域网地址，直接 CLI 需加 `--host 0.0.0.0`；即使监听局域网地址，远程客户端仍须在应用内开启局域网共享开关并完成配对。HTTPS 需要本机 `openssl`：CA 与服务器证书位于数据目录的 `tls/`，CA 复用、服务器证书每次启动重新签发；删除或更换 CA 后所有访问设备需重新信任。共享工作区列表持久化在数据目录的 `workspaces.json`。
 - 流式 CoT：后端消费供应商返回的 reasoning chunk，实时以瞬态 `assistant.reasoning.delta` 推送给 UI（不落库）；轮结束时完整 reasoning 写入 `assistant.message` 事件的 `reasoning` 字段落库，并保留 `reasoning_tokens` 计数，后续历史重建时回传 `reasoning_content`。
 - `@` 文件/Skill 的解析器（`tools/mentions.py`）已实现并通过测试，但尚未接入 runtime 提示构建；当前需前端解析或后续接线。
 - 模型只有 `read_skill` 可读取已安装 Skill，不能自行安装/卸载；安装走 `POST /api/skills`。子代理列表与描述也需通过 `list_agents` 主动查询，未常驻系统提示。

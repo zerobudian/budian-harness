@@ -37,6 +37,11 @@ def _denied_path(ctx: ToolContext, path: Path, *, write: bool = False) -> str | 
     审计（2026-12-14）：``/api/files`` 早就拒绝 data_dir，但 ``read_file`` 接受任意
     绝对路径且不是敏感工具，``cat <data_dir>/secrets.json`` 还能命中只读白名单——
     真实 Key 因此可能进入事件库、上下文和供应商请求。这里在工具层统一拦掉。
+
+    审批边界（2026-12-21）：这里只做硬拒绝；工作区外的读取以及凭据/密钥位置
+    （~/.ssh、~/.aws、浏览器凭据库、token/key 文件等）由
+    ``permissions.dynamic_sensitive_reason`` 判定为动态敏感并转显式人工审批，
+    正常工作区内的普通文件读取仍保持只读免审批。
     """
 
     try:
@@ -419,10 +424,15 @@ class ListDirTool:
                     # the app data directory or another forbidden tree.
                     rows.append(f"{prefix}{entry.name} (符号链接)")
                     continue
+                path = Path(entry.path)
+                if _denied_path(ctx, path):
+                    # 数据目录可能嵌套在工作区里：逐项拒绝，避免递归列出
+                    # 其中的密钥/设置/事件库文件名与大小。
+                    continue
                 if entry.is_dir(follow_symlinks=False):
                     rows.append(f"{prefix}{entry.name}/")
                     if level < depth:
-                        walk(Path(entry.path), level + 1, prefix + "  ")
+                        walk(path, level + 1, prefix + "  ")
                 else:
                     try:
                         size = entry.stat(follow_symlinks=False).st_size

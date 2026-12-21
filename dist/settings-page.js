@@ -81,6 +81,8 @@ if (typeof i18nRegister === 'function') i18nRegister({
   '已保存的 API Key':'Stored API key','仅在此窗口临时显示；关闭后清除。':'Shown only in this dialog; cleared when closed.','关闭':'Close',
   '后端没有可查看的已保存 Key':'No stored key to view on the backend','无法读取已保存 Key':'Could not read the stored key',
   '关闭供应商':'Disable provider','启用供应商':'Enable provider','删除供应商':'Delete provider',
+  '确认删除供应商':'Confirm provider deletion',
+  '删除供应商“{name}”会同时移除其配置和已保存的 API Key，且无法撤销。':'Deleting provider "{name}" also removes its configuration and stored API key; this cannot be undone.',
   '已删除后端供应商配置':'Backend provider removed','已启用后端供应商配置':'Backend provider enabled','已关闭后端供应商配置':'Backend provider disabled',
   '无法删除后端供应商配置':'Could not remove backend provider','无法更新后端供应商状态':'Could not update backend provider state',
   '请输入供应商名称':'Enter a provider name','请输入有效的 HTTP(S) Base URL':'Enter a valid HTTP(S) base URL',
@@ -149,7 +151,7 @@ if (typeof i18nRegister === 'function') i18nRegister({
 });
 
 // 版本号只从这里读取，设置页与关于页共用同一份展示文案。
-const APP_VERSION='1.2.5-1221';
+const APP_VERSION='1.2.7-1221';
 function releaseVersionText(){return t('正式版 · 版本 {version}',{version:APP_VERSION});}
 
 // 语言触发器显示当前界面语言（简体中文 / English 是菜单专有名词，不进词典）。
@@ -158,9 +160,17 @@ if (typeof budianLang === 'function' && typeof basicSettings !== 'undefined') ba
 let settingsDraft=null;
 let settingsSelectedProviderId=null;
 const providerDraftCache=new Map();
+const providerDraftStates=new Map();
 let settingsReturnFocus=null;
 let settingsBusy=false;
 let providerRebindResolver=null;
+let providerDeleteResolver=null;
+let basicSettingsSaveChain=Promise.resolve(true);
+let basicSettingsSaveSeq=0;
+let basicSettingsSavedInstruction=null;
+let basicSettingsDirty=false;
+let basicSettingsLoadPromise=null;
+let basicSettingsLoadStarted=false;
 let setupProviderEditing=false;
 let modelEditLevels=[];
 let draggedSettingLevel=null;
@@ -322,9 +332,26 @@ function findExistingProviderForPreset(kind,site){
 
 function selectSettingsProvider(id){
   const provider=providerData.configured?.find(p=>p.id===id);
-  settingsSelectedProviderId=provider?.id||null;
-  if(!provider){settingsDraft=null;return;}
-  const memo=providerDraftCache.get(provider.id)||{};
+  const stateCache=typeof providerDraftStates!=='undefined'?providerDraftStates:null;
+  const saved=stateCache?stateCache.get(id):null;
+  if(!provider&&!saved){settingsSelectedProviderId=null;settingsDraft=null;return;}
+  settingsSelectedProviderId=provider?provider.id:(saved.id||id);
+  const memo=providerDraftCache.get(id)||{};
+  if(saved){
+    let draft;
+    try{draft=JSON.parse(JSON.stringify(saved));}catch(_){draft={...saved};}
+    draft.id=provider?provider.id:(saved.id||id);
+    draft.name=memo.name??draft.name;
+    draft.base_url=memo.base_url??draft.base_url;
+    draft.protocol=memo.protocol??draft.protocol;
+    if(provider){
+      draft.enabled=provider.enabled!==false;
+      draft.api_key_configured=provider.api_key_configured===true;
+    }
+    draft.models=Array.isArray(draft.models)?draft.models.map(m=>({...m,efforts:modelNativeEffortLevels(m)})):[];
+    settingsDraft=draft;
+    return;
+  }
   settingsDraft={
     id:provider.id,name:memo.name??provider.name,base_url:memo.base_url??provider.base_url,protocol:memo.protocol??provider.protocol,
     enabled:provider.enabled!==false,api_key_configured:provider.api_key_configured===true,
@@ -345,6 +372,11 @@ function stashProviderForm() {
   if(form.dataset.providerId!==String(settingsDraft.id))return;
   for(const name of ['name','base_url','protocol'])settingsDraft[name]=form.elements[name].value;
   providerDraftCache.set(settingsDraft.id,{name:settingsDraft.name,base_url:settingsDraft.base_url,protocol:settingsDraft.protocol});
+  if(typeof providerDraftStates!=='undefined'){
+    let snapshot;
+    try{snapshot=JSON.parse(JSON.stringify(settingsDraft));}catch(_){snapshot={...settingsDraft};}
+    providerDraftStates.set(settingsDraft.id,snapshot);
+  }
 }
 
 function formatContextWindow(value) {
@@ -417,6 +449,10 @@ function renderModelSettings(){
   if(!settingsSelectedProviderId)selectSettingsProvider(providerData.configured[0]?.id);
   const draft=settingsDraft;
   const rows=providerData.configured.map(p=>({id:p.id,name:p.name,base_url:p.base_url,enabled:p.enabled}));
+  if(typeof providerDraftStates!=='undefined')providerDraftStates.forEach((saved,id)=>{
+    if(!saved||rows.some(p=>p.id===id))return;
+    rows.push({id,name:saved.name||t('新供应商'),base_url:saved.base_url,preset:saved.preset,enabled:saved.enabled!==false});
+  });
   if(draft&&!rows.some(p=>p.id===draft.id))rows.push({...draft,name:draft.name||t('新供应商')});
   const isRouter=providerData.mode==='router';
   const status=isRouter?t('当前后端使用此处的供应商配置。保存并不验证供应商连通性；部分运行设置可能需重启后端。'):
@@ -492,6 +528,7 @@ function closeSettingsPage(options) {
   settingsDraft=null;
   settingsSelectedProviderId=null;
   providerDraftCache.clear();
+  if(typeof providerDraftStates!=='undefined')providerDraftStates.clear();
   if(!(options&&options.fromRoute)){
     const router=window.BudianRouter;
     const route=router?router.current():null;
@@ -939,9 +976,10 @@ async function changeConfiguredProvider(action){
   if(!p)return;
   stashProviderForm();
   closeMenu();
+  const remove=action==='delete-provider';
+  if(remove&&!await confirmProviderDelete(p))return;
   settingsBusy=true;
   const path='/api/providers/'+encodeURIComponent(p.id);
-  const remove=action==='delete-provider';
   const options=remove?{method:'DELETE'}:{method:'PATCH',headers:{'Content-Type':'application/json'},body:JSON.stringify({enabled:p.enabled===false})};
   try{
     const result=await providerApi(path+(remove?'':'/enabled'),options);
@@ -949,6 +987,7 @@ async function changeConfiguredProvider(action){
     if(remove){
       providerData.configured=providerData.configured.filter(provider=>provider.id!==p.id);
       providerDraftCache.delete(p.id);
+      if(typeof providerDraftStates!=='undefined')providerDraftStates.delete(p.id);
       renderStrip();
     }else if(result.data?.id===p.id)updateConfiguredProvider(result.data);
     else throw new Error();
@@ -983,6 +1022,17 @@ function confirmProviderRebind(message){
   });
 }
 
+function confirmProviderDelete(provider){
+  return new Promise(resolve=>{
+    providerDeleteResolver=resolve;
+    dialog(t('确认删除供应商'),
+      '<div class="dialog-content"><p>'+escapeHTML(t('删除供应商“{name}”会同时移除其配置和已保存的 API Key，且无法撤销。',{name:provider.name||provider.id}))+'</p><div class="actions">'+
+      button('cancel-provider-delete',t('取消'),undefined,'secondary')+
+      button('confirm-provider-delete',t('删除供应商'),undefined,'primary')+
+      '</div></div>');
+  });
+}
+
 async function saveSettingsProvider(form){
   if(settingsBusy||!settingsDraft||!providerData.configured)return;
   stashProviderForm();
@@ -998,9 +1048,7 @@ async function saveSettingsProvider(form){
   const previous=(providerData.configured||[]).find(provider=>provider.id===p.id);
   const rebindWarning=providerRebindMessage(previous,p.base_url,hasNewKey);
   if(rebindWarning&&!await confirmProviderRebind(rebindWarning))return;
-  keyField.value='';keyField.type='password';
   const revealButton=form.querySelector('[data-do="show-key"]');
-  revealButton?.setAttribute('aria-pressed','false');revealButton?.setAttribute('aria-label',t('显示输入的 API Key'));
   settingsBusy=true;
   const submit=form.querySelector('button[type=submit]');
   if(submit)submit.disabled=true;
@@ -1012,8 +1060,11 @@ async function saveSettingsProvider(form){
       toast(result.status===400||result.status===422?t('后端拒绝配置，请检查供应商与模型字段'):t('后端保存失败，请重试'));
       return;
     }
+    keyField.value='';keyField.type='password';
+    revealButton?.setAttribute('aria-pressed','false');revealButton?.setAttribute('aria-label',t('显示输入的 API Key'));
     updateConfiguredProvider(result.data);
     providerDraftCache.delete(p.id);
+    if(typeof providerDraftStates!=='undefined')providerDraftStates.delete(p.id);
     if(settingsDraft===p)selectSettingsProvider(p.id);
     if(onboardingStep==='provider'&&setupProviderEditing){finishApiSetup();}
     else if(!$('settingsPage').hidden&&settingsTab==='模型')renderSettings();
@@ -1089,6 +1140,12 @@ function handleSettingsPageAction(action,value,element) {
     if(resolve)resolve(action==='confirm-provider-rebind');
     return true;
   }
+  if(action==='confirm-provider-delete'||action==='cancel-provider-delete'){
+    const resolve=providerDeleteResolver;providerDeleteResolver=null;
+    closeDialog();
+    if(resolve)resolve(action==='confirm-provider-delete');
+    return true;
+  }
   if(action==='toggle-xiaolan'){
     const settings=xiaolanSettingsState();
     xiaolanApplySettings({enabled:!settings.enabled});
@@ -1121,7 +1178,19 @@ function handleSettingsPageAction(action,value,element) {
   }
   if(action==='language-menu'){menu(element,'<div class="language-menu">'+['简体中文','English'].map(name=>button('choose-language','<span>'+escapeHTML(name)+'</span>'+(name===basicSettings.language?icon('check'):''),name,'language-option')).join('')+'</div>');return true;}
   // 切换语言走 setBudianLang 整页 reload（保存草稿并持久化），不在本地重渲染。
-  if(action==='choose-language'){basicSettings.instruction=$('instruction')?.value||'';basicSettings.language=value;window.setBudianLang(value==='English'?'en':'zh');return true;}
+  // 先等待并完成自定义指令保存（含刚触发但尚未返回的 PUT），再整页刷新。
+  if(action==='choose-language'){
+    const requestedLang=value==='English'?'en':'zh';
+    const field=$('instruction');
+    basicSettings.instruction=field?field.value:basicSettings.instruction||'';
+    closeMenu();
+    persistBasicInstructionBeforeReload().then(ok=>{
+      if(!ok)return;
+      basicSettings.language=value;
+      window.setBudianLang(requestedLang);
+    });
+    return true;
+  }
   if(action==='choose-theme'){basicSettings.instruction=$('instruction')?.value||'';applyThemePreference(value);renderSettings();return true;}
   if(action==='close-settings'){
     if(onboardingStep==='provider'&&setupProviderEditing){setupProviderEditing=false;settingsDraft=null;showApiSetup();}
@@ -1198,6 +1267,7 @@ $('dialog').addEventListener('close',()=>{
   if($('dialog').open)return;
   clearRevealedKey();
   if(providerRebindResolver){const resolve=providerRebindResolver;providerRebindResolver=null;resolve(false);}
+  if(providerDeleteResolver){const resolve=providerDeleteResolver;providerDeleteResolver=null;resolve(false);}
 });
 window.addEventListener('pagehide',()=>{
   clearRevealedKey();if($('providerKey'))$('providerKey').value='';
@@ -1275,6 +1345,7 @@ function showApiSetup(){
 
 function finishApiSetup(skipped){
   setupProviderEditing=false;settingsDraft=null;settingsSelectedProviderId=null;providerDraftCache.clear();
+  if(typeof providerDraftStates!=='undefined')providerDraftStates.clear();
   onboardingStep='';$('onboarding').hidden=true;$('onboardingContent').classList.remove('api-setup-content');
   try{
     localStorage.setItem('budian-onboarded','true');
@@ -1292,27 +1363,62 @@ async function loadBasicSettingsFromBackend() {
     const result = await providerApi("/api/settings/basic");
     if (result.ok && result.data && typeof result.data.custom_instructions === "string") {
       basicSettings.instruction = result.data.custom_instructions;
+      basicSettingsSavedInstruction = result.data.custom_instructions;
       const field = $("instruction");
-      if (field && !field.value) field.value = basicSettings.instruction;
+      if (field && !field.value && !basicSettingsDirty) field.value = basicSettings.instruction;
+      if (field && field.value !== basicSettingsSavedInstruction) basicSettingsDirty = true;
     }
   } catch (_) { /* 后端不可用时保留本地草稿 */ }
 }
 
-async function saveBasicSettingsToBackend() {
+function ensureBasicSettingsLoaded() {
+  if (basicSettingsLoadStarted) return basicSettingsLoadPromise || Promise.resolve();
+  basicSettingsLoadStarted = true;
+  basicSettingsLoadPromise = loadBasicSettingsFromBackend().finally(() => { basicSettingsLoadPromise = null; });
+  return basicSettingsLoadPromise;
+}
+
+function saveBasicSettingsToBackend() {
   const field = $("instruction");
-  if (!field) return;
+  if (!field) return Promise.resolve(false);
   basicSettings.instruction = field.value;
-  try {
-    const result = await providerApi("/api/settings/basic", {
-      method: "PUT",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ custom_instructions: field.value }),
-    });
-    if (!result.ok) throw new Error(String(result.status));
-    if (typeof toast === "function") toast(t("自定义指令已保存"));
-  } catch (error) {
-    if (typeof toast === "function") toast(t("自定义指令保存失败"));
-  }
+  const value = field.value;
+  const seq = ++basicSettingsSaveSeq;
+  basicSettingsDirty = true;
+  const run = basicSettingsSaveChain.then(async () => {
+    try {
+      const result = await providerApi("/api/settings/basic", {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ custom_instructions: value }),
+      });
+      if (!result.ok) throw new Error(String(result.status));
+      if (seq === basicSettingsSaveSeq) {
+        basicSettingsSavedInstruction = value;
+        if (field.value === value) basicSettingsDirty = false;
+      }
+      if (typeof toast === "function") toast(t("自定义指令已保存"));
+      return true;
+    } catch (error) {
+      if (typeof toast === "function") toast(t("自定义指令保存失败"));
+      return false;
+    }
+  });
+  basicSettingsSaveChain = run.catch(() => false);
+  return run;
+}
+
+async function persistBasicInstructionBeforeReload() {
+  if (basicSettingsLoadPromise) await basicSettingsLoadPromise;
+  await basicSettingsSaveChain;
+  const field = $("instruction");
+  if (!field) return true;
+  const latest = field.value;
+  basicSettings.instruction = latest;
+  const needsSave = basicSettingsDirty
+    || (basicSettingsSavedInstruction !== null && latest !== basicSettingsSavedInstruction);
+  if (!needsSave) return true;
+  return saveBasicSettingsToBackend();
 }
 
 document.addEventListener("change", (event) => {
@@ -1322,11 +1428,15 @@ document.addEventListener("change", (event) => {
 });
 document.addEventListener("input", (event) => {
   const target = event.target;
+  if (target && target.id === "instruction") basicSettingsDirty = true;
   if (!target || target.id !== "xiaolanSize") return;
   const size=Number(target.value);
   const out=$("xiaolanSizeOut");
   if(out)out.textContent=String(size);
   xiaolanApplySettings({size});
 });
-document.addEventListener("DOMContentLoaded", () => { loadBasicSettingsFromBackend(); });
-if (document.readyState !== "loading") loadBasicSettingsFromBackend();
+if (document.readyState === "loading") {
+  document.addEventListener("DOMContentLoaded", () => { ensureBasicSettingsLoaded(); }, { once: true });
+} else {
+  ensureBasicSettingsLoaded();
+}

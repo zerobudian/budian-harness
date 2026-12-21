@@ -1,8 +1,14 @@
 name: desktop-build
 
 # Desktop client (Tauri 2) — four bundle targets: macOS arm64/x64, Windows, Linux.
-# Artifacts land in the workflow run (downloadable); pushing a tag (v*)
-# additionally creates a draft GitHub Release with the bundles attached.
+# Artifacts land in the workflow run (downloadable) together with per-platform
+# SHA256SUMS manifests; pushing a tag (v*) additionally creates a draft GitHub
+# Release with the bundles attached and the matching SHA256SUMS manifest.
+# Before anything is uploaded, the release tag must match the project version
+# and every built installer is hashed and re-verified; after upload the
+# downloaded artifact (and, for tags, the draft release assets) is verified
+# again. The draft release is only published manually after the whole run is
+# green.
 # Note: macOS bundles use free ad-hoc signing (signingIdentity "-"), which
 # satisfies arm64's signature requirement but is NOT notarized. Windows bundles
 # are unsigned. Gatekeeper / SmartScreen will still show first-run warnings.
@@ -66,6 +72,75 @@ jobs:
         with:
           python-version: "3.12"
 
+      # Project version declarations (backend/frontend/desktop/SDK) must agree;
+      # on a tag push the tag must be exactly v<version>. The update manifest is
+      # checked for its internal contract as well (its version is published
+      # after the release commit, so it can lag the tag on tag builds).
+      - name: Verify release tag matches project version
+        shell: bash
+        run: |
+          python - <<'PY'
+          import json
+          import os
+          import re
+          import sys
+          import tomllib
+          from pathlib import Path
+
+          root = Path.cwd()
+          pyproject = tomllib.loads((root / "backend/pyproject.toml").read_text(encoding="utf-8"))
+          cargo = tomllib.loads((root / "src-tauri/Cargo.toml").read_text(encoding="utf-8"))
+          tauri = json.loads((root / "src-tauri/tauri.conf.json").read_text(encoding="utf-8"))
+          init_match = re.search(
+              r'__version__\s*=\s*"([^"]+)"',
+              (root / "backend/budian_harness/__init__.py").read_text(encoding="utf-8"),
+          )
+          if not init_match:
+              sys.exit("backend/budian_harness/__init__.py: missing __version__")
+          versions = {
+              "backend/pyproject.toml": pyproject["project"]["version"],
+              "src-tauri/Cargo.toml": cargo["package"]["version"],
+              "src-tauri/tauri.conf.json": tauri["version"],
+              "backend/budian_harness/__init__.py": init_match.group(1),
+          }
+          unique = set(versions.values())
+          if len(unique) != 1:
+              sys.exit(f"project versions disagree: {versions}")
+          version = unique.pop()
+          if not re.fullmatch(r"[0-9A-Za-z][0-9A-Za-z.+_-]*", version):
+              sys.exit(f"unexpected project version format: {version!r}")
+          print(f"project version: {version}")
+
+          manifest = json.loads((root / "update-site/latest.json").read_text(encoding="utf-8"))
+          commit = manifest.get("commit")
+          source = manifest.get("source") or {}
+          if manifest.get("schema") != 1 or manifest.get("product") != "budian-harness":
+              sys.exit("update-site/latest.json: unexpected schema/product")
+          if not isinstance(commit, str) or not re.fullmatch(r"[0-9a-f]{40}", commit):
+              sys.exit(f"update-site/latest.json: invalid commit {commit!r}")
+          if source.get("commit") != commit:
+              sys.exit("update-site/latest.json: source.commit must equal commit")
+          if source.get("repo") != "https://github.com/zerobudian/budian-harness":
+              sys.exit("update-site/latest.json: unexpected source.repo")
+          if source.get("url") != f"https://github.com/zerobudian/budian-harness/archive/{commit}.tar.gz":
+              sys.exit("update-site/latest.json: source.url does not match commit archive URL")
+          if not re.fullmatch(r"[0-9a-f]{64}", str(source.get("sha256", ""))):
+              sys.exit("update-site/latest.json: invalid source.sha256")
+          changelog = manifest.get("changelog") or []
+          if not changelog or changelog[0].get("version") != manifest.get("version"):
+              sys.exit("update-site/latest.json: changelog must start with manifest version")
+
+          ref_type = os.environ.get("GITHUB_REF_TYPE", "")
+          ref_name = os.environ.get("GITHUB_REF_NAME", "")
+          if ref_type == "tag":
+              expected = f"v{version}"
+              if ref_name != expected:
+                  sys.exit(f"release tag {ref_name!r} does not match project version (expected {expected!r})")
+              print(f"release tag verified: {ref_name}")
+          else:
+              print(f"non-tag build ({ref_type or 'unknown'}), tag check skipped")
+          PY
+
       # build-sidecar.sh installs the pinned agent-browser npm package and
       # embeds its native binary in the sidecar.
       - name: Setup Node 22 (agent-browser CLI)
@@ -96,6 +171,76 @@ jobs:
           releaseName: "budian harness ${{ github.ref_name }}"
           releaseDraft: true
           prerelease: false
+
+      # Verifies the platform installers actually exist and are non-empty, then
+      # writes and re-reads a SHA256 manifest for them. The manifest is uploaded
+      # with the artifacts and attached to the draft release on tags.
+      - name: Verify built artifacts and generate SHA256SUMS
+        shell: bash
+        env:
+          ARTIFACT_NAME: ${{ matrix.artifact }}
+        run: |
+          python - <<'PY'
+          import hashlib
+          import os
+          import sys
+          from pathlib import Path
+
+          root = Path.cwd()
+          artifact = os.environ["ARTIFACT_NAME"]
+          os_name = os.environ["RUNNER_OS"]
+          bundle = root / "src-tauri/target/release/bundle"
+          expected = {
+              "Linux": [("deb", "*.deb"), ("appimage", "*.AppImage")],
+              "Windows": [("msi", "*.msi"), ("nsis", "*.exe")],
+              "macOS": [("dmg", "*.dmg")],
+          }.get(os_name)
+          if not expected:
+              sys.exit(f"unsupported runner OS: {os_name!r}")
+
+          files = []
+          for subdir, pattern in expected:
+              matches = sorted(path for path in (bundle / subdir).glob(pattern) if path.is_file())
+              required = (os_name == "Linux" and subdir == "deb") or (os_name == "Windows" and subdir == "msi") or (os_name == "macOS")
+              if required and not matches:
+                  sys.exit(f"missing {os_name} bundle artifact: {subdir}/{pattern}")
+              files.extend(matches)
+          if not files:
+              sys.exit(f"no {os_name} bundle artifacts found under {bundle}")
+          for path in files:
+              size = path.stat().st_size
+              if size == 0:
+                  sys.exit(f"empty artifact: {path}")
+              print(f"artifact: {path.relative_to(root)} ({size} bytes)")
+
+          checksum_dir = root / "checksums"
+          checksum_dir.mkdir(parents=True, exist_ok=True)
+          manifest_path = checksum_dir / f"SHA256SUMS-{artifact}.txt"
+
+          def sha256(path: Path) -> str:
+              digest = hashlib.sha256()
+              with path.open("rb") as handle:
+                  for chunk in iter(lambda: handle.read(1024 * 1024), b""):
+                      digest.update(chunk)
+              return digest.hexdigest()
+
+          manifest_path.write_text(
+              "\n".join(f"{sha256(path)}  {path.name}" for path in sorted(files)) + "\n",
+              encoding="utf-8",
+          )
+          verified = {}
+          for line in manifest_path.read_text(encoding="utf-8").splitlines():
+              expected_hash, name = line.split("  ", 1)
+              match = next(path for path in files if path.name == name)
+              actual_hash = sha256(match)
+              if actual_hash != expected_hash:
+                  sys.exit(f"checksum verification failed for {name}")
+              verified[name] = actual_hash
+          if len(verified) != len(files):
+              sys.exit("SHA256SUMS entry count mismatch")
+          print(manifest_path.read_text(encoding="utf-8").strip())
+          print(f"verified {len(files)} artifact(s); manifest: {manifest_path.relative_to(root)}")
+          PY
 
       - name: Verify macOS ad-hoc signature
         if: runner.os == 'macOS'
@@ -129,6 +274,7 @@ jobs:
           path: |
             src-tauri/target/release/bundle/deb/*.deb
             src-tauri/target/release/bundle/appimage/*.AppImage
+            checksums/SHA256SUMS-${{ matrix.artifact }}.txt
           if-no-files-found: error
 
       - name: Upload artifacts (Windows)
@@ -139,6 +285,7 @@ jobs:
           path: |
             src-tauri/target/release/bundle/msi/*.msi
             src-tauri/target/release/bundle/nsis/*.exe
+            checksums/SHA256SUMS-${{ matrix.artifact }}.txt
           if-no-files-found: error
 
       - name: Upload artifacts (macOS)
@@ -146,5 +293,95 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: ${{ matrix.artifact }}
-          path: src-tauri/target/release/bundle/dmg/*.dmg
+          path: |
+            src-tauri/target/release/bundle/dmg/*.dmg
+            checksums/SHA256SUMS-${{ matrix.artifact }}.txt
           if-no-files-found: error
+
+      # Post-upload verification: download the artifact just uploaded and check
+      # every file against the uploaded SHA256SUMS manifest.
+      - name: Download uploaded artifact for verification
+        uses: actions/download-artifact@v4
+        with:
+          name: ${{ matrix.artifact }}
+          path: verify-download/${{ matrix.artifact }}
+
+      - name: Verify uploaded artifact checksums
+        shell: bash
+        env:
+          ARTIFACT_NAME: ${{ matrix.artifact }}
+        run: |
+          python - <<'PY'
+          import hashlib
+          import os
+          import sys
+          from pathlib import Path
+
+          artifact = os.environ["ARTIFACT_NAME"]
+          root = Path("verify-download") / artifact
+          manifest_name = f"SHA256SUMS-{artifact}.txt"
+          manifests = sorted(root.rglob(manifest_name))
+          if len(manifests) != 1:
+              sys.exit(f"expected one uploaded {manifest_name}, found {manifests}")
+          entries = 0
+          for line in manifests[0].read_text(encoding="utf-8").splitlines():
+              expected_hash, name = line.split("  ", 1)
+              matches = [path for path in root.rglob(name) if path.is_file()]
+              if not matches:
+                  sys.exit(f"uploaded artifact is missing {name}")
+              digest = hashlib.sha256()
+              with matches[0].open("rb") as handle:
+                  for chunk in iter(lambda: handle.read(1024 * 1024), b""):
+                      digest.update(chunk)
+              if digest.hexdigest() != expected_hash:
+                  sys.exit(f"uploaded asset checksum mismatch for {name}")
+              entries += 1
+          if entries == 0:
+              sys.exit("uploaded checksum manifest is empty")
+          print(f"uploaded artifact verified: {artifact} ({entries} file(s))")
+          PY
+
+      # On tag pushes tauri-action creates a draft release. Attach this
+      # platform's SHA256SUMS manifest, re-download it and confirm every built
+      # installer plus the manifest is present on the draft release.
+      - name: Verify draft release assets
+        if: github.ref_type == 'tag'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ github.ref_name }}
+          ARTIFACT_NAME: ${{ matrix.artifact }}
+        run: |
+          set -euo pipefail
+          manifest="checksums/SHA256SUMS-${ARTIFACT_NAME}.txt"
+          gh release upload "$TAG" "$manifest" --clobber
+          mkdir -p release-verify
+          rm -f release-verify/SHA256SUMS-*.txt
+          gh release download "$TAG" \
+            --pattern "SHA256SUMS-${ARTIFACT_NAME}.txt" \
+            --dir release-verify
+          cmp "$manifest" "release-verify/SHA256SUMS-${ARTIFACT_NAME}.txt"
+          gh release view "$TAG" --json assets --jq '.assets[].name' > release-assets.txt
+          python - <<'PY'
+          import os
+          import sys
+          from pathlib import Path
+
+          artifact = os.environ["ARTIFACT_NAME"]
+          manifest = Path("checksums") / f"SHA256SUMS-{artifact}.txt"
+          listed = {
+              line.split("  ", 1)[1]
+              for line in manifest.read_text(encoding="utf-8").splitlines()
+              if line.strip()
+          }
+          required = listed | {manifest.name}
+          assets = {
+              line.strip()
+              for line in Path("release-assets.txt").read_text(encoding="utf-8").splitlines()
+              if line.strip()
+          }
+          missing = sorted(required - assets)
+          if missing:
+              sys.exit(f"draft release {os.environ['TAG']} is missing assets: {missing}")
+          print(f"draft release assets verified: {artifact} ({len(required)} file(s))")
+          PY

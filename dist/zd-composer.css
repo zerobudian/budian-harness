@@ -256,6 +256,13 @@
   inset: -8px;
   border-radius: var(--zd-radius-md);
 }
+/* Controls sit 4–8px apart, narrower than two 44px hit areas. Keep the full
+   44px height but cap each horizontal side at half the neighbouring gap so
+   adjacent hit areas meet without covering each other; visual boxes stay 28px. */
+#app .composer-toolbar [data-do="attach"]::after { inset: -8px -2px -8px -8px; }
+#app .composer-toolbar #permission::after { inset: -8px -4px -8px -2px; }
+#app .composer-toolbar #context::after { inset: -8px -3px -8px -4px; }
+#app .composer-toolbar #modelControl::after { inset: -8px -3px; }
 #app .composer-toolbar button:focus-visible { outline: 2px solid var(--zd-focus-ring); outline-offset: 2px; }
 #app .composer-toolbar #send:focus-visible { outline-offset: 3px; }
 
@@ -1578,6 +1585,10 @@
     row-gap: 4px;
   }
   #app .composer-toolbar #modelControl { min-width: 92px; }
+  #app .composer-toolbar [data-do="attach"]::after { inset: -8px -2px -2px -8px; }
+  #app .composer-toolbar #permission::after { inset: -8px -8px -2px -2px; }
+  #app .composer-toolbar #context::after { inset: -2px -3px -8px -8px; }
+  #app .composer-toolbar #modelControl::after { inset: -2px -3px -8px -3px; }
 }
 
 @media (prefers-reduced-motion: reduce) {

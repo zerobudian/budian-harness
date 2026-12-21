@@ -6,15 +6,15 @@ from urllib.parse import urlsplit
 
 
 def is_opencode_go_base_url(base_url: str | None) -> bool:
-    """Return True only for the official OpenCode Go inference endpoint."""
+    """Return True only for URLs under the official OpenCode Go endpoint."""
 
     if not isinstance(base_url, str) or not base_url.strip():
         return False
     parsed = urlsplit(base_url.strip())
-    return (
-        parsed.hostname == "opencode.ai"
-        and parsed.path.rstrip("/") == "/inference/go"
-    )
+    if parsed.scheme != "https" or parsed.hostname != "opencode.ai":
+        return False
+    path = parsed.path.rstrip("/")
+    return path == "/inference/go" or path.startswith("/inference/go/")
 
 
 def default_chat_effort_field(base_url: str | None) -> str | None:

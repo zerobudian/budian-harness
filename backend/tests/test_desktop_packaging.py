@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 import os
+import shlex
 import shutil
 import subprocess
 import sys
@@ -93,7 +94,8 @@ def test_tauri_bundle_ships_onedir_sidecar_as_resource():
     assert "externalBin" not in config["bundle"]
     assert config["bundle"]["resources"] == {"binaries/budian-harness-sidecar/": "sidecar/"}
     assert config["bundle"]["macOS"]["signingIdentity"] == "-"
-    assert config["app"]["withGlobalTauri"] is True
+    # 前端只用 Tauri 2 始终注入的 __TAURI_INTERNALS__；不再向网页暴露 __TAURI__。
+    assert config["app"]["withGlobalTauri"] is False
 
 
 def test_build_script_builds_onedir_bundle_with_ui():
@@ -109,6 +111,65 @@ def test_build_script_builds_onedir_bundle_with_ui():
     assert "BUDIAN_UI_DIR" in entry
 
 
+def _logical_shell_lines(script: str) -> list[str]:
+    """Join backslash-continued lines so multi-line commands are inspected whole."""
+    lines: list[str] = []
+    buffer = ""
+    for raw in script.splitlines():
+        line = raw.rstrip()
+        if line.endswith("\\"):
+            buffer += line[:-1] + " "
+            continue
+        lines.append(buffer + line)
+        buffer = ""
+    if buffer:
+        lines.append(buffer)
+    return lines
+
+
+def _pip_install_invocations(script: str) -> list[list[str]]:
+    """Return token lists for every ``pip install`` invocation in the script.
+
+    The previous contract only looked for literal ``pip" install`` lines and a
+    space-padded ``-e``, so a quoted ``"-e"``, ``--editable``/``-e.`` or an
+    unquoted ``python -m pip install -e .`` slipped through while the unrelated
+    ``pip install --upgrade pip`` line kept the test green.
+    """
+    invocations: list[list[str]] = []
+    for line in _logical_shell_lines(script):
+        if "pip" not in line or "install" not in line:
+            continue
+        try:
+            tokens = shlex.split(line, comments=True)
+        except ValueError:
+            continue
+        for index, token in enumerate(tokens):
+            if token != "install":
+                continue
+            prefix = tokens[max(0, index - 4):index]
+            if any(
+                item in {"pip", "pip3"} or item.endswith("/pip") or item.endswith("/pip3")
+                for item in prefix
+            ):
+                invocations.append(tokens)
+            break
+    return invocations
+
+
+def _editable_flags(tokens: list[str]) -> list[str]:
+    """Flags pip accepts for editable installs, including attached short values."""
+    flags: list[str] = []
+    args = tokens[tokens.index("install") + 1:]
+    for token in args:
+        if token == "--":
+            break
+        if token == "--editable" or token.startswith("--editable="):
+            flags.append(token)
+        elif token == "-e" or (token.startswith("-e") and not token.startswith("--")):
+            flags.append(token)
+    return flags
+
+
 def test_build_script_installs_non_editable():
     """可编辑安装会让 PyInstaller 只收进 budian_harness，丢掉所有第三方依赖。
 
@@ -116,11 +177,58 @@ def test_build_script_installs_non_editable():
     No module named 'uvicorn'；分析树里 fastapi/starlette/httpx 计数全为 0。
     """
     script = _read("desktop/build-sidecar.sh")
-    install_lines = [line for line in script.splitlines() if "pip\" install" in line or "pip' install" in line]
-    assert install_lines, script
-    assert not any(' -e ' in line for line in install_lines), install_lines
-    # 也不能在包目录里构建（同名目录会遮蔽已安装的包）
-    assert 'cd "$repo/backend"' not in script
+    invocations = _pip_install_invocations(script)
+    assert len(invocations) >= 2, invocations
+    for tokens in invocations:
+        assert not _editable_flags(tokens), tokens
+
+    # 后端必须从包目录路径非可编辑安装进构建 venv，并和 PyInstaller 一起安装。
+    backend_installs = [tokens for tokens in invocations if "$backend_native" in tokens]
+    assert len(backend_installs) == 1, backend_installs
+    assert "pyinstaller" in backend_installs[0]
+    assert "$backend_native" in backend_installs[0]
+
+    # Shell 层的兜底：任何非注释行都不得夹带可编辑标志或切进 backend 目录
+    #（同名包目录会遮蔽已安装的包，让 PyInstaller 只分析源码树）。
+    code_lines = [
+        line for line in _logical_shell_lines(script)
+        if not line.lstrip().startswith("#")
+    ]
+    for line in code_lines:
+        if "install" not in line:
+            continue
+        try:
+            tokens = shlex.split(line, comments=True)
+        except ValueError:
+            tokens = []
+        for token in tokens:
+            assert not (
+                token in {"-e", "--editable"}
+                or token.startswith("--editable=")
+                or (token.startswith("-e") and not token.startswith("--"))
+            ), line
+    assert 'cd "$repo/backend"' not in "\n".join(code_lines)
+
+    # 另一半保护：从 $work 构建，并显式收集整个 budian_harness 包及其依赖。
+    assert "--collect-all budian_harness" in script
+    pyinstaller_at = script.index('"$venv_python" -m PyInstaller')
+    assert script.index('cd "$work"') < pyinstaller_at
+    assert "--onedir" in script[pyinstaller_at:]
+
+
+def test_editable_install_detector_catches_bypass_forms():
+    """词法检测本身必须能识别带引号/连写/长选项的可编辑安装写法。"""
+    bypass_lines = [
+        '"$venv_python" -m "pip" install -e "$backend_native" pyinstaller',
+        '$venv_python -m pip install --editable .',
+        'python -m pip install -e. backend',
+        'pip3 install "-e" "$backend_native"',
+        'pip install --editable=backend',
+    ]
+    for line in bypass_lines:
+        invocations = _pip_install_invocations(f"#!/usr/bin/env bash\n{line}\n")
+        assert len(invocations) == 1, line
+        assert _editable_flags(invocations[0]), line
 
 
 def test_tauri_shell_passes_parent_pid():

@@ -8,6 +8,7 @@ if TYPE_CHECKING:  # pragma: no cover - typing only
     import httpx
 
 from .base import ChatRequest, Chunk, ProviderError
+from .effort import is_opencode_go_base_url
 
 
 def _normalize_usage(usage: dict[str, Any]) -> dict[str, Any]:
@@ -210,6 +211,72 @@ def _reasoning_text_from_item(item: dict[str, Any]) -> tuple[str, str]:
     return "".join(summary_parts), "".join(text_parts)
 
 
+def _message_text_from_item(item: dict[str, Any]) -> str:
+    """Return assistant text carried by a completed message item."""
+
+    content = item.get("content")
+    if not isinstance(content, list):
+        return ""
+    parts: list[str] = []
+    for part in content:
+        if not isinstance(part, dict):
+            continue
+        if part.get("type") not in ("output_text", "text"):
+            continue
+        text = part.get("text")
+        if isinstance(text, str) and text:
+            parts.append(text)
+    return "".join(parts)
+
+
+def _reconcile_final_text(
+    streamed: dict[str, str],
+    keys: list[str],
+    text: str,
+) -> str | None:
+    """Return the not-yet-streamed tail of a terminal text event.
+
+    ``output_text.delta`` chunks accumulate per address key. Terminal text is
+    delivered by ``output_text.done`` or only by a completed ``message`` item.
+    Avoid duplicating an already streamed prefix, but do not drop terminal text
+    when a compatible gateway's deltas do not match it exactly.
+    """
+
+    if not text:
+        return None
+    previous = ""
+    for key in keys:
+        value = streamed.get(key, "")
+        if len(value) > len(previous):
+            previous = value
+    if not previous:
+        for key in keys:
+            streamed[key] = text
+        return text
+    if text.startswith(previous):
+        remainder = text[len(previous):]
+        for key in keys:
+            streamed[key] = text
+        return remainder or None
+    if previous.startswith(text):
+        # Deltas already delivered the terminal text; nothing new to emit.
+        return None
+    # Divergent terminal text: preserve the streamed prefix and emit the
+    # final text's unseen tail beyond the shared prefix.
+    shared = 0
+    limit = min(len(previous), len(text))
+    while shared < limit and previous[shared] == text[shared]:
+        shared += 1
+    remainder = text[shared:]
+    if remainder:
+        for key in keys:
+            streamed[key] = text
+        return remainder
+    for key in keys:
+        streamed[key] = text
+    return None
+
+
 def _input_items(request: ChatRequest) -> tuple[list[dict[str, Any]], str | None]:
     """Convert chat messages to Responses input items.
 
@@ -292,7 +359,7 @@ class OpenAIResponsesProvider:
 
         }
         # 该头是 OpenCode Go 的客户端要求；其它端点不发送（P2-17，与 chat 适配器一致）。
-        if "opencode.ai" in str(getattr(self, "base_url", "")):
+        if is_opencode_go_base_url(self.base_url):
             headers["x-opencode-session"] = session_id
         if self.api_key:
             headers["Authorization"] = f"Bearer {self.api_key}"
@@ -433,25 +500,13 @@ class OpenAIResponsesProvider:
                         if not isinstance(text, str):
                             text = event.get("delta")
                         if isinstance(text, str) and text:
-                            keys = _text_event_keys(event)
-                            previous = next(
-                                (
-                                    output_text_streamed.get(key, "")
-                                    for key in keys
-                                    if output_text_streamed.get(key)
-                                ),
-                                "",
+                            remainder = _reconcile_final_text(
+                                output_text_streamed,
+                                _text_event_keys(event),
+                                text,
                             )
-                            if not previous:
-                                for key in keys:
-                                    output_text_streamed[key] = text
-                                yield Chunk(type="text", text=text)
-                            elif text.startswith(previous):
-                                remainder = text[len(previous):]
-                                if remainder:
-                                    for key in keys:
-                                        output_text_streamed[key] = text
-                                    yield Chunk(type="text", text=remainder)
+                            if remainder:
+                                yield Chunk(type="text", text=remainder)
                     elif event_type == "response.output_item.done":
                         item = event.get("item") or {}
                         if item.get("type") == "reasoning":
@@ -465,6 +520,20 @@ class OpenAIResponsesProvider:
                                 chunk = emit_reasoning(kind, text, keys, terminal=True)
                                 if chunk is not None:
                                     yield chunk
+                        elif item.get("type") == "message":
+                            message_text = _message_text_from_item(item)
+                            if message_text:
+                                keys_event = dict(event)
+                                item_id = item.get("id")
+                                if isinstance(item_id, str) and item_id:
+                                    keys_event.setdefault("item_id", item_id)
+                                remainder = _reconcile_final_text(
+                                    output_text_streamed,
+                                    _text_event_keys(keys_event),
+                                    message_text,
+                                )
+                                if remainder:
+                                    yield Chunk(type="text", text=remainder)
                         elif item.get("type") == "function_call":
                             yield Chunk(type="tool_call", tool_call={"index": event.get("output_index", 0), "id": item.get("call_id"), "type": "function", "function": {"name": item.get("name", ""), "arguments": item.get("arguments", "{}")}})
                     elif event_type == "response.completed":
@@ -503,7 +572,10 @@ class OpenAIResponsesProvider:
                         )
 
                 if not completed:
-                    yield Chunk(type="done")
+                    raise ProviderError(
+                        "OpenAI Responses stream ended before completion",
+                        retryable=True,
+                    )
         finally:
             if owns_client:
                 await client.aclose()

@@ -26,8 +26,9 @@ async def test_large_output_is_capped_and_reports_dropped_bytes(tmp_path):
     finally:
         await manager.shutdown()
     assert result["status"] == "completed"
-    assert len(result["output"]) <= 1_100_000
-    assert result["dropped_bytes"] > 8_000_000
+    assert len(result["output"]) == 1_000_000
+    assert result["output"] == "x\n" * 500_000
+    assert result["dropped_bytes"] == 9_000_000
     assert result["truncated"] is True
 
 
@@ -41,8 +42,11 @@ async def test_output_is_the_tail_not_the_head(tmp_path):
         )
     finally:
         await manager.shutdown()
+    assert len(result["output"]) == 100_000
     assert result["output"].endswith("TAIL-END"), "保留的应是尾部输出"
-    assert "HEAD" not in result["output"][:10]
+    assert "HEAD" not in result["output"]
+    assert result["output"] == "y\n" * 49_996 + "TAIL-END"
+    assert result["dropped_bytes"] == 3_000_012 - 100_000
 
 
 @pytest.mark.asyncio

@@ -139,15 +139,17 @@ def test_xml_renderer_bytes_match_saxutils_reference():
         sensitive=True,
     )
     expected = (
-        f'<tool name="{saxutils.escape(ir.name)}" read_only="true" sensitive="true">\n'
+        f'<tool name="{saxutils.escape(ir.name).replace(chr(34), "&quot;").replace(chr(39), "&#x27;")}"'
+        f' read_only="true" sensitive="true">\n'
         f"  <description>{saxutils.escape(ir.description)}</description>\n"
         f'  <parameters><![CDATA[{json.dumps(ir.parameters, ensure_ascii=False)}]]></parameters>\n'
         "</tool>"
     )
     assert ir.as_xml() == expected
     assert ir.as_xml().encode("utf-8") == expected.encode("utf-8")
-    # Quotes are intentionally left alone (saxutils default), byte-parity above.
-    assert "&quot;" not in expected and "&#x27;" not in expected
+    # Attribute values must escape quotes even though element text keeps
+    # saxutils byte-parity (quotes there are safe and left unchanged).
+    assert "&quot;" in expected and "&#x27;" in expected
 
 
 def test_importing_tool_ir_does_not_load_saxutils():

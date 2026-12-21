@@ -145,14 +145,15 @@ def _write_servers(tmp_path: Path, command: str, args: list[str]) -> None:
 
 
 def _pid_gone(pid: int) -> bool:
+    """只有进程真正消失（已被父进程回收）才算 gone；zombie 不算。"""
     try:
         os.kill(pid, 0)
     except ProcessLookupError:
         return True
-    try:
-        return Path(f"/proc/{pid}/stat").read_text().split()[2] == "Z"
-    except OSError:
+    except PermissionError:
         return False
+    # 仍能发信号：进程存在（包括尚未 waitpid 回收的 Z 状态僵尸），不能算清理完成。
+    return False
 
 
 async def _wait_pid_gone(pid: int, timeout: float = 5.0) -> bool:

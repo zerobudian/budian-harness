@@ -164,14 +164,23 @@ async def test_retry_stops_after_first_emitted_chunk():
     class Partial:
         name = "partial"
 
+        def __init__(self) -> None:
+            self.calls = 0
+
         async def stream(self, request):
+            self.calls += 1
             yield Chunk(type="text", text="half")
             raise ProviderError("late failure", retryable=True)
 
+    partial = Partial()
+    seen = []
     with pytest.raises(ProviderError):
-        _ = [chunk async for chunk in RetryingProvider(Partial(), delay=0).stream(
+        async for chunk in RetryingProvider(partial, delay=0).stream(
             ChatRequest(model="m", messages=[], session_id="ses_1")
-        )]
+        ):
+            seen.append(chunk)
+    assert partial.calls == 1
+    assert [chunk.text for chunk in seen if chunk.type == "text"] == ["half"]
 
 
 @pytest.mark.asyncio

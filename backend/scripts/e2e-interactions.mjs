@@ -85,10 +85,20 @@ async function main() {
     const order0 = await page.evaluate(() => [...document.querySelectorAll('#efforts .effort')].map((e) => e.getAttribute('data-settings-effort')));
     // 用「向后移动」按钮验证排序
     const moveDown = page.locator('#efforts [data-do="move-setting-effort"][data-value$=":1"]').first();
+    const moveValue = await moveDown.getAttribute('data-value');
+    const moveFrom = Number(String(moveValue || '').split(':')[0]);
+    const expectedMoved = [...order0];
+    if (Number.isInteger(moveFrom) && moveFrom >= 0 && moveFrom + 1 < expectedMoved.length) {
+      [expectedMoved[moveFrom], expectedMoved[moveFrom + 1]] = [expectedMoved[moveFrom + 1], expectedMoved[moveFrom]];
+    }
     await moveDown.click();
     await page.waitForTimeout(250);
     const order1 = await page.evaluate(() => [...document.querySelectorAll('#efforts .effort')].map((e) => e.getAttribute('data-settings-effort')));
-    check('思考档可移动排序', JSON.stringify(order1) !== JSON.stringify(order0), `${order0.join(',')} -> ${order1.join(',')}`);
+    check(
+      '思考档可移动排序',
+      Number.isInteger(moveFrom) && moveFrom + 1 < order0.length && JSON.stringify(order1) === JSON.stringify(expectedMoved),
+      `${order0.join(',')} -> ${order1.join(',')} (expected ${expectedMoved.join(',')})`,
+    );
 
     // 自定义添加
     await page.fill('#newEffort', '自定义档');
@@ -108,7 +118,12 @@ async function main() {
       to.dispatchEvent(new DragEvent('drop', { bubbles: true, dataTransfer: data }));
       return [...document.querySelectorAll('#efforts .effort')].map((e) => e.getAttribute('data-settings-effort'));
     });
-    check('思考档可拖动排序', afterDrag[0] === '自定义档' || JSON.stringify(afterDrag) !== JSON.stringify(afterAdd), afterDrag.join(','));
+    const expectedDrag = [afterAdd[afterAdd.length - 1], ...afterAdd.slice(0, -1)];
+    check(
+      '思考档可拖动排序',
+      afterAdd.length >= 2 && JSON.stringify(afterDrag) === JSON.stringify(expectedDrag),
+      `${afterAdd.join(',')} -> ${afterDrag.join(',')} (expected ${expectedDrag.join(',')})`,
+    );
 
     // 删除
     const countBefore = afterDrag.length;

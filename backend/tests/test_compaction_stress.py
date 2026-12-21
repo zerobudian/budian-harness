@@ -84,7 +84,16 @@ def test_repeated_compaction_is_stable_and_keeps_new_turns():
     first = compact_events(events, context_limit=60_000)
     assert first.triggered
 
-    events.extend(copy.deepcopy(_trajectory(turns=3)))
+    extra = _trajectory(turns=3)
+    offset = events[-1]["seq"]
+    for step, event in enumerate(extra, start=1):
+        event["seq"] = offset + step
+        event["id"] = f"evt_{offset + step:04d}"
+    assert len({event["id"] for event in events + extra}) == len(events) + len(extra)
+    assert [event["seq"] for event in extra] == list(
+        range(offset + 1, offset + 1 + len(extra))
+    )
+    events.extend(extra)
     second = compact_events(events, context_limit=60_000)
     assert second.triggered
     assert second.messages

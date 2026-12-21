@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import asyncio
+
 import pytest
 
 from budian_harness.store import EventStore
@@ -227,3 +229,60 @@ async def test_goal_confirmations_demand_evidence_before_ending(tmp_path):
     second = await BlockGoalTool().run({"reason": "外部依赖不可用"}, ctx)
     assert "严格自查" in second.content
     assert "替代路径" in second.content
+
+
+async def test_goal_confirmations_isolated_across_concurrent_sessions(tmp_path):
+    store = EventStore(tmp_path / "harness.sqlite3")
+    sid_a = store.create_session(title="goal-a")["id"]
+    sid_b = store.create_session(title="goal-b")["id"]
+    ctx_a = _context(store, sid_a, tmp_path, run_id="run_a")
+    ctx_b = _context(store, sid_b, tmp_path, run_id="run_b")
+    complete = CompleteGoalTool()
+
+    for ctx, text in ((ctx_a, "目标 A"), (ctx_b, "目标 B")):
+        assert (await SetGoalTool().run({"text": text}, ctx)).is_error is False
+        assert (await StartGoalTool().run({}, ctx)).is_error is False
+
+    first_a, first_b = await asyncio.gather(
+        complete.run({}, ctx_a), complete.run({}, ctx_b)
+    )
+    assert first_a.is_error is False and first_b.is_error is False
+    assert first_a.data.get("needs_confirmation") is True
+    assert first_b.data.get("needs_confirmation") is True
+    assert _events(store, sid_a, "goal.updated")[-1]["data"]["status"] == "active"
+    assert _events(store, sid_b, "goal.updated")[-1]["data"]["status"] == "active"
+
+    second_a, second_b = await asyncio.gather(
+        complete.run({}, ctx_a), complete.run({}, ctx_b)
+    )
+    assert second_a.is_error is False and second_b.is_error is False
+    a_final = _events(store, sid_a, "goal.updated")[-1]["data"]
+    b_final = _events(store, sid_b, "goal.updated")[-1]["data"]
+    assert a_final["status"] == "completed" and a_final["text"] == "目标 A"
+    assert b_final["status"] == "completed" and b_final["text"] == "目标 B"
+
+
+async def test_goal_confirmation_reuse_same_run_id_cannot_cross_complete(tmp_path):
+    """即使调用方误复用 run_id，确认身份仍绑定 goal_id，不能完成另一个会话的目标。"""
+    store = EventStore(tmp_path / "harness.sqlite3")
+    sid_a = store.create_session(title="goal-a")["id"]
+    sid_b = store.create_session(title="goal-b")["id"]
+    ctx_a = _context(store, sid_a, tmp_path, run_id="shared_run")
+    ctx_b = _context(store, sid_b, tmp_path, run_id="shared_run")
+    complete = CompleteGoalTool()
+    for ctx, text in ((ctx_a, "目标 A"), (ctx_b, "目标 B")):
+        await SetGoalTool().run({"text": text}, ctx)
+        await StartGoalTool().run({}, ctx)
+
+    first_a = await complete.run({}, ctx_a)
+    assert first_a.data.get("needs_confirmation") is True
+    first_b = await complete.run({}, ctx_b)
+    assert first_b.data.get("needs_confirmation") is True
+    assert _events(store, sid_a, "goal.updated")[-1]["data"]["status"] == "active"
+
+    second_b = await complete.run({}, ctx_b)
+    assert second_b.is_error is False
+    assert _events(store, sid_b, "goal.updated")[-1]["data"]["status"] == "completed"
+    a_events = _events(store, sid_a, "goal.updated")
+    assert a_events[-1]["data"]["status"] == "active"
+    assert not any(event["data"]["status"] == "completed" for event in a_events)

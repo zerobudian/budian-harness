@@ -534,14 +534,13 @@ async def _run_exec_async(
                 False,
             )
             _log(err, f"runtime setup failed: {error['message']}")
-            return _emit_fatal(
-                out,
-                session_id=active_session_id,
-                sequence_start=seq,
-                status="error",
-                error=error,
-                exit_code=EXIT_CONFIG,
-            )
+            # Let the single terminal writer in ``finally`` emit exec.completed
+            # with the error fields; emitting it here as well would duplicate
+            # the terminal event.
+            final_status = "error"
+            final_exit = EXIT_CONFIG
+            final_error = error
+            return final_exit
 
         # Resolve/validate the session and its workspace binding.
         try:

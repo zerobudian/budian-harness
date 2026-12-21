@@ -170,7 +170,9 @@ class _GZipResponder:
         )
         if skip:
             self.mode = "passthrough"
-            await self.send(message)
+            # Record that the held start message has been forwarded so a
+            # later passthrough path (notably pathsend) cannot send it twice.
+            await self._send_start()
             return
         # Hold the start message until we know whether this is a stream or a
         # complete body.  Nothing is held in memory except the header list.
@@ -201,19 +203,14 @@ class _GZipResponder:
                 await self.send(message)
                 return
             self.mode = "buffering"
-            self.buffered.extend(body)
-            if more_body:
-                if len(self.buffered) > self.middleware.buffer_limit:
-                    await self._flush_identity(more_body=True)
-                return
-            await self._flush_buffered()
-            return
 
         # mode == "buffering"
-        self.buffered.extend(body)
-        if len(self.buffered) > self.middleware.buffer_limit:
-            await self._flush_identity(more_body=more_body)
+        # Enforce the bound before retaining or compressing the chunk.  This
+        # also covers a single complete body message (more_body=False).
+        if len(self.buffered) + len(body) > self.middleware.buffer_limit:
+            await self._flush_identity(more_body=more_body, tail=body)
             return
+        self.buffered.extend(body)
         if not more_body:
             await self._flush_buffered()
 
@@ -264,15 +261,24 @@ class _GZipResponder:
         headers["Content-Length"] = str(len(compressed))
         # Do not overwrite an existing Vary (the CORS guard adds "Origin").
         headers.add_vary_header("Accept-Encoding")
+        # The gzip representation is byte-different from the identity body, so
+        # a strong validator cannot be shared.  Keep the opaque tag for weak
+        # comparison / conditional requests but mark it weak.
+        etag = headers.get("etag")
+        if etag is not None:
+            etag_value = etag.strip()
+            if etag_value and etag_value[:2].casefold() != "w/":
+                headers["ETag"] = f"W/{etag_value}"
         await self._send_start()
         await self.send(
             {"type": "http.response.body", "body": compressed, "more_body": False}
         )
 
-    async def _flush_identity(self, *, more_body: bool) -> None:
+    async def _flush_identity(self, *, more_body: bool, tail: bytes = b"") -> None:
         """Above the buffer limit: release what we have and pass the rest through."""
-        data = bytes(self.buffered)
+        buffered = bytes(self.buffered)
         self.buffered.clear()
+        data = buffered + tail if buffered else tail
         self.mode = "passthrough"
         await self._send_start()
         await self.send(

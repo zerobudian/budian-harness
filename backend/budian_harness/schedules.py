@@ -84,7 +84,9 @@ def parse_every_hours(value: Any) -> int:
 
     if isinstance(value, bool):
         raise ScheduleError("每几小时要写成 1–24 的整数。")
-    if isinstance(value, (int, float)):
+    if type(value) is int:
+        hours = value
+    elif isinstance(value, float) and value.is_integer():
         hours = int(value)
     elif isinstance(value, str) and value.strip().isdigit():
         hours = int(value.strip())
@@ -100,7 +102,9 @@ def parse_minute(value: Any) -> int:
         return 0
     if isinstance(value, bool):
         raise ScheduleError("分钟要写成 0–59。")
-    if isinstance(value, (int, float)):
+    if type(value) is int:
+        minute = value
+    elif isinstance(value, float) and value.is_integer():
         minute = int(value)
     elif isinstance(value, str) and value.strip().isdigit():
         minute = int(value.strip())

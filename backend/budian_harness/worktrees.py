@@ -17,12 +17,15 @@ Design goals
 
 from __future__ import annotations
 
+import codecs
 import os
 import re
+import selectors
 import shutil
 import sqlite3
 import subprocess
 import tempfile
+import time
 from contextlib import suppress
 from pathlib import Path
 from typing import Any
@@ -32,8 +35,8 @@ from .ids import new_id
 from .store import EventStore, utc_now
 from .workspaces import WorkspaceError
 
-# Patches larger than this are truncated in ``diff()`` output.  ``merge()``
-# always uses the full patch internally.
+# Patches larger than this are bounded while reading git output: ``diff()``
+# truncates them and ``merge()`` rejects them cleanly.
 MAX_PATCH_CHARS = 2_000_000
 DEFAULT_GIT_TIMEOUT = 120
 GIT_ERROR_LIMIT = 2000
@@ -202,6 +205,194 @@ class WorktreeManager:
             )
         return completed
 
+    def _run_git_bounded(
+        self,
+        args: list[str],
+        *,
+        max_chars: int,
+        error_code: str = "git_failed",
+        status_code: int = 500,
+        error_message: str | None = None,
+        env: dict[str, str] | None = None,
+    ) -> tuple[str, bool]:
+        """Run git and keep at most ``max_chars`` of stdout in memory.
+
+        Returns ``(stdout, overflow)`` where ``overflow`` means more output
+        existed past the character cap.  The child is killed as soon as the
+        cap is exceeded instead of materializing unbounded diff output.
+        """
+
+        max_chars = max(0, int(max_chars))
+        run_env = env if env is not None else self._git_env()
+        try:
+            process = subprocess.Popen(
+                ["git", *args],
+                env=run_env,
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+            )
+        except OSError as exc:
+            raise WorktreeError(
+                error_code,
+                f"{error_message or '无法执行 git'}：{exc}",
+                status_code,
+            ) from exc
+        assert process.stdout is not None and process.stderr is not None
+        decoder = codecs.getincrementaldecoder("utf-8")("surrogateescape")
+        selector = selectors.DefaultSelector()
+        stderr_bytes = bytearray()
+        stderr_limit = max(4096, GIT_ERROR_LIMIT * 2)
+        stdout_parts: list[str] = []
+        stdout_chars = 0
+        overflow = False
+        timed_out = False
+        deadline = time.monotonic() + float(self.timeout)
+        try:
+            os.set_blocking(process.stdout.fileno(), False)
+            os.set_blocking(process.stderr.fileno(), False)
+            selector.register(process.stdout, selectors.EVENT_READ)
+            selector.register(process.stderr, selectors.EVENT_READ)
+            while selector.get_map():
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    timed_out = True
+                    break
+                events = selector.select(remaining)
+                if not events:
+                    timed_out = True
+                    break
+                for key, _ in events:
+                    stream = key.fileobj
+                    read_size = (
+                        65536 if stdout_chars < max_chars else 1
+                    ) if stream is process.stdout else 8192
+                    try:
+                        chunk = os.read(stream.fileno(), read_size)
+                    except BlockingIOError:
+                        continue
+                    except OSError:
+                        try:
+                            selector.unregister(stream)
+                        except Exception:
+                            pass
+                        continue
+                    if not chunk:
+                        try:
+                            selector.unregister(stream)
+                        except Exception:
+                            pass
+                        continue
+                    if stream is process.stderr:
+                        if len(stderr_bytes) < stderr_limit:
+                            stderr_bytes.extend(
+                                chunk[: stderr_limit - len(stderr_bytes)]
+                            )
+                        continue
+                    text = decoder.decode(chunk, final=False)
+                    if not text:
+                        continue
+                    room = max_chars - stdout_chars
+                    if len(text) <= room:
+                        stdout_parts.append(text)
+                        stdout_chars += len(text)
+                    else:
+                        if room > 0:
+                            stdout_parts.append(text[:room])
+                            stdout_chars += room
+                        overflow = True
+                        try:
+                            process.kill()
+                        except OSError:
+                            pass
+                        break
+                if overflow:
+                    break
+            if overflow:
+                try:
+                    process.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    pass
+                return "".join(stdout_parts), True
+            if timed_out:
+                try:
+                    process.kill()
+                except OSError:
+                    pass
+                try:
+                    process.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    pass
+                raise WorktreeError(
+                    error_code,
+                    f"{error_message or 'git 命令超时'}：{' '.join(args[:3])}"
+                    f"（{self.timeout}s）",
+                    status_code,
+                )
+            tail = decoder.decode(b"", final=True)
+            if tail:
+                room = max_chars - stdout_chars
+                if len(tail) <= room:
+                    stdout_parts.append(tail)
+                    stdout_chars += len(tail)
+                else:
+                    if room > 0:
+                        stdout_parts.append(tail[:room])
+                    overflow = True
+            try:
+                returncode = process.wait(
+                    timeout=max(0.1, deadline - time.monotonic())
+                )
+            except subprocess.TimeoutExpired:
+                try:
+                    process.kill()
+                except OSError:
+                    pass
+                try:
+                    process.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    pass
+                raise WorktreeError(
+                    error_code,
+                    f"{error_message or 'git 命令超时'}：{' '.join(args[:3])}"
+                    f"（{self.timeout}s）",
+                    status_code,
+                )
+            output = "".join(stdout_parts)
+            if returncode != 0:
+                detail = (
+                    bytes(stderr_bytes).decode("utf-8", "surrogateescape").strip()
+                    or output.strip()
+                    or f"exit {returncode}"
+                )
+                raise WorktreeError(
+                    error_code,
+                    f"{error_message or 'git 命令失败'}："
+                    f"{detail[:GIT_ERROR_LIMIT]}",
+                    status_code,
+                )
+            return output, overflow
+        finally:
+            try:
+                selector.close()
+            except Exception:
+                pass
+            for stream in (process.stdout, process.stderr):
+                try:
+                    if not stream.closed:
+                        stream.close()
+                except Exception:
+                    pass
+            if process.poll() is None:
+                try:
+                    process.kill()
+                except OSError:
+                    pass
+                try:
+                    process.wait(timeout=5)
+                except Exception:
+                    pass
+
     def is_git_root(self, path: Any) -> bool:
         try:
             path_text = os.fspath(path)
@@ -247,7 +438,20 @@ class WorktreeManager:
         with tempfile.TemporaryDirectory(prefix="budian-snapshot-") as tmp:
             index_path = os.path.join(tmp, "index")
             env = self._git_env(GIT_INDEX_FILE=index_path, **identity)
-            self._run_git(["-C", str(ws), "read-tree", "HEAD"], env=env)
+            git_dir = self._run_git(
+                ["-C", str(ws), "rev-parse", "--absolute-git-dir"], check=False
+            )
+            seeded = False
+            if git_dir.returncode == 0 and (git_dir.stdout or "").strip():
+                real_index = Path(git_dir.stdout.strip()) / "index"
+                if real_index.is_file():
+                    try:
+                        shutil.copyfile(real_index, index_path)
+                        seeded = True
+                    except OSError:
+                        seeded = False
+            if not seeded:
+                self._run_git(["-C", str(ws), "read-tree", "HEAD"], env=env)
             self._run_git(["-C", str(ws), "add", "-u", "--", "."], env=env)
             tree = (self._run_git(["-C", str(ws), "write-tree"], env=env).stdout or "").strip()
             if not tree:
@@ -631,7 +835,9 @@ class WorktreeManager:
         return self._set_status(worktree_id, "removed", removed=True)
 
     # -- diff / merge ------------------------------------------------------
-    def _diff_data(self, row: dict[str, Any]) -> dict[str, Any]:
+    def _diff_data(
+        self, row: dict[str, Any], *, allow_truncated: bool = False
+    ) -> dict[str, Any]:
         worktree_path = Path(row["path"])
         repo = Path(row["repo_root"])
         if not worktree_path.is_dir():
@@ -659,25 +865,38 @@ class WorktreeManager:
         if not child_tree:
             raise WorktreeError("git_failed", "git write-tree 未返回 tree", 500)
 
-        patch = (
-            self._run_git(
-                [
-                    "-C",
-                    str(repo),
-                    "diff-tree",
-                    "-r",
-                    "-p",
-                    "--binary",
-                    "--no-renames",
-                    "--full-index",
-                    "--no-ext-diff",
-                    "--no-textconv",
-                    base_tree,
-                    child_tree,
-                ]
-            ).stdout
-            or ""
+        limit = max(0, int(MAX_PATCH_CHARS))
+        raw_patch, overflow = self._run_git_bounded(
+            [
+                "-C",
+                str(repo),
+                "diff-tree",
+                "-r",
+                "-p",
+                "--binary",
+                "--no-renames",
+                "--full-index",
+                "--no-ext-diff",
+                "--no-textconv",
+                base_tree,
+                child_tree,
+            ],
+            max_chars=limit + 1,
         )
+        if len(raw_patch) > limit or overflow:
+            if not allow_truncated:
+                raise WorktreeError(
+                    "patch_too_large",
+                    f"工作树补丁超过大小上限（{limit} 字符），已拒绝",
+                    413,
+                )
+            patch = raw_patch[:limit]
+            truncated = True
+            patch_chars = max(len(raw_patch), limit + 1)
+        else:
+            patch = raw_patch
+            truncated = False
+            patch_chars = len(patch)
         name_status = (
             self._run_git(
                 [
@@ -702,19 +921,56 @@ class WorktreeManager:
             "files": files,
             "patch": patch,
             "dirty": child_tree != base_tree,
-            "patch_chars": len(patch),
+            "patch_chars": patch_chars,
+            "truncated": truncated,
         }
 
     def diff(self, worktree_id: str) -> dict[str, Any]:
         row = self.get(worktree_id)
-        data = self._diff_data(row)
-        limit = int(MAX_PATCH_CHARS)
-        patch = data["patch"]
-        truncated = len(patch) > limit
-        result = dict(data)
-        result["patch"] = patch[:limit] if truncated else patch
-        result["truncated"] = truncated
-        return result
+        return self._diff_data(row, allow_truncated=True)
+
+    def _parent_workspace_matches(
+        self,
+        conn,
+        row: dict[str, Any],
+        parent: dict[str, Any],
+        parent_workspace: str,
+    ) -> bool:
+        try:
+            ws_real = os.path.realpath(parent_workspace)
+            repo_real = os.path.realpath(row["repo_root"])
+        except (OSError, TypeError, ValueError):
+            return False
+        parent_project = parent.get("project_id")
+        if parent_project is not None and parent_project != row["project_id"]:
+            return False
+        parent_root = parent.get("project_workspace_id")
+        if parent_root is not None and parent_root != row["project_root_id"]:
+            return False
+        if ws_real == repo_real:
+            return True
+        if (
+            parent_project == row["project_id"]
+            and parent_root == row["project_root_id"]
+            and parent.get("run_location") == "worktree"
+        ):
+            candidates = conn.execute(
+                "SELECT path, repo_root, project_id, project_root_id "
+                "FROM workspace_worktrees WHERE session_id=? AND status='active'",
+                (parent["id"],),
+            ).fetchall()
+            for candidate in candidates:
+                try:
+                    if (
+                        os.path.realpath(candidate["path"]) == ws_real
+                        and os.path.realpath(candidate["repo_root"]) == repo_real
+                        and candidate["project_id"] == row["project_id"]
+                        and candidate["project_root_id"] == row["project_root_id"]
+                    ):
+                        return True
+                except (OSError, TypeError, ValueError):
+                    continue
+        return False
 
     def merge(
         self,
@@ -722,76 +978,111 @@ class WorktreeManager:
         *,
         parent_session_id: str | None = None,
     ) -> dict[str, Any]:
-        row = self.get(worktree_id)
-        if row["status"] not in ("active", "merged"):
-            raise WorktreeError(
-                "invalid_state",
-                f"工作树状态是 {row['status']}，不能合并",
-                409,
-            )
-        parent_id = parent_session_id or row.get("parent_session_id")
-        if not parent_id:
-            raise WorktreeError("session_not_found", "未找到父会话", 404)
-        parent = self.store.get_session(parent_id)
-        if parent is None:
-            raise WorktreeError("session_not_found", f"父会话不存在：{parent_id}", 404)
-        if self.store.active_run(parent_id) is not None:
-            raise WorktreeError("parent_busy", "父会话正在运行，不能合并", 409)
-
-        parent_workspace = parent.get("workspace")
-        if not parent_workspace or not os.path.isdir(parent_workspace):
-            raise WorktreeError(
-                "parent_mismatch",
-                f"父会话的工作目录不可用：{parent_workspace}",
-                400,
-            )
-
-        parent_commit, parent_tree = self.snapshot_tree(parent_workspace)
-        if parent_tree != row["base_tree"]:
-            raise WorktreeError(
-                "parent_drift",
-                "父工作区自快照后已发生变化，拒绝合并",
-                409,
-            )
-
-        child = self._diff_data(row)
-        if not child["patch"] or not child["files"]:
-            raise WorktreeError("nothing_to_merge", "子工作树没有可合并的修改", 409)
-
-        check = self._run_git(
-            ["-C", parent_workspace, "apply", "--check", "-"],
-            input_text=child["patch"],
-            check=False,
-        )
-        if check.returncode != 0:
-            raise WorktreeError(
-                "merge_conflict",
-                "补丁无法干净地应用到父工作区："
-                + self._git_error_detail(check),
-                409,
-            )
-        applied = self._run_git(
-            ["-C", parent_workspace, "apply", "-"],
-            input_text=child["patch"],
-            check=False,
-        )
-        if applied.returncode != 0:
-            raise WorktreeError(
-                "merge_conflict",
-                "应用补丁失败："
-                + self._git_error_detail(applied),
-                409,
-            )
-
-        now = utc_now()
         conn = self._open()
         try:
-            with conn:
-                conn.execute(
-                    "UPDATE workspace_worktrees SET status='merged', updated_at=? "
-                    "WHERE id=?",
-                    (now, worktree_id),
+            # Serialize the active-run check, snapshot, apply and status update
+            # with run creation / workspace rebinding writes.
+            conn.execute("BEGIN IMMEDIATE")
+            row_row = conn.execute(
+                "SELECT * FROM workspace_worktrees WHERE id=?", (worktree_id,)
+            ).fetchone()
+            if row_row is None:
+                raise WorktreeError(
+                    "worktree_not_found", f"工作树不存在：{worktree_id}", 404
                 )
+            row = dict(row_row)
+            if row["status"] not in ("active", "merged"):
+                raise WorktreeError(
+                    "invalid_state",
+                    f"工作树状态是 {row['status']}，不能合并",
+                    409,
+                )
+            parent_id = parent_session_id or row.get("parent_session_id")
+            if not parent_id:
+                raise WorktreeError("session_not_found", "未找到父会话", 404)
+            parent_row = conn.execute(
+                "SELECT * FROM sessions WHERE id=?", (parent_id,)
+            ).fetchone()
+            if parent_row is None:
+                raise WorktreeError(
+                    "session_not_found", f"父会话不存在：{parent_id}", 404
+                )
+            parent = dict(parent_row)
+            active = conn.execute(
+                "SELECT 1 FROM runs WHERE session_id=? AND status='running' LIMIT 1",
+                (parent_id,),
+            ).fetchone()
+            if active is not None:
+                raise WorktreeError("parent_busy", "父会话正在运行，不能合并", 409)
+
+            parent_workspace = parent.get("workspace")
+            if not parent_workspace or not os.path.isdir(parent_workspace):
+                raise WorktreeError(
+                    "parent_mismatch",
+                    f"父会话的工作目录不可用：{parent_workspace}",
+                    400,
+                )
+            if not self._parent_workspace_matches(
+                conn, row, parent, parent_workspace
+            ):
+                raise WorktreeError(
+                    "parent_mismatch",
+                    "父会话的工作目录不在该项目根（或其 worktree）中",
+                    400,
+                )
+
+            parent_commit, parent_tree = self.snapshot_tree(parent_workspace)
+            if parent_tree != row["base_tree"]:
+                raise WorktreeError(
+                    "parent_drift",
+                    "父工作区自快照后已发生变化，拒绝合并",
+                    409,
+                )
+
+            child = self._diff_data(row)
+            if not child["patch"] or not child["files"]:
+                raise WorktreeError(
+                    "nothing_to_merge", "子工作树没有可合并的修改", 409
+                )
+
+            check = self._run_git(
+                ["-C", parent_workspace, "apply", "--check", "--index", "-"],
+                input_text=child["patch"],
+                check=False,
+            )
+            if check.returncode != 0:
+                raise WorktreeError(
+                    "merge_conflict",
+                    "补丁无法干净地应用到父工作区："
+                    + self._git_error_detail(check),
+                    409,
+                )
+            applied = self._run_git(
+                ["-C", parent_workspace, "apply", "--index", "-"],
+                input_text=child["patch"],
+                check=False,
+            )
+            if applied.returncode != 0:
+                raise WorktreeError(
+                    "merge_conflict",
+                    "应用补丁失败："
+                    + self._git_error_detail(applied),
+                    409,
+                )
+
+            now = utc_now()
+            conn.execute(
+                "UPDATE workspace_worktrees SET status='merged', updated_at=? "
+                "WHERE id=?",
+                (now, worktree_id),
+            )
+            conn.commit()
+        except BaseException:
+            try:
+                conn.rollback()
+            except Exception:
+                pass
+            raise
         finally:
             conn.close()
         return {

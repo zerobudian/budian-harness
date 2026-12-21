@@ -46,29 +46,34 @@ async def test_reader_timeout_is_honestly_marked_incomplete(tmp_path):
     """F-03 回归：EARLY 之后由逃逸子进程迟到的 LATE 不得被伪装成“完整输出”。"""
     manager = ShellManager()
     pidfile = tmp_path / "late.pid"
-    # reader_timeout=0.2s 让“超时窗口”远小于 LATE 的 1.5s 延迟，
-    # 不依赖机器速度，整条用例 <2s 且确定性复现。
+    gate = tmp_path / "release-late"
+    # 逃逸子进程只有在测试写入 gate 后才输出 LATE；run_foreground 必须先因
+    # reader_timeout 返回，而不是等到后代退出或依赖墙钟阈值。
     cmd = (
-        f"setsid sh -c 'echo $$ > {pidfile}; sleep 1.5; echo LATE-OUTPUT' & "
+        f"setsid sh -c 'echo $$ > {pidfile}; "
+        f"while [ ! -f {gate} ]; do sleep 0.05; done; echo LATE-OUTPUT' & "
         "printf 'EARLY-OUTPUT'; exit 0"
     )
     try:
-        result = await manager.run_foreground(
-            cmd, cwd=tmp_path, timeout=30, max_output=1_000_000, reader_timeout=0.2,
+        result = await asyncio.wait_for(
+            manager.run_foreground(
+                cmd, cwd=tmp_path, timeout=30, max_output=1_000_000, reader_timeout=0.2,
+            ),
+            timeout=10,
         )
         assert result["status"] == "completed"
         assert result["exit_code"] == 0
         assert "EARLY-OUTPUT" in result["output"]
-        # LATE 在 5s reader 窗口之后才写，必然缺失——但必须如实标注。
+        # LATE 此刻尚未写出，必然缺失——但必须如实标注。
         assert "LATE-OUTPUT" not in result["output"]
         assert result["reader_timed_out"] is True
         assert result["incomplete"] is True
         assert result["truncated"] is True
         assert "output incomplete" in result["output"]
         assert "reader timed out after 0.2s" in result["output"]
-        assert 150 <= result["duration_ms"] < 1_400  # 等满 0.2s 窗口，但远小于 1.5s 延迟
         assert _pending_reader_tasks() == []
     finally:
+        gate.write_text("go", encoding="utf-8")
         _kill_escaped(pidfile)
         await manager.shutdown()
 

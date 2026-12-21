@@ -7,6 +7,8 @@ request; the runtime calls :meth:`Provider.stream` on the resolved adapter.
 from __future__ import annotations
 
 import asyncio
+import threading
+from collections import OrderedDict
 from collections.abc import Iterable
 from dataclasses import dataclass
 from typing import Any
@@ -168,6 +170,12 @@ class ProviderRouter:
         # 路由持有按事件循环区分的连接池，所有适配器共用；app 关停时 aclose()。
         self._client_override = client
         self._clients: dict[int, tuple[Any, Any]] = {}
+        # OpenCode Go 适配器持有目录缓存；按配置键复用，避免每个请求都新建
+        # ModelCatalog 后重新请求 /v1/models。条目持有 client 引用，避免 id 复用。
+        self._go_providers: OrderedDict[
+            tuple[Any, ...], tuple[Any, OpenCodeGoProvider]
+        ] = OrderedDict()
+        self._go_providers_lock = threading.Lock()
 
     def _shared_client(self) -> Any:
         """Return the pooled client for the running loop, or None outside async.
@@ -203,6 +211,8 @@ class ProviderRouter:
     async def aclose(self) -> None:
         """Close every pooled client (app shutdown / tests)."""
 
+        with self._go_providers_lock:
+            self._go_providers.clear()
         clients = list(self._clients.values())
         self._clients.clear()
         for _loop, client in clients:
@@ -272,7 +282,13 @@ class ProviderRouter:
             go_effort = effective_effort_field(
                 provider.base_url, protocol, declared
             ) or "reasoning_effort"
-            return OpenCodeGoProvider(api_key=api_key, base_url=provider.base_url, user_agent=self.user_agent, timeout=self.timeout, effort_field=go_effort, **extra)
+            return self._open_code_go_adapter(
+                provider=provider,
+                protocol=protocol,
+                api_key=api_key,
+                effort_field=go_effort,
+                client=client,
+            )
         if protocol == "openai-chat":
             return self._build_openai_chat(
                 provider, api_key, client, base_path, model
@@ -307,6 +323,53 @@ class ProviderRouter:
             f"unsupported protocol {protocol!r} "
             f"for provider {provider.id!r}"
         )
+
+    _GO_PROVIDER_CACHE_LIMIT = 32
+
+    def _open_code_go_adapter(
+        self,
+        *,
+        provider: ProviderConfig,
+        protocol: str,
+        api_key: str,
+        effort_field: str,
+        client: Any,
+    ) -> OpenCodeGoProvider:
+        """Return the cached Go adapter for this exact configuration.
+
+        Keying on every field that affects requests (including the full API
+        key and raw base URL) keeps rotations and endpoint changes from
+        reusing a stale catalog/credential.  Entries also pin the client so an
+        id reuse cannot alias another event loop's connection pool.
+        """
+
+        key = (
+            provider.base_url,
+            api_key,
+            self.user_agent,
+            self.timeout,
+            protocol,
+            effort_field,
+            id(client) if client is not None else None,
+        )
+        with self._go_providers_lock:
+            entry = self._go_providers.get(key)
+            if entry is not None and entry[0] is client:
+                self._go_providers.move_to_end(key)
+                return entry[1]
+            extra = {"client": client} if client is not None else {}
+            adapter = OpenCodeGoProvider(
+                api_key=api_key,
+                base_url=provider.base_url,
+                user_agent=self.user_agent,
+                timeout=self.timeout,
+                effort_field=effort_field,
+                **extra,
+            )
+            self._go_providers[key] = (client, adapter)
+            while len(self._go_providers) > self._GO_PROVIDER_CACHE_LIMIT:
+                self._go_providers.popitem(last=False)
+            return adapter
 
     def _build_openai_chat(
         self,

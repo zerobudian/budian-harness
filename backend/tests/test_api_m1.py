@@ -358,7 +358,6 @@ def test_question_answer_injects_at_next_tool_round(tmp_path):
         assert answer.status_code == 200
         assert answer.json()["delivery"] in {"queued", "woken"}
 
-        injected = _wait_for(client, session["id"], "user.message", timeout=5)
         deadline = time.monotonic() + 5
         injection = None
         while time.monotonic() < deadline:

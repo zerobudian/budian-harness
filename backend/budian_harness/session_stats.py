@@ -18,7 +18,7 @@ Design rules:
 
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import Any, Iterable
 
 __all__ = [
@@ -63,9 +63,12 @@ def _parse_time(value: Any) -> datetime | None:
     if text.endswith("Z"):
         text = text[:-1] + "+00:00"
     try:
-        return datetime.fromisoformat(text)
+        parsed = datetime.fromisoformat(text)
     except ValueError:
         return None
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=timezone.utc)
+    return parsed
 
 
 def _diff_ms(start: datetime | None, end: datetime | None) -> int:
@@ -82,11 +85,6 @@ def _usage_numbers(usage: dict[str, Any]) -> dict[str, Any]:
 
     input_tokens = _as_int(usage.get("prompt_tokens"))
     output_tokens = _as_int(usage.get("completion_tokens"))
-    # Anthropic-style adapters may already be normalised, but accept the
-    # Responses API spelling as a defensive fallback.
-    if not input_tokens and not output_tokens:
-        input_tokens = _as_int(usage.get("input_tokens"))
-        output_tokens = _as_int(usage.get("output_tokens"))
     prompt_details = _as_dict(usage.get("prompt_tokens_details"))
     completion_details = _as_dict(usage.get("completion_tokens_details"))
     opencode_tokens = _as_dict(_as_dict(usage.get("opencode")).get("tokens"))
@@ -96,23 +94,52 @@ def _usage_numbers(usage: dict[str, Any]) -> dict[str, Any]:
         opencode_tokens.get("cache_read"),
     )
     reasoning_tokens = _as_int(completion_details.get("reasoning_tokens"))
+    # 与 store.py 的本地用量口径一致：显式非负整数 total_tokens 优先；
+    # 缺失或无效时才由 input+output 推导。
+    explicit_total = usage.get("total_tokens")
+    if type(explicit_total) is int and explicit_total >= 0:
+        total_tokens = explicit_total
+    else:
+        total_tokens = input_tokens + output_tokens
     return {
         "input_tokens": input_tokens,
         "output_tokens": output_tokens,
         "cached_tokens": cached_tokens,
         "reasoning_tokens": reasoning_tokens,
+        "total_tokens": total_tokens,
     }
 
 
-def _has_usage(usage: dict[str, Any]) -> bool:
-    if not usage:
-        return False
+def _has_explicit_total(usage: dict[str, Any]) -> bool:
+    total = usage.get("total_tokens")
+    return type(total) is int and total >= 0
+
+
+def _valid_usage_numbers(usage: Any) -> dict[str, Any] | None:
+    """Accept the same usage shapes as ``store._local_token_usage_records``."""
+
+    if not isinstance(usage, dict) or usage.get("billing_source") == "mock":
+        return None
+    if _has_explicit_total(usage):
+        return _usage_numbers(usage)
+    prompt = usage.get("prompt_tokens")
+    completion = usage.get("completion_tokens")
+    if (
+        type(prompt) is not int
+        or type(completion) is not int
+        or prompt < 0
+        or completion < 0
+    ):
+        return None
+    return _usage_numbers(usage)
+
+
+def _has_usage_breakdown(usage: dict[str, Any]) -> bool:
     if any(
         isinstance(usage.get(key), (int, float))
         and not isinstance(usage.get(key), bool)
         for key in (
-            "prompt_tokens", "completion_tokens", "total_tokens",
-            "input_tokens", "output_tokens",
+            "prompt_tokens", "completion_tokens",
         )
     ):
         return True
@@ -122,6 +149,10 @@ def _has_usage(usage: dict[str, Any]) -> bool:
         or "prompt_cache_hit_tokens" in usage
         or "opencode" in usage
     )
+
+
+def _has_usage(usage: dict[str, Any]) -> bool:
+    return _valid_usage_numbers(usage) is not None
 
 
 def _merge_counts(target: dict[str, Any], numbers: dict[str, Any]) -> None:
@@ -148,6 +179,7 @@ class StatsAccumulator:
             "output_tokens": 0,
             "cached_tokens": 0,
             "reasoning_tokens": 0,
+            "total_tokens": 0,
         }
         self.tool_calls = 0
         self.compactions = 0
@@ -176,7 +208,7 @@ class StatsAccumulator:
 
             run_id = data.get("run_id")
             run = None
-            if isinstance(run_id, str) and run_id:
+            if isinstance(run_id, str) and run_id.strip():
                 run = self.runs.setdefault(run_id, {
                     "started_at": None,
                     "completed_at": None,
@@ -189,6 +221,7 @@ class StatsAccumulator:
                         "output_tokens": 0,
                         "cached_tokens": 0,
                         "reasoning_tokens": 0,
+                        "total_tokens": 0,
                     },
                 })
 
@@ -202,29 +235,35 @@ class StatsAccumulator:
                 if isinstance(duration, (int, float)) and not isinstance(duration, bool):
                     run["duration_ms"] = max(0, int(duration))
                 usage = data.get("usage")
-                if isinstance(usage, dict) and _has_usage(usage):
+                if _has_usage(usage):
                     run["usage"] = usage
                     run["has_run_usage"] = True
             elif event_type == "assistant.message":
                 usage = data.get("usage")
-                if isinstance(usage, dict) and _has_usage(usage):
-                    if run is not None:
-                        step = data.get("step")
-                        key = ("step", step) if isinstance(step, int) and step >= 1 \
-                            else ("event", event.get("id") or index)
-                        # A retried step overwrites the same step's usage instead
-                        # of double counting it: subtract what it contributed
-                        # before, then add the new numbers.
-                        previous = run["step_usage"].get(key)
-                        if previous is not None:
-                            _sub_counts(run["step_counts"], _usage_numbers(previous))
+                step = data.get("step")
+                numbers = _valid_usage_numbers(usage)
+                if (
+                    run is not None
+                    and type(step) is int
+                    and step >= 1
+                    and numbers is not None
+                ):
+                    key = ("step", step)
+                    previous = run["step_usage"].get(key)
+                    if previous is None:
                         run["step_usage"][key] = usage
-                        _merge_counts(run["step_counts"], _usage_numbers(usage))
-                    else:
-                        # No run id (legacy/partial log): every distinct event is
-                        # one contribution.  Position keeps duplicate placeholder
-                        # ids from collapsing real usage.
-                        _merge_counts(self.orphan_counts, _usage_numbers(usage))
+                        _merge_counts(run["step_counts"], numbers)
+                    elif (
+                        _has_explicit_total(usage)
+                        and not _has_explicit_total(previous)
+                    ):
+                        # 与 store 本地用量一致：显式 total 可替换先到的
+                        # fallback；其余重复记录不覆盖、不重复计数。
+                        previous_numbers = _valid_usage_numbers(previous)
+                        if previous_numbers is not None:
+                            _sub_counts(run["step_counts"], previous_numbers)
+                        run["step_usage"][key] = usage
+                        _merge_counts(run["step_counts"], numbers)
             elif event_type == "tool.call":
                 self.tool_calls += 1
             elif event_type == "context.compacted":
@@ -250,12 +289,23 @@ class StatsAccumulator:
             "output_tokens": 0,
             "cached_tokens": 0,
             "reasoning_tokens": 0,
+            "total_tokens": 0,
         }
         measured_duration = 0
         measured_any = False
         for run in self.runs.values():
             if run["has_run_usage"]:
-                _merge_counts(total_counts, _usage_numbers(run["usage"]))
+                numbers = _usage_numbers(run["usage"])
+                if _has_usage_breakdown(run["usage"]):
+                    _merge_counts(total_counts, numbers)
+                else:
+                    # 运行级 usage 只有 total_tokens 时，用步级明细补 input/output，
+                    # 但总数仍以运行级权威总数为准。
+                    step_counts = run["step_counts"]
+                    _merge_counts(total_counts, step_counts)
+                    total_counts["total_tokens"] += int(numbers["total_tokens"]) - int(
+                        step_counts.get("total_tokens", 0)
+                    )
             else:
                 _merge_counts(total_counts, run["step_counts"])
             if run["duration_ms"] is not None:
@@ -275,7 +325,7 @@ class StatsAccumulator:
 
         input_tokens = int(total_counts["input_tokens"])
         output_tokens = int(total_counts["output_tokens"])
-        total_tokens = input_tokens + output_tokens
+        total_tokens = int(total_counts["total_tokens"])
         cached_tokens = int(total_counts["cached_tokens"])
         reasoning_tokens = int(total_counts["reasoning_tokens"])
         cache_hit_rate = round(cached_tokens / input_tokens, 4) if input_tokens else 0.0

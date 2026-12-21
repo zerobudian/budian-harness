@@ -32,6 +32,7 @@ def test_demo_question_flow_answers_and_injects(client):
     assert payload["questions"], payload
     first = payload["questions"][0]
     assert first["question"].startswith("演示")
+    assert first["id"] == "q1"
     assert [option["label"] for option in first["options"]] == ["A 方案", "B 方案", "C 方案"]
     assert first.get("allow_custom") is True
 
@@ -40,7 +41,7 @@ def test_demo_question_flow_answers_and_injects(client):
 
     answered = client.post(
         f"/api/questions/{payload['question_id']}/answer",
-        json={"answers": [{"question_id": first.get("id") or first.get("question_id") or first["question"], "choice": "B 方案"}]},
+        json={"answers": [{"question_id": first["id"], "choice": "B 方案"}]},
     )
     assert answered.status_code == 200, answered.text
     assert answered.json()["ok"] is True

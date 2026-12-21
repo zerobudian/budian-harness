@@ -19,8 +19,10 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from . import __version__ as VERSION
+
 PROTOCOL_VERSION = "2024-11-05"
-CLIENT_INFO = {"name": "budian-harness", "version": "1.2.5-1221"}
+CLIENT_INFO = {"name": "budian-harness", "version": VERSION}
 DEFAULT_TIMEOUT = 30.0
 CONFIG_FILE = "mcp_servers.json"
 # stdio transport is newline-delimited: one JSON-RPC message is one line. The
@@ -193,8 +195,15 @@ class MCPClient:
                     continue
                 if not isinstance(message, dict):
                     continue
+                if "method" in message:
+                    # Server-initiated request/notification: never treat it as
+                    # the response to a pending client request, even if ids
+                    # collide. Only responses carry result/error without method.
+                    continue
+                if "result" not in message and "error" not in message:
+                    continue
                 msg_id = message.get("id")
-                if msg_id is None:
+                if isinstance(msg_id, bool) or not isinstance(msg_id, (int, str)):
                     continue
                 future = self._pending.pop(msg_id, None)
                 if future is not None and not future.done():

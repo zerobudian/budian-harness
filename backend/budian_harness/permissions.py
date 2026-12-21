@@ -1,11 +1,16 @@
 from __future__ import annotations
 
 import asyncio
+import os
 from pathlib import Path
 from typing import Any, Callable, Literal
 
-from .approval_rules import classify as classify_by_rule
+from .approval_rules import (
+    classify as classify_by_rule,
+    shell_explicit_approval_reason,
+)
 from .ids import new_id
+from .path_policy import read_access_reason
 from .permission_rules import (
     RememberScope,
     add_rule,
@@ -37,6 +42,87 @@ NON_SENSITIVE_TOOLS = frozenset({
     "read_skill",
     "list_agents",
 })
+
+# 只读文件/搜索工具：正常工区路径免审批，但工区外/凭据路径必须显式审批。
+_FILE_READ_TOOLS = frozenset({
+    "read_file",
+    "list_dir",
+    "glob",
+    "grep",
+    "read_image",
+})
+
+# 联网外发工具：URL/查询串可能夹带刚从本地读到或用户贴入的敏感内容
+# （凭据、令牌、私有文本）。审批模式下一次一审批，不继承 origin 级记住规则。
+_OUTBOUND_TOOLS = frozenset({"web_fetch", "web_search"})
+
+
+def dynamic_sensitive_reason(
+    tool: str,
+    arguments: Any,
+    *,
+    workspace: Path | str | None = None,
+) -> str | None:
+    """Return a reason when ``tool`` must get explicit human approval.
+
+    Public helper for both :meth:`PermissionManager.authorize` and the runtime's
+    read-only parallel scheduler.  Signature is stable:
+
+    ``dynamic_sensitive_reason(tool, arguments, *, workspace=None) -> str | None``
+
+    Policy (approval mode only; ``mode == "full"`` still bypasses approvals):
+
+    * ``read_file`` / ``list_dir`` / ``glob`` / ``grep`` / ``read_image``:
+      ordinary paths inside ``workspace`` return ``None`` and stay
+      auto-approved as before.  Credential locations/files (``~/.ssh``,
+      ``~/.aws``, ``~/.config/gcloud``, browser profiles, key/token/secret
+      files, etc.) and anything resolving outside ``workspace`` (including
+      ``..`` and symlink escapes) return a reason and require explicit
+      approval.
+    * ``web_fetch`` / ``web_search``: always return a reason because outbound
+      requests can exfiltrate local contents; each call needs explicit approval.
+    * ``shell`` / ``shell_start``: returns a reason only for credential-path
+      accesses or risky repository/config/environment cases detected by
+      :func:`approval_rules.shell_explicit_approval_reason`; ordinary shell
+      commands keep their existing rule/auditor/human flow.
+
+    The runtime should treat a non-``None`` result as "not safe to run in the
+    buffered parallel read-only group" (return ``False`` from
+    ``_tool_is_parallel_safe``), passing the same ``workspace`` used for tool
+    execution.
+    """
+
+    name = str(tool or "")
+    args = arguments if isinstance(arguments, dict) else {}
+
+    if name in _OUTBOUND_TOOLS:
+        target = args.get("url") if name == "web_fetch" else args.get("query")
+        preview = str(target or "").strip().replace("\n", " ")[:120]
+        return f"联网外发需每次显式审批：{name} {preview}".rstrip()
+
+    if name in _FILE_READ_TOOLS:
+        raw = args.get("path")
+        if raw is None or (isinstance(raw, str) and not raw.strip()):
+            raw = "."
+        if not isinstance(raw, (str, os.PathLike)):
+            return "路径参数无效，需显式审批"
+        try:
+            if workspace is None:
+                base = Path.cwd().resolve()
+            else:
+                base = Path(workspace).expanduser().resolve()
+            candidate = Path(os.path.expanduser(str(raw)))
+            if not candidate.is_absolute():
+                candidate = base / candidate
+            target = candidate.resolve(strict=False)
+        except (OSError, RuntimeError, ValueError):
+            return "路径无法解析，需显式审批"
+        return read_access_reason(target, workspace=base)
+
+    if name in {"shell", "shell_start"}:
+        return shell_explicit_approval_reason(args.get("command"), workspace=workspace)
+
+    return None
 
 
 def _spec_get(spec: Any, key: str, default: Any = None) -> Any:
@@ -160,31 +246,52 @@ class PermissionManager:
         if mode == "full":
             return True, "full"
 
-        # 4) 非敏感工具 / 确定性只读规则。
-        if sensitive is False:
-            return True, "non-sensitive"
-        if sensitive is None and tool in NON_SENSITIVE_TOOLS:
-            return True, "non-sensitive"
-        ruled = classify_by_rule(tool, arguments)
-        if ruled is not None:
-            allowed, reason = ruled
-            self.emit(session_id, "approval.ruled", {
-                "tool": tool,
-                "allowed": bool(allowed),
-                "reason": str(reason)[:200],
-                "argument_hash": scope.argument_hash,
-            })
-            return bool(allowed), "rule"
+        dynamic_reason = dynamic_sensitive_reason(
+            tool, arguments, workspace=workspace,
+        )
+        outbound_explicit = dynamic_reason is not None and tool in _OUTBOUND_TOOLS
+        if outbound_explicit:
+            # 联网外发不能靠记住 origin 豁免：否则先获批一个无害路径，之后
+            # 同一 origin 上带密钥的 URL 就会静默放行。
+            scope = RememberScope(
+                scope_type=scope.scope_type,
+                scope=scope.scope,
+                display=scope.display,
+                argument_hash=scope.argument_hash,
+                rememberable=False,
+                reason="联网外发每次都需要明确人工审批，不能保存为规则",
+            )
 
-        # 5) 窄范围 allow 规则。
-        rule = find_matching_rule(self.store, session_id, tool, scope, "allow")
-        if rule is not None:
-            mark_rule_used(self.store, rule["id"])
-            return True, f"rule:{rule['id']}"
+        # 4) 非敏感工具 / 确定性只读规则。动态敏感判定优先于“只读免审批”，
+        # 否则 read_file(~/.ssh/id_rsa) 与 web_fetch 会被直接放行。
+        if dynamic_reason is None:
+            if sensitive is False:
+                return True, "non-sensitive"
+            if sensitive is None and tool in NON_SENSITIVE_TOOLS:
+                return True, "non-sensitive"
+            ruled = classify_by_rule(tool, arguments, workspace=workspace)
+            if ruled is not None:
+                allowed, reason = ruled
+                self.emit(session_id, "approval.ruled", {
+                    "tool": tool,
+                    "allowed": bool(allowed),
+                    "reason": str(reason)[:200],
+                    "argument_hash": scope.argument_hash,
+                })
+                return bool(allowed), "rule"
+
+        # 5) 窄范围 allow 规则。文件/凭据路径的精确 allow_always 仍是用户
+        # 明确批准过的流程；联网外发则每次都要重新确认。
+        if not outbound_explicit:
+            rule = find_matching_rule(self.store, session_id, tool, scope, "allow")
+            if rule is not None:
+                mark_rule_used(self.store, rule["id"])
+                return True, f"rule:{rule['id']}"
 
         # 6) 疑难情况交给一个新起的裁决模型：只看工具、参数与近期上下文，
         # 不给它工具，避免它自己产生副作用；失败就回退到人工审批。
-        if self.auditor is not None:
+        # 动态敏感（凭据/工区外读取、联网外发）不交给自动裁决，必须由人确认。
+        if dynamic_reason is None and self.auditor is not None:
             try:
                 verdict = await asyncio.wait_for(
                     self.auditor(tool=tool, arguments=arguments, session_id=session_id),
@@ -221,6 +328,8 @@ class PermissionManager:
             "rememberable": bool(scope.rememberable),
             "rememberable_reason": scope.reason,
         }
+        if dynamic_reason is not None:
+            payload["sensitivity_reason"] = dynamic_reason[:300]
         self._meta[approval_id] = payload
         self.emit(session_id, "approval.requested", payload)
         result_info: dict[str, Any] = {}

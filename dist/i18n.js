@@ -72,6 +72,10 @@
       var draft = prompt && typeof prompt.value === "string" ? prompt.value : "";
       if (draft) sessionStorage.setItem(DRAFT_KEY, draft);
     } catch (_) { /* ignore */ }
+    try {
+      // 先通知当前页监听者（如 greeting.js）；随后整页刷新也会按新语言重建。
+      document.dispatchEvent(new CustomEvent("budian:language", { detail: { lang: next } }));
+    } catch (_) { /* ignore */ }
     location.reload();
   };
 

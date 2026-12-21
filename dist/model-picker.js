@@ -349,7 +349,6 @@ function presetModelCapability(preset,id) {
 
 function pickerModel() {
   const choices=pickerProviders();
-  let restoredNow=false;
   if(!modelPreferenceRestored&&!['loading','unavailable'].includes(providerData.mode)){
     const saved=readModelPreference();
     if(saved){
@@ -361,7 +360,6 @@ function pickerModel() {
         model=saved.model;
         effort=saved.effort||'';
         modelPreferenceRestored=true;
-        restoredNow=true;
       }
     }else{
       modelPreferenceRestored=true;
@@ -376,7 +374,6 @@ function pickerModel() {
   pickerProviderId=provider?.id||null;
   const legacyIndex=providers.findIndex(p=>p.id===pickerProviderId);
   if(legacyIndex>=0)providerIndex=legacyIndex;
-  if(restoredNow)saveModelPreference();
   return provider;
 }
 
@@ -523,7 +520,6 @@ function openModelPicker(anchor=$('modelControl')) {
   }
   const provider = pickerModel();
   renderStrip();
-  saveModelPreference();
   menu(anchor,pickerContents(provider));
   $('modelControl').setAttribute('aria-expanded','true');
   $('modelControl').setAttribute('aria-haspopup','dialog');
@@ -647,12 +643,12 @@ function handleModelPickerAction(action,value,element) {
   if(action==='picker-back')openModelPicker();
   if(action==='picker-provider'){
     const next=pickerProviders().find(p=>p.id===value);
-    if(next){pickerProviderId=next.id;model=next.models[0]?.id||'';effort='';openModelPicker();}
+    if(next){pickerProviderId=next.id;model=next.models[0]?.id||'';effort='';openModelPicker();saveModelPreference();}
   }
   if(action==='picker-model'){
     if(pickerProviders().find(p=>p.id===pickerProviderId)?.models.some(m=>m.id===value)){
       if(model!==value){model=value;effort='';}
-      openModelPicker();
+      openModelPicker();saveModelPreference();
     }
   }
   if(action==='picker-settings'){settingsTab='模型';renderSettings();}
@@ -695,20 +691,23 @@ document.addEventListener('pointerdown',event=>{
   slider.classList.add('is-dragging');
   input.focus({preventScroll:true});
   input.setPointerCapture(event.pointerId);
+  const removeDragListeners=()=>{
+    input.removeEventListener('pointermove',liveMove);
+    input.removeEventListener('pointerup',end);
+    input.removeEventListener('pointercancel',cancel);
+  };
   const update=e=>{
     const rect=slider.getBoundingClientRect();
     const thumb=parseFloat(getComputedStyle(slider).getPropertyValue('--thumb'))||EFFORT_THUMB;
     const ratio=Math.max(0,Math.min(1,(e.clientX-rect.left-thumb/2)/(rect.width-thumb)));
     updatePickerEffort(ratio*(efforts.length-1),true);
   };
-  const move=e=>update(e);
-  const finish=e=>{update(e);updatePickerEffort(input.value);slider.classList.remove('is-dragging');input.removeEventListener('pointermove',move);input.removeEventListener('pointerup',finish);input.removeEventListener('pointercancel',cancel);};
-  const cancel=()=>{updatePickerEffort(input.value);slider.classList.remove('is-dragging');input.removeEventListener('pointermove',move);input.removeEventListener('pointerup',finish);input.removeEventListener('pointercancel',cancel);};
   // Keep the native value synchronized so releasing settles on the live position.
-  const liveMove=e=>{const rect=slider.getBoundingClientRect(),thumb=parseFloat(getComputedStyle(slider).getPropertyValue('--thumb'))||EFFORT_THUMB;input.value=String(Math.max(0,Math.min(1,(e.clientX-rect.left-thumb/2)/(rect.width-thumb)))*(efforts.length-1));move(e);};
+  const liveMove=e=>{const rect=slider.getBoundingClientRect(),thumb=parseFloat(getComputedStyle(slider).getPropertyValue('--thumb'))||EFFORT_THUMB;input.value=String(Math.max(0,Math.min(1,(e.clientX-rect.left-thumb/2)/(rect.width-thumb)))*(efforts.length-1));update(e);};
+  const end=e=>{update(e);updatePickerEffort(input.value);slider.classList.remove('is-dragging');removeDragListeners();};
+  const cancel=()=>{updatePickerEffort(input.value);slider.classList.remove('is-dragging');removeDragListeners();};
   input.addEventListener('pointermove',liveMove);
-  const end=e=>{input.removeEventListener('pointermove',liveMove);finish(e);input.removeEventListener('pointerup',end);};
   input.addEventListener('pointerup',end,{once:true});
-  input.addEventListener('pointercancel',()=>{input.removeEventListener('pointermove',liveMove);cancel();},{once:true});
+  input.addEventListener('pointercancel',cancel,{once:true});
   liveMove(event);
 });

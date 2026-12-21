@@ -6,7 +6,7 @@
 
 A lightweight local runtime that optimizes the agent and the substrate together.
 
-Current UI version: **1.2.5-1221**
+Current UI version: **1.2.7-1221**
 
 - **Model efficiency** — delta-only prompt updates, handoff compaction and per-model 384K economy mode.
 - **Tool safety** — real execution, approvals, interruption and replay.
@@ -24,7 +24,7 @@ cd budian-harness
 ./start.sh mock     # explicit offline; no API key needed
 ```
 
-One script installs on first run, prepares the built-in browser CLI, starts the backend and opens the browser (default `http://127.0.0.1:8787`). Router is the default and uses the providers configured in the page (configure providers and keys in the onboarding first); `real` is an explicit alias for the default; `mock` stays offline explicitly even when keys exist. Override the data directory and listener with `BUDIAN_DATA_DIR` (default `backend/.runtime`), `BUDIAN_HOST` and `BUDIAN_PORT`; `start.sh` binds `0.0.0.0` by default, while the CLI alone binds only `127.0.0.1`.
+One script installs on first run, prepares the built-in browser CLI, starts the backend and opens the browser (default `http://127.0.0.1:8787`). Router is the default and uses the providers configured in the page (configure providers and keys in the onboarding first); `real` is an explicit alias for the default; `mock` stays offline explicitly even when keys exist. Override the data directory and listener with `BUDIAN_DATA_DIR` (default `backend/.runtime`), `BUDIAN_HOST` and `BUDIAN_PORT`; `start.sh` binds `0.0.0.0` by default, while the CLI alone and the desktop app's sidecar bind only `127.0.0.1` (set `BUDIAN_HOST` explicitly to expose the sidecar on the LAN; in-app LAN sharing and pairing are still required).
 
 ## Capabilities
 
@@ -69,6 +69,12 @@ Supports model/effort selection, session management, streaming, approvals/questi
 Source: [`docs/optimization-report.md`](docs/optimization-report.md); verification record: [`docs/ui-qa/final-qa-report.md`](docs/ui-qa/final-qa-report.md).
 
 ## Changelog
+
+### 1.2.7-1221
+
+- Completed a line-by-line audit of 340 first-party files / 114,156 lines: handled 201 audit findings and fixed 2 additional source bugs exposed by stronger regression tests (idempotent cancel for finished runs and strict integer schedule parsing).
+- Fixed issues across approval/security boundaries, tools/Shell/MCP/browser, streaming protocol and usage accounting, runtime cancellation/cleanup, storage/update reliability, desktop CSP and frontend state/layout; repaired many false-green tests and added regression coverage.
+- Unified the version at 1.2.7-1221 across the macOS arm64 / Intel, Windows and Linux builds.
 
 ### 1.2.5-1221
 

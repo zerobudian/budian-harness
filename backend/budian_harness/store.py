@@ -917,19 +917,18 @@ class EventStore:
                     payload.get("queue_id") == row["id"] for payload in payloads
                 )
                 if not delivered and text:
-                    # 老数据没有 queue_id 时才允许「文本精确相等」回退；并且一条历史
-                    # 消息最多认领一条队列行。否则用户先后两次发送相同文本时，第一条
-                    # 会让第二条被误判为已投递，那一行永远停在 sent（静默丢失）。
-                    has_queue_ids = any(payload.get("queue_id") for payload in payloads)
-                    if not has_queue_ids:
-                        taken = claimed.setdefault(session_id, set())
-                        for index, payload in enumerate(payloads):
-                            if index in taken:
-                                continue
-                            if payload.get("text") == text:
-                                taken.add(index)
-                                delivered = True
-                                break
+                    # 老消息没有 queue_id 时才允许「文本精确相等」回退；按消息逐条
+                    # 排除已有 queue_id 的新消息，而不是因为会话里出现过 queue_id
+                    # 就全局关闭回退（否则更早的老 sent 行会被误判失败）。一条历史
+                    # 消息最多认领一条队列行，避免重复文本把后面的行误判为已投递。
+                    taken = claimed.setdefault(session_id, set())
+                    for index, payload in enumerate(payloads):
+                        if index in taken or payload.get("queue_id"):
+                            continue
+                        if payload.get("text") == text:
+                            taken.add(index)
+                            delivered = True
+                            break
                 if delivered:
                     continue
                 with conn:

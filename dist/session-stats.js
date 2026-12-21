@@ -216,7 +216,6 @@
       setText('duration', formatDuration(data.duration_ms));
       setText('steps', Math.max(0, Math.round(Number(data.steps) || 0)));
       setText('files', Math.max(0, Math.round(Number(data.files_changed) || 0)));
-      setText('files', Math.max(0, Math.round(Number(data.files_changed) || 0)));
       setText('rate', rateText(data.tokens_per_second));
       setText('percent', percent + '%');
       setText('context', formatTokens(used) + ' / ' + (limit > 0 ? formatTokens(limit) : '—'));
@@ -228,8 +227,6 @@
       setText('cached', formatTokens(Number(data.cached_tokens) || 0));
       setText('runs', Math.max(0, Math.round(Number(data.runs) || 0)));
       setText('compactions', Math.max(0, Math.round(Number(data.compactions) || 0)));
-      var threshold = percentOf(data.compact_threshold);
-      setText('threshold', (threshold > 0 ? threshold : 85) + '%');
       if (slots.model) {
         var modelName = String(data.model || '');
         slots.model.textContent = modelName ? modelName.replace(/^.*\//, '') : '';

@@ -70,9 +70,11 @@ def test_steps_files_and_context():
 def test_cache_hit_rate_accepts_provider_shapes():
     stats = collect_session_stats([
         _event("assistant.message", {"usage": {"prompt_tokens": 100, "completion_tokens": 5,
-                                               "prompt_cache_hit_tokens": 60}}, event_id="e1"),
+                                               "prompt_cache_hit_tokens": 60},
+                                        "run_id": "r_cache", "step": 1}, event_id="e1"),
         _event("assistant.message", {"usage": {"prompt_tokens": 100, "completion_tokens": 5,
-                                               "opencode": {"tokens": {"cache_read": 40}}}}, event_id="e2"),
+                                               "opencode": {"tokens": {"cache_read": 40}}},
+                                        "run_id": "r_cache", "step": 2}, event_id="e2"),
     ])
     assert stats["cached_tokens"] == 100
     assert stats["cache_hit_rate"] == 0.5
@@ -110,7 +112,7 @@ def _incremental_log() -> list[dict]:
         _event("file.changed", {"run_id": "r1", "path": "a.py"}, "2026-12-13T10:00:04.000Z", "e5"),
         _event("file.changed", {"run_id": "r1", "path": "a.py"}, "2026-12-13T10:00:05.000Z", "e6"),
         _event("context.compacted", {"run_id": "r1"}, "2026-12-13T10:00:06.000Z", "e7"),
-        # 无 run_id 的孤儿 usage：逐条相加
+        # 无 run_id / step 的 usage：与 store 本地用量口径一致，不计入
         _event("assistant.message", {"usage": {"prompt_tokens": 7, "completion_tokens": 3}},
                "2026-12-13T10:00:07.000Z", "e8"),
         _event("run.completed", {"run_id": "r1", "duration_ms": 4000, "usage": {

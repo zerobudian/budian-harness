@@ -351,13 +351,38 @@ def test_light_theme_secondary_text_meets_aa_on_tinted_surfaces():
     diff 绿色 4.37，都只差 0.05–0.15。之前「全部 ≥4.5」的结论是按白底算的，而这些
     11–12px 小字实际落在 `--soft`（#f3f5f7）的代码块、trace 行、diff 计数上。
     """
-    css = _css("ui.css").replace(" ", "")
-    soft = "#f3f5f7"
-    values = {"--muted": "#686f7d", "--hint": "#686f7d", "--green": "#337a57"}
-    for name, value in values.items():
-        assert f"{name}:{value}" in css, f"{name} 不是预期的 {value}，改动后需重新测对比度"
-        ratio = _contrast(value, soft)
-        assert ratio >= 4.5, f"{name} {value} 在 {soft} 上只有 {ratio:.2f}:1"
+    css = _css("ui.css")
+    themes: dict[bool, dict[str, str]] = {False: {}, True: {}}
+    for match in re.finditer(
+        r'(?m)^:root(\[data-theme="dark"\])?\s*\{([^}]*)\}', css
+    ):
+        dark = bool(match.group(1))
+        for name, value in re.findall(r"(--[\w-]+)\s*:\s*([^;]+);", match.group(2)):
+            themes[dark][name] = value.strip()
+    for dark in (False, True):
+        theme = themes[dark]
+        soft = theme.get("--soft", "")
+        assert re.fullmatch(r"#[0-9a-fA-F]{6}", soft), f"dark={dark} --soft={soft!r}"
+        for name in ("--muted", "--hint", "--green"):
+            value = theme.get(name, "")
+            assert re.fullmatch(r"#[0-9a-fA-F]{6}", value), (
+                f"dark={dark} {name}={value!r}"
+            )
+            ratio = _contrast(value, soft)
+            assert ratio >= 4.5, (
+                f"dark={dark} {name} {value} 在 {soft} 上只有 {ratio:.2f}:1"
+            )
+    # 关键规则必须真正消费这些 token：--soft 底上的次级文字不能用硬编码色。
+    for selector in (r"\.secondary", r":root\[data-theme=\"dark\"\] \.top-task"):
+        match = re.search(rf"(?m)^{selector}\s*\{{([^}}]*)\}}", css)
+        assert match, f"missing rule: {selector}"
+        body = re.sub(r"\s+", "", match.group(1))
+        assert "color:var(--muted)" in body, selector
+        assert "background:var(--soft)" in body, selector
+    deliverable = re.search(r"(?m)^\.deliverable-icon\s*\{([^}]*)\}", css)
+    assert deliverable
+    dbody = re.sub(r"\s+", "", deliverable.group(1))
+    assert "color:var(--muted)" in dbody and "background:var(--soft)" in dbody
 
 
 def test_permission_menu_uses_auto_approval_copy():

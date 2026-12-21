@@ -18,6 +18,8 @@ from typing import TYPE_CHECKING, Any, Literal
 from urllib.parse import urlsplit
 from uuid import uuid4
 
+from . import __version__ as VERSION
+
 from fastapi import (
     Body,
     Depends,
@@ -98,7 +100,6 @@ from .tools.state import (
 if TYPE_CHECKING:  # pragma: no cover - typing only
     from .providers import Provider
 
-VERSION = "1.2.5-1221"
 logger = logging.getLogger(__name__)
 
 
@@ -480,6 +481,61 @@ def _find_deliverable(store: EventStore, session_id: str, item_id: str) -> dict[
             cursor = max(cursor, int(event.get("seq") or 0))
         if len(batch) < 2000:
             return None
+
+
+def _snapshot_agents_md(workspace_value: str) -> tuple[Path, bytes | None, int] | None:
+    """Capture the workspace rules file before promoting directives."""
+    try:
+        workspace = Path(workspace_value).expanduser().resolve()
+    except (OSError, RuntimeError):
+        return None
+    for name in ("AGENTS.md", "Agents.md", "agents.md", "Agents.MD"):
+        candidate = workspace / name
+        if candidate.is_symlink():
+            return None
+        if candidate.exists():
+            if not candidate.is_file():
+                return None
+            try:
+                resolved = candidate.resolve()
+                resolved.relative_to(workspace)
+                data = candidate.read_bytes()
+                mode = candidate.stat().st_mode & 0o777
+            except (OSError, ValueError, RuntimeError):
+                return None
+            if resolved != candidate:
+                return None
+            return candidate, data, mode
+    return workspace / "AGENTS.md", None, 0o600
+
+
+def _restore_agents_md(snapshot: tuple[Path, bytes | None, int] | None) -> None:
+    if snapshot is None:
+        return
+    target, data, mode = snapshot
+    try:
+        if data is None:
+            target.unlink(missing_ok=True)
+            return
+        fd, temp_name = tempfile.mkstemp(
+            dir=str(target.parent), prefix=".AGENTS.md.restore.", suffix=".tmp"
+        )
+        temp_path = Path(temp_name)
+        try:
+            with os.fdopen(fd, "wb") as stream:
+                stream.write(data)
+                stream.flush()
+                os.fsync(stream.fileno())
+            os.chmod(temp_path, mode)
+            os.replace(temp_path, target)
+        except BaseException:
+            try:
+                temp_path.unlink()
+            except OSError:
+                pass
+            raise
+    except OSError:
+        pass
 
 
 def _session_stats_accumulator(
@@ -984,7 +1040,7 @@ def create_app(
         "default-src 'self'; script-src 'self'; "
         "style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; "
         "font-src 'self' data:; "
-        f"connect-src 'self' {ws_sources} https://ipwho.is; "
+        f"connect-src 'self' ipc: http://ipc.localhost {ws_sources} https://ipwho.is; "
         "object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'"
     )
     security_headers = {
@@ -1868,12 +1924,22 @@ def create_app(
             )
         except DirectivesError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from None
-        store.append_event(session_id, DIRECTIVES_EVENT, updated.as_event_data())
+        snapshot = None
+        written = None
         if body.persist_rules and session.get("workspace"):
+            snapshot = _snapshot_agents_md(session["workspace"])
             try:
-                append_rules_to_agents_md(Path(session["workspace"]), updated.session_rules)
+                written = append_rules_to_agents_md(
+                    Path(session["workspace"]), updated.session_rules
+                )
             except OSError as exc:
                 raise HTTPException(status_code=400, detail=f"写入 AGENTS.md 失败：{exc}") from None
+        try:
+            store.append_event(session_id, DIRECTIVES_EVENT, updated.as_event_data())
+        except Exception:
+            if written is not None:
+                _restore_agents_md(snapshot)
+            raise
         return updated.as_event_data()
 
     @app.get("/api/sessions/{session_id}/experience", dependencies=[Depends(auth)])
@@ -2473,9 +2539,13 @@ def create_app(
             raise HTTPException(status_code=400, detail=str(exc)) from None
         if body.session_id is not None:
             target = body.session_id.strip()
-            if target and store.get_session(target) is None:
+            target_session = store.get_session(target) if target else None
+            if target and target_session is None:
                 raise HTTPException(status_code=404, detail="session not found")
             fields["session_id"] = target or None
+            fields["workspace"] = (target_session or {}).get("workspace")
+            fields["model"] = (target_session or {}).get("model")
+            fields["effort"] = (target_session or {}).get("effort")
         if body.enabled is not None:
             fields["enabled"] = 1 if body.enabled else 0
         if not fields:

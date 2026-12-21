@@ -190,7 +190,7 @@ function usageHeatLegendMarkup() {
 }
 
 function usageHeatmapMarkup(data) {
-  const calendar = buildUsageCalendar(data.daily);
+  const calendar = buildUsageCalendar(data && data.daily);
   const weeks = calendar.weeks;
   const monthLabels = usageMonthLabels(calendar.start, weeks).map(label => {
     const span = Math.min(4, weeks.length - label.week);
@@ -235,9 +235,27 @@ function usageHeatmapMarkup(data) {
   '</section>';
 }
 
+function usageModelList(models) {
+  if (!Array.isArray(models)) return [];
+  const count = (value) => {
+    const n = Number(value);
+    return Number.isFinite(n) ? n : 0;
+  };
+  return models
+    .filter(item => item && typeof item === 'object' && !Array.isArray(item))
+    .map(item => ({
+      model: typeof item.model === 'string' ? item.model : '',
+      total_tokens: count(item.total_tokens),
+      input_tokens: count(item.input_tokens),
+      output_tokens: count(item.output_tokens),
+      cached_tokens: count(item.cached_tokens),
+      cache_hit_rate: count(item.cache_hit_rate),
+    }));
+}
+
 function usageModelsMarkup(data) {
-  const models = Array.isArray(data.models) ? data.models : [];
-  const total = Number(data.total_tokens) || 0;
+  const models = usageModelList(data && data.models);
+  const total = Number(data && data.total_tokens) || 0;
   const head = '<div class="usage-panel-head">' +
     '<div><h2 class="usage-panel-title" id="usageModelsTitle">' + t('按模型') + '</h2>' +
     '<p class="usage-panel-sub">' + t('按 Token 排序') + '</p></div>' +
@@ -273,12 +291,13 @@ function usageModelsMarkup(data) {
 }
 
 function usageSummaryMarkup(data) {
-  const total = Number(data.total_tokens) || 0;
-  const input = Number(data.input_tokens) || 0;
-  const output = Number(data.output_tokens) || 0;
-  const cached = Number(data.cached_tokens) || 0;
-  const rate = Number(data.cache_hit_rate) || 0;
-  const steps = Number(data.counted_steps) || 0;
+  const source = data && typeof data === 'object' ? data : {};
+  const total = Number(source.total_tokens) || 0;
+  const input = Number(source.input_tokens) || 0;
+  const output = Number(source.output_tokens) || 0;
+  const cached = Number(source.cached_tokens) || 0;
+  const rate = Number(source.cache_hit_rate) || 0;
+  const steps = Number(source.counted_steps) || 0;
   const metrics = [
     {label: t('输入 Tokens'), value: usageNumber(input), meta: t('含缓存 {tokens}', {tokens: usageCompact(cached)})},
     {label: t('输出 Tokens'), value: usageNumber(output), meta: t('已计入总消耗')},
@@ -290,6 +309,14 @@ function usageSummaryMarkup(data) {
       '<span>' + metric.label + '</span><strong>' + metric.value + '</strong><small>' + metric.meta + '</small>' +
     '</div>').join('') +
   '</section>';
+}
+
+function usageErrorMarkup() {
+  return '<div class="usage-state usage-error" role="alert">' +
+    '<strong>' + t('读取用量失败') + '</strong>' +
+    '<p>' + t('请确认后端正在运行，然后再试一次。') + '</p>' +
+    '<button type="button" class="primary" data-do="usage-retry">' + t('重试') + '</button>' +
+  '</div>';
 }
 
 function usagePageContent(data) {
@@ -312,14 +339,17 @@ function renderUsagePage() {
     return;
   }
   if (usagePageError || !usagePageData) {
-    body.innerHTML = '<div class="usage-state usage-error" role="alert">' +
-      '<strong>' + t('读取用量失败') + '</strong>' +
-      '<p>' + t('请确认后端正在运行，然后再试一次。') + '</p>' +
-      '<button type="button" class="primary" data-do="usage-retry">' + t('重试') + '</button>' +
-    '</div>';
+    body.innerHTML = usageErrorMarkup();
     return;
   }
-  body.innerHTML = usagePageContent(usagePageData);
+  try {
+    body.innerHTML = usagePageContent(usagePageData);
+  } catch (_) {
+    usagePageData = null;
+    usagePageError = true;
+    body.setAttribute('aria-busy', 'false');
+    body.innerHTML = usageErrorMarkup();
+  }
 }
 
 async function loadUsagePage() {
@@ -337,7 +367,7 @@ async function loadUsagePage() {
       !Array.isArray(result.data.daily) || !Array.isArray(result.data.models)) {
       throw new Error('invalid usage payload');
     }
-    usagePageData = result.data;
+    usagePageData = Object.assign({}, result.data, { models: usageModelList(result.data.models) });
     usagePageLoading = false;
   } catch (_) {
     if (request !== usagePageRequest) return;
@@ -386,25 +416,71 @@ function hideUsagePage() {
   return true;
 }
 
+function closeUsageFallback(router) {
+  hideUsagePage();
+  if (router && typeof router.replace === 'function') router.replace('#settings');
+  else if (typeof location !== 'undefined' && location.hash === '#usage') {
+    try { history.replaceState({page: 'settings'}, '', '#settings'); } catch (_) {}
+  }
+  if (typeof renderSettings === 'function') renderSettings();
+}
+
 function closeUsagePage() {
   const router = window.BudianRouter;
   const historyState = router ? router.state() : (typeof history !== 'undefined' && history ? history.state : null);
   if (historyState && historyState.page === 'usage' && historyState.fromApp === true) {
-    if (router && typeof router.back === 'function') router.back();
-    else history.back();
+    let backed = false;
+    if (router && typeof router.back === 'function') {
+      try { backed = router.back() !== false; } catch (_) { backed = false; }
+    } else if (typeof history !== 'undefined' && history && typeof history.back === 'function') {
+      try { history.back(); backed = true; } catch (_) { backed = false; }
+    }
+    if (!backed) {
+      closeUsageFallback(router);
+      return;
+    }
+    const stillOnUsage = () => {
+      const page = $('usagePage');
+      if (!page || page.hidden) return false;
+      if (router && typeof router.current === 'function') {
+        const route = router.current();
+        if (route && route.page && route.page !== 'usage') return false;
+      }
+      const state = router && typeof router.state === 'function'
+        ? router.state()
+        : (typeof history !== 'undefined' && history ? history.state : null);
+      if (state && state.page && state.page !== 'usage') return false;
+      return true;
+    };
+    let timer = 0;
+    const onPop = () => {
+      if (stillOnUsage()) return;
+      clearTimeout(timer);
+      if (typeof window !== 'undefined' && typeof window.removeEventListener === 'function') {
+        window.removeEventListener('popstate', onPop);
+      }
+    };
+    if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+      window.addEventListener('popstate', onPop);
+    }
+    timer = setTimeout(() => {
+      if (typeof window !== 'undefined' && typeof window.removeEventListener === 'function') {
+        window.removeEventListener('popstate', onPop);
+      }
+      if (stillOnUsage()) closeUsageFallback(router);
+    }, 0);
     return;
   }
   if (historyState && historyState.page === 'usage') {
-    hideUsagePage();
-    if (router && typeof router.replace === 'function') router.replace('#settings');
-    else if (location.hash === '#usage') history.replaceState({page: 'settings'}, '', '#settings');
-    if (typeof renderSettings === 'function') renderSettings();
+    closeUsageFallback(router);
     return;
   }
   hideUsagePage();
   if (location.hash === '#usage') {
     if (router && typeof router.replace === 'function') router.replace('#settings');
-    else history.replaceState({page: 'settings'}, '', '#settings');
+    else {
+      try { history.replaceState({page: 'settings'}, '', '#settings'); } catch (_) {}
+    }
   }
   if (typeof renderSettings === 'function') renderSettings();
 }

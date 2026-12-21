@@ -274,6 +274,33 @@ def goal_user_started(current: dict[str, Any] | None, text: Any) -> dict[str, An
 # -- goal tools ----------------------------------------------------------
 
 
+_MAX_PENDING_CONFIRMATIONS = 256
+
+
+def _goal_confirmation_key(
+    goal: dict[str, Any], reason: str | None = None,
+) -> tuple[str, str, str, str, str]:
+    """Identity/state snapshot that a pending confirmation is bound to."""
+    return (
+        str(goal.get("goal_id") or ""),
+        str(goal.get("text") or ""),
+        str(goal.get("status") or ""),
+        str(goal.get("reason") or ""),
+        "" if reason is None else str(reason),
+    )
+
+
+def _remember_confirmation(
+    pending: dict[str, tuple[str, str, str, str, str]],
+    run_id: str,
+    key: tuple[str, str, str, str, str],
+) -> None:
+    pending.pop(run_id, None)
+    pending[run_id] = key
+    while len(pending) > _MAX_PENDING_CONFIRMATIONS:
+        pending.pop(next(iter(pending)))
+
+
 class _GoalTool:
     """Shared helpers for event-sourced goal state."""
 
@@ -365,19 +392,22 @@ class CompleteGoalTool(_GoalTool):
     )
 
     def __init__(self) -> None:
-        self._pending_confirmations: set[str] = set()
+        self._pending_confirmations: dict[str, tuple[str, str, str, str, str]] = {}
 
     async def run(self, args: dict[str, Any], ctx: ToolContext) -> ToolResult:
         current = self._current_goal(ctx)
         if current is None:
+            self._pending_confirmations.pop(ctx.run_id, None)
             return self._no_goal()
         try:
             goal_completed(current)  # validate only; nothing is emitted yet
         except GoalStateError as exc:
+            self._pending_confirmations.pop(ctx.run_id, None)
             return ToolResult(str(exc), is_error=True)
 
-        if ctx.run_id not in self._pending_confirmations:
-            self._pending_confirmations.add(ctx.run_id)
+        key = _goal_confirmation_key(current)
+        if self._pending_confirmations.get(ctx.run_id) != key:
+            _remember_confirmation(self._pending_confirmations, ctx.run_id, key)
             return ToolResult(
                 f"需要确认：目标「{current.get('text', '')}」将标记为完成。\n"
                 "再次调用 complete_goal 之前，先做一次严格自查（不要凭印象）：\n"
@@ -389,7 +419,7 @@ class CompleteGoalTool(_GoalTool):
                 data={"needs_confirmation": True, "goal": dict(current)},
             )
 
-        self._pending_confirmations.discard(ctx.run_id)
+        self._pending_confirmations.pop(ctx.run_id, None)
         return self._apply(
             ctx,
             current,
@@ -413,21 +443,24 @@ class BlockGoalTool(_GoalTool):
     )
 
     def __init__(self) -> None:
-        self._pending_confirmations: set[str] = set()
+        self._pending_confirmations: dict[str, tuple[str, str, str, str, str]] = {}
 
     async def run(self, args: dict[str, Any], ctx: ToolContext) -> ToolResult:
 
         current = self._current_goal(ctx)
         if current is None:
+            self._pending_confirmations.pop(ctx.run_id, None)
             return self._no_goal()
         try:
             reason = str(args.get("reason") or "").strip()
             goal_blocked(current, reason)  # validate only; nothing is emitted yet
         except GoalStateError as exc:
+            self._pending_confirmations.pop(ctx.run_id, None)
             return ToolResult(str(exc), is_error=True)
 
-        if ctx.run_id not in self._pending_confirmations:
-            self._pending_confirmations.add(ctx.run_id)
+        key = _goal_confirmation_key(current, reason)
+        if self._pending_confirmations.get(ctx.run_id) != key:
+            _remember_confirmation(self._pending_confirmations, ctx.run_id, key)
             return ToolResult(
                 f"需要确认：目标「{current.get('text', '')}」将标记为受阻（原因：{reason}）。\n"
                 "再次调用 block_goal 之前，先做一次严格自查：\n"
@@ -439,7 +472,7 @@ class BlockGoalTool(_GoalTool):
                 data={"needs_confirmation": True, "goal": dict(current), "reason": reason},
             )
 
-        self._pending_confirmations.discard(ctx.run_id)
+        self._pending_confirmations.pop(ctx.run_id, None)
         return self._apply(
             ctx,
             current,

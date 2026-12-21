@@ -140,12 +140,61 @@ def test_appended_rules_are_id_scoped_and_win_the_cascade():
     # Every appended rule opens with #app > .sidebar, so it outranks the
     # legacy class-only .home-mode/.chat-mode and :root[data-theme] overrides
     # in ui.css/model-picker.css; no !important anywhere in the sheet.
-    for line in tail.splitlines():
-        stripped = line.strip()
-        if stripped.endswith("{") and not stripped.startswith(("@", "/*")):
-            assert stripped.startswith("#app > .sidebar"), stripped
+    def selectors(text: str) -> list[str]:
+        cleaned = re.sub(r"/\*.*?\*/", "", text, flags=re.S)
+        # _tail() starts at the marker inside the leading block comment.
+        first_brace = cleaned.find("{")
+        comment_end = cleaned.find("*/")
+        if comment_end != -1 and (first_brace == -1 or comment_end < first_brace):
+            cleaned = cleaned[comment_end + 2 :]
+        found: list[str] = []
+
+        def walk(start: int, end: int) -> None:
+            i = start
+            while i < end:
+                while i < end and cleaned[i] in " \t\r\n;":
+                    i += 1
+                if i >= end:
+                    break
+                brace = cleaned.find("{", i, end)
+                assert brace != -1, f"unbalanced CSS tail near: {cleaned[i:i+80]!r}"
+                prelude = cleaned[i:brace].strip()
+                depth = 1
+                quote: str | None = None
+                k = brace + 1
+                while k < end and depth:
+                    ch = cleaned[k]
+                    if quote:
+                        if ch == "\\":
+                            k += 2
+                            continue
+                        if ch == quote:
+                            quote = None
+                    elif ch in "'\"":
+                        quote = ch
+                    elif ch == "{":
+                        depth += 1
+                    elif ch == "}":
+                        depth -= 1
+                    k += 1
+                assert depth == 0, f"unclosed CSS block: {prelude!r}"
+                if prelude.startswith("@"):
+                    if prelude.startswith(("@media", "@supports", "@layer")):
+                        walk(brace + 1, k - 1)
+                else:
+                    found.append(prelude)
+                i = k
+
+        walk(0, len(cleaned))
+        return found
+
+    parsed = selectors(tail)
+    assert parsed, "appended sidebar tail contains no rules"
+    for selector in parsed:
+        for part in selector.split(","):
+            assert part.strip().startswith("#app > .sidebar"), selector
     assert "!important" not in css
-    assert ":root {" not in tail
+    assert re.search(r":root\s*\{", re.sub(r"/\*.*?\*/", "", tail, flags=re.S)) is None
 
     # The block is appended after the compact sidebar rules and the earlier
     # coarse-pointer block, so same-specificity rules resolve to the new ones.

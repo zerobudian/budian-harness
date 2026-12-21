@@ -13,6 +13,7 @@ import os
 import re
 import shutil
 import signal
+import ssl
 import subprocess
 import sys
 import tarfile
@@ -84,6 +85,8 @@ def run_git(
             ["git", "-C", str(repo), *args],
             capture_output=True,
             text=True,
+            encoding="utf-8",
+            errors="surrogateescape",
             timeout=timeout,
             env=env,
         )
@@ -91,13 +94,41 @@ def run_git(
         raise WorkerError("无法执行 Git 命令") from exc
 
 
-def git_ok(repo: Path, *args: str, timeout: float = 120.0) -> str:
+def git_ok(
+    repo: Path, *args: str, timeout: float = 120.0, strip: bool = True
+) -> str:
     result = run_git(repo, *args, timeout=timeout)
     if result.returncode != 0:
         detail = (result.stderr or result.stdout or "").strip().splitlines()
         message = detail[-1][:240] if detail else "Git 命令失败"
         raise WorkerError(message)
-    return result.stdout.strip()
+    return result.stdout.strip() if strip else result.stdout
+
+
+def split_nul_paths(text: str) -> list[str]:
+    if not text:
+        return []
+    parts = text.split("\0")
+    if parts and parts[-1] == "":
+        parts.pop()
+    return [part for part in parts if part]
+
+
+def parse_name_status_nul(text: str) -> list[tuple[str, str]]:
+    """Parse ``git diff -z --name-status --no-renames`` output."""
+
+    tokens = text.split("\0")
+    if tokens and tokens[-1] == "":
+        tokens.pop()
+    entries: list[tuple[str, str]] = []
+    index = 0
+    while index + 1 < len(tokens):
+        status = tokens[index]
+        path = tokens[index + 1]
+        index += 2
+        if status:
+            entries.append((status, path))
+    return entries
 
 
 def read_version(root: Path) -> str | None:
@@ -262,21 +293,37 @@ def verify_staged(root: Path, expected_version: str) -> None:
 def prepare_staged_files(repo: Path, staged_root: Path, old_commit: str, commit: str) -> list[str]:
     """Plan and verify worktree changes before stopping the backend."""
 
-    names = git_ok(repo, "diff", "--name-status", "--no-renames", old_commit, commit)
+    names = git_ok(
+        repo,
+        "-c",
+        "core.quotepath=false",
+        "diff",
+        "-z",
+        "--name-status",
+        "--no-renames",
+        old_commit,
+        commit,
+        strip=False,
+    )
     additions: list[str] = []
     deletions: list[str] = []
-    for line in names.splitlines():
-        if not line:
-            continue
-        parts = line.split("\t")
-        if len(parts) < 2:
-            continue
-        status, path = parts[0], parts[-1]
+    for status, path in parse_name_status_nul(names):
         if status.startswith("A"):
             additions.append(path)
         elif status.startswith("D"):
             deletions.append(path)
-    untracked = git_ok(repo, "ls-files", "--others", "--exclude-standard").splitlines()
+    untracked = split_nul_paths(
+        git_ok(
+            repo,
+            "-c",
+            "core.quotepath=false",
+            "ls-files",
+            "-z",
+            "--others",
+            "--exclude-standard",
+            strip=False,
+        )
+    )
     conflicts = sorted(set(additions) & set(untracked))
     if conflicts:
         raise WorkerError(f"未跟踪文件与更新内容冲突：{conflicts[0]}")
@@ -325,10 +372,20 @@ def cleanup_applied_files(repo: Path, old_commit: str, commit: str) -> None:
     """Remove target-only paths when Git HEAD never reached ``commit``."""
 
     additions = git_ok(
-        repo, "diff", "--name-only", "--diff-filter=A", "--no-renames", old_commit, commit
-    ).splitlines()
+        repo,
+        "-c",
+        "core.quotepath=false",
+        "diff",
+        "-z",
+        "--name-only",
+        "--diff-filter=A",
+        "--no-renames",
+        old_commit,
+        commit,
+        strip=False,
+    )
     root = repo.resolve()
-    for relative in additions:
+    for relative in split_nul_paths(additions):
         target = (root / relative).resolve()
         if target.is_relative_to(root) and (target.is_file() or target.is_symlink()):
             try:
@@ -386,18 +443,38 @@ def start_backend(
         )
 
 
-def health_ok(url: str, timeout: float = 2.0) -> bool:
+def _health_ssl_context(url: str, ca_file: Path | None) -> ssl.SSLContext | None:
+    if urlsplit(url).scheme != "https":
+        return None
+    if ca_file is not None:
+        try:
+            if Path(ca_file).is_file():
+                return ssl.create_default_context(cafile=str(ca_file))
+        except OSError:
+            pass
+    return ssl.create_default_context()
+
+
+def health_ok(
+    url: str, timeout: float = 2.0, *, ca_file: Path | None = None
+) -> bool:
     try:
-        with urllib.request.urlopen(url, timeout=timeout) as response:
+        context = _health_ssl_context(url, ca_file)
+        kwargs: dict[str, Any] = {"timeout": timeout}
+        if context is not None:
+            kwargs["context"] = context
+        with urllib.request.urlopen(url, **kwargs) as response:
             return response.status == 200
     except Exception:
         return False
 
 
-def wait_health(url: str, timeout: float = 45.0) -> bool:
+def wait_health(
+    url: str, timeout: float = 45.0, *, ca_file: Path | None = None
+) -> bool:
     deadline = time.time() + timeout
     while time.time() < deadline:
-        if health_ok(url):
+        if health_ok(url, ca_file=ca_file):
             return True
         time.sleep(0.5)
     return False
@@ -503,15 +580,22 @@ def main() -> int:
             message="更新已应用，正在重启服务…",
         )
         new_backend = start_backend(restart_argv, repo, data_dir)
-        if not wait_health(args.health_url, timeout=45.0):
+        ca_file = data_dir / "tls" / "lan-ca.crt"
+        if not wait_health(args.health_url, timeout=45.0, ca_file=ca_file):
             raise WorkerError("新版本后端启动失败")
+        completed_version = read_version(repo)
+        completion: dict[str, Any] = {
+            "state": "completed",
+            "message": "更新完成",
+            "error": None,
+            "rolled_back": False,
+            "new_backend_pid": new_backend.pid,
+        }
+        if completed_version is not None:
+            completion["current_version"] = completed_version
         write_status(
             data_dir,
-            state="completed",
-            message="更新完成",
-            error=None,
-            rolled_back=False,
-            new_backend_pid=new_backend.pid,
+            **completion,
         )
         return 0
     except Exception as exc:
@@ -527,13 +611,14 @@ def main() -> int:
         if stop_attempted:
             if new_backend is not None:
                 kill_process(new_backend.pid)
-            if not health_ok(args.health_url):
+            ca_file = data_dir / "tls" / "lan-ca.crt"
+            if not health_ok(args.health_url, ca_file=ca_file):
                 try:
                     old_pid = args.backend_pid
                     if pid_alive(old_pid):
                         stop_backend(old_pid)
                     start_backend(json.loads(args.restart_argv), repo, data_dir)
-                    if wait_health(args.health_url, timeout=45.0):
+                    if wait_health(args.health_url, timeout=45.0, ca_file=ca_file):
                         message += "；已恢复旧版本服务"
                     else:
                         message += "；旧版本服务启动失败"

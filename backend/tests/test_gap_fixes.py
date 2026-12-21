@@ -224,26 +224,75 @@ def test_large_tool_output_is_externalized_with_receipt(tmp_path: Path):
         assert "Z" * 300_000 in path.read_text(encoding="utf-8")
 
 
-def test_broadcast_wakes_idle_children(client):
-    """PRD §7：@all 对不在运行的子代理也应唤醒（修复前直接跳过）。"""
+def test_broadcast_wakes_idle_children(tmp_path):
+    """PRD §7：@all 对不在运行的 idle 子代理也应唤醒并真正跑一轮模型。"""
     import asyncio
-    session = client.post("/api/sessions", json={
-        "title": "broadcast", "workspace": str(Path.cwd()), "mode": "full",
-    }).json()
-    sid = session["id"]
-    spawned = []
+
+    from budian_harness.config import Settings
+    from budian_harness.runtime import Runtime
+
+    class BroadcastCapture:
+        name = "broadcast-capture"
+
+        def __init__(self):
+            self.requests: list[ChatRequest] = []
+
+        async def stream(self, request: ChatRequest):
+            self.requests.append(request)
+            yield Chunk(type="text", text="收到公共消息")
+            yield Chunk(type="done")
+
+    store = EventStore(tmp_path / "h.sqlite3")
+    provider = BroadcastCapture()
+    settings = Settings(
+        data_dir=tmp_path / "data", provider="mock", serve_ui=False,
+        goal_auto_continue=False,
+    )
+    runtime = Runtime(store, provider, settings, default_model="m", model_contexts={"m": 100_000})
+    parent_id = store.create_session(
+        title="broadcast", workspace=str(tmp_path), mode="full",
+    )["id"]
+    idle_children = []
     for index in range(2):
-        record = asyncio.run(client.app.state.runtime.spawn_agent(
-            sid, name=f"空闲代理{index}", description="测试广播唤醒", prompt=f"任务{index}", permission="read-only",
-        ))
-        spawned.append(record)
-    # 等两个子代理跑完（mock 立即回复），进入 idle/完成态
-    deadline = time.time() + 10
-    while time.time() < deadline:
-        events = client.get(f"/api/sessions/{sid}/events").json()["events"]
-        if sum(1 for e in events if e["type"] == "agent.completed") >= 2:
-            break
-        time.sleep(0.1)
-    # 广播：已结束的不可唤醒（不计入），但流程不应报错
-    result = asyncio.run(client.app.state.runtime.broadcast_agent_message(sid, "公共消息"))
-    assert isinstance(result, int) and result >= 0
+        child = store.create_session(
+            title=f"空闲代理{index}", workspace=str(tmp_path), model="m", mode="full",
+            parent_session_id=parent_id, agent_name=f"空闲代理{index}",
+            agent_permission="read-only", agent_status="idle",
+        )
+        idle_children.append(child)
+    finished = store.create_session(
+        title="已结束代理", workspace=str(tmp_path), model="m", mode="full",
+        parent_session_id=parent_id, agent_name="已结束代理",
+        agent_permission="read-only", agent_status="completed",
+    )
+
+    async def main():
+        try:
+            count = await runtime.broadcast_agent_message(parent_id, "公共消息")
+            assert count == 2, "两个 idle 子代理都应计入广播唤醒"
+            deadline = asyncio.get_running_loop().time() + 5
+            while asyncio.get_running_loop().time() < deadline:
+                done = all(
+                    any(e["type"] == "run.completed" for e in store.all_events(child["id"]))
+                    for child in idle_children
+                )
+                if done:
+                    break
+                await asyncio.sleep(0.01)
+            for child in idle_children:
+                events = store.all_events(child["id"])
+                assert any(e["type"] == "run.completed" for e in events), "idle 子代理应被 @all 唤醒"
+                requests = [r for r in provider.requests if r.session_id == child["id"]]
+                assert requests, "被唤醒的子代理应真正调用模型"
+                assert any(
+                    "公共消息" in str(m.content)
+                    for m in requests[0].messages if m.role == "user"
+                )
+            assert not any(e["type"] == "run.started" for e in store.all_events(finished["id"]))
+            broadcast = store.latest_event(parent_id, "agent.broadcast")
+            assert broadcast["data"]["count"] == 2
+            assert broadcast["data"]["parent_woken"] is False
+        finally:
+            await runtime.shutdown()
+
+    asyncio.run(main())

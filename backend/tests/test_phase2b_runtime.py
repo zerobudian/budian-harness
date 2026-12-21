@@ -63,10 +63,14 @@ async def test_m5_manual_compact_measures_truncated_summary(tmp_path):
     try:
         result = await runtime.compact_session(sid, "m1")
         assert result["triggered"] is True, result
-        assert result["reason"] if "reason" in result else True
+        assert result.get("reason") is None, result
+        assert result["event_id"]
+        assert result["summary_source"] in {"deterministic", "model"}
+        assert result["compacted_events"] > 0
         assert result["after_tokens"] < result["before_tokens"]
         event = store.latest_event(sid, "context.compacted")
         assert event is not None
+        assert event["id"] == result["event_id"]
         data = event["data"]
         assert len(data["summary"]) <= 6000
         assert data["after_tokens"] < data["before_tokens"]

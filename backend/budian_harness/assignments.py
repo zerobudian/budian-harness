@@ -45,6 +45,7 @@ import json
 import math
 import mimetypes
 import sqlite3
+import threading
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -88,6 +89,7 @@ _IGNORED_SCHEMA_ANNOTATIONS = frozenset(
     {"$schema", "$id", "title", "description", "default", "examples"}
 )
 _DELIVERABLE_FIELDS = ("id", "path", "name", "title", "description", "size", "mime")
+_MERGE_LOCK = threading.Lock()
 
 
 class AssignmentError(Exception):
@@ -175,13 +177,21 @@ def _matches_type(value: Any, type_name: str) -> bool:
     if type_name == "string":
         return isinstance(value, str)
     if type_name == "number":
-        return (
-            isinstance(value, (int, float))
-            and not isinstance(value, bool)
-            and math.isfinite(value)
-        )
+        if isinstance(value, bool):
+            return False
+        if isinstance(value, int):
+            try:
+                float(value)
+            except OverflowError:
+                return False
+            return True
+        return isinstance(value, float) and math.isfinite(value)
     if type_name == "integer":
         if type(value) is int:
+            try:
+                float(value)
+            except OverflowError:
+                return False
             return True
         return (
             isinstance(value, float)
@@ -412,7 +422,7 @@ def _make_review(
             data["feedback"] = note
     else:
         data = dict(review)
-        data.setdefault("decision", decision)
+        data["decision"] = decision
         if note and "note" not in data:
             data["note"] = note
     _require_json_serializable(data, "invalid_review", "review 必须可 JSON 序列化")
@@ -932,15 +942,40 @@ class AssignmentService:
         return items
 
     def deliverables_from_events(
-        self, session_id: str, *, limit: int = 500
+        self, session_id: str, *, limit: int | None = None
     ) -> list[dict[str, Any]]:
         """Collect present-compatible items from deliverables.presented events."""
-        events = self.store.events_of_type(
-            session_id, "deliverables.presented", limit=max(1, min(int(limit), 2000))
-        )
+        if limit is None:
+            conn = self._open()
+            try:
+                rows = conn.execute(
+                    "SELECT id, session_id, seq, type, data, created_at FROM events "
+                    "WHERE session_id=? AND type=? ORDER BY seq ASC",
+                    (session_id, "deliverables.presented"),
+                ).fetchall()
+            finally:
+                conn.close()
+            events: list[dict[str, Any]] = []
+            for row in rows:
+                item = dict(row)
+                try:
+                    item["data"] = json.loads(item["data"])
+                except (TypeError, ValueError):
+                    item["data"] = {}
+                events.append(item)
+        else:
+            events = list(
+                reversed(
+                    self.store.events_of_type(
+                        session_id,
+                        "deliverables.presented",
+                        limit=max(1, min(int(limit), 2000)),
+                    )
+                )
+            )
         by_path: dict[str, dict[str, Any]] = {}
         order: list[str] = []
-        for event in reversed(events):  # chronological order
+        for event in events:  # chronological order
             data = event.get("data")
             if not isinstance(data, dict):
                 continue
@@ -987,6 +1022,22 @@ class AssignmentService:
                     raise AssignmentError(
                         "invalid_deliverable", "交付物缺少 path", 400
                     )
+                if (
+                    "title" in entry
+                    and entry["title"] is not None
+                    and not isinstance(entry["title"], str)
+                ):
+                    raise AssignmentError(
+                        "invalid_deliverable", "交付物 title 必须是字符串", 400
+                    )
+                if (
+                    "description" in entry
+                    and entry["description"] is not None
+                    and not isinstance(entry["description"], str)
+                ):
+                    raise AssignmentError(
+                        "invalid_deliverable", "交付物 description 必须是字符串", 400
+                    )
                 existing = all(field in entry for field in _DELIVERABLE_FIELDS)
                 if existing:
                     if not isinstance(entry.get("id"), str) or not entry["id"]:
@@ -1007,7 +1058,43 @@ class AssignmentService:
                         raise AssignmentError(
                             "invalid_deliverable", "交付物 mime 必须是字符串", 400
                         )
+                    if (
+                        not isinstance(entry.get("title"), str)
+                        or not entry["title"].strip()
+                    ):
+                        raise AssignmentError(
+                            "invalid_deliverable", "交付物 title 必须是非空字符串", 400
+                        )
+                    if not isinstance(entry.get("description"), str):
+                        raise AssignmentError(
+                            "invalid_deliverable", "交付物 description 必须是字符串", 400
+                        )
+                    canonical = self.deliverable_from_file(
+                        child_session_id,
+                        path,
+                        title=entry.get("title"),
+                        description=entry.get("description"),
+                    )
+                    if entry["name"] != canonical["name"]:
+                        raise AssignmentError(
+                            "invalid_deliverable",
+                            "交付物 name 与工作区文件不一致",
+                            400,
+                        )
+                    if entry["size"] != canonical["size"] or entry["size"] < 0:
+                        raise AssignmentError(
+                            "invalid_deliverable",
+                            "交付物 size 与工作区文件不一致",
+                            400,
+                        )
+                    if not entry["mime"] or entry["mime"] != canonical["mime"]:
+                        raise AssignmentError(
+                            "invalid_deliverable",
+                            "交付物 mime 与工作区文件不一致",
+                            400,
+                        )
                     item = dict(entry)
+                    item["path"] = canonical["path"]
                     _require_json_serializable(
                         item, "invalid_deliverable", "交付物必须可 JSON 序列化"
                     )
@@ -1248,6 +1335,10 @@ class AssignmentService:
 
     # -- merge -------------------------------------------------------------
     def merge(self, assignment_id: str) -> dict[str, Any]:
+        with _MERGE_LOCK:
+            return self._merge_locked(assignment_id)
+
+    def _merge_locked(self, assignment_id: str) -> dict[str, Any]:
         assignment = self.get(assignment_id)
         if assignment["state"] != "accepted":
             raise AssignmentError(
@@ -1309,11 +1400,23 @@ class AssignmentService:
         conn = self._open()
         try:
             with conn:
-                conn.execute(
+                cursor = conn.execute(
                     "UPDATE assignments SET merged_at=?, merge_result=?, "
-                    "state='accepted', updated_at=? WHERE id=? AND state='accepted'",
+                    "state='accepted', updated_at=? "
+                    "WHERE id=? AND state='accepted' AND merged_at IS NULL",
                     (now, _dumps(merge_result), now, assignment_id),
                 )
+                if cursor.rowcount != 1:
+                    raise AssignmentError(
+                        "merge_conflict",
+                        "assignment 已合并或状态已变化，未重复应用合并",
+                        409,
+                        details={
+                            "assignment_id": assignment_id,
+                            "state": assignment["state"],
+                            "target": "merged",
+                        },
+                    )
         finally:
             conn.close()
 
