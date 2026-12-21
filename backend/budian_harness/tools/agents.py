@@ -16,13 +16,9 @@ class SpawnAgentTool:
     spec = ToolSpec(
         name="spawn_agent",
         description=(
-            "后台启动子代理并立即返回：子代理有名字、职责、任务与权限；最多同时 8 个，完成会通知。"
-            "主动使用时机：代码库探索、独立模块实现、问题诊断、测试、审计、资料检索等可并行的工作。"
-            "Ultra Agents Team 派发必须给全五要素：background（背景）、role（角色）、context（所需上下文）、"
-            "prompt（干活内容）、delivery_conditions（交付条件）；权限按需 read-only/full；写范围不要重叠。"
-            "子代理是所负责范围的监工与门控，可在深度/并发上限内自组队；子代理报告不等于验收，"
-            "父代理需用 accept_assignment 或 rework_assignment 验收。"
-            "派发后主代理继续推进，不要空等。简单单文件任务直接做，不为派发而派发。"
+            "后台启动子代理并立即返回；最多同时 8 个，完成会通知。"
+            "主动使用时机：代码库探索、独立实现、问题诊断、测试、审计、资料检索等可并行工作；写范围不要重叠；"
+            "报告需用 accept_assignment 或 rework_assignment 验收。"
         ),
         parameters={
             "type": "object",

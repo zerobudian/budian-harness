@@ -17,6 +17,16 @@ DATA_READ_SUBDIRS = ("uploads", "tool-outputs")
 AnyPath = str | Path
 
 
+def _collapse_leading_slashes(path: AnyPath) -> Path:
+    """Treat ``//x`` as ``/x`` for policy checks (POSIX may preserve ``//``)."""
+
+    target = Path(path)
+    text = str(target)
+    if text.startswith("//"):
+        return Path("/" + text.lstrip("/"))
+    return target
+
+
 def _resolve(path: AnyPath) -> Path:
     try:
         return Path(path).expanduser().resolve()
@@ -25,7 +35,7 @@ def _resolve(path: AnyPath) -> Path:
 
 
 def _is_pseudo_fs_resolved(target: Path) -> bool:
-    parts = target.parts
+    parts = _collapse_leading_slashes(target).parts
     return len(parts) > 1 and parts[0] == "/" and parts[1] in PSEUDO_FS_ROOTS
 
 
@@ -42,6 +52,8 @@ def is_pseudo_fs(path: AnyPath) -> bool:
 
 
 def _is_under_resolved(target: Path, base: Path) -> bool:
+    target = _collapse_leading_slashes(target)
+    base = _collapse_leading_slashes(base)
     return target == base or base in target.parents
 
 
@@ -116,6 +128,16 @@ _CREDENTIAL_PATH_SEQUENCES: tuple[tuple[str, ...], ...] = (
     ("library", "keychains"),
     ("library", "cookies"),
 )
+
+# System credential stores: never auto-allow via the read-only shell whitelist
+# or treat as ordinary readable files without an explicit human approval.
+SYSTEM_SENSITIVE_PATHS = frozenset({
+    "/etc/shadow",
+    "/etc/gshadow",
+    "/etc/sudoers",
+    "/etc/security/opasswd",
+})
+SYSTEM_SENSITIVE_PREFIXES = ("/etc/sudoers.d/",)
 
 _CREDENTIAL_BASENAMES = frozenset({
     ".netrc",
@@ -201,6 +223,12 @@ def _contains_sequence(parts: tuple[str, ...], sequence: tuple[str, ...]) -> boo
 def is_credential_path_resolved(target: Path, *, home: Path | None = None) -> bool:
     """Policy check for an already canonical target path (and resolved home)."""
 
+    target = _collapse_leading_slashes(target)
+    normalized = str(target)
+    if normalized in SYSTEM_SENSITIVE_PATHS or any(
+        normalized.startswith(prefix) for prefix in SYSTEM_SENSITIVE_PREFIXES
+    ):
+        return True
     parts = tuple(part.lower() for part in target.parts)
     if any(part in _CREDENTIAL_DIR_PARTS for part in parts):
         return True

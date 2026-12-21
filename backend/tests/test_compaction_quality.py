@@ -3,7 +3,7 @@
 构造带已知事实的合成历史（goal/plan/file.changed/30 对用户-助手标记句/
 20 条 30KB 工具结果/思考时长），强制触发压缩，然后量化验收：
 1. 压缩率：after_tokens 明显小于 before_tokens（阈值 0.6）；
-2. 恢复准确率：摘要保留较早用户轮和最近 12 条旧助手结论，最近 4 轮原文
+2. 恢复准确率：摘要保留旧消息 trace 与关键状态，最近 4 轮原文
    留在 messages（不重复塞进摘要）；
    goal/plan/文件 +N/−N/思考时长在摘要里可回读；
 3. 被截断的工具结果带 [trace:] 可回读标记。
@@ -68,13 +68,15 @@ def test_compaction_ratio_and_recovery_accuracy():
     print(f"before={result.before_tokens} after={result.after_tokens} ratio={ratio:.3f}")
     assert ratio < 0.6, f"压缩率不足：ratio={ratio:.3f}"
 
-    # --- 2) 恢复准确率：旧历史在摘要，最近 4 轮原文在 messages ---
+    # --- 2) 恢复准确率：旧消息只留 trace，最近 4 轮原文在 messages ---
     projected = result.summary
     recent_start = TURNS - 4
     for index in range(recent_start):
-        assert f"MARK-U-{index:02d}" in projected, f"用户第 {index} 轮句子丢失"
+        assert f"MARK-U-{index:02d}" not in projected, f"旧用户第 {index} 轮原文不应永久注入摘要"
     for index in range(TURNS - 12, recent_start):
-        assert f"MARK-A-{index:02d}" in projected, f"助手第 {index} 轮结论丢失"
+        assert f"MARK-A-{index:02d}" not in projected, f"旧助手第 {index} 轮原文不应永久注入摘要"
+    for trace_id in ("u1", "u26", "a1", "a26"):
+        assert f"[trace:{trace_id}]" in projected, trace_id
     contents = [str(message.get("content", "")) for message in result.messages]
     for index in range(recent_start, TURNS):
         assert f"MARK-U-{index:02d}" not in projected
@@ -145,7 +147,8 @@ def test_summary_keeps_assistant_conclusion_but_not_large_metadata():
     )
     assert result.triggered is True
     summary = result.summary
-    assert "永久结论" in summary and "a1" in summary
+    assert "永久结论" not in summary
+    assert "[trace:a1]" in summary
     assert "call_1:read_file" in summary
     assert "thinking_ms=321" in summary
     assert "SECRET-STATE" not in summary

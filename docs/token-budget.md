@@ -4,6 +4,26 @@
 范围：`backend/budian_harness/tools/` 下 `browser.py`、`directives.py`、`agents.py`、`ask.py`、
 `files.py`、`state.py`、`history.py`、`skill.py` 的工具/参数描述文本。
 
+## 2026-12-21 当前实测（43 工具，取代下文 33 工具旧口径）
+
+本轮再次精简 `browser`、`update_directives`、`update_experience`、`web_fetch`、
+`check_harness_update`、`spawn_agent` 六个较长描述，保留全部核心使用限制与契约，
+仅删重复表述；收尾时恢复测试要求的「保留已记录的用户偏好/小习惯」和
+「主动使用时机」原句。按 `runtime._tool_specs()` + `json.dumps(..., ensure_ascii=False)` 实测：
+
+| 指标 | 本次精简前 | 本次精简后 |
+|---|---:|---:|
+| 工具数（不含按需 MCP） | 43 | 43 |
+| 工具描述字符 / UTF-8 字节 | 2,995 / 6,721 | **2,792 / 6,174** |
+| schema 序列化 UTF-8 字节 | 23,296 | **22,747** |
+| 整包估算 token（`context.estimate_tokens`） | — | **5,272** |
+
+- 本次描述净减 **203 字符 / 547 B**，schema 净减 **549 B**；时间只影响固定前缀，
+  未改任何 `required`/`enum`/`minimum`/`maximum` 等 JSON Schema 结构字段。
+- 与下表历史数字不是同一工具集合：下表是 2026-12-12 的 33 工具基线，之后新增了多个工具，
+  不能把 14,703 B 与当前 22,747 B 直接比较；当前以本节实测为准。
+- `update_directives` 测试要求的偏好/撤回/不复述原话/不记进度等关键句全部保留。
+
 ## 1. 结论
 
 | 指标 | 精简前 | 精简后 | 变化 |
@@ -137,9 +157,20 @@ schema 的固定节省。收益的可靠证据是第 1 节对同一组 spec 的�
 
 回退方式：`git revert` 本次提交即可整体恢复描述文本；本次改动不涉及逻辑、schema 结构或测试。
 
-## 会话交接：原轨迹不进上下文（2026-12-13）
+## 会话交接：原轨迹不进上下文（2026-12-13，已被 2026-12-21 口径补充）
 
-旧机制在压缩时保留最近 4 轮原文；新机制改为**原轨迹不保留**，重建后的模型上下文由三部分组成：
+> 2026-12-21 起：压缩点之前的确定性摘要不再携带用户/助手/工具原文或片段，只保留
+> trace 指针与状态/元数据；原文永久留在事件库，可用 `read_history` 按 trace 回读。
+> 模型重写只接收旧摘要 + 上次压缩点之后的新轨迹 delta，失败时与旧摘要做确定性合并；
+> 固定五章节与 `# Session handoff` 头部在截断/合并时保留；无撤回却清空已有
+> Constraints 的重写会被拒绝。压缩点之后最近未压缩的轮次仍按原逻辑逐字重放。
+> 历史注入也会去重旧 `<context-reminder>`；变化时只保留最新一条 reminder，
+> rebuild 已冻结进 system 的 directives/experience 不再在尾部重复。详见
+> `docs/round3-efficiency-quality-report.md` 与 `tests/test_summary_memory.py`、
+> `tests/test_directives.py`、`tests/test_experience_memory.py`、`tests/test_prefix_cache.py`。
+
+以下保留 2026-12-13 阶段的历史描述（其中的“保留最近 4 轮原文”已不再是当前实现）：
+旧机制在压缩时保留最近 4 轮原文；当时改为**原轨迹不保留**，重建后的模型上下文由三部分组成：
 
 1. **用户需求** — 用户消息逐字保留（上限 2,600 字符，从最新往回取），带 `[trace:事件ID]`；
 2. **助手结论 + 经验** — 最近 12 条助手结论（各 200 字符）与 20 条工具产出片段（各 140 字符），都带 trace；

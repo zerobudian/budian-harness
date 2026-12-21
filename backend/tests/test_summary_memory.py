@@ -16,6 +16,8 @@ from budian_harness.summary_memory import (
     SummaryDraft,
     build_rewrite_messages,
     clean_summary,
+    merge_summary_fallback,
+    rewrite_drops_constraints,
 )
 
 
@@ -86,6 +88,10 @@ def test_rewrite_messages_are_english_and_replace_not_append():
     for heading in SUMMARY_SECTION_HEADINGS:
         assert f"## {heading}" in system
     assert "Recent turns after the compaction boundary are preserved verbatim" in system
+    assert "never drop a user preference" in system
+    assert "even tiny or mentioned once" in system
+    assert "If a durable user preference is not yet recorded there" in system
+    assert "evidence-backed" in system
     assert "## Previous summary\nPREVIOUS" in user
     assert "## New trajectory digest" in user and "NEW DIGEST" in user
     assert "Output the complete rewritten handoff summary in English." in user
@@ -97,6 +103,38 @@ def test_rewrite_messages_are_english_and_replace_not_append():
     assert clean_summary(
         _templated_summary("OK"), require_template=True,
     ) is not None
+
+
+def test_summary_composition_keeps_preamble_constraints_and_fallback():
+    preamble = "# Session handoff — test\n\nStable handoff note."
+    previous = (
+        preamble
+        + "\n\n## Decisions\n- " + "决定" * 120
+        + "\n\n## Files changed\n- a.py\n"
+        + "## Current task and remaining work\n- finish tests\n"
+        + "## Constraints and pitfalls\n- 用户要求：回答中文；不要删除旧偏好\n"
+        + "## Key commands\n- pytest\n"
+    )
+    clipped = clean_summary(previous, limit=420, require_template=True)
+    assert clipped is not None
+    assert preamble in clipped
+    for heading in SUMMARY_SECTION_HEADINGS:
+        assert f"## {heading}" in clipped
+    assert len(clipped) <= 420
+
+    fallback = merge_summary_fallback(previous, _templated_summary("NEW"), limit=900)
+    assert preamble in fallback
+    assert "用户要求：回答中文" in fallback
+    assert "NEW" in fallback
+    assert all(f"## {heading}" in fallback for heading in SUMMARY_SECTION_HEADINGS)
+
+    cleared = _templated_summary("NEW")
+    assert rewrite_drops_constraints(previous, cleared, "updated code and tests") is True
+    assert rewrite_drops_constraints(
+        previous, cleared, "用户说撤回之前的偏好",
+    ) is False
+    kept = previous.replace("不要删除旧偏好", "保留用户偏好")
+    assert rewrite_drops_constraints(previous, kept, "updated code") is False
 
 
 @pytest.mark.asyncio

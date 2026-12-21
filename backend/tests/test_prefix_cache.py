@@ -100,6 +100,12 @@ async def test_system_bytes_stable_and_reminder_changes_only_on_goal_update(tmp_
         assert "Current goal (pinned)" in reminder
         assert "交付前缀缓存改造" in reminder
         assert "Current goal" not in _system(third)
+        third_reminders = [
+            message for message in third.messages
+            if message.role == "user"
+            and "<context-reminder>" in str(message.content)
+        ]
+        assert len(third_reminders) == 1
         assert len([
             event for event in store.all_events(sid)
             if event["type"] == "context.reminder"

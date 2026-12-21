@@ -372,7 +372,10 @@ class EventStore:
                 conn.execute("UPDATE sessions SET updated_at=? WHERE id=?", (created_at, session_id))
                 conn.execute("COMMIT")
             except Exception:
-                conn.execute("ROLLBACK")
+                try:
+                    conn.rollback()
+                except Exception:
+                    pass
                 raise
             finally:
                 conn.close()
@@ -453,7 +456,10 @@ class EventStore:
                 saved_checkpoint = _write_checkpoint(conn, **checkpoint)
                 conn.execute("COMMIT")
             except Exception:
-                conn.execute("ROLLBACK")
+                try:
+                    conn.rollback()
+                except Exception:
+                    pass
                 raise
             finally:
                 conn.close()

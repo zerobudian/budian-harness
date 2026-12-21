@@ -15,7 +15,12 @@ from typing import Any, Callable
 from .approval_rules import classify as classify_by_rule
 from . import checkpoints as ckpt
 from .config import Settings
-from .context import compact_events, estimate_tokens, summarize_trajectory
+from .context import (
+    PINNED_IN_SUMMARY_TYPES,
+    compact_events,
+    estimate_tokens,
+    summarize_trajectory,
+)
 from .directives import (
     EVENT_TYPE as DIRECTIVES_EVENT,
     from_event as directives_from_event,
@@ -56,6 +61,8 @@ from .summary_memory import (
     SummaryDraft,
     build_rewrite_messages,
     clean_summary,
+    merge_summary_fallback,
+    rewrite_drops_constraints,
 )
 from .workspaces import WorkspaceError, WorkspaceService
 from .worktrees import WorktreeManager
@@ -1126,6 +1133,8 @@ class Runtime:
             data = event.get("data") if isinstance(event.get("data"), dict) else {}
             if data.get("command_result"):
                 continue
+            if data.get("synthetic") or data.get("injection"):
+                continue
             text = data.get("text")
             if isinstance(text, str) and text.strip():
                 return event
@@ -1187,6 +1196,57 @@ class Runtime:
             )
         return digest
 
+    @staticmethod
+    def _compaction_delta_events(
+        events: list[dict[str, Any]],
+        *,
+        previous_replay_after_seq: int,
+        boundary_seq: int | None,
+    ) -> list[dict[str, Any]]:
+        """Events newly covered by this compaction (excluding already summarized).
+
+        ``previous_replay_after_seq`` is the prior marker's replay point: events
+        after it are either still-kept turns now being compacted or brand-new
+        events.  Events before the new boundary are summarized; pinned
+        goal/plan/file state after it is included too because it is not replayed
+        as a message.
+        """
+
+        low = max(0, int(previous_replay_after_seq or 0))
+        delta: list[dict[str, Any]] = []
+        for event in events:
+            if event.get("type") == "context.compacted":
+                continue
+            seq = event.get("seq")
+            if isinstance(seq, int):
+                if seq <= low:
+                    continue
+                if (
+                    boundary_seq is not None
+                    and seq >= boundary_seq
+                    and event.get("type") not in PINNED_IN_SUMMARY_TYPES
+                ):
+                    continue
+            delta.append(event)
+        return delta
+
+    @classmethod
+    def _rewrite_digest(
+        cls,
+        events: list[dict[str, Any]],
+        *,
+        previous_replay_after_seq: int | None,
+        boundary_seq: int | None,
+    ) -> str:
+        delta = cls._compaction_delta_events(
+            events,
+            previous_replay_after_seq=int(previous_replay_after_seq or 0),
+            boundary_seq=boundary_seq,
+        )
+        if not delta:
+            return ""
+        return summarize_trajectory(delta)
+
     async def _generate_summary(
         self,
         session_id: str,
@@ -1239,11 +1299,18 @@ class Runtime:
                     parts.append(chunk.text)
         except Exception:
             return None
-        return clean_summary(
+        cleaned = clean_summary(
             "".join(parts),
             limit=self.COMPACTION_SUMMARY_CHARS,
             require_template=True,
         )
+        if cleaned is None:
+            return None
+        if previous_summary and rewrite_drops_constraints(
+            previous_summary, cleaned, digest,
+        ):
+            return None
+        return cleaned
 
     def _append_model_compaction(
         self,
@@ -1329,15 +1396,13 @@ class Runtime:
         else:
             boundary_seq = None
             replay_after_seq = self.store.last_event_seq(session_id)
-        digest = self._compaction_digest(
-            events, deterministic_digest, active_event, boundary_seq,
-        )
         kept_items, _ = self.store.provider_messages_since(
             session_id, replay_after_seq, include_reminders=True,
         )
         active_data = (active_event or {}).get("data") if isinstance((active_event or {}).get("data"), dict) else {}
         previous_id = None
         previous_summary = ""
+        previous_replay_after_seq = 0
         for item in self.store.events_of_type(session_id, "context.compacted", limit=200):
             if item.get("id") == event_id:
                 continue
@@ -1345,7 +1410,24 @@ class Runtime:
             if str(item_data.get("summary") or ""):
                 previous_id = str(item.get("id") or "") or None
                 previous_summary = str(item_data.get("summary") or "")
+                previous_replay_after_seq = int(item_data.get("replay_after_seq") or 0)
                 break
+        digest = self._rewrite_digest(
+            events,
+            previous_replay_after_seq=previous_replay_after_seq,
+            boundary_seq=boundary_seq,
+        )
+        if not digest:
+            self._publish_compaction_event(session_id, "context.compaction_finished", {
+                "ok": True,
+                "fallback": True,
+                "manual": False,
+                "reason": "no_new_trajectory",
+                "event_id": event_id,
+                "before_tokens": int(data.get("before_tokens") or 0),
+                "after_tokens": int(data.get("after_tokens") or 0),
+            })
+            return False
         before_tokens = int(data.get("before_tokens") or 0)
         deterministic_after = int(data.get("after_tokens") or 0)
         self._publish_compaction_event(session_id, "context.compacting", {
@@ -1530,15 +1612,24 @@ class Runtime:
             raw_events = self.store.all_events(session_id)
             events = [event for event in raw_events if event.get("type") != "context.compacted"]
             # 首次重建：原轨迹全部折进交接摘要；再次重建：只重放上次重建点之后的新轨迹。
+            previous_replay_after_seq = (
+                int(compaction_data.get("replay_after_seq") or 0)
+                if compaction_summary and compaction_seq
+                else None
+            )
             result = compact_events(
                 events,
                 context_limit=limit,
                 threshold=0.0,
-                rebuild_after_seq=compaction_seq or None,
+                rebuild_after_seq=previous_replay_after_seq,
                 measure_after=False,
             )
             if result.triggered:
-                summary = result.summary[: self.COMPACTION_SUMMARY_CHARS]
+                summary = merge_summary_fallback(
+                    compaction_summary,
+                    result.summary,
+                    limit=self.COMPACTION_SUMMARY_CHARS,
+                )
                 after_tokens = self._compaction_after_tokens(result.messages, summary)
                 next_replay_after_seq = self._replay_after_seq(
                     events,
@@ -1602,6 +1693,24 @@ class Runtime:
                 history = self._provider_history(session_id)
         # 压缩投影是直接从事件重建的，会绕过 provider_messages 的配对修复；
         # 这里统一再补一次，确保任何历史都满足 tool_calls→tool 结果的约束。
+        latest_reminder_index = -1
+        for index, item in enumerate(history):
+            if (
+                item.get("role") == "user"
+                and isinstance(item.get("content"), str)
+                and item["content"].startswith(CONTEXT_REMINDER_MARKER)
+            ):
+                latest_reminder_index = index
+        if latest_reminder_index >= 0:
+            history = [
+                item for index, item in enumerate(history)
+                if index == latest_reminder_index
+                or not (
+                    item.get("role") == "user"
+                    and isinstance(item.get("content"), str)
+                    and item["content"].startswith(CONTEXT_REMINDER_MARKER)
+                )
+            ]
         history = repair_tool_call_pairs(history)
         messages: list[Message] = []
         for item in history:
@@ -1653,6 +1762,11 @@ class Runtime:
             else {}
         )
         previous_summary = str(latest_data.get("summary") or "")
+        previous_replay_after_seq = (
+            int(latest_data.get("replay_after_seq") or 0)
+            if latest_compaction
+            else None
+        )
         events = [
             event
             for event in self.store.all_events(session_id)
@@ -1664,36 +1778,44 @@ class Runtime:
             events,
             context_limit=limit,
             threshold=0.0,
-            rebuild_after_seq=compaction_seq or None,
+            rebuild_after_seq=previous_replay_after_seq,
             measure_after=False,
         )
         active_event = self._latest_visible_user_event(session_id)
         active_data = (
             active_event.get("data") if isinstance((active_event or {}).get("data"), dict) else {}
         )
-        digest = self._compaction_digest(
-            events, result.summary, active_event, result.boundary_seq,
+        digest = self._rewrite_digest(
+            events,
+            previous_replay_after_seq=previous_replay_after_seq,
+            boundary_seq=result.boundary_seq,
         )
-        deterministic = digest[: self.COMPACTION_SUMMARY_CHARS]
+        deterministic = merge_summary_fallback(
+            previous_summary,
+            result.summary,
+            limit=self.COMPACTION_SUMMARY_CHARS,
+        )
         self._publish_compaction_event(session_id, "context.compacting", {
             "manual": True,
             "model": selected_model,
             "before_tokens": result.before_tokens,
         })
         try:
-            generated = await self._generate_summary(
-                session_id,
-                selected_model,
-                previous_summary=previous_summary,
-                digest=digest,
-                directives=directives_reminder_section(
-                    directives_from_event(self.store.latest_event(session_id, DIRECTIVES_EVENT)), None,
-                ),
-                experience=experience_reminder_section(
-                    experience_from_event(self.store.latest_event(session_id, EXPERIENCE_EVENT)), None,
-                ),
-                active_user=str(active_data.get("text") or ""),
-            )
+            generated = None
+            if digest:
+                generated = await self._generate_summary(
+                    session_id,
+                    selected_model,
+                    previous_summary=previous_summary,
+                    digest=digest,
+                    directives=directives_reminder_section(
+                        directives_from_event(self.store.latest_event(session_id, DIRECTIVES_EVENT)), None,
+                    ),
+                    experience=experience_reminder_section(
+                        experience_from_event(self.store.latest_event(session_id, EXPERIENCE_EVENT)), None,
+                    ),
+                    active_user=str(active_data.get("text") or ""),
+                )
         except Exception as exc:  # noqa: BLE001 - report failure instead of a stuck UI
             self._publish_compaction_event(session_id, "context.compaction_finished", {
                 "ok": False,
@@ -1782,6 +1904,13 @@ class Runtime:
             return False
         latest = self._latest_compaction(session_id) or {}
         compaction_seq = int(latest.get("seq") or 0)
+        latest_data = latest.get("data") if isinstance(latest.get("data"), dict) else {}
+        previous_summary = str(latest_data.get("summary") or "")
+        previous_replay_after_seq = (
+            int(latest_data.get("replay_after_seq") or 0)
+            if latest
+            else None
+        )
         events = [
             event
             for event in self.store.all_events(session_id)
@@ -1791,12 +1920,16 @@ class Runtime:
             events,
             context_limit=limit,
             threshold=0.0,
-            rebuild_after_seq=compaction_seq or None,
+            rebuild_after_seq=previous_replay_after_seq,
             measure_after=False,
         )
         if not result.triggered:
             return False
-        summary = result.summary[: self.COMPACTION_SUMMARY_CHARS]
+        summary = merge_summary_fallback(
+            previous_summary,
+            result.summary,
+            limit=self.COMPACTION_SUMMARY_CHARS,
+        )
         after_tokens = self._compaction_after_tokens(result.messages, summary)
         replay_after_seq = self._replay_after_seq(
             events,
@@ -1942,11 +2075,12 @@ class Runtime:
         workspace_value = session.get("workspace")
         workspace = Path(workspace_value).expanduser() if workspace_value else Path.cwd()
         mentions: list[dict[str, Any]] = []
-        try:
-            resolved = resolve_mentions(text, workspace, self.skill_manager)
-            mentions = resolved.get("mentions") or []
-        except Exception:
-            mentions = []
+        if "@" in text:
+            try:
+                resolved = resolve_mentions(text, workspace, self.skill_manager)
+                mentions = resolved.get("mentions") or []
+            except Exception:
+                mentions = []
         message_id = new_id("msg")
         user_payload = {
             "message_id": message_id,
@@ -2388,8 +2522,6 @@ class Runtime:
             )
             if agent_permission == "read-only":
                 allowed_tools = set(READ_ONLY_TOOLS)
-            elif parent_session_id:
-                allowed_tools = set(self.tools.names()) - {"spawn_agent"}
 
             web_fetch_available = allowed_tools is None or "web_fetch" in allowed_tools
             agent_descriptions: dict[str, str] = {}
@@ -2605,6 +2737,10 @@ class Runtime:
                 frozen_block = frozen
                 directives_block = frozen_block.get("directives_block") or ""
                 experience_block = frozen_block.get("experience_block") or ""
+                if directives_block and directives_block == directives_system_section(directives):
+                    directives_line = ""
+                if experience_block and experience_block == experience_system_section(experience):
+                    experience_line = ""
                 roster = self._agent_roster(session_id, agent_descriptions)
                 persistent_budget = None
                 if prompt_mode(effort) == "persistent" and not parent_session_id:
@@ -2644,6 +2780,14 @@ class Runtime:
                     None,
                 )
                 if latest_reminder != reminder:
+                    messages = [
+                        message for message in messages
+                        if not (
+                            message.role == "user"
+                            and isinstance(message.content, str)
+                            and message.content.startswith(CONTEXT_REMINDER_MARKER)
+                        )
+                    ]
                     self._append(session_id, "context.reminder", {"text": reminder})
                     messages.append(Message(role="user", content=reminder))
                 # P2-06：模型目录的 output 上限传给供应商（不再让适配器各自硬编码）。
@@ -3390,29 +3534,29 @@ class Runtime:
         for key in [key for key in self._read_cache if key[1] == target]:
             self._read_cache.pop(key, None)
 
-    def _cached_read(
+    def _cached_read_checked(
         self,
         workspace: Path,
         args: dict[str, Any],
         *,
         target: Path | None = None,
-    ) -> ToolResult | None:
+    ) -> tuple[ToolResult | None, Any]:
         path = args.get("path")
         if not isinstance(path, str) or not path.strip():
-            return None
+            return None, None
         if target is None:
             target = self._read_cache_target(workspace, path)
         try:
             stat = target.stat()
         except OSError:
-            return None
+            return None, None
         key = (str(workspace), str(target), int(args.get("offset") or 0), int(args.get("limit") or 0))
         entry = self._read_cache.get(key)
         if entry is None:
-            return None
+            return None, stat
         if entry[0] != self._read_cache_stamp(stat):
             self._read_cache.pop(key, None)
-            return None
+            return None, stat
         # Touch for simple insertion-order LRU bounded eviction.
         self._read_cache.pop(key, None)
         self._read_cache[key] = entry
@@ -3421,7 +3565,16 @@ class Runtime:
             content="[File unchanged since the last read; reusing the previous result]\n" + cached.content,
             is_error=False,
             data=dict(cached.data or {}),
-        )
+        ), stat
+
+    def _cached_read(
+        self,
+        workspace: Path,
+        args: dict[str, Any],
+        *,
+        target: Path | None = None,
+    ) -> ToolResult | None:
+        return self._cached_read_checked(workspace, args, target=target)[0]
 
     def _remember_read(
         self,
@@ -3430,16 +3583,18 @@ class Runtime:
         result: ToolResult,
         *,
         target: Path | None = None,
+        stat: Any = None,
     ) -> None:
         path = args.get("path")
         if not isinstance(path, str) or not path.strip():
             return
         if target is None:
             target = self._read_cache_target(workspace, path)
-        try:
-            stat = target.stat()
-        except OSError:
-            return
+        if stat is None:
+            try:
+                stat = target.stat()
+            except OSError:
+                return
         key = (str(workspace), str(target), int(args.get("offset") or 0), int(args.get("limit") or 0))
         self._read_cache.pop(key, None)
         self._read_cache[key] = (self._read_cache_stamp(stat), result)
@@ -3780,20 +3935,31 @@ class Runtime:
         }
         # 每轮一个信号量：同一轮最多 4 路只读并发（不受其他会话影响）。
         semaphore = asyncio.Semaphore(MAX_PARALLEL_READ_ONLY_TOOL_CALLS)
-        tasks: dict[int, asyncio.Task[str | list[dict[str, Any]]]] = {
-            index: asyncio.create_task(self._run_read_only_tool_call(
+        tasks: dict[int, asyncio.Task[str | list[dict[str, Any]]]] = {}
+        read_only_set = set(read_only_indices)
+        sensitive_indices = [
+            index for index in range(len(calls)) if index not in read_only_set
+        ]
+
+        def launch(index: int) -> None:
+            tasks[index] = asyncio.create_task(self._run_read_only_tool_call(
                 calls[index],
                 sink=sinks[index],
                 semaphore=semaphore,
                 call_id=call_ids[index],
                 **kwargs,
             ))
-            for index in read_only_indices
-        }
+
+        first_sensitive = sensitive_indices[0] if sensitive_indices else len(calls)
+        for index in read_only_indices:
+            if index < first_sensitive:
+                launch(index)
         try:
-            # 只读组已在跑；主循环继续按原顺序串行处理敏感组（审批仍逐次 await）。
+            # 只读调用若位于敏感调用之后，必须等其前的敏感调用全部完成，
+            # 避免同批 [写入/敏感, read_file] 并发时读到旧文件；敏感调用前
+            # 的只读仍可并发执行。敏感调用本身按模型顺序串行并逐次 await。
             for index, call in enumerate(calls):
-                if index in tasks:
+                if index in read_only_set:
                     continue
                 results[index] = await self._execute_tool_call(
                     call,
@@ -3801,6 +3967,13 @@ class Runtime:
                     emit_tool_call_event=False,
                     **kwargs,
                 )
+                next_sensitive = next(
+                    (item for item in sensitive_indices if item > index),
+                    len(calls),
+                )
+                for read_index in read_only_indices:
+                    if index < read_index < next_sensitive and read_index not in tasks:
+                        launch(read_index)
             # 敏感组结束后按模型顺序收只读结果并冲刷缓冲事件（顺序确定）。
             for index in read_only_indices:
                 results[index] = await self._finish_read_only_tool_call(
@@ -3928,11 +4101,12 @@ class Runtime:
                                 pre_resolved = candidate.resolve()
                             except (OSError, RuntimeError, ValueError):
                                 pre_resolved = None
-                if name == "read_file" and (
-                    cached := self._cached_read(
+                observed_stat: Any = None
+                if name == "read_file":
+                    cached, observed_stat = self._cached_read_checked(
                         workspace, parsed, target=pre_resolved,
                     )
-                ) is not None:
+                if name == "read_file" and cached is not None:
                     result = cached
                 else:
                     ctx = ToolContext(
@@ -3957,6 +4131,7 @@ class Runtime:
                     if name == "read_file" and not result.is_error:
                         self._remember_read(
                             workspace, parsed, result, target=pre_resolved,
+                            stat=observed_stat,
                         )
 
         trace_id = new_id("trc")
@@ -5148,11 +5323,12 @@ class Runtime:
             text_value = queued.text
 
         mentions: list[dict[str, Any]] = []
-        try:
-            resolved = resolve_mentions(text_value, workspace, self.skill_manager)
-            mentions = resolved.get("mentions") or []
-        except Exception:
-            mentions = []
+        if "@" in text_value:
+            try:
+                resolved = resolve_mentions(text_value, workspace, self.skill_manager)
+                mentions = resolved.get("mentions") or []
+            except Exception:
+                mentions = []
         provider_text = _render_mention_blocks(text_value, mentions)
         try:
             content = build_content(provider_text, [Path(path) for path in queued.images])

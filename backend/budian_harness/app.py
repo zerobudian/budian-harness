@@ -2282,13 +2282,13 @@ def create_app(
         if not isinstance(body.answers, list) or not body.answers:
             raise HTTPException(status_code=400, detail="answers must be a non-empty list")
         try:
-            answered = runtime.questions.answer(question_id, body.answers)
+            normalized = runtime.questions.answer_normalized(question_id, body.answers)
         except QuestionError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from None
-        if not answered:
+        if normalized is None:
             raise HTTPException(status_code=404, detail="pending question not found")
         delivery = await runtime.on_question_answered(
-            payload["session_id"], question_id, body.answers,
+            payload["session_id"], question_id, normalized,
         )
         return {"ok": True, "question_id": question_id, "delivery": delivery}
 

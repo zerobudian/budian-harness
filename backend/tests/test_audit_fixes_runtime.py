@@ -305,8 +305,8 @@ async def test_parallel_failure_flushes_sibling_events_and_closes_calls(tmp_path
             runtime.permissions.authorize = failing_authorize  # type: ignore[method-assign]
             calls = [
                 _call("read_slow", "r_slow"),
-                _call("write_boom", "w_boom"),
                 _call("read_fast", "r_fast"),
+                _call("write_boom", "w_boom"),
             ]
             with pytest.raises(RuntimeError, match="authorize boom"):
                 await runtime._execute_tool_calls(
@@ -321,7 +321,7 @@ async def test_parallel_failure_flushes_sibling_events_and_closes_calls(tmp_path
             tool_results = [e for e in events if e["type"] == "tool.result"]
             call_ids = [e["data"]["tool_call_id"] for e in tool_calls]
             result_ids = [e["data"]["tool_call_id"] for e in tool_results]
-            assert call_ids == ["r_slow", "w_boom", "r_fast"]
+            assert call_ids == ["r_slow", "r_fast", "w_boom"]
             assert sorted(result_ids) == sorted(call_ids)
             assert len(result_ids) == len(set(result_ids))
             by_call = {e["data"]["tool_call_id"]: e["data"] for e in tool_results}
@@ -1013,8 +1013,8 @@ async def test_parallel_cleanup_survives_store_flush_failure(tmp_path: Path, mon
         monkeypatch.setattr(runtime.store, "append_event", flaky_append)
         calls = [
             _call("read_slow", "r_slow"),
-            _call("write_boom", "w_boom"),
             _call("read_fast", "r_fast"),
+            _call("write_boom", "w_boom"),
         ]
         with pytest.raises(RuntimeError, match="authorize boom") as caught:
             await runtime._execute_tool_calls(

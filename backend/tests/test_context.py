@@ -118,7 +118,7 @@ def test_large_tool_result_triggers_compaction_and_preserves_messages() -> None:
     ]
     assert result.kept_event_ids == [f"evt_{index:03d}" for index in range(7, 15)]
 
-    # 用户需求逐字保留在摘要里，带 trace 以便 read_history 回读。
+    # 旧用户原文不永久注入摘要，只留 trace 以便 read_history 回读。
     assert "# Session handoff" in result.summary
     for heading in (
         "## Decisions",
@@ -129,7 +129,7 @@ def test_large_tool_result_triggers_compaction_and_preserves_messages() -> None:
     ):
         assert heading in result.summary
     for text in ("第一问：读取大日志",):
-        assert text in result.summary
+        assert text not in result.summary
     for text in ("第2问", "第3问", "第4问", "第5问"):
         assert text not in result.summary
     assert "[trace:evt_001]" in result.summary
@@ -176,6 +176,27 @@ def test_latest_goal_and_plan_are_pinned_into_summary() -> None:
     # Same input must produce byte-identical output (no model, no clock).
     assert again.summary == result.summary
     assert again.messages == result.messages
+
+
+def test_summary_omits_telemetry_and_superseded_memory_snapshots() -> None:
+    events = [
+        _event("u1", "user.message", {"text": "保留小习惯"}, 1),
+        _event("ctx1", "context.updated", {"marker": "OLD-TELEMETRY"}, 2),
+        _event("d1", "session.directives", {
+            "user_instruction": "旧目标", "session_rules": "OLD-DIRECTIVE",
+        }, 3),
+        _event("e1", "session.experience", {"entries": ["OLD-EXPERIENCE"]}, 4),
+        _event("a1", "assistant.message", {"text": "旧回答"}, 5),
+    ]
+    for turn in range(2, 6):
+        events.append(_event(f"u{turn}", "user.message", {"text": f"第{turn}问"}, len(events) + 1))
+        events.append(_event(f"a{turn}", "assistant.message", {"text": f"第{turn}答"}, len(events) + 1))
+    result = compact_events(events, context_limit=1, threshold=0.0)
+    assert result.triggered is True
+    assert "OLD-TELEMETRY" not in result.summary
+    assert "OLD-DIRECTIVE" not in result.summary
+    assert "OLD-EXPERIENCE" not in result.summary
+    assert "[trace:u1]" in result.summary and "[trace:a1]" in result.summary
 
 
 def test_tool_calls_stay_paired_with_tool_results() -> None:
@@ -268,7 +289,7 @@ def test_rebuild_boundary_keeps_only_the_new_trajectory() -> None:
 
     assert result.triggered is True
     assert [m["content"] for m in result.messages] == ["新需求：改代码", "新回答：改好了"]
-    assert "旧需求：先看日志" in result.summary
-    assert "[trace:evt_u1]" in result.summary
+    assert "旧需求：先看日志" not in result.summary
+    assert "[trace:evt_u1]" not in result.summary
     assert result.kept_event_ids == ["evt_u2", "evt_a2"]
     assert "evt_u1" in result.compacted_event_ids

@@ -191,9 +191,11 @@ def test_handoff_summary_replaces_the_old_trajectory():
     assert result.messages[-1]["content"].startswith("Y" * 100)
 
     summary = result.summary
-    # 旧用户需求逐字保留，并带 trace 可回读；最近 4 轮在 messages 中不重复。
+    # 旧用户原文不再永久注入摘要，只留 trace 可回读；最近 4 轮在 messages 中不重复。
     for text in ("第一问：读大日志", "第二问：小结果"):
-        assert text in summary, text
+        assert text not in summary, text
+    assert "[trace:evt_old_user]" in summary
+    assert "[trace:evt_mid_user]" in summary
     for text in ("第3问", "第4问", "第5问", "第六问：大结果"):
         assert text not in summary
     # 经验区保留工具产出片段与 trace，而不是整段结果。

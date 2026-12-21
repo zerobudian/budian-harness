@@ -135,6 +135,13 @@ async def test_runtime_injects_experience_in_tail_and_merges_after_rebuild(
         assert "Session experience" in third.messages[0].content
         assert "merged into the system prompt" in third.messages[0].content
         assert "先复现再修" in third.messages[0].content
+        third_reminders = [
+            message.content for message in third.messages
+            if message.role == "user"
+            and "<context-reminder>" in str(message.content)
+        ]
+        assert len(third_reminders) == 1
+        assert "Session experience" not in third_reminders[0]
 
         await drive("第四轮")
         fourth = runtime.provider.requests[3]
@@ -142,3 +149,10 @@ async def test_runtime_injects_experience_in_tail_and_merges_after_rebuild(
         assert "Session experience" in fourth.messages[0].content
     finally:
         await runtime.shutdown()
+
+
+def test_update_experience_description_protects_recorded_preferences():
+    description = UpdateExperienceTool.spec.description
+    assert "保留已记录的用户偏好/小习惯" in description
+    assert "只有用户明确撤回或覆盖才删偏好/小习惯" in description
+    assert "用户原话" in description

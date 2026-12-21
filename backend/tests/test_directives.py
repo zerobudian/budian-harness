@@ -151,6 +151,13 @@ async def test_runtime_injects_directives_in_tail_and_merges_after_rebuild(tmp_p
         third = runtime.provider.requests[2]
         assert "先做 MCP" in third.messages[0].content
         assert "merged into the system prompt" in third.messages[0].content
+        third_reminders = [
+            message.content for message in third.messages
+            if message.role == "user"
+            and "<context-reminder>" in str(message.content)
+        ]
+        assert len(third_reminders) == 1
+        assert "Session rules" not in third_reminders[0]
         # 重建后的下一轮：已并入的指令块必须继续冻结在系统提示里，
         # 不能因 rebuild=false 被拿掉；状态未变时也不追加新的 reminder。
         await drive("第四轮")
@@ -200,6 +207,16 @@ async def test_agent_roster_is_only_repeated_when_it_changes(tmp_path: Path):
 
 def test_update_directives_is_sensitive():
     assert UpdateDirectivesTool.spec.sensitive is True
+
+
+def test_update_directives_description_guides_durable_preferences():
+    description = UpdateDirectivesTool.spec.description
+    assert "用户小习惯/偏好" in description
+    assert "仅当用户明确撤回或覆盖才删旧偏好" in description
+    assert "不复述原话" in description
+    assert "不要记进度或笔记" in description
+    session_rules = UpdateDirectivesTool.spec.parameters["properties"]["session_rules"]
+    assert "用户偏好/小习惯" in session_rules["description"]
 
 
 def test_agents_md_symlink_is_refused_without_modifying_target(tmp_path: Path):

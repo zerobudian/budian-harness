@@ -3,7 +3,9 @@
 The compaction here never calls a model and never mutates the input event
 log.  It only builds the model-visible context for the next request:
 
-* user messages and assistant messages are always kept verbatim;
+* raw user/assistant message text is never copied into the persisted
+  deterministic summary; every compacted message leaves a trace pointer and
+  the original event remains readable from the append-only event store;
 * the newest ``keep_recent_turns`` user turns are kept in full;
 * older tool results are truncated and carry a ``[trace:<event_id>]`` marker
   so ``read_history`` (or the event store) can retrieve the original record;
@@ -54,6 +56,14 @@ _HANDLED_EVENT_TYPES = {
     "file.changed",
     "goal.updated",
     "plan.updated",
+}
+# UI telemetry and superseded memory snapshots: current values are injected
+# separately; keeping every historical copy bloats the deterministic summary.
+_SUMMARY_OMIT_EVENT_TYPES = {
+    "context.updated",
+    "session.created",
+    "session.directives",
+    "session.experience",
 }
 _TEXT_KEYS = ("text", "content", "title", "description", "summary", "message")
 
@@ -144,8 +154,34 @@ def _is_visible_user_message(event: dict[str, Any]) -> bool:
 
     if event.get("type") != "user.message" or _is_command_result(event):
         return False
+    data = _data(event)
+    if data.get("synthetic") or data.get("injection"):
+        return False
     text = _data(event).get("text")
     return isinstance(text, str) and bool(text)
+
+
+def _is_synthetic_user_message(event: dict[str, Any]) -> bool:
+    if event.get("type") != "user.message":
+        return False
+    data = _data(event)
+    return bool(data.get("synthetic") or data.get("injection"))
+
+
+def _is_user_requirement(event: dict[str, Any]) -> bool:
+    """A real user turn, never command feedback or a synthetic injection."""
+
+    if event.get("type") != "user.message" or _is_command_result(event):
+        return False
+    data = _data(event)
+    if data.get("synthetic") or data.get("injection"):
+        return False
+    text = data.get("text")
+    images = data.get("images")
+    return bool(
+        (isinstance(text, str) and text)
+        or (isinstance(images, list) and any(isinstance(path, str) and path for path in images))
+    )
 
 
 def _as_text(value: Any) -> str:
@@ -626,12 +662,12 @@ def _boundary_index(
     return len(events)
 
 
-def _user_requirements(events: list[dict[str, Any]]) -> list[str]:
-    """Every permanent user message verbatim, with its trace id."""
+def _user_requirements(events: list[dict[str, Any]], *, include_text: bool = False) -> list[str]:
+    """Every real user turn by trace id; raw text only for transient rewrites."""
 
     rows: list[str] = []
     for index, event in enumerate(events):
-        if event.get("type") != "user.message" or _is_command_result(event):
+        if not _is_user_requirement(event):
             continue
         data = _data(event)
         text = data.get("text")
@@ -640,11 +676,12 @@ def _user_requirements(events: list[dict[str, Any]]) -> list[str]:
         has_images = isinstance(images, list) and any(
             isinstance(path, str) and path for path in images
         )
-        if not text_value and not has_images:
-            continue
-        row = f"- {_trace(_event_id(event, index))}"
-        if text_value:
-            row += " " + text_value
+        row = f"- {_trace(_event_id(event, index))} user.message"
+        if include_text:
+            if text_value:
+                row += " " + text_value
+        else:
+            row += " (original text archived; read_history)"
         if has_images:
             for path in images:
                 if isinstance(path, str) and path:
@@ -653,8 +690,36 @@ def _user_requirements(events: list[dict[str, Any]]) -> list[str]:
     return rows
 
 
-def _assistant_conclusions(events: list[dict[str, Any]]) -> list[str]:
-    """Every permanent assistant message verbatim, with its trace id."""
+def _synthetic_user_messages(
+    events: list[dict[str, Any]], *, include_text: bool = False,
+) -> list[str]:
+    """Trace pointers for synthetic/injected user events (not requirements)."""
+
+    rows: list[str] = []
+    for index, event in enumerate(events):
+        if not _is_synthetic_user_message(event):
+            continue
+        data = _data(event)
+        text = data.get("text")
+        text_value = text if isinstance(text, str) else ""
+        if not text_value:
+            continue
+        row = (
+            f"- {_trace(_event_id(event, index))} user.message "
+            "(synthetic/injected; not a user requirement)"
+        )
+        if include_text:
+            row += ": " + text_value
+        else:
+            row += "; original text archived; read_history"
+        rows.append(row)
+    return rows
+
+
+def _assistant_conclusions(
+    events: list[dict[str, Any]], *, include_text: bool = False,
+) -> list[str]:
+    """Every assistant message by trace id and metadata, text only transiently."""
 
     rows: list[str] = []
     for index, event in enumerate(events):
@@ -686,11 +751,11 @@ def _assistant_conclusions(events: list[dict[str, Any]]) -> list[str]:
         thinking_ms = data.get("thinking_ms")
         if isinstance(thinking_ms, int) and thinking_ms > 0:
             meta_parts.append(f"thinking_ms={thinking_ms}")
-        if not text_value and not meta_parts:
-            continue
         row = f"- {_trace(_event_id(event, index))} assistant.message:"
-        if text_value:
+        if include_text and text_value:
             row += " " + text_value
+        elif text_value:
+            row += " (original text archived; read_history)"
         if meta_parts:
             # 永久区保留可读结论、工具调用引用与思考时长；整份 provider_state /
             # reasoning / usage 等大字段不重复塞进摘要，原文由事件 ID 的 trace
@@ -726,6 +791,7 @@ def _build_summary(
     cutoff: int,
     before_tokens: int,
     max_tool_chars: int,
+    include_message_text: bool = False,
 ) -> str:
     if not triggered:
         return ""
@@ -745,6 +811,7 @@ def _build_summary(
         f"{_compact_json(_data(event))}"
         for index, event in enumerate(events)
         if event.get("type") not in _HANDLED_EVENT_TYPES
+        and event.get("type") not in _SUMMARY_OMIT_EVENT_TYPES
     ]
     # PRD §4：轨迹里要保留"模型思考时长"。此前完全没进摘要（审计 P0-4）。
     thinking = [
@@ -770,12 +837,21 @@ def _build_summary(
         "# Session handoff (requirements / experience / state)",
         f"events={len(events)} compacted_region={max(0, min(cutoff, len(events)))} "
         f"before_tokens={before_tokens} threshold_applied={triggered}",
-        f"permanent_zone={len([e for e in events if e.get('type') in PERMANENT_EVENT_TYPES])} "
-        f"user/assistant events kept verbatim; "
-        f"pinned_in_summary={len([e for e in events if e.get('type') in PINNED_IN_SUMMARY_TYPES])} "
-        f"(goal/plan/file-change fields)",
+        (
+            f"permanent_zone={len([e for e in events if e.get('type') in PERMANENT_EVENT_TYPES])} "
+            + (
+                "user/assistant events included transiently for summary rewrite; "
+                if include_message_text
+                else "user/assistant event text archived; trace pointers only; "
+            )
+            + f"pinned_in_summary={len([e for e in events if e.get('type') in PINNED_IN_SUMMARY_TYPES])} "
+            "(goal/plan/file-change fields)"
+        ),
         "",
-        *section(SUMMARY_SECTION_HEADINGS[0], _assistant_conclusions(events)),
+        *section(
+            SUMMARY_SECTION_HEADINGS[0],
+            _assistant_conclusions(events, include_text=include_message_text),
+        ),
         *section(SUMMARY_SECTION_HEADINGS[1], file_changes),
         *section(
             SUMMARY_SECTION_HEADINGS[2],
@@ -787,7 +863,8 @@ def _build_summary(
         *section(
             SUMMARY_SECTION_HEADINGS[3],
             [
-                *_user_requirements(events),
+                *_user_requirements(events, include_text=include_message_text),
+                *_synthetic_user_messages(events, include_text=include_message_text),
                 *_experience(events),
                 *runtime_events,
                 *truncated,
@@ -809,7 +886,7 @@ def _recent_cutoff(events: list[dict[str, Any]], keep_recent_turns: int) -> int:
         return len(events)
     user_indexes = [
         index for index, event in enumerate(events)
-        if event.get("type") == "user.message" and not _is_command_result(event)
+        if _is_visible_user_message(event)
     ]
     if not user_indexes:
         return len(events)
@@ -864,6 +941,12 @@ def compact_events(
             for event in events[boundary:]
             if event.get("type") in PINNED_IN_SUMMARY_TYPES
         ]
+        if rebuild_after_seq is not None:
+            summary_events = [
+                event for event in summary_events
+                if not isinstance(event.get("seq"), int)
+                or event["seq"] > rebuild_after_seq
+            ]
         messages = _build_messages(
             events[boundary:],
             triggered=False,
@@ -929,12 +1012,14 @@ def compact_events(
 
 
 def summarize_trajectory(events: list[dict[str, Any]], *, max_tool_chars: int = 800) -> str:
-    """Bounded deterministic digest of an arbitrary event slice.
+    """Bounded transient digest of an arbitrary event slice, with raw text.
 
     Used as the new-trajectory input to the model summary rewrite.  Unlike
     ``compact_events``' handoff (which intentionally stops before the active
-    user message), this helper renders every event it is given so current-turn
-    assistant/tool work is not lost from the digest.
+    user message and never persists message text), this helper is called only
+    for the events being compacted/rewritten now and renders them so current
+    preferences and work reach the model once.  The result is never persisted
+    as the fallback summary.
     """
 
     return _build_summary(
@@ -943,6 +1028,7 @@ def summarize_trajectory(events: list[dict[str, Any]], *, max_tool_chars: int = 
         cutoff=len(events),
         before_tokens=0,
         max_tool_chars=max(0, int(max_tool_chars)),
+        include_message_text=True,
     )
 
 

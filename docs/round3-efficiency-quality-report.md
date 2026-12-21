@@ -62,7 +62,7 @@
 - diff 快速路径等价性/文件工具：89 passed。
 - 更新/版本缓存/系统提示：45 passed。
 - UI 回退后的 WS 旧协议与桥接：23 passed。
-- 最终全量：`python3 -m pytest tests -q -p no:cacheprovider` →
+- 阶段全量（收尾前）：`python3 -m pytest tests -q -p no:cacheprovider` →
   **1902 passed in 888.45s (0:14:48)，EXIT 0**（第二轮基线 1887 passed /
   832.32s；新增回归测试均纳入全量，无 failed/error）。
 
@@ -90,3 +90,30 @@ python3 -m pytest tests -q -p no:cacheprovider
 python3 scripts/kpi_bench.py --runs 3 --out /tmp/kpi-round3.json
 python3 scripts/kpi_gate.py ../docs/kpi-baseline.json /tmp/kpi-round3.json --tolerance 0.15
 ```
+
+## 5. 收尾复验与追加修复（2026-12-21）
+
+阶段全量之后又补了上下文安全、工具参数严格校验与摘要模板保护，最终复验：
+
+- 工具描述与 schema：43 工具描述 **2,792 字符 / 6,174 B**，schema **22,747 B /
+  5,272 估算 token**（相对本轮起点描述 −203 字符 / −547 B，schema −549 B）；
+  保留 `update_experience` 偏好保护与 `spawn_agent` 主动委派原句。
+- 追加修复：
+  - 摘要模板空章节保护：`(none)` / `- (none)` / `* (none)` 与候选清空
+    `Constraints and pitfalls` 的拒绝逻辑；增量压缩以旧 `replay_after_seq` 为边界；
+    摘要重写失败走旧摘要合并 fallback。
+  - 确定性摘要只保留用户/助手消息 trace 指针，不把原文写入持久摘要；原文经
+    `read_history` 回读；`session.created` 等被覆盖/遥测事件不进入摘要。
+  - 工具参数严格校验：`edit_file` 显式拒绝空 `old_string`、非法参数类型，纯 CRLF
+    文件保持换行并恢复；`grep`/`web_search`/`update_directives` 布尔参数严格校验。
+  - 文件路径与安全边界：非规范 `//` 路径折叠、`/etc/shadow` 等敏感路径显式审批、
+    凭据路径处理；读取失败关闭 fd；`update_directives` 写 `AGENTS.md` 失败不落事件。
+  - 读写工具快速路径：复用已解析权限路径与预读 stat；无 `@` 文本跳过 mention 解析；
+    并行调度修正只读与敏感调用边界；子代理保留 full 权限。
+- 最终全量（含本轮新增回归测试）：
+  `python3 -m pytest tests -q -p no:cacheprovider` →
+  **1925 passed in 829.33s (0:13:49)，EXIT 0**。
+  第一次最终全量曾出现 4 failed / 1921 passed：两处描述原句被误删、两处旧摘要
+  原文断言与新 trace-only 契约不符；均已按契约修复并定向通过后重跑全量。
+- 仍未做：真实模型 KPI 重测、schema 渐进披露、模型路由、结构化失败恢复的端到端
+  验证；不宣称 100× 或零 bug。无 UI 文件改动，未合并 main。

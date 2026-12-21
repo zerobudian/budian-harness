@@ -42,10 +42,8 @@ class ScheduleTaskTool:
     spec = ToolSpec(
         name="schedule_task",
         description=(
-            "定时任务：到点自动把一段 prompt 发进会话（没有指定会话就新建）。"
-            "action=create 建一条：every=\"30m\"/\"2h\"/\"1d\" 表示从创建时刻起的间隔；"
-            "every_hours=2（可加 minute=0）表示每 2 小时对齐整点；at=\"08:30\" 加可选 days=[1,3,5] 表示每天/每周，周一=1；"
-            "update 改已有任务（title/prompt/every/at/days/session_id 任选，改触发条件会按现在重算下次时间）；"
+            "定时任务：到点把 prompt 发进会话（未指定则新建）。"
+            "create 建一条；update 改字段（改触发条件会按现在重算下次）；"
             "list 列出；pause/resume 暂停恢复；cancel 删除。机器停机期间错过的只补最近一次。"
         ),
         parameters={

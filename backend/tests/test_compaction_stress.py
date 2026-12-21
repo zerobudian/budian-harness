@@ -109,8 +109,10 @@ def test_repeated_compaction_is_stable_and_keeps_new_turns():
         and str(message.get("content", "")).startswith("ASSISTANT-2-")
         for message in second.messages
     )
-    assert "USER-18-" in second.summary
-    assert "ASSISTANT-18-" in second.summary
+    assert "USER-18-" not in second.summary
+    assert "ASSISTANT-18-" not in second.summary
+    assert "[trace:evt_0091]" in second.summary
+    assert "[trace:evt_0092]" in second.summary
     assert "USER-19-" not in second.summary
     assert second.after_tokens < second.before_tokens
 

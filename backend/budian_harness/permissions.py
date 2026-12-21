@@ -84,6 +84,7 @@ def dynamic_sensitive_reason(
     *,
     workspace: Path | str | None = None,
     workspace_resolved: bool = False,
+    resolved_target: Path | None = None,
 ) -> str | None:
     """Return a reason when ``tool`` must get explicit human approval.
 
@@ -135,10 +136,13 @@ def dynamic_sensitive_reason(
                 base = Path(workspace).expanduser()
             else:
                 base = Path(workspace).expanduser().resolve()
-            candidate = Path(os.path.expanduser(str(raw)))
-            if not candidate.is_absolute():
-                candidate = base / candidate
-            target = candidate.resolve(strict=False)
+            if resolved_target is not None:
+                target = resolved_target
+            else:
+                candidate = Path(os.path.expanduser(str(raw)))
+                if not candidate.is_absolute():
+                    candidate = base / candidate
+                target = candidate.resolve(strict=False)
         except (OSError, RuntimeError, ValueError):
             return "路径无法解析，需显式审批"
         return read_access_reason_resolved(target, workspace=base)
@@ -274,9 +278,20 @@ class PermissionManager:
         if mode == "full":
             return AuthorizationResult(True, "full", scope)
 
+        reusable_target: Path | None = None
+        if (
+            tool in _FILE_READ_TOOLS
+            and scope.scope_type == "file_path"
+            and scope.rememberable
+            and not scope.reason
+        ):
+            # _file_scope verified every component is non-symlink, no ``..``
+            # and not a directory; its lexical absolute path is canonical.
+            reusable_target = Path(scope.scope)
         dynamic_reason = dynamic_sensitive_reason(
             tool, arguments, workspace=workspace,
             workspace_resolved=workspace_resolved,
+            resolved_target=reusable_target,
         )
         outbound_explicit = dynamic_reason is not None and tool in _OUTBOUND_TOOLS
         if outbound_explicit:

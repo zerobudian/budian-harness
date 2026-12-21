@@ -46,7 +46,22 @@ class AgentProvider:
         has_tool = any(message.role == "tool" for message in request.messages)
         # 「启动子代理」必须先判：父消息里可能同时含子代理提示词的关键字
         # （如「启动子代理（只读计划）」既含 启动子代理 也含 只读计划）。
-        if "启动子代理" in last and not has_tool:
+        if "启动全子代理" in last and not has_tool:
+            yield Chunk(type="tool_call", tool_call={
+                "index": 0,
+                "id": "call_spawn_full",
+                "type": "function",
+                "function": {
+                    "name": "spawn_agent",
+                    "arguments": json.dumps({
+                        "name": "full_worker",
+                        "description": "测试嵌套子代理",
+                        "prompt": "子任务：启动子代理",
+                        "permission": "full",
+                    }),
+                },
+            })
+        elif "启动子代理" in last and not has_tool:
             yield Chunk(type="tool_call", tool_call={
                 "index": 0,
                 "id": "call_spawn",
@@ -160,6 +175,27 @@ def test_spawn_agent_runs_child_and_notifies_parent(tmp_path):
             for event in items
         ))
         assert any(event["type"] == "agent.completed" for event in events)
+
+
+def test_full_child_can_spawn_grandchild(tmp_path):
+    provider = AgentProvider()
+    with TestClient(_app(tmp_path, provider)) as client:
+        session = client.post("/api/sessions", json={
+            "title": "parent-full", "workspace": str(tmp_path), "mode": "full",
+        }).json()
+        client.post(f"/api/sessions/{session['id']}/messages", json={"text": "启动全子代理"})
+        _wait(client, session["id"], lambda items: any(
+            event["type"] == "agent.completed" for event in items
+        ))
+        children = client.app.state.store.list_children(session["id"])
+        assert len(children) == 1
+        full_child = children[0]
+        assert full_child["agent_permission"] == "full"
+        assert full_child["agent_status"] == "completed"
+        grandchildren = client.app.state.store.list_children(full_child["id"])
+        assert len(grandchildren) == 1
+        assert grandchildren[0]["agent_permission"] == "read-only"
+        assert grandchildren[0]["agent_status"] == "completed"
 
 
 @pytest.mark.asyncio

@@ -96,7 +96,7 @@ def test_first_auto_compaction_keeps_current_user_message_verbatim() -> None:
     assert user_id not in result.compacted_event_ids
     assert "STARTMARK-FIRST" not in result.summary
     assert "TAILMARK-FIRST" not in result.summary
-    assert "旧需求：查看大日志" in result.summary
+    assert "旧需求：查看大日志" not in result.summary
     assert "[trace:evt_u_old]" in result.summary
 
 
@@ -158,7 +158,7 @@ def test_multiple_compaction_runs_preserve_each_current_instruction_tail() -> No
     assert "TAILMARK-RUN2" in second_result.messages[2]["content"]
     assert "TAILMARK-RUN1" in str(second_result.messages[0]["content"])
     assert "STARTMARK-RUN1" not in second_result.summary
-    assert "旧需求：查看大日志" in second_result.summary
+    assert "旧需求：查看大日志" not in second_result.summary
     assert "TAILMARK-RUN2" not in second_result.summary
 
     # Repeating the projection with the same inputs is deterministic.
@@ -228,7 +228,7 @@ def test_incremental_projection_replays_from_last_user_message() -> None:
     assert "evt_a_old" in result.compacted_event_ids
     assert "TAILMARK-INCR" not in result.summary
     assert "旧一轮追问" not in result.summary
-    assert "旧需求：查看大日志" in result.summary
+    assert "旧需求：查看大日志" not in result.summary
 
 
 def test_long_instruction_tail_never_lives_only_in_truncated_summary() -> None:

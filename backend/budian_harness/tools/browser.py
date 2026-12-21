@@ -346,12 +346,10 @@ class BrowserTool:
     spec = ToolSpec(
         name="browser",
         description=(
-            "驱动本机浏览器（agent-browser CLI）做真实网页操作：每次转发一条 CLI 命令并原样返回输出。\n"
-            "核心循环：open URL → snapshot -i 取 @e1 引用 → click @e1 → 再 snapshot 确认。"
-            "页面变化或跳转后 @eN 失效，必须重新 snapshot。\n"
-            "首次使用可先 browser(\"skills get core\") 读匹配 CLI 版本的用法；"
-            "浏览器缺失时会自动复用本机缓存或尝试安装，首次可能较慢。"
-            "静态页优先 web_fetch，交互/登录/截图/渲染结果用本工具。"
+            "驱动本机浏览器（agent-browser CLI）执行真实网页操作：每次透传一条 CLI 命令并原样返回。"
+            "核心循环 open URL → snapshot -i 取 @e1 → click @e1 → 再 snapshot；页面变化/跳转后 @eN 失效需重新 snapshot。"
+            "首次可 browser(\"skills get core\") 查用法；CLI 缺失会自动复用缓存或尝试安装（可能较慢）。"
+            "静态页用 web_fetch，交互/登录/截图/渲染用本工具。"
         ),
         parameters={
             "type": "object",

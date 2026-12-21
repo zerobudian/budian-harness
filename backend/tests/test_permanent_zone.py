@@ -1,6 +1,7 @@
-"""PRD §4「永久保留区」：用户消息与模型回答不参与压缩，必须原文保留。
+"""PRD §4「永久保留区」：旧用户/助手消息原文留在事件库，摘要只留 trace。
 
-实现口径（如实）：user.message / assistant.message 始终原文投影；goal/plan/file.changed
+实现口径（用户要求）：旧 user.message / assistant.message 不再永久注入摘要原文，
+每个消息保留可回读的 trace 指针，原文只在事件库与最近保留轮次中；goal/plan/file.changed
 不进消息投影，但其关键字段固定写进确定性摘要（被压掉的只有 patch 全文等大字段）。
 这些事件的 id 通过 CompactionResult.permanent_event_ids 暴露，摘要头部也写明规模，便于核对。
 """
@@ -36,8 +37,10 @@ def test_messages_are_permanent_and_stay_verbatim():
     ] == [
         "追问 2", "回 2", "追问 3", "回 3", "追问 4", "回 4", "追问 5", "回 5",
     ]
-    assert "第一问" in result.summary
-    assert "第一答" in result.summary
+    assert "第一问" not in result.summary
+    assert "第一答" not in result.summary
+    assert "[trace:u1]" in result.summary
+    assert "[trace:a1]" in result.summary
 
 
 def test_summary_declares_zone_sizes():

@@ -1147,10 +1147,13 @@ class SessionBridge:
                     return
                 answers.append({"question_id": question_key, "choice": label})
 
-            if not self.runtime.questions.answer(question_id, answers):
+            normalized = self.runtime.questions.answer_normalized(question_id, answers)
+            if normalized is None:
                 self._cancel_question(question_id, run_id, "cancelled")
                 return
-            await self.runtime.on_question_answered(self.session_id, question_id, answers)
+            await self.runtime.on_question_answered(
+                self.session_id, question_id, normalized,
+            )
         except asyncio.CancelledError:
             self._cancel_question(question_id, run_id, "cancelled")
             raise

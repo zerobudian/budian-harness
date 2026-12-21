@@ -62,6 +62,9 @@ def _denied_path(
             target = path.resolve()
         except OSError:
             return None
+    text_target = str(target)
+    if text_target.startswith("//"):
+        target = Path("/" + text_target.lstrip("/"))
     # 伪文件系统：/proc/self/environ 里就有供应商 Key（环境变量注入是受支持的配置方式），
     # 只挡 data_dir 不够（审计 2026-12-14）。/sys、/dev 同理没有读取价值。
     if is_pseudo_fs_resolved(target):
@@ -77,6 +80,9 @@ def _denied_path(
             return None
     else:
         base = Path(base)
+    base_text = str(base)
+    if base_text.startswith("//"):
+        base = Path("/" + base_text.lstrip("/"))
     if target == base or base in target.parents:
         if not write and is_in_data_read_dir_resolved(target, base):
             return None
@@ -661,7 +667,15 @@ class ReadFileTool:
             # NONBLOCK prevents opening a FIFO from waiting for a writer. Check
             # the opened descriptor rather than the path to avoid replacement races.
             fd = os.open(path, os.O_RDONLY | getattr(os, "O_NONBLOCK", 0))
-            with os.fdopen(fd, "rb") as stream:
+            try:
+                stream = os.fdopen(fd, "rb")
+            except BaseException:
+                try:
+                    os.close(fd)
+                except OSError:
+                    pass
+                raise
+            with stream:
                 info = os.fstat(stream.fileno())
                 if stat.S_ISDIR(info.st_mode):
                     return ToolResult(f"这是一个目录，请使用 list_dir：{path}", is_error=True)
@@ -756,7 +770,8 @@ class EditFileTool:
         if not path.exists() or not path.is_file():
             return ToolResult(f"文件不存在：{path}", is_error=True)
         try:
-            old = _read_text(path, strict=True)
+            raw_bytes = path.read_bytes()
+            old = raw_bytes.decode("utf-8", errors="strict")
         except UnicodeDecodeError as exc:
             return ToolResult(
                 f"文件为非 UTF-8 文本（不是有效的 UTF-8），已拒绝编辑：{path}（字节位置 {exc.start}）；原文件字节保持不变。",
@@ -764,19 +779,35 @@ class EditFileTool:
             )
         except OSError as exc:
             return ToolResult(f"无法读取文件：{path}（{exc}）", is_error=True)
-        needle = str(args["old_string"])
-        replacement = str(args["new_string"])
+        if "old_string" not in args or "new_string" not in args:
+            return ToolResult("必须提供 old_string 和 new_string。", is_error=True)
+        needle = args["old_string"]
+        replacement = args["new_string"]
+        if not isinstance(needle, str) or not isinstance(replacement, str):
+            return ToolResult("old_string 和 new_string 必须是字符串。", is_error=True)
+        if not needle:
+            return ToolResult("old_string 不能为空，文件未修改。", is_error=True)
+        replace_all = args.get("replace_all", False)
+        if not isinstance(replace_all, bool):
+            return ToolResult("replace_all 必须是布尔值。", is_error=True)
+        # Match against logical LF lines even in CRLF files, then restore the
+        # file's original line-ending style when writing back.
+        crlf = "\r\n" in old and "\n" not in old.replace("\r\n", "")
+        if crlf:
+            old = old.replace("\r\n", "\n")
+            needle = needle.replace("\r\n", "\n")
+            replacement = replacement.replace("\r\n", "\n")
         count = old.count(needle)
         if count == 0:
             return ToolResult("没有找到 old_string，文件未修改。", is_error=True)
-        replace_all = bool(args.get("replace_all"))
         if count > 1 and not replace_all:
             return ToolResult(
                 f"old_string 出现了 {count} 次；请提供更精确的上下文，或设置 replace_all=true。",
                 is_error=True,
             )
         new = old.replace(needle, replacement, -1 if replace_all else 1)
-        path.write_text(new, encoding="utf-8")
+        persisted = new.replace("\n", "\r\n") if crlf else new
+        path.write_bytes(persisted.encode("utf-8"))
         rel = _safe_rel(ctx, path)
         plus, minus, patch = build_diff(old, new, rel)
         return ToolResult(
@@ -968,10 +999,14 @@ class GrepTool:
         pattern = str(args.get("pattern") or "")
         if not pattern:
             return ToolResult("搜索正则不能为空", is_error=True)
+        ignore_case_raw = args.get("ignore_case", False)
+        if not isinstance(ignore_case_raw, bool):
+            return ToolResult("ignore_case 必须是布尔值。", is_error=True)
+        ignore_case = ignore_case_raw
         try:
             re.compile(
                 pattern,
-                re.IGNORECASE if bool(args.get("ignore_case")) else 0,
+                re.IGNORECASE if ignore_case else 0,
             )
         except re.error as exc:
             return ToolResult(f"正则表达式无效：{exc}", is_error=True)
@@ -1028,7 +1063,7 @@ class GrepTool:
                 result_data = await _run_grep_worker(
                     {
                         "pattern": pattern,
-                        "ignore_case": bool(args.get("ignore_case")),
+                        "ignore_case": ignore_case,
                         "files": paths,
                         "max_results": max_results,
                         "max_file_bytes": _GREP_MAX_FILE_BYTES,

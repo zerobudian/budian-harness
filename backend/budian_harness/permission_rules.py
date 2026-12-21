@@ -188,6 +188,11 @@ def _file_scope(
     absolute = raw_path if raw_path.is_absolute() else base / raw_path
 
     reasons: list[str] = []
+    if str(absolute).startswith("//"):
+        # Path("//proc/...") keeps anchor "//" and is not canonical: POSIX
+        # treats it as implementation-defined, while resolved checks expect
+        # a single "/".  Never reuse such a lexical scope.
+        reasons.append("路径包含非规范前导斜杠")
     has_parent = _has_parent_segment(raw_text)
     if has_parent:
         reasons.append("路径包含 .. 段")

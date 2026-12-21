@@ -571,11 +571,14 @@ class WebSearchTool:
         client = _client(ctx)
         if client is None:
             return ToolResult("未配置 DeepSeek Search API Key，无法联网搜索。", is_error=True)
+        need_content_raw = args.get("need_content", False)
+        if not isinstance(need_content_raw, bool):
+            return ToolResult("need_content 必须是布尔值。", is_error=True)
         try:
             payload = await client.search(
                 str(args["query"]),
                 count=int(args.get("count", 10) or 10),
-                need_content=bool(args.get("need_content")),
+                need_content=need_content_raw,
             )
         except Exception as exc:  # noqa: BLE001 - tool boundary
             # The search API is a third party: its error text may quote remote
@@ -618,12 +621,9 @@ class WebFetchTool:
     spec = ToolSpec(
         name="web_fetch",
         description=(
-            "读取一个已知 URL 的网页，返回标题与正文文本。"
-            "默认由后端直接抓取公网页面（不依赖搜索 API）；直连以非安全原因失败且已配置 DeepSeek Key 时，"
-            "自动回退 DeepSeek Fetch API。被安全策略拒绝的地址不会发送到远端。"
-            "域名默认使用 Cloudflare DoH 解析，传输不可用时回退系统 DNS；"
-            "系统 DNS 返回 fake-IP 保留段时改用受控 DoH 复核，不安全应答将被拒绝。"
-            "适合查阅官方文档、API 说明等已知地址的内容，不要凭记忆猜测网页内容。"
+            "读取已知 URL 的网页，返回标题与正文文本。默认后端直连；直连因非安全原因失败且配置 DeepSeek Key 时回退 Fetch API；"
+            "安全策略拒绝的地址不会发往远端。域名默认经 Cloudflare DoH 解析，不可用回退系统 DNS；"
+            "fake-IP 应答会用受控 DoH 复核并拒绝不安全结果。适合查官方文档/API，不要凭记忆猜测网页内容。"
         ),
         parameters={
             "type": "object",
