@@ -366,35 +366,6 @@ async function main() {
       wsUrls: wsInstances.map(w => w.url),
       queueS2: requests.filter(r => r.url.includes('/queue') && r.url.includes('/s2')).length,
     };
-  } else if (scenario === 'ws_replay_batch') {
-    await boot();
-    enter('s1', false);
-    await sleep(20);
-    const ws = wsInstances[wsInstances.length - 1];
-    const hostEvents = [];
-    ctx.window.xiaolanHostEvent = function (sid, event) { hostEvents.push([sid, event.seq]); };
-    ctx.sessions[0].messages = [];
-    if (ws.onopen) ws.onopen();
-    ws.onmessage({ data: JSON.stringify({
-      type: 'replay.batch', transient: true,
-      data: { events: [
-        { type: 'user.message', seq: 1, data: { message_id: 'm1', text: 'one', synthetic: false } },
-        { type: 'assistant.message', seq: 2, data: { message_id: 'a1', text: 'two' } },
-      ] },
-    }) });
-    ws.onmessage({ data: JSON.stringify({
-      type: 'replay.batch', transient: true,
-      data: { events: [
-        { type: 'assistant.message', seq: 2, data: { message_id: 'a1', text: 'duplicate' } },
-        { type: 'assistant.message', seq: 3, data: { message_id: 'a2', text: 'three' } },
-      ] },
-    }) });
-    await sleep(20);
-    result = {
-      wsUrls: wsInstances.map(w => w.url),
-      messages: ctx.sessions[0].messages.map(m => [m.role, m.text]),
-      hostEvents: hostEvents,
-    };
   } else if (scenario === 'h18_file_changed') {
     await boot();
     enter('s1', false);
@@ -614,15 +585,8 @@ def test_h19_send_after_switch_goes_to_visible_session(harness):
 
 def test_h19_active_session_event_syncs_immediately(harness):
     result = _run(harness, "h19_active_event_sync")
-    assert any(url.endswith("/ws/sessions/s2?after=0&batch=1") for url in result["wsUrls"])
+    assert any(url.endswith("/ws/sessions/s2?after=0") for url in result["wsUrls"])
     assert result["queueS2"] >= 1
-
-
-def test_ws_replay_batch_frames_apply_in_order_and_skip_duplicates(harness):
-    result = _run(harness, "ws_replay_batch")
-    assert any(url.endswith("/ws/sessions/s1?after=0&batch=1") for url in result["wsUrls"])
-    assert result["messages"] == [["user", "one"], ["assistant", "two"], ["assistant", "three"]]
-    assert result["hostEvents"] == [["s1", 1], ["s1", 2], ["s1", 3]]
 
 
 def test_h18_file_changed_contains_complete_diff(harness):

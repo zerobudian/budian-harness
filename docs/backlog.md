@@ -5,7 +5,8 @@
 - 本分支基于 main `1131bef`，只开 PR，不合并 main。
 - 已完成并附回归测试：路径/权限解析复用、`read_file` 分页与 `build_diff`
   单次 diff、系统提示/AGENTS.md 缓存与 stat 失效、`SkillManager.skill_names`
-  轻量技能变更检测、`save_checkpoint` 单事务、可选 WS 批量回放（`batch=1`）。
+  轻量技能变更检测、`save_checkpoint` 单事务、后端可选 WS 批量回放协议
+  （`batch=1`；Web UI 未修改，仍走逐条协议）。
 - 最终全量：**1887 passed in 832.32s，EXIT 0**（基线 1875 passed / 930.70s）。
 - 实测：脚本化 10 步 Runtime 约 584–745ms → 271–318ms（约 2.2×）；
   5.16MB `read_file` 分页 34–37ms → 13–25ms；20 技能枚举 8.07ms → 1.42ms；

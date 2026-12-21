@@ -27,9 +27,9 @@
    其它 Unicode 行分隔符回退到原 `decode().splitlines()` 语义；
    `build_diff` 只跑一次 `SequenceMatcher`，用 `_unified_from_opcodes`
    复刻 `difflib.unified_diff` 的分组/格式与 120000 字符截断。
-4. **WebSocket 历史回放批量帧**：服务端支持可选 `?batch=1`，每帧最多 200
-   条历史事件（`replay.batch`），前端 `dist/api-bridge.js` 连接带
-   `&batch=1` 并按序展开应用；未带 `batch=1` 的旧客户端保持逐条协议。
+4. **WebSocket 历史回放批量帧（仅服务端协议）**：服务端支持可选 `?batch=1`，
+   每帧最多 200 条历史事件（`replay.batch`）；未带 `batch=1` 的旧客户端保持
+   逐条协议。**Web UI 未修改**，默认仍走逐条协议。
 
 ## 2. 实测数据（同一台手机，改动前/后对照）
 
@@ -57,8 +57,8 @@
   `skill_names` 安装/卸载后与 `list_skills` 一致；checkpoint 返回值与落库一致；
   `~` 路径缓存目标展开。
 - `test_ws_replay_batch.py`：2101 条事件按 `batch=1` 无误乱序/重复送达，
-  帧数受控；不带 `batch=1` 仍逐条发送；`test_phase3_bridge.py` 覆盖前端
-  `replay.batch` 按序应用与重复 seq 忽略。
+  帧数受控；不带 `batch=1` 仍逐条发送。Web UI 未修改，逐条协议回归由
+  `test_ws_replay_ordering.py`、`test_ws_replay_complete.py` 覆盖。
 - 既有权限、文件、提示冻结、前缀缓存、技能、WS 回放等目标测试均通过；
   最终全量：`python3 -m pytest tests -q -p no:cacheprovider` →
   **1887 passed in 832.32s (0:13:52)，EXIT 0**（基线 1875 passed in 930.70s，
@@ -70,8 +70,8 @@
   时间戳/元数据能反映修改；在时间戳粒度很粗的介质上，同 tick 内同大小
   原位改写理论上可能延迟到下次指纹变化才刷新。symlink、凭据路径、
   越界工作区仍按原策略拒绝。
-- WebSocket 批量回放数字来自 TestClient，不含真实浏览器网络栈；旧协议
-  保留并由测试覆盖。客户端仍逐事件执行既有 `handleEvent` 顺序。
+- WebSocket 批量回放数字来自 TestClient 直接连接 `batch=1`，不含真实浏览器
+  网络栈；Web UI 未改，旧逐条协议保留并由测试覆盖。
 - 本轮没有改 `token-context` 相关 compaction 提示边界与子代理输出信任
   包装（任务树中已标记 retired/暂缓），避免扩大安全面。
 - 真实模型 Key/网络与真机浏览器未在本轮重跑；脚本化基准与微基准数字
@@ -83,6 +83,6 @@
 cd backend
 python3 -m pytest tests -q -p no:cacheprovider
 python3 -m pytest tests/test_round2_efficiency.py tests/test_ws_replay_batch.py \
-  tests/test_phase3_bridge.py tests/test_ws_replay_ordering.py \
-  tests/test_ws_replay_complete.py -q -p no:cacheprovider
+  tests/test_ws_replay_ordering.py tests/test_ws_replay_complete.py \
+  -q -p no:cacheprovider
 ```
