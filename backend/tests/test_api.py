@@ -57,7 +57,7 @@ def test_chat_roundtrip_is_persisted(client):
     ]
 
     context = _wait_for(client, session["id"], "context.updated")
-    assert context["data"]["threshold"] == 0.85
+    assert context["data"]["threshold"] == 0.75
     assert context["data"]["compaction_required"] is False
 
 

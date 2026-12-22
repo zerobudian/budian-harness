@@ -103,7 +103,7 @@ def estimate_tokens(text: str) -> int:
     """Deterministic token estimate that is honest about CJK.
 
     纯 len//4 对中文低估 1.7–2.4 倍（审计实测；DeepSeek 自身约 0.6 token/字符），
-    导致 85% 阈值迟迟不触发、上下文先一步超限。这里按字符类别分别估算：
+    导致默认 75% 阈值迟迟不触发、上下文先一步超限。这里按字符类别分别估算：
     CJK/全角字符按 1 字符 ≈ 0.6 token，ASCII 仍按 4 字符 ≈ 1 token。
     仍是确定性估算（不用分词器），但比单一 //4 更接近真实占用。
     """
@@ -328,6 +328,167 @@ def _tool_result_content(data: dict[str, Any]) -> str:
     return ""
 
 
+SHELL_MODEL_VIEW_CHARS = 4_000
+_SHELL_MODEL_COMMAND_CHARS = 600
+
+
+def shell_projection_meta(shell_result: dict[str, Any]) -> dict[str, Any]:
+    """Small, durable metadata needed to rebuild the shell model view later."""
+    command = str(shell_result.get("command") or "")
+    if len(command) > _SHELL_MODEL_COMMAND_CHARS + 1:
+        command = command[:_SHELL_MODEL_COMMAND_CHARS] + "…"
+    return {
+        "command": command,
+        "status": shell_result.get("status"),
+        "exit_code": shell_result.get("exit_code"),
+        "duration_ms": shell_result.get("duration_ms"),
+        "shell_id": shell_result.get("shell_id"),
+        "truncated": bool(shell_result.get("truncated")),
+        "dropped_bytes": shell_result.get("dropped_bytes") or 0,
+        "incomplete": bool(
+            shell_result.get("incomplete") or shell_result.get("reader_timed_out")
+        ),
+        "output_chars": len(str(shell_result.get("output") or "")),
+        "output_offset": shell_result.get("output_offset"),
+    }
+
+
+def _clip_with_note(text: str, limit: int, note: str) -> str:
+    """Clip both ends while keeping the exact result within ``limit`` chars."""
+    if len(text) <= limit:
+        return text
+    suffix = f"; {note}" if note else ""
+    fixed = len("\n…[ chars omitted") + len(suffix) + len("]\n")
+    available = max(0, limit - fixed - len(str(len(text))))
+    head = available * 2 // 5
+    tail = available - head
+    omitted = len(text) - available
+    marker = f"\n…[{omitted} chars omitted{suffix}]\n"
+    result = text[:head] + marker + (text[-tail:] if tail else "")
+    return result[:limit] if len(result) > limit else result
+
+
+def _assemble_shell_view(
+    header: str,
+    output: str,
+    footer: str,
+    *,
+    limit: int,
+    full_content: str,
+    trace_note: str,
+) -> str:
+    fixed_marker = len("\n…[ chars omitted]\n")
+    content_limit = limit - len(header) - len(footer)
+    if content_limit < fixed_marker + len(str(len(output))) + 20:
+        return _clip_with_note(full_content, limit, f"chars clamped; {trace_note}")
+    if len(output) <= content_limit:
+        body = output
+    else:
+        overhead = fixed_marker + len(str(len(output)))
+        text_budget = max(0, content_limit - overhead)
+        head = text_budget * 2 // 5
+        tail = text_budget - head
+        omitted = len(output) - text_budget
+        body = (
+            output[:head]
+            + f"\n…[{omitted} chars omitted]\n"
+            + (output[-tail:] if tail else "")
+        )
+    result = header + body + footer
+    return result[:limit] if len(result) > limit else result
+
+
+def compact_shell_model_view(
+    full_content: str,
+    meta: dict[str, Any],
+    *,
+    trace_id: str,
+    limit: int = SHELL_MODEL_VIEW_CHARS,
+    storage_truncated: bool = False,
+) -> str:
+    """Return a bounded model-facing shell result while preserving key facts.
+
+    Keeps command/status/exit code, truncation and incomplete flags, both
+    output ends (more tail space for errors), and a read-back pointer.  The
+    stored ``tool.result.content`` remains untouched.
+    """
+    if len(full_content) <= limit:
+        return full_content
+    trace_note = (
+        f"full result: read_history(event_id={trace_id})"
+        + ("; stored history was size-truncated" if storage_truncated else "")
+    )
+    offset = meta.get("output_offset")
+    if isinstance(offset, int) and 0 <= offset <= len(full_content):
+        output = full_content[offset:]
+    else:
+        status_at = full_content.find("\nstatus: ")
+        line_end = (
+            full_content.find("\n", status_at + 1) if status_at >= 0 else -1
+        )
+        output = full_content[line_end + 1 :] if line_end >= 0 else full_content
+    output = output or "(no output)"
+    if meta.get("status") == "backgrounded":
+        header = (
+            f"$ {meta.get('command') or ''}\n"
+            f"用户已将该命令转入后台，任务 ID={meta.get('shell_id') or ''}；"
+            "可用 shell_read 查询，任务结束会通知。\n"
+        )
+    else:
+        header = (
+            f"$ {meta.get('command') or ''}\n"
+            f"status: {meta.get('status')} · exit {meta.get('exit_code')} · "
+            f"{meta.get('duration_ms')}ms\n"
+        )
+        flags: list[str] = []
+        if meta.get("truncated"):
+            flags.append(
+                f"capture truncated (dropped_bytes={meta.get('dropped_bytes', 0)})"
+            )
+        if meta.get("incomplete"):
+            flags.append(
+                "output incomplete (reader timed out; trailing output may be missing)"
+            )
+        if flags:
+            header += "flags: " + "; ".join(flags) + "\n"
+    output_chars = meta.get("output_chars")
+    if not isinstance(output_chars, int) or output_chars < 0:
+        output_chars = len(output)
+    footer = (
+        f"\n\n[shell model view limited to {limit} chars; output "
+        f"{output_chars} chars; {trace_note}]"
+    )
+    return _assemble_shell_view(
+        header,
+        output,
+        footer,
+        limit=limit,
+        full_content=full_content,
+        trace_note=trace_note,
+    )
+
+
+def _project_tool_result_content(data: dict[str, Any], event_id: str) -> str:
+    content = _tool_result_content(data)
+    meta = data.get("shell_meta")
+    if isinstance(meta, dict) and content:
+        trace_id = data.get("trace_id") or event_id
+        if data.get("storage_truncated"):
+            return _clip_with_note(
+                content,
+                SHELL_MODEL_VIEW_CHARS,
+                "stored history was size-truncated; "
+                f"full result pointer: read_history(event_id={trace_id})",
+            )
+        return compact_shell_model_view(
+            content,
+            meta,
+            trace_id=str(trace_id),
+            storage_truncated=bool(data.get("storage_truncated")),
+        )
+    return content
+
+
 # -- message projection ---------------------------------------------------
 
 
@@ -445,7 +606,7 @@ def _build_messages(
                 })
                 declared.add(call_id)
 
-            content = _tool_result_content(data)
+            content = _project_tool_result_content(data, event_id)
             images = data.get("images")
             paths = (
                 [p for p in images if isinstance(p, str) and p]
@@ -930,7 +1091,7 @@ def compact_events(
     events: list[dict],
     *,
     context_limit: int,
-    threshold: float = 0.85,
+    threshold: float = 0.75,
     keep_recent_turns: int = 4,
     max_tool_chars: int = 800,
     before_tokens: int | None = None,

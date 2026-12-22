@@ -362,3 +362,25 @@ python3 scripts/kpi_gate.py ../docs/kpi-baseline.json /tmp/kpi-round3.json --tol
 - **全量复验**：`cd backend && python3 -m pytest tests -q -p no:cacheprovider` →
   **1965 passed in 791.55s (0:13:11)，EXIT 0**（上轮 1960 + 5 条新增回归）；
   `compileall`、`git diff --check`、相对 main 无 UI 文件变化均通过。
+
+## 13. 第十轮：Shell 模型视图与 75% 压缩阈值（2026-12-22）
+
+- **Shell 返回精简**：模型侧对 >4,000 字符的非外置 shell 结果提供有界视图，
+  完整 `tool.result.content` 继续落事件（>32,768 字符仍外置文件），跨轮
+  `_build_messages` 通过事件内小型 `shell_meta` 确定性重建同一视图，避免
+  只裁当前轮、下一轮又灌回全文，也避免在事件中复制 4k 视图影响 token 统计。
+- **确定性实测**：12k 输出完整摘要 12,044 字符 / 3,015 估算 token →
+  3,999 / 1,003（−66.8% 字符 / −66.7% token）；20k 输出 20,044 / 5,015 →
+  4,000 / 1,004（−80.1% / −80.0%）；≤4,000 字符不变，>32,768 仍走既有外置
+  回执。数据来自 `context.estimate_tokens`，不是供应商实际计费 token。
+- **能力保留与边界**：保留命令、状态、退出码、耗时、截断/不完整 flags、
+  输出头尾（尾部更多空间）和 `read_history` 指针；后台化保留 `shell_read` /
+  `shell_id` 指令；多行命令用 `output_offset` 精确切分；历史存储截断时退化为
+  有界头尾裁剪并标注，不按失效偏移错切；非 shell 结果不变。
+- **75% 默认阈值**：`config.py`、`context.compact_events`、
+  `session_stats.py` 默认 `0.75`；环境变量与显式参数覆盖保持有效；
+  `/context` 与压缩事件口径同步。早期触发增加窗口余量，但不宣称总 token
+  必然下降（可能更早支付摘要请求）。
+- **回归**：新增 `test_round10_context_efficiency.py`（3 条）；定向 30 passed，
+  跨模块 101 passed；全量本轮跑到约 62% 后按用户“短暂离开、先看结果”
+  要求中止，未声称全量通过，后续在 PR 中补跑。

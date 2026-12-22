@@ -52,7 +52,7 @@ async def test_context_command_reports_used_limit_percent_threshold_and_cache(tm
         "used_tokens": 372_000,
         "context_limit": 1_000_000,
         "percent": 0.372,
-        "threshold": 0.85,
+        "threshold": 0.75,
         "cached_tokens": 334_800,
         "cache_hit_rate": 0.9,
     })
@@ -69,7 +69,7 @@ async def test_context_command_reports_used_limit_percent_threshold_and_cache(tm
     text = notes[0]["data"]["text"]
     assert "模型：large-model" in text
     assert "已用 / 上限：372K / 1M（37.2%）" in text
-    assert "压缩阈值：85%" in text
+    assert "压缩阈值：75%" in text
     assert "缓存命中：90%" in text
     # The note is visible to the UI but not a model-visible turn, and /context
     # must not invent usage or a second context event.

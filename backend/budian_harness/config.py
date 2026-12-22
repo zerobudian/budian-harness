@@ -106,8 +106,8 @@ class Settings:
         "BUDIAN_TOOL_OUTPUT_EXTERNALIZE", 32_768
     ))
 
-    # Handwritten PRD P2: 80% of the context window triggers deterministic compaction.
-    compact_threshold: float = field(default_factory=lambda: float(os.getenv("BUDIAN_COMPACT_THRESHOLD", "0.85")))
+    # Compact before the context window fills; default is 75% (overridable).
+    compact_threshold: float = field(default_factory=lambda: float(os.getenv("BUDIAN_COMPACT_THRESHOLD", "0.75")))
     # 上传附件回收：data_dir/uploads 里的文件以前永不删除，反复上传会占满磁盘。
     # 启动时清理超过保留期且未被排队消息引用的上传；默认 7 天，<=0 表示不清理。
     upload_retention_days: float = field(default_factory=lambda: float(os.getenv("BUDIAN_UPLOAD_RETENTION_DAYS", "7")))

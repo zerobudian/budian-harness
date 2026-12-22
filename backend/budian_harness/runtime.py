@@ -17,8 +17,11 @@ from . import checkpoints as ckpt
 from .config import Settings
 from .context import (
     PINNED_IN_SUMMARY_TYPES,
+    SHELL_MODEL_VIEW_CHARS,
     compact_events,
+    compact_shell_model_view,
     estimate_tokens,
+    shell_projection_meta,
     summarize_trajectory,
 )
 from .directives import (
@@ -90,8 +93,6 @@ class QueueItemMissing(KeyError):
 
 _INTERNAL_ASSIGNMENT_ACTOR = object()
 _READ_CACHE_MAX_ENTRIES = 256
-
-
 def _slash_command_argument(raw: str, command: str) -> str | None:
     """Return the argument for an exact slash command or whitespace-separated prefix.
 
@@ -1814,7 +1815,7 @@ class Runtime:
             for event in self.store.all_events(session_id)
             if event.get("type") != "context.compacted"
         ]
-        # 手动 /compact 必须真的压缩：以前这里沿用 0.85 阈值，未达阈值时什么都不做，
+        # 手动 /compact 必须真的压缩：以前这里沿用自动压缩阈值，未达阈值时什么都不做，
         # 用户点「压缩上下文」实际是个 no-op（验收审计 P0）。手动路径强制触发。
         result = compact_events(
             events,
@@ -4307,10 +4308,30 @@ class Runtime:
             }
         if externalized is not None:
             tool_result["externalized"] = externalized
+        model_preview: str | None = None
+        if (
+            externalized is None
+            and name == "shell"
+            and isinstance(result.content, str)
+            and isinstance(shell_result, dict)
+            and len(result.content) > SHELL_MODEL_VIEW_CHARS
+        ):
+            meta = shell_projection_meta(shell_result)
+            shell_output = str(shell_result.get("output") or "") or "(no output)"
+            if result.content.endswith(shell_output):
+                meta["output_offset"] = len(result.content) - len(shell_output)
+            model_preview = compact_shell_model_view(
+                result.content,
+                meta,
+                trace_id=trace_id,
+                storage_truncated=storage_truncated,
+            )
+            if model_preview != result.content:
+                tool_result["shell_meta"] = meta
         if isinstance(image_path, str) and image_path:
             tool_result["images"] = [image_path]
 
-        model_content: str | list[dict[str, Any]] = result.content
+        model_content: str | list[dict[str, Any]] = model_preview or result.content
         if len(model_content) > self.settings.tool_output_limit:
             model_content = clip_preserving_envelope(
                 model_content,

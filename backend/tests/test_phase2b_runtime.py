@@ -314,7 +314,7 @@ async def test_h3_runtime_replays_kept_current_user_message_after_compaction(tmp
         wide += w
         narrow += n
     before = estimate_tokens_from_stats(wide, narrow + max(0, len(rows) - 1))
-    limit = max(1, int(before / 0.85))
+    limit = max(1, int(before / 0.75))
     runtime = Runtime(
         store,
         MockProvider(),

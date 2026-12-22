@@ -279,7 +279,7 @@ class StatsAccumulator:
         self,
         *,
         model_contexts: dict[str, int] | None = None,
-        compact_threshold: float = 0.85,
+        compact_threshold: float = 0.75,
         session_model: str | None = None,
         default_model: str | None = None,
     ) -> dict[str, Any]:
@@ -386,7 +386,7 @@ def collect_session_stats(
     events: Iterable[dict[str, Any]],
     *,
     model_contexts: dict[str, int] | None = None,
-    compact_threshold: float = 0.85,
+    compact_threshold: float = 0.75,
     session_model: str | None = None,
     default_model: str | None = None,
 ) -> dict[str, Any]:

@@ -1,5 +1,24 @@
 # 长期待办（更新：2026-12-15 晚间 · 最终收口 177d826）
 
+## 2026-12-22 · 第十轮 Shell 模型视图与 75% 压缩阈值（同一 PR 分支，不合并 main）
+
+- **Shell 模型视图**：对 >4,000 字符且未外置的 shell 结果，模型返回与跨轮
+  历史投影均使用严格有界的 4,000 字符视图；完整 `tool.result.content` 保留
+  在事件库/外置文件，`shell_meta` 只存小元数据，不复制视图。保留命令、状态、
+  退出码、耗时、截断/不完整 flags、错误尾部、后台 `shell_read` 说明和
+  `read_history` 回读指针；多行命令按真实 `output_offset` 切分，存储截断时
+  退化裁剪并显式标注。12k 输出估算 token 3,015→1,003（−66.7%），20k 输出
+  5,015→1,004（−80.0%），≤4k 不变。
+- **75% 压缩阈值**：`Settings.compact_threshold` 及 `compact_events` /
+  `session_stats` 默认 0.85→0.75；环境变量与显式参数仍可覆盖；`/context`、
+  README、交付清单和验收测试同步。提前 10% 触发是余量权衡，不宣称总 token
+  必然下降。
+- **验证**：新增 `backend/tests/test_round10_context_efficiency.py`（3 条）；
+  定向 30 passed，跨模块 101 passed；全量跑到约 62% 后按用户“先看结果”
+  要求中止（未声称全量通过）。未改 UI，未合并 main。
+  详见 `docs/token-budget.md` 第十轮与 `docs/round3-efficiency-quality-report.md`
+  第 13 节。
+
 ## 2026-12-22 · 第九轮 `edit_file` 原子批量编辑能力（同一 PR 分支，不合并 main）
 
 - **能力**：`edit_file` 新增可选 `edits`（1–50 条）顺序批量替换；每条按当前
