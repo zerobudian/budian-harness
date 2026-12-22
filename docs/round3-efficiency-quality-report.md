@@ -428,4 +428,4 @@ python3 scripts/kpi_gate.py ../docs/kpi-baseline.json /tmp/kpi-round3.json --tol
   不含模型网络耗时，不宣称端到端 100 倍。
 - **验证**：新增 `test_round13_history_speed.py`（单次修复计数、孤立配对
   占位、缓存不重复、300 组属性等价）；相关定向 **38 passed in 49.89s**；
-  全量待补跑。未改 UI，未合并 main。
+  全量补跑 **1976 passed in 832.66s (0:13:52)，EXIT 0**。未改 UI，未合并 main。
