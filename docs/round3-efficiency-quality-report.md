@@ -485,3 +485,14 @@ python3 scripts/kpi_gate.py ../docs/kpi-baseline.json /tmp/kpi-round3.json --tol
   命中，缓存字段与当前设置一致；裁剪提示追加在正文之后，因此长度断言用
   “比旧投影短且含截断提示”，不假设严格 ≤ limit。相关定向 **28 passed in
   11.13s**；只做定向验证；未改 UI，未合并 main。
+
+## 21. 第十八轮：图片边界增量定位（2026-12-22）
+
+- **单次前缀匹配**：历史缓存未命中时，先做一次 `old_items[i] is history[i]`
+  身份前缀匹配，同时用于消息前缀复用与图片边界判定；`image_boundary` 存入
+  `_history_cache`。若旧首图仍在身份前缀内则直接沿用；否则只从匹配尾部
+  （或全量，当无可用旧边界时）扫描新增/分歧段。
+- **验证**：新增 `test_round18_image_boundary_cache.py`，覆盖边界从无图到
+  首次图片到图片后追加、不可用图片提示、40 步随机事件下缓存边界与独立扫描
+  一致、带缓存与清空缓存重建逐条相等；相关定向 **30 passed in 13.00s**。
+  只做定向验证；未改 UI，未合并 main。

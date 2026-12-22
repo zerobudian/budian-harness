@@ -1805,28 +1805,49 @@ class Runtime:
         # strict identity-preserving prefix extension.  Keep image-bearing
         # entries out of the reusable prefix because their embedded payload is
         # read from disk and must be refreshed.
-        image_boundary = len(history)
-        for index, item in enumerate(history):
-            if (
-                item.get("role") == "user"
-                and isinstance(item.get("images"), list)
-                and item.get("images")
-            ):
-                image_boundary = index
-                break
+        old_items = (
+            cached.get("items")
+            if cached is not None and isinstance(cached.get("items"), list)
+            else None
+        )
+        matched = 0
+        if old_items is not None:
+            cap = min(len(old_items), len(history))
+            while matched < cap and old_items[matched] is history[matched]:
+                matched += 1
+        old_boundary = cached.get("image_boundary") if cached is not None else None
+        image_boundary: int | None = None
+        scan_start = 0
+        if old_items is not None and isinstance(old_boundary, int):
+            if matched > old_boundary:
+                # The first image sits inside the identity-preserved prefix.
+                image_boundary = old_boundary
+            else:
+                # Everything before ``matched`` was verified image-free by the
+                # previous build; only the diverged/new tail needs scanning.
+                scan_start = matched
+        if image_boundary is None:
+            for index in range(scan_start, len(history)):
+                item = history[index]
+                if (
+                    item.get("role") == "user"
+                    and isinstance(item.get("images"), list)
+                    and item.get("images")
+                ):
+                    image_boundary = index
+                    break
+            if image_boundary is None:
+                image_boundary = len(history)
         reuse = 0
         if (
             history_already_repaired
             and cached is not None
             and cached.get("clip_limit") == clip_limit
-            and isinstance(cached.get("items"), list)
+            and old_items is not None
             and isinstance(cached.get("messages"), list)
-            and len(cached["items"]) == len(cached["messages"])
+            and len(old_items) == len(cached["messages"])
         ):
-            old_items = cached["items"]
-            cap = min(len(old_items), len(history), image_boundary)
-            while reuse < cap and old_items[reuse] is history[reuse]:
-                reuse += 1
+            reuse = min(matched, image_boundary)
         messages: list[Message] = (
             list(cached["messages"][:reuse])
             if reuse and cached is not None
@@ -1887,6 +1908,7 @@ class Runtime:
             "items": history if history_already_repaired else None,
             "clip_limit": clip_limit,
             "compact_threshold": compact_threshold,
+            "image_boundary": image_boundary,
             "messages": list(messages),
         }
         return messages
