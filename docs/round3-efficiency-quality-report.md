@@ -496,3 +496,19 @@ python3 scripts/kpi_gate.py ../docs/kpi-baseline.json /tmp/kpi-round3.json --tol
   首次图片到图片后追加、不可用图片提示、40 步随机事件下缓存边界与独立扫描
   一致、带缓存与清空缓存重建逐条相等；相关定向 **30 passed in 13.00s**。
   只做定向验证；未改 UI，未合并 main。
+
+## 22. 第十九轮：压缩阈值按投影内容估算（2026-12-22）
+
+- **实测 bug**：构造 user/assistant tool_call + 100k 字符 tool.result
+  （trace_id）且阈值 7500 token 的 10k 上下文：首次 `_history_messages`
+  写 1 个 `context.compacted`；之后每追加一条小 assistant 事件再次调用都会
+  再写一个标记（5 轮 5 个）。根因是摘要分支用原始 100k 原文估算 token，
+  实际消息只发送约 4k 字符投影。
+- **修复**：`_project_history_content` 统一工具结果投影（trace/shell 元数据、
+  阈值裁剪与提示），历史消息循环和摘要阈值分支共用；摘要分支读取
+  `include_tool_meta=True` 后按投影内容估算。首次仍用事件原始 token 统计
+  做保守触发，压缩后不再重复触发。
+- **验证**：新增 `test_round19_compaction_projection.py`（定向重复压缩 +
+  12 组随机大结果/阈值追加小事件），连同 `test_acceptance_compaction.py`、
+  `test_compaction_stress.py` 与历史回归共 **28 passed in 10.29s**；
+  只做定向验证；未改 UI，未合并 main。

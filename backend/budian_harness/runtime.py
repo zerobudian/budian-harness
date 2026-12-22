@@ -1638,6 +1638,43 @@ class Runtime:
                 return fallback_seq
         return fallback_seq
 
+    @staticmethod
+    def _project_history_content(
+        item: dict[str, Any],
+        content: str | list[dict[str, Any]],
+        clip_limit: int,
+    ) -> str | list[dict[str, Any]]:
+        """Apply the same bounded tool view used for model-visible history."""
+        if item.get("role") != "tool" or not isinstance(content, str):
+            return content
+        if len(content) > SHELL_MODEL_VIEW_CHARS:
+            trace_id = item.get("_trace_id")
+            if isinstance(trace_id, str) and trace_id:
+                content = _project_tool_result_content(
+                    {
+                        "content": content,
+                        "trace_id": trace_id,
+                        "shell_meta": item.get("_shell_meta"),
+                        "storage_truncated": bool(
+                            item.get("_storage_truncated")
+                        ),
+                    },
+                    trace_id,
+                )
+            else:
+                content = clip_preserving_envelope(
+                    content,
+                    SHELL_MODEL_VIEW_CHARS,
+                    "[tool result limited; full record is in the event log]",
+                )
+        if clip_limit > 0 and len(content) > clip_limit:
+            content = clip_preserving_envelope(
+                content,
+                clip_limit,
+                "[truncated in history; the full record is in the event log]",
+            )
+        return content
+
     def _history_messages(self, session_id: str, model: str) -> list[Message]:
         cached = self._history_cache.get(session_id)
         latest_seq = self.store.last_event_seq(session_id)
@@ -1690,12 +1727,21 @@ class Runtime:
             if compaction_summary and compaction_seq:
                 # 新上下文机制：阈值看「交接摘要 + 新轨迹」，而不是被压缩掉的原轨迹。
                 items, _ = self.store.provider_messages_since(
-                    session_id, replay_after_seq, include_reminders=True,
+                    session_id,
+                    replay_after_seq,
+                    include_reminders=True,
+                    include_tool_meta=True,
                 )
+                visible_contents = []
+                for item in items:
+                    content = item.get("content") or ""
+                    if isinstance(content, str):
+                        content = self._project_history_content(
+                            item, content, clip_limit
+                        )
+                    visible_contents.append(str(content))
                 projected = estimate_tokens(
-                    compaction_summary + "\n" + "\n".join(
-                        str(item.get("content") or "") for item in items
-                    )
+                    compaction_summary + "\n" + "\n".join(visible_contents)
                 )
                 triggered = projected >= self.settings.compact_threshold * limit
             else:
@@ -1868,35 +1914,10 @@ class Runtime:
             # 历史回放也要守输出上限：审计实测一个 1MB 工具结果会在之后每次请求里
             # 重复带上（≈250k tokens），直接把上下文顶爆；这里按 tool_output_limit
             # 截断并保留可回读事件的提示（用户消息原文不动，符合 PRD 永久保留要求）。
-            if role == "tool" and isinstance(content, str):
-                if len(content) > SHELL_MODEL_VIEW_CHARS:
-                    trace_id = item.get("_trace_id")
-                    if isinstance(trace_id, str) and trace_id:
-                        content = _project_tool_result_content(
-                            {
-                                "content": content,
-                                "trace_id": trace_id,
-                                "shell_meta": item.get("_shell_meta"),
-                                "storage_truncated": bool(
-                                    item.get("_storage_truncated")
-                                ),
-                            },
-                            trace_id,
-                        )
-                    else:
-                        content = clip_preserving_envelope(
-                            content,
-                            SHELL_MODEL_VIEW_CHARS,
-                            "[tool result limited; full record is in the event log]",
-                        )
-                # 注意：这里不能再叫 limit —— 上面那个 limit 是模型上下文窗口，
-                # 会被写进缓存键。早期写成了同名变量，导致缓存键恒等于
-                # tool_output_limit（默认 50000），上下文窗口改动根本进不了键。
-                if clip_limit > 0 and len(content) > clip_limit:
-                    content = clip_preserving_envelope(
-                        content, clip_limit,
-                        "[truncated in history; the full record is in the event log]",
-                    )
+            # 注意：这里不能把 clip_limit 叫成 limit —— 上面那个 limit 是模型
+            # 上下文窗口，会被写进缓存键。早期写成同名变量，导致缓存键恒等于
+            # tool_output_limit（默认 50000），上下文窗口改动根本进不了键。
+            content = self._project_history_content(item, content, clip_limit)
             message = _message_from_history(item, content)
             if message is not None:
                 messages.append(message)
