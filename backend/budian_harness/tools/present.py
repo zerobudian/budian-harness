@@ -50,21 +50,21 @@ class PresentFilesTool:
     spec = ToolSpec(
         name="present_files",
         description=(
-            "把工作区里的成品文件展示给用户：对话里会出现可下载的卡片（含文件名与大小）。"
-            "用户要「给我文件 / 成品 / 导出的东西」时用它，不要只在正文里写路径。"
+            "把工作区成品文件展示为可下载卡片（含文件名与大小）。"
+            "用户要文件/成品/导出物时用它，别只在正文写路径。"
         ),
         parameters={
             "type": "object",
             "properties": {
                 "files": {
                     "type": "array",
-                    "description": "要展示的文件（1–20 个），路径必须在工作区内",
+                    "description": "要展示的文件（1–20 个），须在工作区内",
                     "items": {
                         "type": "object",
                         "properties": {
-                            "path": {"type": "string", "description": "工作区内的文件路径（相对或绝对）"},
-                            "title": {"type": "string", "description": "可选的展示名，默认用文件名"},
-                            "description": {"type": "string", "description": "可选的一句话说明"},
+                            "path": {"type": "string", "description": "工作区文件路径（相对或绝对）"},
+                            "title": {"type": "string", "description": "展示名，默认文件名"},
+                            "description": {"type": "string", "description": "一句话说明（可选）"},
                         },
                         "required": ["path"],
                         "additionalProperties": False,

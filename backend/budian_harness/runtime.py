@@ -2717,8 +2717,16 @@ class Runtime:
                 # 历史中已有消息，避免每轮在末尾重发导致 reminder 永远无法命中缓存；
                 # 主会话与子代理会话同样适用。
                 goal_text = None
+                latest = self.store.latest_events(
+                    session_id,
+                    (
+                        (DIRECTIVES_EVENT, EXPERIENCE_EVENT)
+                        if parent_session_id
+                        else ("goal.updated", DIRECTIVES_EVENT, EXPERIENCE_EVENT)
+                    ),
+                )
                 if not parent_session_id:
-                    goal_event = self.store.latest_event(session_id, "goal.updated")
+                    goal_event = latest.get("goal.updated")
                     goal_data = (goal_event or {}).get("data") or {}
                     if goal_data.get("status") == "active" and goal_data.get("text"):
                         goal_text = str(goal_data["text"])[:2000]
@@ -2733,11 +2741,11 @@ class Runtime:
                     self._note_model_change(session_id, previous_model, model)
                 self._session_models[session_id] = model
                 directives = directives_from_event(
-                    self.store.latest_event(session_id, DIRECTIVES_EVENT)
+                    latest.get(DIRECTIVES_EVENT)
                 )
                 previous_directives = self._last_directives.get(session_id)
                 experience = experience_from_event(
-                    self.store.latest_event(session_id, EXPERIENCE_EVENT)
+                    latest.get(EXPERIENCE_EVENT)
                 )
                 previous_experience = self._last_experience.get(session_id)
                 rebuild = session_id in self._rebuild_pending

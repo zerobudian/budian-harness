@@ -685,13 +685,13 @@ def _page_lines(raw: bytes, offset: int, limit: int) -> tuple[list[str], int]:
 class ReadFileTool:
     spec = ToolSpec(
         name="read_file",
-        description="读取文本文件，带行号并支持 offset/limit 分页，可读工作区外。",
+        description="读取文本文件（带行号、offset/limit 分页），可读工作区外。",
         parameters={
             "type": "object",
             "properties": {
-                "path": {"type": "string", "description": "文件路径（相对工作区或绝对）"},
+                "path": {"type": "string", "description": "文件路径（相对或绝对）"},
                 "offset": {"type": "integer", "minimum": 1, "description": "起始行号，默认 1"},
-                "limit": {"type": "integer", "minimum": 1, "maximum": 2000, "description": "最多读取行数，默认 400"},
+                "limit": {"type": "integer", "minimum": 1, "maximum": 2000, "description": "最多行数，默认 400"},
             },
             "required": ["path"],
         },
@@ -748,12 +748,12 @@ class ReadFileTool:
 class WriteFileTool:
     spec = ToolSpec(
         name="write_file",
-        description="写入文件，已存在则整体覆盖；返回 +/− 行数并推送实时差异。",
+        description="写入文件（已存在则整体覆盖），返回 +/− 行数并推送实时差异。",
         parameters={
             "type": "object",
             "properties": {
-                "path": {"type": "string", "description": "文件路径（相对工作区或绝对）"},
-                "content": {"type": "string", "description": "完整文件内容"},
+                "path": {"type": "string", "description": "文件路径（相对或绝对）"},
+                "content": {"type": "string", "description": "完整内容"},
             },
             "required": ["path", "content"],
         },
@@ -789,14 +789,14 @@ class WriteFileTool:
 class EditFileTool:
     spec = ToolSpec(
         name="edit_file",
-        description="按精确字符串替换；old_string 必须唯一。返回 +/− 行数。",
+        description="精确字符串替换；old_string 须唯一。返回 +/− 行数。",
         parameters={
             "type": "object",
             "properties": {
                 "path": {"type": "string", "description": "文件路径"},
-                "old_string": {"type": "string", "description": "要替换的原始文本"},
-                "new_string": {"type": "string", "description": "替换后的文本"},
-                "replace_all": {"type": "boolean", "description": "替换所有匹配，默认 false"},
+                "old_string": {"type": "string", "description": "要替换的原文"},
+                "new_string": {"type": "string", "description": "替换后文本"},
+                "replace_all": {"type": "boolean", "description": "替换全部匹配，默认 false"},
             },
             "required": ["path", "old_string", "new_string"],
         },
@@ -893,11 +893,11 @@ class EditFileTool:
 class ListDirTool:
     spec = ToolSpec(
         name="list_dir",
-        description="列出目录，默认一层；跳过 .git、node_modules、.venv 等。",
+        description="列出目录（默认一层），跳过 .git、node_modules、.venv 等。",
         parameters={
             "type": "object",
             "properties": {
-                "path": {"type": "string", "description": "目录路径，默认工作区"},
+                "path": {"type": "string", "description": "目录，默认工作区"},
                 "depth": {"type": "integer", "minimum": 1, "maximum": 3, "description": "递归深度，默认 1"},
             },
         },
@@ -962,19 +962,19 @@ class GlobTool:
     spec = ToolSpec(
         name="glob",
         description=(
-            "按 glob 模式查找文件/目录（支持 **；无斜杠时匹配任意层级的文件名，"
-            "如 *.py）；跳过 .git、node_modules、.venv 等且不跟随符号链接。"
+            "按 glob 查找文件/目录（支持 **；无斜杠时匹配任意层文件名，如 *.py）；"
+            "跳过 .git、node_modules、.venv 等，不跟随符号链接。"
         ),
         parameters={
             "type": "object",
             "properties": {
-                "pattern": {"type": "string", "description": "相对 glob 模式，如 **/*.py"},
-                "path": {"type": "string", "description": "搜索根目录，默认工作区"},
+                "pattern": {"type": "string", "description": "相对模式，如 **/*.py"},
+                "path": {"type": "string", "description": "搜索根，默认工作区"},
                 "max_results": {
                     "type": "integer",
                     "minimum": 1,
                     "maximum": 1000,
-                    "description": "最多返回项数，默认 200",
+                    "description": "最多项数，默认 200",
                 },
             },
             "required": ["pattern"],
@@ -1026,33 +1026,29 @@ class GrepTool:
     spec = ToolSpec(
         name="grep",
         description=(
-            "按 Python 正则逐行搜索文本文件，返回 路径:行号:内容；可用 include "
-            "按 glob 过滤文件（如 *.py）；跳过二进制、超大文件与符号链接。"
+            "Python 正则逐行搜文本，返回 路径:行号:内容；include 按 glob 过滤；跳过二进制、超大文件与符号链接。"
         ),
         parameters={
             "type": "object",
             "properties": {
-                "pattern": {"type": "string", "description": "正则表达式"},
+                "pattern": {"type": "string", "description": "正则"},
                 "path": {"type": "string", "description": "文件或目录，默认工作区"},
                 "include": {
                     "type": "string",
-                    "description": "可选 glob 文件过滤，如 *.py 或 src/**/*.ts",
+                    "description": "glob 过滤，如 *.py 或 src/**/*.ts",
                 },
                 "ignore_case": {"type": "boolean", "description": "忽略大小写，默认 false"},
                 "max_results": {
                     "type": "integer",
                     "minimum": 1,
                     "maximum": 500,
-                    "description": "最多返回匹配行数，默认 100",
+                    "description": "最多匹配行数，默认 100",
                 },
                 "timeout_ms": {
                     "type": "integer",
                     "minimum": 100,
                     "maximum": _GREP_TIMEOUT_MAX_MS,
-                    "description": (
-                        f"搜索超时毫秒，默认 {_GREP_TIMEOUT_MS}；"
-                        "超时会终止搜索并返回错误。"
-                    ),
+                    "description": f"超时毫秒，默认 {_GREP_TIMEOUT_MS}；超时终止并报错。",
                 },
             },
             "required": ["pattern"],

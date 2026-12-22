@@ -42,37 +42,37 @@ class ScheduleTaskTool:
     spec = ToolSpec(
         name="schedule_task",
         description=(
-            "定时任务：到点把 prompt 发进会话（未指定则新建）。"
-            "create 建一条；update 改字段（改触发条件会按现在重算下次）；"
-            "list 列出；pause/resume 暂停恢复；cancel 删除。机器停机期间错过的只补最近一次。"
+            "定时任务：到点向会话发 prompt（未指定 session_id 则新建）；"
+            "操作 create/update/list/pause/resume/cancel，update 改触发按现在重算；"
+            "停机错过的只补最近一次。"
         ),
         parameters={
             "type": "object",
             "properties": {
                 "action": {"type": "string", "enum": ["create", "update", "list", "pause", "resume", "cancel"]},
-                "id": {"type": "string", "description": "目标任务 id（update/pause/resume/cancel 必填）"},
+                "id": {"type": "string", "description": "任务 ID（update/pause/resume/cancel 必填）"},
                 "title": {"type": "string", "description": "任务名（create 必填，update 可选）"},
-                "prompt": {"type": "string", "description": "到点发给会话的内容（create 必填，update 可选）"},
-                "every": {"type": "string", "description": "间隔：30m / 2h / 1d（从创建时刻起算）"},
+                "prompt": {"type": "string", "description": "到点发送内容（create 必填，update 可选）"},
+                "every": {"type": "string", "description": "间隔 30m/2h/1d（自创建起算）"},
                 "every_hours": {
                     "type": "integer",
                     "minimum": 1,
                     "maximum": 24,
-                    "description": "每 N 小时整点触发（0 点起算），与 every / at 三选一",
+                    "description": "每 N 小时整点触发（0 点起算）；与 every/at 三选一",
                 },
                 "minute": {
                     "type": "integer",
                     "minimum": 0,
                     "maximum": 59,
-                    "description": "配合 every_hours：在第几分钟触发，默认 0",
+                    "description": "配合 every_hours 的分钟，默认 0",
                 },
-                "at": {"type": "string", "description": "每天的时间：HH:MM"},
+                "at": {"type": "string", "description": "每天时间 HH:MM"},
                 "days": {
                     "type": "array",
                     "items": {"type": "integer", "minimum": 1, "maximum": 7},
-                    "description": "限定星期（1=周一 … 7=周日），留空表示每天",
+                    "description": "星期（1=周一…7=周日），留空每天",
                 },
-                "session_id": {"type": "string", "description": "投递到哪个会话，留空则触发时新建"},
+                "session_id": {"type": "string", "description": "投递会话；留空触发时新建"},
             },
             "required": ["action"],
             "additionalProperties": False,

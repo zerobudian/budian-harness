@@ -1128,24 +1128,34 @@ class EventStore:
         }
 
     def latest_event(self, session_id: str, event_type: str) -> dict[str, Any] | None:
+        return self.latest_events(session_id, (event_type,))[event_type]
+
+    def latest_events(
+        self, session_id: str, event_types: tuple[str, ...] | list[str],
+    ) -> dict[str, dict[str, Any] | None]:
+        """Newest event per requested type, sharing one DB connection."""
+        types = list(dict.fromkeys(event_types))
+        result: dict[str, dict[str, Any] | None] = {}
+        if not types:
+            return result
         conn = connect(self.db_path)
         try:
-            row = conn.execute(
-                "SELECT * FROM events WHERE session_id=? AND type=? ORDER BY seq DESC LIMIT 1",
-                (session_id, event_type),
-            ).fetchone()
+            for event_type in types:
+                row = conn.execute(
+                    "SELECT * FROM events WHERE session_id=? AND type=? ORDER BY seq DESC LIMIT 1",
+                    (session_id, event_type),
+                ).fetchone()
+                result[event_type] = None if not row else {
+                    "id": row["id"],
+                    "session_id": row["session_id"],
+                    "seq": row["seq"],
+                    "type": row["type"],
+                    "data": _loads(row["data"]),
+                    "created_at": row["created_at"],
+                }
         finally:
             conn.close()
-        if not row:
-            return None
-        return {
-            "id": row["id"],
-            "session_id": row["session_id"],
-            "seq": row["seq"],
-            "type": row["type"],
-            "data": _loads(row["data"]),
-            "created_at": row["created_at"],
-        }
+        return result
 
     def search_events(self, session_id: str, query: str, *, limit: int = 50) -> list[dict[str, Any]]:
         like = f"%{query}%"

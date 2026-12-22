@@ -262,3 +262,35 @@ python3 scripts/kpi_gate.py ../docs/kpi-baseline.json /tmp/kpi-round3.json --tol
 - **全量复验**：`cd backend && python3 -m pytest tests -q -p no:cacheprovider` →
   **1957 passed in 770.59s (0:12:50)，EXIT 0**（上轮 1953 + 4 条新增回归）；
   `compileall`、`git diff --check` 通过；相对 main 无 UI 文件变化，未合并 main。
+
+## 10. 第七轮：固定工具 schema 文案压缩与每步最新事件批量查询（2026-12-22）
+
+- **工具 schema 固定 token 精简**：对 17 个工具模块（`agents`、`ask`、
+  `assignments`、`browser`、`directives`、`experience`、`files`、`history`、
+  `image`、`present`、`repo_map`、`schedule`、`shell`、`skill`、`state`、
+  `update`、`web` 等）的 141 段工具/参数描述做等义收紧；未删工具、未改参数名、
+  `required`、`enum`、`minimum`/`maximum`、默认行为或安全策略，测试要求的
+  「用户小习惯/偏好」「主动使用时机」等关键句保留。
+  - 按 KPI 同口径 `json.dumps(default_registry(ShellManager()).specs(), ensure_ascii=False)`：
+    schema **23,229 → 21,703 B（−1,526 B，−6.57%）**；
+    `context.estimate_tokens` 整包估算 **5,383 → 5,072（−311，−5.78%）**；
+    函数体序列化 **20,605 → 19,079 B（−1,526 B，−7.40%）**；
+    描述合计 **4,522 → 3,959 字符（−12.45%）/ 10,096 → 8,585 UTF-8 字节（−14.97%）**；
+    去掉全部 `description` 键后 base/current 44 工具 schema **逐字节完全一致**。
+- **每步最新事件批量查询**：新增 `EventStore.latest_events(session_id, types)`，
+  共用一次 SQLite 连接查询各类型最新事件；`runtime._execute` 每步把
+  `goal.updated` / directives / experience 的 3 次独立查询合并为 1 次批量调用，
+  子代理会话不查 goal。单类型 `latest_event` 委托同实现，语义保持。
+  - 确定性计数（10 步脚本运行，各 3 次采样一致）：latest-event 相关 DB 连接
+    **36 → 14 次/run**（`_execute` 循环内 30 → 10，其余 3 次单类型保持）；
+  - 微基准（3 类型最新查询，5×50 次中位）：**0.1498 → 0.0845 ms**；
+  - 配对 KPI（3 轮 × 3 runs 均值）：skills0 **238.42 → 225.95 ms（−5.2%）**、
+    skills20 **247.94 → 223.24 ms（−10.0%）**，设备噪声大，仅作观测不作保证；
+    工具数仍为 44。
+- **回归**：新增 `backend/tests/test_round7_efficiency.py`（2 条：schema 预算与
+  描述非空、`latest_events` 与逐类型查询等价及空/重复类型边界）。定向：
+  工具/描述/目标/调度 212 passed、其余文件/Shell/Web/Skill/更新 168 passed、
+  第七轮+状态 39 passed。
+- **全量复验**：`cd backend && python3 -m pytest tests -q -p no:cacheprovider` →
+  **1959 passed in 857.03s (0:14:17)，EXIT 0**（上轮 1957 + 2 条新增回归）；
+  `compileall`、`git diff --check` 通过；相对 main 无 UI 文件变化，未合并 main。

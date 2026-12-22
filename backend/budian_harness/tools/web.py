@@ -552,15 +552,15 @@ class WebSearchTool:
     spec = ToolSpec(
         name="web_search",
         description=(
-            "使用 DeepSeek Search API 搜索实时网页，返回标题、URL、摘要与可选正文。"
-            "适合需要最新信息或核实事实时使用。"
+            "用 DeepSeek Search API 搜索实时网页，返回标题、URL、摘要与可选正文；"
+            "适合最新信息或核实事实。"
         ),
         parameters={
             "type": "object",
             "properties": {
-                "query": {"type": "string", "description": "搜索词，最多 128 字符"},
+                "query": {"type": "string", "description": "搜索词（≤128 字符）"},
                 "count": {"type": "integer", "minimum": 1, "maximum": 50, "description": "结果数，默认 10"},
-                "need_content": {"type": "boolean", "description": "是否返回网页正文，默认 false"},
+                "need_content": {"type": "boolean", "description": "返回网页正文，默认 false"},
             },
             "required": ["query"],
         },
@@ -621,13 +621,13 @@ class WebFetchTool:
     spec = ToolSpec(
         name="web_fetch",
         description=(
-            "读取已知 URL 的网页，返回标题与正文文本。默认后端直连；直连因非安全原因失败且配置 DeepSeek Key 时回退 Fetch API；"
-            "安全策略拒绝的地址不会发往远端。域名默认经 Cloudflare DoH 解析，不可用回退系统 DNS；"
-            "fake-IP 应答会用受控 DoH 复核并拒绝不安全结果。适合查官方文档/API，不要凭记忆猜测网页内容。"
+            "读取已知 URL 的标题与正文。默认后端直连；非安全失败且配置 DeepSeek Key 时回退 Fetch API，安全拒绝不外发。"
+            "域名默认 Cloudflare DoH，回退系统 DNS；fake-IP 用受控 DoH 复核并拒绝不安全结果。"
+            "适合查官方文档/API，勿凭记忆猜网页。"
         ),
         parameters={
             "type": "object",
-            "properties": {"url": {"type": "string", "description": "http(s) 公网 URL，最多 8192 字符"}},
+            "properties": {"url": {"type": "string", "description": "http(s) 公网 URL（≤8192 字符）"}},
             "required": ["url"],
         },
         read_only=True,

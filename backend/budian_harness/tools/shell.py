@@ -1473,7 +1473,7 @@ def _secret_command(command: str, data_dir: Any) -> str | None:
 class ShellTool:
     spec = ToolSpec(
         name="shell",
-        description="执行 Shell 命令并等待完成。直接继承系统 CLI；最长 15 分钟，一般命令应在一分钟内完成。",
+        description="执行 Shell 命令并等待完成；继承系统 CLI，最长 15 分钟，通常 1 分钟内完成。",
         parameters={
             "type": "object",
             "properties": {
@@ -1532,12 +1532,12 @@ class ShellTool:
 class ShellStartTool:
     spec = ToolSpec(
         name="shell_start",
-        description="在后台启动 Shell 命令（例如 dev server、长任务）。用 shell_read 读取输出，shell_stop 停止。",
+        description="后台启动 Shell 命令（如 dev server、长任务）；用 shell_read 读输出，shell_stop 停止。",
         parameters={
             "type": "object",
             "properties": {
                 "command": {"type": "string", "description": "要后台执行的命令"},
-                "label": {"type": "string", "description": "可选的任务标签"},
+                "label": {"type": "string", "description": "可选标签"},
             },
             "required": ["command"],
         },
@@ -1574,13 +1574,13 @@ class ShellStartTool:
 class ShellReadTool:
     spec = ToolSpec(
         name="shell_read",
-        description="读取后台 Shell 任务的当前输出；任务未结束时也可读取。",
+        description="读取后台 Shell 任务当前输出（运行中可读）。",
         parameters={
             "type": "object",
             "properties": {
                 "shell_id": {"type": "string", "description": "shell_start 返回的任务 ID"},
                 "offset": {"type": "integer", "minimum": 0, "description": "字符偏移，默认 0"},
-                "limit": {"type": "integer", "minimum": 1, "maximum": 2000000, "description": "最多读取字符数，默认 20000"},
+                "limit": {"type": "integer", "minimum": 1, "maximum": 2000000, "description": "最多字符数，默认 20000"},
             },
             "required": ["shell_id"],
         },
@@ -1609,7 +1609,7 @@ class ShellReadTool:
 class ShellStopTool:
     spec = ToolSpec(
         name="shell_stop",
-        description="停止一个后台 Shell 任务。",
+        description="停止后台 Shell 任务。",
         parameters={
             "type": "object",
             "properties": {"shell_id": {"type": "string", "description": "后台任务 ID"}},
@@ -1664,7 +1664,7 @@ class ShellStopTool:
 class WaitTool:
     spec = ToolSpec(
         name="wait",
-        description="等待指定秒数。最长 15 分钟；一般不要超过 1 分钟。",
+        description="等待指定秒数；最长 15 分钟，一般不超过 1 分钟。",
         parameters={
             "type": "object",
             "properties": {

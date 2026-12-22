@@ -1,5 +1,22 @@
 # 长期待办（更新：2026-12-15 晚间 · 最终收口 177d826）
 
+## 2026-12-22 · 第七轮 token 与事件查询优化（同一 PR 分支，不合并 main）
+
+- **固定工具 schema 压缩**：17 个工具模块的 141 段描述等义收紧，参数名/
+  required/enum/min/max/功能/安全策略均不变；去 description 后 44 工具 schema
+  与 base 逐字节一致。KPI 口径 schema **23,229 → 21,703 B（−6.57%）**，
+  估算 token **5,383 → 5,072（−5.78%）**，描述字节 **10,096 → 8,585（−14.97%）**。
+- **最新事件批量查询**：`EventStore.latest_events` 单连接批量查询；`_execute`
+  每步 goal/directives/experience 由 3 次查询合并为 1 次。10 步 run 的 latest
+  DB 连接 **36 → 14**；3 类型微基准 **0.1498 → 0.0845 ms**。配对 KPI 均值
+  skills0 −5.2%、skills20 −10.0%（噪声大，仅观测）。
+- **验证**：新增 `test_round7_efficiency.py`（2 条）；定向 212 + 168 + 39 passed；
+  全量 `python3 -m pytest tests -q -p no:cacheprovider` → **1959 passed in
+  857.03s (0:14:17)，EXIT 0**（上轮 1957 + 2 条新增）；`compileall`、
+  `git diff --check` 通过；无 UI 文件变化，未合并 main。
+- 详见 `docs/round3-efficiency-quality-report.md` 第 10 节与
+  `docs/token-budget.md`。
+
 ## 2026-12-22 · 第六轮效率优化（同一 PR 分支，不合并 main）
 
 - **空队列只读探测**：SQLite `pop_next` 先只读查询，无消息时不再开启

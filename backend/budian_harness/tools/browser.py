@@ -346,9 +346,9 @@ class BrowserTool:
     spec = ToolSpec(
         name="browser",
         description=(
-            "驱动本机浏览器（agent-browser CLI）执行真实网页操作：每次透传一条 CLI 命令并原样返回。"
-            "核心循环 open URL → snapshot -i 取 @e1 → click @e1 → 再 snapshot；页面变化/跳转后 @eN 失效需重新 snapshot。"
-            "首次可 browser(\"skills get core\") 查用法；CLI 缺失会自动复用缓存或尝试安装（可能较慢）。"
+            "驱动本机浏览器（agent-browser CLI），每次透传一条命令并原样返回。"
+            "循环 open URL → snapshot -i 取 @e1 → click @e1 → 再 snapshot（变化/跳转后 @eN 失效）；"
+            "首次可 command=\"skills get core\" 查用法，CLI 缺失会复用缓存或安装（可能慢）。"
             "静态页用 web_fetch，交互/登录/截图/渲染用本工具。"
         ),
         parameters={
@@ -357,17 +357,16 @@ class BrowserTool:
                 "command": {
                     "type": "string",
                     "description": (
-                        "要执行的 agent-browser 命令，如 \"open https://example.com\"、"
-                        "\"snapshot -i\"、\"click @e1\"、\"get url\"；按 shell 语法分词，但不经过 shell。"
+                        "agent-browser 命令，如 \"open URL\"、\"snapshot -i\"、\"click @e1\"、\"get url\"；按 shell 分词但不经 shell。"
                     ),
                 },
                 "session": {
                     "type": "string",
-                    "description": "浏览器会话名，隔离不同任务的标签页/登录态；省略用默认会话。",
+                    "description": "会话名，隔离标签页/登录态；省略默认。",
                 },
                 "timeout_ms": {
                     "type": "integer",
-                    "description": f"执行超时毫秒，默认 {DEFAULT_TIMEOUT_MS}，上限 {MAX_TIMEOUT_MS}。",
+                    "description": f"超时毫秒，默认 {DEFAULT_TIMEOUT_MS}，上限 {MAX_TIMEOUT_MS}。",
                     "minimum": 1000,
                     "maximum": MAX_TIMEOUT_MS,
                 },

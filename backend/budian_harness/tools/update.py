@@ -68,8 +68,8 @@ class CheckHarnessUpdateTool:
     spec = ToolSpec(
         name="check_harness_update",
         description=(
-            "只读检查 Budian Harness 更新：获取官方更新站最新版本/时间/日志与 GitHub 最新 README，"
-            "对比本地界面版本。每次直接请求远端（无 1 小时节流），不安装、不写更新状态；单项失败仍返回其余内容。"
+            "只读检查更新：取官方更新站最新版本/时间/日志与 GitHub README，对比本地界面版本；"
+            "每次直连远端（无 1 小时节流），不安装、不写状态；单项失败仍返回其余。"
         ),
         parameters={"type": "object", "properties": {}},
         read_only=True,

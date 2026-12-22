@@ -10,10 +10,10 @@ from .files import _denied_path, _resolve
 class ReadImageTool:
     spec = ToolSpec(
         name="read_image",
-        description="读取本地图片并附加到下一轮模型上下文（PNG/JPEG/GIF/WebP，≤10MB）。",
+        description="读取本地图片并附加到下一轮上下文（PNG/JPEG/GIF/WebP，≤10MB）。",
         parameters={
             "type": "object",
-            "properties": {"path": {"type": "string", "description": "图片路径，相对工作区或绝对路径"}},
+            "properties": {"path": {"type": "string", "description": "图片路径（相对或绝对）"}},
             "required": ["path"],
         },
         read_only=True,

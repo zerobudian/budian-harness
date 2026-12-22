@@ -140,8 +140,7 @@ class RepoMapTool:
     spec = ToolSpec(
         name="repo_map",
         description=(
-            "只读 Python AST 符号地图：文件、导入、类/函数签名（无函数体），"
-            "省 token；不跟随符号链接、不读依赖目录。"
+            "只读 Python AST 地图：文件、导入、类/函数签名（略函数体），省 token；不跟随链接、不读依赖目录。"
         ),
         parameters={
             "type": "object",

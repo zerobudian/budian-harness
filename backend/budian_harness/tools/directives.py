@@ -21,25 +21,25 @@ class UpdateDirectivesTool:
         name="update_directives",
         description=(
             "维护会话两条小记忆（不写入系统提示）：\n"
-            f"- user_instruction：当前真正目标，≤{USER_INSTRUCTION_LIMIT} 字；\n"
-            f"- session_rules：必须遵守的规定与用户小习惯/偏好（语气、格式、命名、流程、边界，哪怕只提过一次），≤{SESSION_RULES_LIMIT} 字；\n"
+            f"- user_instruction：当前目标，≤{USER_INSTRUCTION_LIMIT} 字；\n"
+            f"- session_rules：规定与用户小习惯/偏好（语气、格式、命名、流程、边界，哪怕只提过一次），≤{SESSION_RULES_LIMIT} 字；\n"
             "长期规则设 persist_rules=true 追加到工作区 AGENTS.md，由系统提示承载。"
-            "只在明确新要求、提到偏好/习惯或发现理解偏差时更新；只记提炼后的规则，不复述原话，不要记进度或笔记；仅当用户明确撤回或覆盖才删旧偏好。"
+            "只在明确新要求、提到偏好/习惯或理解偏差时更新；只记提炼规则，不复述原话，不要记进度或笔记；仅当用户明确撤回或覆盖才删旧偏好。"
         ),
         parameters={
             "type": "object",
             "properties": {
                 "user_instruction": {
                     "type": "string",
-                    "description": f"用户当前目标简述（≤{USER_INSTRUCTION_LIMIT} 字）；省略表示不修改。",
+                    "description": f"当前目标（≤{USER_INSTRUCTION_LIMIT} 字）；省略不修改。",
                 },
                 "session_rules": {
                     "type": "string",
-                    "description": f"本会话规则、约束与用户偏好/小习惯（≤{SESSION_RULES_LIMIT} 字）；省略表示不修改。",
+                    "description": f"会话规则、约束与用户偏好/小习惯（≤{SESSION_RULES_LIMIT} 字）；省略不修改。",
                 },
                 "persist_rules": {
                     "type": "boolean",
-                    "description": "同时把 session_rules 写入工作区 AGENTS.md，作为长期约定。",
+                    "description": "同时写入工作区 AGENTS.md 作长期约定。",
                 },
             },
         },

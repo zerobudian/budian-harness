@@ -11,11 +11,11 @@ from .base import ToolContext, ToolResult, ToolSpec
 class InstallSkillTool:
     spec = ToolSpec(
         name="install_skill",
-        description="安装工作区 Skill（.md/.zip）；同名替换，不下载不执行脚本。",
+        description="安装工作区 Skill（.md/.zip）；同名替换，不下载、不执行脚本。",
         parameters={
             "type": "object",
             "properties": {
-                "path": {"type": "string", "description": "工作区内 Skill 文件路径（相对或绝对）"},
+                "path": {"type": "string", "description": "工作区内 Skill 文件路径"},
             },
             "required": ["path"],
             "additionalProperties": False,
@@ -53,10 +53,10 @@ class InstallSkillTool:
 class ReadSkillTool:
     spec = ToolSpec(
         name="read_skill",
-        description="读取已安装 Skill 的完整 SKILL.md 内容。",
+        description="读取已安装 Skill 的完整 SKILL.md。",
         parameters={
             "type": "object",
-            "properties": {"name": {"type": "string", "description": "Skill 名称"}},
+            "properties": {"name": {"type": "string", "description": "Skill 名"}},
             "required": ["name"],
         },
         read_only=True,
