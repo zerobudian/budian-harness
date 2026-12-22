@@ -456,4 +456,5 @@ python3 scripts/kpi_gate.py ../docs/kpi-baseline.json /tmp/kpi-round3.json --tol
   下，带前缀缓存的输出与清空 `_history_cache` 的全量重建逐条相等。
 - **确定性验证**：200 条消息后追加 1 条事件，映射调用 200→1；新增
   `test_round15_history_prefix_cache.py`（5 项），相关定向 **29 passed in
-  13.81s**；不引用波动大的墙钟时间。全量待补跑；未改 UI，未合并 main。
+  13.81s**；不引用波动大的墙钟时间。按用户要求本轮不做全量重跑，仅定向
+  验证；未改 UI，未合并 main。
