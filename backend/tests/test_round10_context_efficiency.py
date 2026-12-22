@@ -16,10 +16,15 @@ from budian_harness.context import (
     shell_projection_meta,
 )
 from budian_harness.providers import MockProvider
+from budian_harness.prompt_guidance import build_guidance
 from budian_harness.runtime import Runtime
+from budian_harness.runtime import build_system_prompt
 from budian_harness.store import EventStore
 from budian_harness.tools.base import ToolContext
 from budian_harness.tools.history import ReadHistoryTool
+from budian_harness.tools.registry import default_registry
+from budian_harness.tools.shell import ShellManager
+from budian_harness.context import estimate_tokens
 
 
 def _shell_content(command: str, status: str, exit_code: int, output: str) -> tuple[str, int]:
@@ -33,6 +38,24 @@ def test_default_compact_threshold_is_075_and_env_override(monkeypatch) -> None:
     assert settings.compact_threshold == 0.75
     monkeypatch.setenv("BUDIAN_COMPACT_THRESHOLD", "0.8")
     assert Settings(data_dir=Path("."), provider="mock", serve_ui=False).compact_threshold == 0.8
+
+
+def test_fixed_token_audit_baseline(tmp_path: Path) -> None:
+    specs = default_registry(ShellManager()).specs()
+    encoded = json.dumps(specs, ensure_ascii=False)
+    assert len(specs) == 44
+    assert len(encoded.encode("utf-8")) <= 22_300
+    assert estimate_tokens(encoded) <= 5_220
+
+    guidance = build_guidance(model="deepseek-v4.1-flash", effort="medium")
+    system = build_system_prompt(
+        tmp_path, model="deepseek-v4.1-flash", effort="medium"
+    )
+    assert len(guidance) <= 17_850
+    assert estimate_tokens(guidance) <= 4_480
+    assert len(system) <= 18_650
+    assert estimate_tokens(system) <= 4_680
+    assert "On failure or fix, state impact, recovery/fix, verification, and current status." in guidance
 
 
 def test_compact_shell_model_view_is_bounded_and_preserves_facts() -> None:
@@ -75,6 +98,7 @@ def test_compact_shell_model_view_is_bounded_and_preserves_facts() -> None:
         assert "read_history(event_id=trc_bound)" in view
         assert "stored history was size-truncated" in view
         assert "chars omitted" in view
+        assert estimate_tokens(view) <= estimate_tokens(content) * 0.34
 
     long_command = "prefix\n" + ("C" * 5_000) + "\nend"
     output = "TAIL-ONLY\n" + ("Y" * 8_000)

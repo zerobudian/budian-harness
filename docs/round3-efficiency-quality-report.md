@@ -384,3 +384,17 @@ python3 scripts/kpi_gate.py ../docs/kpi-baseline.json /tmp/kpi-round3.json --tol
 - **回归**：新增 `test_round10_context_efficiency.py`（3 条）；定向 30 passed，
   跨模块 101 passed；全量本轮跑到约 62% 后按用户“短暂离开、先看结果”
   要求中止，未声称全量通过，后续在 PR 中补跑。
+
+## 14. 第十一轮：`repo_map` 嵌套覆盖、guidance 与固定成本审计（2026-12-22）
+
+- **`repo_map`**：`_append_nested_symbols` 有界深度 2，覆盖嵌套类、嵌套函数、
+  方法内局部定义及其直接子类/函数；保持签名/缩进/类基类、绝不输出函数体，
+  仍受 `max_tokens` 硬预算与文件/语法错误跳过约束。
+- **behavior guidance**：新增失败/修复后的可见报告要求（影响、恢复/修复、
+  验证、当前状态），等义压缩重复恢复句使其落在既有预算内：guidance
+  17,784→17,828 字符（+44）、4,450→4,461 估算 token（+11），system
+  18,544→18,588 字符（+44）/ 4,643→4,654 token（+11），未放宽预算。
+- **固定成本审计**：44 工具 schema 仍 22,196 B / 5,185 token；
+  schema+guidance 固定成本 9,646 token；评估结论为暂不裁 schema/不引入
+  动态披露，优先保护稳定性与能力。
+- **验证**：相关定向 72 passed in 10.96s；全量在本轮未重跑，需后续补跑。

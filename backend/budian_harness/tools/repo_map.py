@@ -16,6 +16,7 @@ _MAX_FILE_BYTES = 350_000
 _MAX_LINE_CHARS = 220
 _MAX_SCOPE_CHARS = 140
 _FOOTER_RESERVE_TOKENS = 24
+_MAX_NESTED_DEPTH = 2
 
 
 def _clip_text(text: str, limit: int = _MAX_LINE_CHARS) -> str:
@@ -37,6 +38,48 @@ def _signature(node: ast.FunctionDef | ast.AsyncFunctionDef) -> str:
     args = _unparse(node.args)
     returns = f" -> {_unparse(node.returns)}" if node.returns is not None else ""
     return _clip_text(prefix + node.name + "(" + args + ")" + returns)
+
+
+def _class_header(node: ast.ClassDef) -> str:
+    bases = [_unparse(base) for base in node.bases]
+    bases.extend(
+        f"{keyword.arg}={_unparse(keyword.value)}"
+        for keyword in node.keywords
+        if keyword.arg
+    )
+    header = "class " + node.name
+    if bases:
+        header += "(" + ", ".join(bases) + ")"
+    return _clip_text(header)
+
+
+def _append_nested_symbols(
+    body: list[ast.stmt],
+    *,
+    indent: str,
+    depth: int,
+    output: list[str],
+) -> None:
+    """Append definitions down to ``_MAX_NESTED_DEPTH``; never include bodies."""
+    for child in body:
+        if isinstance(child, ast.ClassDef):
+            output.append(indent + _class_header(child))
+            if depth < _MAX_NESTED_DEPTH:
+                _append_nested_symbols(
+                    child.body,
+                    indent=indent + "  ",
+                    depth=depth + 1,
+                    output=output,
+                )
+        elif isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            output.append(indent + _signature(child))
+            if depth < _MAX_NESTED_DEPTH:
+                _append_nested_symbols(
+                    child.body,
+                    indent=indent + "  ",
+                    depth=depth + 1,
+                    output=output,
+                )
 
 
 def _parse_symbols(source: str) -> tuple[list[list[str]], str | None, bool]:
@@ -70,22 +113,17 @@ def _parse_symbols(source: str) -> tuple[list[list[str]], str | None, bool]:
     groups: list[list[str]] = []
     for node in tree.body:
         if isinstance(node, ast.ClassDef):
-            bases = [_unparse(base) for base in node.bases]
-            bases.extend(
-                f"{keyword.arg}={_unparse(keyword.value)}"
-                for keyword in node.keywords
-                if keyword.arg
+            group = [_class_header(node)]
+            _append_nested_symbols(
+                node.body, indent="  ", depth=1, output=group
             )
-            header = "class " + node.name
-            if bases:
-                header += "(" + ", ".join(bases) + ")"
-            group = [_clip_text(header)]
-            for child in node.body:
-                if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef)):
-                    group.append("  " + _signature(child))
             groups.append(group)
         elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
-            groups.append([_signature(node)])
+            group = [_signature(node)]
+            _append_nested_symbols(
+                node.body, indent="  ", depth=1, output=group
+            )
+            groups.append(group)
     return groups, imports_text, False
 
 

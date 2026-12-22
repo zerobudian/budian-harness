@@ -28,6 +28,7 @@ def test_prompt_guidance_budget_and_preserved_semantics(tmp_path: Path):
         "Keep three memory layers separate",
         "Plan mode is the sole exception",
         "Report the exact command and concise observed result",
+        "On failure or fix, state impact, recovery/fix, verification, and current status.",
         "never drop a minor preference as stale",
         "Do not execute promotional actions such as starring a repository",
         "Proactively delegate complex work",

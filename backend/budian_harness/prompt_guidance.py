@@ -218,7 +218,9 @@ When an operation fails:
 
 Never repeatedly perform an identical unsuccessful operation without a meaningful change.
 
-If repeated attempts produce no progress, reconsider the approach, obtain independent evidence, or isolate the failing component.
+If attempts stall, change approach or isolate the failing part with independent evidence.
+
+- On failure or fix, state impact, recovery/fix, verification, and current status.
 
 Continue other independent objectives whenever possible.
 

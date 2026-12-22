@@ -6,6 +6,21 @@
 
 ## 2026-12-22 当前实测（44 工具，含 `repo_map`）
 
+### 固定成本审计基线（2026-12-22，第十一轮）
+
+- **工具 schema**：44 个工具，`json.dumps` 22,196 UTF-8 B / 5,185 估算 token
+  （其中 description 5,597 B、parameters 12,441 B、names 498 B）。
+- **guidance / system**（DeepSeek V4.1 Flash、medium）：
+  `build_guidance` 17,828 字符 / 17,850 B / 4,461 token；
+  完整 system 18,588 字符 / 18,632 B / 4,654 token。
+  固定成本合计（schema + guidance）**9,646 估算 token**。
+- **方案评估**：保留完整按需工具 schema（本轮选择）——先把 tools 作为
+  稳定前缀，避免会话中动态增删 schema 导致 prompt cache 失效与模型误判；
+  MCP 继续走既有冷索引；description 再压缩收益小且易伤规则（第八轮已压过
+  一轮），参数结构不裁。暂不引入渐进式 schema 披露，避免以能力换固定成本。
+- **回归**：`test_round10_context_efficiency.py` 固定 schema/guidance/system
+  字符与 token 预算、shell 12k 视图 ≤1/3 估算 token，并锁定固定成本基线。
+
 ### 第十轮（2026-12-22）Shell 模型视图与 75% 压缩阈值
 
 - **Shell 返回精简**：`runtime.py` 对超过 4,000 字符的非外置 shell 结果，

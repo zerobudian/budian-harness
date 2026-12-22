@@ -206,3 +206,48 @@ def test_repo_map_registered_read_only_and_permission_wired(tmp_path):
     assert scope.scope_type == "file_path" and scope.rememberable is True
     dir_scope = build_scope("repo_map", {"path": "."}, workspace=ws, spec=spec)
     assert dir_scope.scope_type == "file_path" and dir_scope.rememberable is False
+
+
+@pytest.mark.asyncio
+async def test_repo_map_includes_bounded_nested_definitions(tmp_path):
+    ws = tmp_path / "ws"
+    ws.mkdir()
+    (ws / "nested.py").write_text(
+        "SECRET_NESTED_BODY = 'must-not-leak'\n\n"
+        "class Outer(Base):\n"
+        "    class Inner:\n"
+        "        def inner_method(self, x: int) -> str:\n"
+        "            def too_deep(a: int) -> int:\n"
+        "                return a\n"
+        "            return 'body-hidden'\n"
+        "        class TooDeepInner:\n"
+        "            def deep_method(self) -> None:\n"
+        "                pass\n"
+        "    def outer_method(self) -> None:\n"
+        "        async def local_worker(y: str) -> None:\n"
+        "            def deeper_than_limit(z: int) -> int:\n"
+        "                return z\n"
+        "            return None\n"
+        "\n"
+        "def top(a: int) -> int:\n"
+        "    def top_local(b: int) -> int:\n"
+        "        return b\n"
+        "    return a\n",
+        encoding="utf-8",
+    )
+    result = await RepoMapTool().run({"path": "nested.py", "max_tokens": 800}, _ctx(ws))
+    assert result.is_error is False
+    assert "class Outer(Base)" in result.content
+    assert "  class Inner" in result.content
+    assert "    def inner_method(self, x: int) -> str" in result.content
+    assert "    class TooDeepInner" in result.content
+    assert "deep_method" not in result.content
+    assert "  def outer_method(self) -> None" in result.content
+    assert "    async def local_worker(y: str) -> None" in result.content
+    assert "def top(a: int) -> int" in result.content
+    assert "  def top_local(b: int) -> int" in result.content
+    assert "too_deep" not in result.content
+    assert "deeper_than_limit" not in result.content
+    assert "body-hidden" not in result.content
+    assert "must-not-leak" not in result.content
+    assert estimate_tokens(result.content) <= 800

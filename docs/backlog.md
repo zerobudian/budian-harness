@@ -1,5 +1,17 @@
 # 长期待办（更新：2026-12-15 晚间 · 最终收口 177d826）
 
+## 2026-12-22 · 第十一轮 `repo_map` 嵌套符号与失败报告行为规则（同一 PR 分支，不合并 main）
+
+- **`repo_map` 能力**：有界（最多 2 层）展开嵌套类/函数与被包含的局部定义，
+  保留缩进、签名、类 bases/keywords、无函数体泄漏、确定性、`max_tokens`
+  硬预算与不可读/语法错误跳过；不扩大工具 schema。新增嵌套深度测试。
+- **guidance 行为**：新增失败/修复回复须含 impact、recovery/fix、verification、
+  current status；压缩同义重复句抵消字数，维持 medium/child/persistent 的
+  字符与 token 预算。固定成本基线（44 工具 schema 22,196 B / 5,185 token；
+  guidance 17,828 字符 / 4,461 token）与 schema 方案评估写入 token 预算文档。
+- **验证**：固定成本/guidance/repo_map 定向 **72 passed in 10.96s**；
+  全量仍未在本轮重跑（上一轮跑到 62% 后按用户要求中止）。
+
 ## 2026-12-22 · 第十轮 Shell 模型视图与 75% 压缩阈值（同一 PR 分支，不合并 main）
 
 - **Shell 模型视图**：对 >4,000 字符且未外置的 shell 结果，模型返回与跨轮
