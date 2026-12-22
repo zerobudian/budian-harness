@@ -1641,6 +1641,8 @@ class Runtime:
     def _history_messages(self, session_id: str, model: str) -> list[Message]:
         cached = self._history_cache.get(session_id)
         latest_seq = self.store.last_event_seq(session_id)
+        clip_limit = int(self.settings.tool_output_limit)
+        compact_threshold = self.settings.compact_threshold
         # 上下文窗口也进 key：设置里改了模型 context 后，投影(裁剪/压缩判断)会变，
         # 只比 seq/model/summary 会拿到旧投影。
         limit = self.model_contexts.get(model)
@@ -1650,6 +1652,8 @@ class Runtime:
             and cached["model"] == model
             and cached.get("summary") == self._last_compaction_summaries.get(session_id)
             and cached.get("limit") == limit
+            and cached.get("clip_limit") == clip_limit
+            and cached.get("compact_threshold") == compact_threshold
         ):
             return list(cached["messages"])
         # 自动压缩会用新投影替换摘要；但手动 /compact 写入的摘要必须保留：
@@ -1797,7 +1801,6 @@ class Runtime:
         # 都从旧提醒位置截断前缀缓存。
         if not history_already_repaired:
             history = repair_tool_call_pairs(history)
-        clip_limit = int(self.settings.tool_output_limit)
         # Reuse already-mapped messages when the repaired provider history is a
         # strict identity-preserving prefix extension.  Keep image-bearing
         # entries out of the reusable prefix because their embedded payload is
@@ -1883,6 +1886,7 @@ class Runtime:
             "limit": limit,
             "items": history if history_already_repaired else None,
             "clip_limit": clip_limit,
+            "compact_threshold": compact_threshold,
             "messages": list(messages),
         }
         return messages

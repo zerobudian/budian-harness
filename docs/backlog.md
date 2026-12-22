@@ -1,5 +1,19 @@
 # 长期待办（更新：2026-12-15 晚间 · 最终收口 177d826）
 
+## 2026-12-22 · 第十七轮 历史缓存键补齐设置不变量（PR 分支，不合并 main）
+
+- **修复 bug**：`_history_messages` 早退缓存键此前只看 seq/model/summary/
+  context limit；`tool_output_limit` 或 `compact_threshold` 改变但事件未变时
+  会复用旧投影。现两者进入缓存键并随缓存写入。
+- **行为**：裁剪设置变化会触发重新投影（前缀复用也校验 clip_limit，重映射）；
+  阈值变化缓存必须重建判断元数据，但消息转换可安全复用前缀（转换不依赖阈值），
+  所以 `_message_from_history` 计数可为 0 属正确优化；`_latest_compaction`
+  在设置变更后的首次调用必须执行，随后相同键命中缓存。
+- **验证**：新增 `test_round17_history_cache_invariants.py`：裁剪变化无新事件
+  时长度下降且出现截断提示、阈值变化元数据更新、30 次随机设置变更后每次
+  缓存失效并再次命中、缓存字段与当前设置一致；相关定向 **28 passed in
+  11.13s**。按用户要求只做定向验证，不重跑全量。
+
 ## 2026-12-22 · 第十六轮 tool_call 配对修复快路径（PR 分支，不合并 main）
 
 - **repair_tool_call_pairs**：普通消息段改为切片 `extend` 批量复制，仅含
