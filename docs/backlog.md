@@ -1,12 +1,28 @@
 # 长期待办（更新：2026-12-15 晚间 · 最终收口 177d826）
 
+## 2026-12-22 · 第二十一轮 缓存端点门控与历史 seq 查询去重（PR 分支，不合并 main）
+
+- **兼容性修复**：Anthropic `cache_control` 默认只对官方 Anthropic
+  (`*.anthropic.com`) 与 OpenCode Go (`*.opencode.ai`) 启用；MiniMax 等其它
+  Anthropic 兼容端点默认保持旧字符串 system 形状，避免不认识新字段的网关
+  拒收请求；仍可用 `prompt_caching=True/False` 显式覆盖，畸形 base_url 安全
+  降级为关闭。
+- **历史查询去重**：`_history_messages` 保存缓存时复用本次调用已读的
+  `latest_seq`（压缩时更新为写入的 `context.compacted` seq），非压缩路径每次
+  历史读取少一次 `last_event_seq` SQLite 连接/查询；缓存 seq 与存储保持
+  一致，下一轮新事件仍正确失效。
+- **验证**：新增 `test_round21_prompt_cache_scope_and_history_seq.py`
+  （端点门控/显式覆盖/畸形 URL、随机 12 组历史缓存 seq 不变量、逐次 seq
+  查询计数）；连同 provider/历史/压缩定向 **64 passed in 26.22s**；未跑全量。
+
 ## 2026-12-22 · 第二十轮 模型能力与 token 效率（公开调研 + 缓存/错误恢复）
 
 - 派子代理完成 **96 条**公开检索并沉淀
   `docs/research-model-capability-token-efficiency.md`：优先保证
   prompt/前缀缓存稳定；旧观察 masking 比 LLM 摘要更稳；工具披露/模型路由
   需真实模型 A/B，未贸然启用。
-- **Anthropic 前缀缓存**：`AnthropicMessagesProvider` 默认把合并后的 system
+- **Anthropic 前缀缓存**：`AnthropicMessagesProvider` 对已知官方/OpenCode Go
+  端点默认把合并后的 system
   作为 text 块并加单个 `cache_control: {"type":"ephemeral"}`，按官方
   `tools → system → messages` 顺序同时缓存工具 schema 与 system（合计约
   9.6k 估算 token；消息/工具形状不变）；无 system 不添加空块，保留

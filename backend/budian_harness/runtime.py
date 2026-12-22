@@ -1679,6 +1679,7 @@ class Runtime:
     def _history_messages(self, session_id: str, model: str) -> list[Message]:
         cached = self._history_cache.get(session_id)
         latest_seq = self.store.last_event_seq(session_id)
+        final_seq = latest_seq
         clip_limit = int(self.settings.tool_output_limit)
         compact_threshold = self.settings.compact_threshold
         # 上下文窗口也进 key：设置里改了模型 context 后，投影(裁剪/压缩判断)会变，
@@ -1799,6 +1800,9 @@ class Runtime:
                             "summary": summary,
                             "replay_after_seq": next_replay_after_seq,
                         })
+                        event_seq = compact_event.get("seq")
+                        if isinstance(event_seq, int) and event_seq > final_seq:
+                            final_seq = event_seq
                         self._unrefined_compactions[session_id] = compact_event["id"]
                     history = result.messages
         if history is None:
@@ -1923,7 +1927,7 @@ class Runtime:
             if message is not None:
                 messages.append(message)
         self._history_cache[session_id] = {
-            "seq": self.store.last_event_seq(session_id),
+            "seq": final_seq,
             "model": model,
             "summary": self._last_compaction_summaries.get(session_id),
             "limit": limit,

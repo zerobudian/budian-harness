@@ -3,6 +3,7 @@ from __future__ import annotations
 import copy
 import json
 from typing import TYPE_CHECKING, Any, AsyncIterator
+from urllib.parse import urlsplit
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
     import httpx
@@ -11,6 +12,20 @@ from .base import ChatRequest, Chunk, ProviderError
 from .effort import is_opencode_go_base_url
 
 DEFAULT_MAX_TOKENS = 4096
+
+
+def _default_prompt_caching(base_url: str) -> bool:
+    """Enable explicit cache breakpoints only on known Anthropic-compatible hosts."""
+    try:
+        host = (urlsplit(base_url).hostname or "").lower()
+    except ValueError:
+        return False
+    return (
+        host == "api.anthropic.com"
+        or host.endswith(".anthropic.com")
+        or host == "opencode.ai"
+        or host.endswith(".opencode.ai")
+    )
 
 
 def _normalize_usage(usage: dict[str, Any]) -> dict[str, Any]:
@@ -128,7 +143,7 @@ class AnthropicMessagesProvider:
         messages_path: str = "/anthropic/v1/messages",
         client: httpx.AsyncClient | None = None,
         bearer_auth: bool = False,
-        prompt_caching: bool = True,
+        prompt_caching: bool | None = None,
     ):
         self.api_key = api_key
         self.base_url = base_url.rstrip("/")
@@ -137,7 +152,11 @@ class AnthropicMessagesProvider:
         self.messages_path = messages_path if messages_path.startswith("/") else f"/{messages_path}"
         self._client = client
         self.bearer_auth = bearer_auth
-        self.prompt_caching = bool(prompt_caching)
+        self.prompt_caching = (
+            _default_prompt_caching(self.base_url)
+            if prompt_caching is None
+            else bool(prompt_caching)
+        )
 
     @property
     def endpoint(self) -> str:

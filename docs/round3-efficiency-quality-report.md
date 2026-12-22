@@ -533,3 +533,18 @@ python3 scripts/kpi_gate.py ../docs/kpi-baseline.json /tmp/kpi-round3.json --tol
   tools 契约、关闭开关、无 system、近似工具建议、非法 JSON 不执行）；连同
   provider/tool/router 契约定向 **115 passed in 27.32s**；固定成本与
   `test_prefix_cache.py` **8 passed in 4.35s**。未跑全量、未改 UI、未合并 main。
+
+## 24. 第二十一轮：缓存端点门控与历史 seq 查询去重（2026-12-22）
+
+- **端点兼容性**：第 20 轮默认给所有 AnthropicMessages 端点加 `cache_control`，
+  但 MiniMax 等第三方 Anthropic 兼容层未必接受新字段。现在默认仅对
+  `*.anthropic.com` 及 `*.opencode.ai` 开启；其它端点保持旧字符串 system，
+  可用 `prompt_caching=True/False` 覆盖；畸形 base_url 不抛异常并关闭缓存。
+- **历史查询去重**：`_history_messages` 在缓存保存处不再第二次调用
+  `last_event_seq`，改用本次已读 `latest_seq`；触发压缩时使用新写入
+  `context.compacted` 的 seq。缓存 seq 仍精确等于存储最新 seq，后续事件到达
+  必然失效，非压缩路径每次历史读取少一次 SQLite 连接/查询。
+- **验证**：新增 `test_round21_prompt_cache_scope_and_history_seq.py`：
+  官方/第三方/强制开关/畸形 URL、不同事件序列下每次仅查询一次 seq、12 组
+  随机事件后缓存 seq 等于存储 seq；连同第 20 轮、provider 契约、历史与压缩
+  回归共 **64 passed in 26.22s**；只做定向验证，未改 UI，未合并 main。

@@ -8,13 +8,21 @@
 
 ### 第二十轮（2026-12-22）Anthropic 固定前缀缓存
 
-- `AnthropicMessagesProvider` 默认将合并 system 作为一个 text block 并设置
+- `AnthropicMessagesProvider` 对已知官方/OpenCode Go 端点默认将合并 system
+  作为一个 text block 并设置
   `cache_control: {"type":"ephemeral"}`；按 Anthropic `tools → system →
   messages` 前缀顺序，一次断点同时覆盖稳定工具 schema（约 5,185 估算 token）
   与 system/guidance（约 4,461 token），固定前缀约 **9.6k 估算 token**。
 - 消息列表内容与工具列表形状未改；无 system 不添加空块；`prompt_caching=False`
   保留旧字符串形态以兼容不支持该字段的端点。未启用 top-level 自动缓存或
   消息历史断点，未做真实供应商费用/命中率实测。
+
+### 第二十一轮（2026-12-22）缓存范围与历史读取
+
+- 收紧默认缓存范围到 `*.anthropic.com` / `*.opencode.ai`，其它 Anthropic
+  兼容端点默认不发 `cache_control`，可用 `prompt_caching` 显式覆盖。
+- `_history_messages` 保存历史缓存时复用已读 `latest_seq`，不再为写缓存重复
+  打开 SQLite 查询最新事件 seq；压缩时记录新 `context.compacted` 的 seq。
 
 ### 第十四轮（2026-12-22）普通历史路径补齐 4k 视图（bugfix）
 
