@@ -512,3 +512,24 @@ python3 scripts/kpi_gate.py ../docs/kpi-baseline.json /tmp/kpi-round3.json --tol
   12 组随机大结果/阈值追加小事件），连同 `test_acceptance_compaction.py`、
   `test_compaction_stress.py` 与历史回归共 **28 passed in 10.29s**；
   只做定向验证；未改 UI，未合并 main。
+
+## 23. 第二十轮：公开调研、Anthropic 前缀缓存与工具错误恢复（2026-12-22）
+
+- **调研**：子代理 11 次搜索调用、**96 条不同查询**，总结见
+  `docs/research-model-capability-token-efficiency.md`。核心依据：多轮 agent
+  主成本是输入/缓存重读；严格前缀决定缓存命中；observation masking 通常优于
+  LLM 摘要；工具错误需要具体可恢复提示。厂商/预印本数字不当作本项目实测。
+- **Anthropic 前缀缓存**：`AnthropicMessagesProvider._body` 把合并 system 渲染
+  为单个 text block，并附加 `cache_control: {"type": "ephemeral"}`。Anthropic
+  官方前缀顺序为 `tools → system → messages`，该断点同时缓存稳定工具 schema
+  与 system；当前固定成本约 **9.6k 估算 token**（工具 schema 5,185 + system
+  4,461；`docs/token-budget.md` 基线口径）。无 system 时不添加空块；消息内容、
+  工具列表形状不变；构造器 `prompt_caching=False` 保留旧字符串形态逃生开关。
+  官方文档说明缓存读按基础输入折扣计费、5m TTL 且模型有最小缓存长度；实际
+  命中/费用仍以供应商返回的 cache usage 为准，本轮未做真实模型计费测量。
+- **工具错误恢复**：未知工具错误最多给出 3 个 `difflib` 近似可用工具名；
+  非法 JSON 参数错误带工具名、明确未执行并提示用合法 JSON object 重试。
+- **验证**：新增 `test_round20_prompt_cache_and_tool_errors.py`（system 块与
+  tools 契约、关闭开关、无 system、近似工具建议、非法 JSON 不执行）；连同
+  provider/tool/router 契约定向 **115 passed in 27.32s**；固定成本与
+  `test_prefix_cache.py` **8 passed in 4.35s**。未跑全量、未改 UI、未合并 main。

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import contextvars
+import difflib
 import functools
 import hashlib
 import json
@@ -4281,9 +4282,22 @@ class Runtime:
         if allowed_tools is not None and name not in allowed_tools:
             result = ToolResult(f"当前代理权限不允许使用工具：{name}", is_error=True)
         elif tool is None:
-            result = ToolResult(f"未知工具：{name}", is_error=True)
+            available = sorted(
+                tool_item.spec.name for tool_item in self.tools.tool_list()
+            )
+            suggestions = difflib.get_close_matches(name, available, n=3, cutoff=0.6)
+            hint = (
+                f"。是否想调用：{', '.join(suggestions)}？"
+                if suggestions
+                else ""
+            )
+            result = ToolResult(f"未知工具：{name}{hint}", is_error=True)
         elif parsed is None:
-            result = ToolResult("工具参数不是合法的 JSON object。", is_error=True)
+            result = ToolResult(
+                f"工具 {name} 的参数不是合法的 JSON object；未执行任何操作。"
+                "请检查 arguments 并用合法 JSON object 重新调用。",
+                is_error=True,
+            )
         else:
             decision = await self.permissions.authorize(
                 session_id=session_id,

@@ -6,6 +6,16 @@
 
 ## 2026-12-22 当前实测（44 工具，含 `repo_map`）
 
+### 第二十轮（2026-12-22）Anthropic 固定前缀缓存
+
+- `AnthropicMessagesProvider` 默认将合并 system 作为一个 text block 并设置
+  `cache_control: {"type":"ephemeral"}`；按 Anthropic `tools → system →
+  messages` 前缀顺序，一次断点同时覆盖稳定工具 schema（约 5,185 估算 token）
+  与 system/guidance（约 4,461 token），固定前缀约 **9.6k 估算 token**。
+- 消息列表内容与工具列表形状未改；无 system 不添加空块；`prompt_caching=False`
+  保留旧字符串形态以兼容不支持该字段的端点。未启用 top-level 自动缓存或
+  消息历史断点，未做真实供应商费用/命中率实测。
+
 ### 第十四轮（2026-12-22）普通历史路径补齐 4k 视图（bugfix）
 
 - **缺口**：第十二轮 4k 视图已在当前轮与压缩投影生效，但普通非压缩历史走

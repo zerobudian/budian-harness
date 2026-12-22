@@ -1,5 +1,22 @@
 # 长期待办（更新：2026-12-15 晚间 · 最终收口 177d826）
 
+## 2026-12-22 · 第二十轮 模型能力与 token 效率（公开调研 + 缓存/错误恢复）
+
+- 派子代理完成 **96 条**公开检索并沉淀
+  `docs/research-model-capability-token-efficiency.md`：优先保证
+  prompt/前缀缓存稳定；旧观察 masking 比 LLM 摘要更稳；工具披露/模型路由
+  需真实模型 A/B，未贸然启用。
+- **Anthropic 前缀缓存**：`AnthropicMessagesProvider` 默认把合并后的 system
+  作为 text 块并加单个 `cache_control: {"type":"ephemeral"}`，按官方
+  `tools → system → messages` 顺序同时缓存工具 schema 与 system（合计约
+  9.6k 估算 token；消息/工具形状不变）；无 system 不添加空块，保留
+  `prompt_caching=False` 兼容开关。
+- **工具失败恢复提示**：未知工具给出最多 3 个近似工具名；非法 JSON 参数
+  错误包含工具名、未执行说明与修正指引。
+- **验证**：新增 `test_round20_prompt_cache_and_tool_errors.py`；连同
+  provider/tool/router 契约定向 **115 passed in 27.32s**，固定成本/前缀缓存
+  回归 **8 passed in 4.35s**；未跑全量，未改 UI，未合并 main。
+
 ## 2026-12-22 · 第十九轮 压缩阈值按投影内容估算（PR 分支，不合并 main）
 
 - **修复 bug**：有交接摘要时，自动压缩阈值仍用 `provider_messages_since` 的

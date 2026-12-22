@@ -128,6 +128,7 @@ class AnthropicMessagesProvider:
         messages_path: str = "/anthropic/v1/messages",
         client: httpx.AsyncClient | None = None,
         bearer_auth: bool = False,
+        prompt_caching: bool = True,
     ):
         self.api_key = api_key
         self.base_url = base_url.rstrip("/")
@@ -136,6 +137,7 @@ class AnthropicMessagesProvider:
         self.messages_path = messages_path if messages_path.startswith("/") else f"/{messages_path}"
         self._client = client
         self.bearer_auth = bearer_auth
+        self.prompt_caching = bool(prompt_caching)
 
     @property
     def endpoint(self) -> str:
@@ -207,7 +209,19 @@ class AnthropicMessagesProvider:
             "stream": True,
         }
         if system_parts:
-            body["system"] = "\n\n".join(system_parts)
+            system_text = "\n\n".join(system_parts)
+            if self.prompt_caching:
+                # Anthropic prefix order is tools -> system -> messages.  A
+                # breakpoint on the system block caches the stable tool
+                # schemas and system prompt together; message history stays
+                # byte-identical and can grow without changing this prefix.
+                body["system"] = [{
+                    "type": "text",
+                    "text": system_text,
+                    "cache_control": {"type": "ephemeral"},
+                }]
+            else:
+                body["system"] = system_text
         if request.effort:
             body["output_config"] = {"effort": request.effort}
         if request.tools:
