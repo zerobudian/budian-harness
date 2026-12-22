@@ -148,9 +148,13 @@ def test_compact_shell_model_view_is_bounded_and_preserves_facts() -> None:
         exact, shell_projection_meta({"status": "completed"}), trace_id="trc_eq"
     ) == exact
 
-    # A plain non-shell result is never compacted by this projection helper.
+    # Non-shell oversized results use the generic bounded view; the full body
+    # remains available through the read-back pointer.
     plain = {"content": "P" * (limit + 100), "tool_call_id": "call_plain"}
-    assert _project_tool_result_content(plain, "evt_plain") == plain["content"]
+    plain_view = _project_tool_result_content(plain, "evt_plain")
+    assert len(plain_view) <= limit
+    assert plain_view.startswith("P" * 100)
+    assert "read_history(event_id=evt_plain)" in plain_view
     truncated_event = {
         "content": "HEAD\n" + ("Z" * limit),
         "shell_meta": meta,

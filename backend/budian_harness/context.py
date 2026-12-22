@@ -468,6 +468,24 @@ def compact_shell_model_view(
     )
 
 
+def compact_tool_model_view(
+    full_content: str,
+    *,
+    trace_id: str,
+    limit: int = SHELL_MODEL_VIEW_CHARS,
+    storage_truncated: bool = False,
+) -> str:
+    """Bound a non-shell tool result while keeping both ends and a read pointer.
+
+    The full result remains in the event store (or external file); this view is
+    only what the model sees in the current turn and in cross-turn projection.
+    """
+    trace_note = f"full result: read_history(event_id={trace_id})"
+    if storage_truncated:
+        trace_note += "; stored history was size-truncated"
+    return _clip_with_note(full_content, limit, trace_note)
+
+
 def _project_tool_result_content(data: dict[str, Any], event_id: str) -> str:
     content = _tool_result_content(data)
     meta = data.get("shell_meta")
@@ -483,6 +501,13 @@ def _project_tool_result_content(data: dict[str, Any], event_id: str) -> str:
         return compact_shell_model_view(
             content,
             meta,
+            trace_id=str(trace_id),
+            storage_truncated=bool(data.get("storage_truncated")),
+        )
+    if isinstance(content, str) and len(content) > SHELL_MODEL_VIEW_CHARS:
+        trace_id = data.get("trace_id") or event_id
+        return compact_tool_model_view(
+            content,
             trace_id=str(trace_id),
             storage_truncated=bool(data.get("storage_truncated")),
         )

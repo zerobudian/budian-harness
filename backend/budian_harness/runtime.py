@@ -20,6 +20,7 @@ from .context import (
     SHELL_MODEL_VIEW_CHARS,
     compact_events,
     compact_shell_model_view,
+    compact_tool_model_view,
     estimate_tokens,
     shell_projection_meta,
     summarize_trajectory,
@@ -4308,6 +4309,7 @@ class Runtime:
             }
         if externalized is not None:
             tool_result["externalized"] = externalized
+        projection_source = stored_content if storage_truncated else result.content
         model_preview: str | None = None
         if (
             externalized is None
@@ -4321,13 +4323,25 @@ class Runtime:
             if result.content.endswith(shell_output):
                 meta["output_offset"] = len(result.content) - len(shell_output)
             model_preview = compact_shell_model_view(
-                result.content,
+                projection_source if isinstance(projection_source, str) else result.content,
                 meta,
                 trace_id=trace_id,
                 storage_truncated=storage_truncated,
             )
             if model_preview != result.content:
                 tool_result["shell_meta"] = meta
+        if (
+            externalized is None
+            and model_preview is None
+            and isinstance(result.content, str)
+            and len(result.content) > SHELL_MODEL_VIEW_CHARS
+        ):
+            source = projection_source if isinstance(projection_source, str) else result.content
+            model_preview = compact_tool_model_view(
+                source,
+                trace_id=trace_id,
+                storage_truncated=storage_truncated,
+            )
         if isinstance(image_path, str) and image_path:
             tool_result["images"] = [image_path]
 
