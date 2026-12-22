@@ -4689,6 +4689,16 @@ document.addEventListener('drop',event=>{
 });
 const SIDEBAR_WIDTH_KEY='budian-sidebar-width';
 const SIDEBAR_COLLAPSE_WIDTH=88,SIDEBAR_VIEWPORT_GUTTER=24;
+const SIDEBAR_TOUCH_MAX_WIDTH=1100;
+function isTouchDevice(){
+  return (navigator.maxTouchPoints||0)>0||'ontouchstart' in window;
+}
+function sidebarResizeBlocked(event){
+  return (isTouchDevice()&&innerWidth<=SIDEBAR_TOUCH_MAX_WIDTH)
+    || matchMedia('(hover: none)').matches
+    || (event&&event.pointerType==='touch');
+}
+if(sidebarResizeBlocked(null))document.documentElement.classList.add('no-sidebar-resize');
 function clampWidth(width,min,max){
   const value=Number(width);
   return Math.round(Math.max(min,Math.min(max,Number.isFinite(value)?value:min)));
@@ -4706,6 +4716,7 @@ for(const [id,property,min,max,reverse] of [['leftGrip','--left',24,10000,false]
   grip.addEventListener('pointerdown',event=>{
     if(event.button!==undefined&&event.button!==0)return;
     if(id==='leftGrip'&&(innerWidth<=650||matchMedia('(pointer: coarse)').matches))return;
+    if(id==='leftGrip'&&sidebarResizeBlocked(event))return;
     event.preventDefault();
     grip.setPointerCapture(event.pointerId);
     document.body.classList.add('resizing-panel');

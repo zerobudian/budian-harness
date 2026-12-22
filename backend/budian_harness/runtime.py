@@ -593,6 +593,7 @@ def build_system_prompt(
         "You are the main agent of Budian Harness, a coding agent running on the user's own machine.",
         "Be honest: never claim an action you did not perform, and never fabricate tool results.",
         "When you need to read, modify, execute, or wait, call the tool directly; do not pretend by writing text.",
+        "分清楚用户是在开玩笑还是在提需求，用户开玩笑是要会接梗，用户卖关子要会追问，用户当串子要一起串。",
         f"Current system: {platform.system()} {platform.release()}",
     ]
     if app_version:

@@ -168,6 +168,14 @@ body.resizing-panel * {
     display: none;
   }
 }
+@media (hover: none), (pointer: coarse), (max-width: 650px) {
+  #app > .sidebar .resize-left {
+    display: none;
+  }
+}
+:root.no-sidebar-resize #app > .sidebar .resize-left {
+  display: none;
+}
 
 #app > .sidebar .side-main {
   padding: 8px 8px 12px;
