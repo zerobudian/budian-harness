@@ -1,5 +1,21 @@
 # 长期待办（更新：2026-12-15 晚间 · 最终收口 177d826）
 
+## 2026-12-22 · 第二十五轮 深度研究与输出诚实性修复（PR 分支，不合并 main）
+
+- 3 个并行研究子代理完成质量 / token / 可用性调研，共 93 个唯一来源 URL，
+  产出 `docs/research-agent-*.md` 三份草稿并整合为
+  `docs/agent-quality-token-usability-roadmap.md`。
+- 固定成本复测：44 工具 schema **5,185** token，system **4,543**（guidance
+  4,349），固定合计 **9,728** 估算 token。
+- 用户提供的单会话统计：思考 18.4M（输出约 65%）、工具参数 7.7M、正文
+  1.36M（约 4.8%）；shell/top5 工具结果合计 38.8M。后续优先在系统提示加
+  无效思考硬规则，并治理工具结果/参数，而不是只砍正文。
+- 修复子代理 >20k 输出：事件增加 `output_chars`/`output_truncated`，父通知
+  不再谎称完整内容可回读，改为明确只保存前 20k 并提示分段/落盘；
+  `tests/test_round25_child_output_honesty.py` 含随机长度属性测试，相关定向
+  90 passed。
+- 已按用户要求撤销 prompt guidance 的预算压缩改动并恢复原文。
+
 ## 2026-12-22 · 第二十四轮 七模块并行模型能力与 token 效率（PR 分支，不合并 main）
 
 7 个读写子代理并行独立模块，全部整合并复验：

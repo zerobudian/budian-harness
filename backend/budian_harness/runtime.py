@@ -5918,11 +5918,16 @@ class Runtime:
                         pass
         assignment_id = assignment["id"] if assignment is not None else None
         assignment_state = assignment.get("state") if assignment is not None else None
+        event_output_limit = 20_000
+        event_output = final_text[:event_output_limit]
+        event_output_truncated = len(final_text) > len(event_output)
         event = self._append(parent_id, "agent.failed" if failed else "agent.completed", {
             "agent_id": child_session["id"],
             "name": name,
             "permission": child_session.get("agent_permission"),
-            "output": final_text[:20_000],
+            "output": event_output,
+            "output_chars": len(final_text),
+            "output_truncated": event_output_truncated,
             "usage": usage,
             "failed": failed,
             "assignment_id": assignment_id,
@@ -5932,10 +5937,20 @@ class Runtime:
         # 长输出不整段灌进父上下文：给摘要 + 事件 ID，需要细节时用 read_history 回读。
         limit = 4000
         if len(final_text) > limit:
+            if event_output_truncated:
+                storage_note = (
+                    f"完整输出共 {len(final_text)} 字符；事件 {event.get('id')} "
+                    f"仅保存前 {len(event_output)} 字符，其余未保存。"
+                    "不要声称已读到全文；请让子代理把结果分段发送或落盘后读取。"
+                )
+            else:
+                storage_note = (
+                    f"完整内容见事件 {event.get('id')}，可用 read_history 读取"
+                )
             summary = (
                 final_text[:limit]
                 + f"\n\n[子代理输出共 {len(final_text)} 字符，已截断；"
-                f"完整内容见事件 {event.get('id')}，可用 read_history 读取]"
+                f"{storage_note}]"
             )
         else:
             summary = final_text

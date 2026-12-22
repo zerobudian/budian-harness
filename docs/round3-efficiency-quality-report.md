@@ -687,3 +687,21 @@ runtime 图片估算与 broadcast/send_agent_message 底层校验、嵌套子代
 不一致、AssignmentService 状态更新与事件非同一事务、`_MERGE_LOCK` 仅进程内、
 prompt guidance 之外 raw effort 的 synthetic 映射、schema token 仍主要在
 tools 描述侧。
+
+## 28. 第二十五轮：深度研究与子代理输出诚实性
+
+1. **研究**：3 个并行子代理分别完成质量、token 效率、可用性调研，共 93 个
+   唯一来源 URL，产出三份 `docs/research-agent-*.md`，并整合为
+   `docs/agent-quality-token-usability-roadmap.md`。
+2. **实测**：44 工具 schema 5,185 估算 token；system 4,543（guidance 4,349），
+   固定合计 9,728。用户提供的单会话内容池 75.28M：思考 18.4M（按输出口径
+   约 65%），工具参数 7.7M，正文 1.36M（约 4.8%）；shell 与 top5 工具结果
+   合计 38.8M。结论：系统提示应直接约束无效思考，同时治理工具结果与参数，
+   而不是只压最终回复或固定提示字数。
+3. **修复**：子代理终态输出超过 20,000 字符时，事件实际只保存前 20k，原父
+   通知却称“完整内容见事件”。现事件记录 `output_chars`/`output_truncated`，
+   通知明确“仅保存前 20000 字符、其余未保存”，并提示分段发送或落盘。
+   `tests/test_round25_child_output_honesty.py` 覆盖边界与随机长度；相关定向
+   90 passed。
+4. **撤销**：按用户要求恢复 `prompt_guidance.py` 原文并删除预算测试；不为
+   旧固定 prompt 上限压缩无效思考规则。
