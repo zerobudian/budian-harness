@@ -6,6 +6,10 @@
 
 ## 2026-12-22 当前实测（44 工具，含 `repo_map`）
 
+- 第五轮（同日）未改工具描述或 schema，固定成本仍为 44 工具 / **23,229 B /
+  5,383 估算 token**；该轮把系统提示在单次 run 内冻结复用，减少每步重复读取提示
+  输入，不改变每请求的工具 schema 固定成本。
+
 新增只读 AST 符号地图 `repo_map` 后，按同一口径实测（`default_registry(ShellManager()).specs()` +
 `json.dumps(..., ensure_ascii=False)`）：
 

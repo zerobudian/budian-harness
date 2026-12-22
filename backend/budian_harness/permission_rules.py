@@ -516,6 +516,26 @@ def find_matching_rule(
     return _row_to_dict(row) if row is not None else None
 
 
+def has_any_rule(
+    store: Any,
+    session_id: str,
+    tool: str,
+    effect: str = "allow",
+) -> bool:
+    """Cheap existence check before building a full path/argv scope."""
+
+    conn = connect(_db_path(store))
+    try:
+        row = conn.execute(
+            "SELECT 1 FROM permission_rules WHERE session_id=? AND tool=? "
+            "AND effect=? LIMIT 1",
+            (session_id, tool, str(effect)),
+        ).fetchone()
+    finally:
+        conn.close()
+    return row is not None
+
+
 def is_denied(
     store: Any,
     session_id: str,

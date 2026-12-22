@@ -1,5 +1,23 @@
 # 长期待办（更新：2026-12-15 晚间 · 最终收口 177d826）
 
+## 2026-12-22 · 第五轮效率优化（同一 PR 分支，不合并 main）
+
+- **系统提示按 run 冻结复用**：同一 run 后续工具步不再重复 stat AGENTS.md / 读取
+  custom instructions / basic settings；缓存键含 model/effort/transport_effort/
+  language/agent_name，run 结束、重建或中途切换模型/档位/语言时刷新；跨 run 修改
+  AGENTS.md / 自定义指令仍在下一 run 生效，中途修改冻结至下一 run。
+- **full 模式权限快路径**：plan-mode 硬闸提前；full 且无同会话工具 deny 规则时，
+  非 read_file 工具跳过 scope 构建（新增轻量 `has_any_rule` 查询）；deny 规则仍精确
+  匹配并拒绝，read_file 保留 scope 复用预解析路径。
+- **KPI**：同机交替配对（每组 3 次）10 步 runtime skills=0 均值 295.28→238.68 ms
+  （约 −19.2%），skills=20 均值 268.09→219.47 ms（约 −18.1%）；设备噪声明显，只报
+  配对均值；工具数与 schema 不变。
+- **验证**：定向回归 133 passed；语言切换修复后 14 passed；全量
+  `python3 -m pytest tests -q -p no:cacheprovider` → **1953 passed in 776.50s
+  (0:12:56)，EXIT 0**（上轮 1949 + 4 条新增）；`compileall`、`git diff --check`
+  通过；无 UI 文件变动，未合并 main。
+- 详见 `docs/round3-efficiency-quality-report.md` 第 8 节。
+
 ## 2026-12-22 · 第四轮效率/质量优化（分支 feat/efficiency-quality-round2-1221）
 
 - 新增只读 AST 符号地图 `repo_map`（44 个工具）：有界 token 输出、无函数体、

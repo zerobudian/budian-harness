@@ -194,3 +194,37 @@ python3 scripts/kpi_gate.py ../docs/kpi-baseline.json /tmp/kpi-round3.json --tol
 - **全量复验**：`cd backend && python3 -m pytest tests -q -p no:cacheprovider` →
   **1949 passed in 830.19s，EXIT 0**（上轮 1935 + 14 条新增回归）；`compileall` 与
   `git diff --check` 通过；相对 main 无 UI 文件变化，未合并 main。
+
+## 8. 第五轮：run 内提示冻结与权限快路径（2026-12-22）
+
+- **单次 run 内系统提示冻结**：`Runtime._execute` 在 run 级缓存系统提示字符串，
+  同一 run 的后续工具步不再每步执行 `_system_prompt_for` / `_agents_md_cached` /
+  `_custom_instructions` / `_basic_settings` 的 stat 与配置读取。缓存键包含
+  `(model, effort, transport_effort, language, agent_name)`；run 结束自动失效，
+  `rebuild`（压缩/换模型）或运行中排队消息切换模型、档位、语言时重新读取。
+  跨 run 的 AGENTS.md / custom instructions 修改仍在下一次 run 刷新；中途写
+  `AGENTS.md` 保持本次 run 旧提示（符合冻结快照契约），下一次 run 生效。
+- **full 模式权限快路径**：`PermissionManager.authorize` 先执行 plan-mode 硬闸；
+  仅当 `mode == "full"`、无任何同会话+工具 deny 规则（新增
+  `permission_rules.has_any_rule` 轻量存在性查询）且不是 `read_file` 时，直接返回
+  `AuthorizationResult(True, "full", None)`，省去路径分段 lstat、参数哈希和 scope
+  构建。存在 deny 规则仍构建精确 scope 并拒绝；`read_file` 保留 scope 构建供
+  runtime 复用预解析路径（既有 `test_round3_scope_reuse` 契约）。
+- **新增回归**：`backend/tests/test_round5_efficiency.py`（4 条）：同 run 多步只构建
+  一次提示、下一 run 刷新 AGENTS/custom、中途编辑 AGENTS 不改写当前 run 提示、
+  full 无 deny 非 read_file 不调用 `build_scope`、full 有 deny 仍拒绝。
+- **同机 KPI A/B（HEAD 干净 worktree vs 当前，交替各 2 组、每组
+  `--runs 3 --skip-ws`）**：
+  - skills=0 10 步：基线 293.06 / 297.50 ms（均值 295.28），当前 217.06 / 260.29 ms
+    （均值 238.68），均值约 **−19.2%**；
+  - skills=20 10 步：基线 284.90 / 251.27 ms（均值 268.09），当前 218.72 / 220.22 ms
+    （均值 219.47），均值约 **−18.1%**；
+  - 设备 proot/热节流噪声明显，绝对值区间会漂移，故以上为配对样本而非保证值；
+    工具 schema 仍为 23,229 B / 5,383 估算 token（不变）。
+- **定向验证**：相关提示/权限/前缀/上下文/指令回归 **133 passed in 62.59s**；
+  既有测试发现运行中切换语言未刷新提示，将语言纳入缓存键后
+  `test_language_follow.py` + `test_round5_efficiency.py` **14 passed in 7.32s**；
+  `compileall`、`git diff --check` 通过，相对 main 无 UI 文件变化。
+- **全量复验**：`cd backend && python3 -m pytest tests -q -p no:cacheprovider` →
+  **1953 passed in 776.50s (0:12:56)，EXIT 0**（上轮 1949 + 4 条新增回归）；
+  `compileall`、`git diff --check` 通过；相对 main 无 UI 文件变化，未合并 main。

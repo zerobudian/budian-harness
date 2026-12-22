@@ -16,6 +16,7 @@ from .permission_rules import (
     add_rule,
     build_scope,
     find_matching_rule,
+    has_any_rule,
     is_denied,
     mark_rule_used,
 )
@@ -261,14 +262,24 @@ class PermissionManager:
     ) -> tuple[bool, str]:
         if not isinstance(arguments, dict):
             arguments = {}
+        # 1) 计划模式硬闸：在 deny / full / 规则 / 审计之前，绝不依赖 session mode。
+        if plan_mode and not _plan_mode_allows(tool, arguments, tool_spec, workspace):
+            return AuthorizationResult(False, "plan_mode", None)
+
+        # 完全权限且没有任何同会话/工具 deny 规则时，不必解析路径或 argv。
+        # 存在 deny 规则才回退构建 scope 做精确匹配，保持 deny 对 full 的优先权。
+        # read_file 仍构建 scope，供 runtime 复用预解析路径，避免二次 resolve。
+        if (
+            mode == "full"
+            and tool != "read_file"
+            and not has_any_rule(self.store, session_id, tool, "deny")
+        ):
+            return AuthorizationResult(True, "full", None)
+
         scope = build_scope(
             tool, arguments, workspace=workspace, spec=tool_spec,
             workspace_resolved=workspace_resolved,
         )
-
-        # 1) 计划模式硬闸：在 deny / full / 规则 / 审计之前，绝不依赖 session mode。
-        if plan_mode and not _plan_mode_allows(tool, arguments, tool_spec, workspace):
-            return AuthorizationResult(False, "plan_mode", scope)
 
         # 2) 显式 deny 规则优先于完全权限。
         denied = find_matching_rule(self.store, session_id, tool, scope, "deny")

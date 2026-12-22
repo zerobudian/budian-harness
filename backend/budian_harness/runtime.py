@@ -2583,6 +2583,9 @@ class Runtime:
             native_search_note = ""
             # reminder 里的日期在整个 run 内保持一致（跨天由下一个 run 修正）。
             today = datetime.now().astimezone().strftime("%Y-%m-%d")
+            # 系统提示在单次 run 内保持冻结：同一 run 的多个工具步只读一次
+            # AGENTS.md/basic settings；跨 run 仍会刷新，重建（压缩/换模型）时清空。
+            run_prompt_cache: tuple[tuple[Any, ...], str] | None = None
 
             while step < self.settings.max_tool_steps:
                 step += 1
@@ -2835,19 +2838,35 @@ class Runtime:
                     messages.append(Message(role="user", content=reminder))
                 # P2-06：模型目录的 output 上限传给供应商（不再让适配器各自硬编码）。
                 max_output_tokens = self.provider_router.output_limit(model) if self.provider_router is not None else None
-                base_system_prompt = self._system_prompt_for(
-                    session_id,
-                    workspace,
-                    session=session,
-                    agent_permission=agent_permission,
-                    parent_session_id=parent_session_id,
-                    frozen_block=frozen_block,
-                    directives_block=directives_block,
-                    experience_block=experience_block,
-                    model=model,
-                    effort=effort,
-                    transport_effort=transport_effort,
-                ) + native_search_note
+                prompt_key = (
+                    model,
+                    effort,
+                    transport_effort,
+                    self._session_language(session_id),
+                    session.get("agent_name"),
+                )
+                if (
+                    not rebuild
+                    and run_prompt_cache is not None
+                    and run_prompt_cache[0] == prompt_key
+                ):
+                    base_system_prompt = run_prompt_cache[1]
+                else:
+                    base_system_prompt = self._system_prompt_for(
+                        session_id,
+                        workspace,
+                        session=session,
+                        agent_permission=agent_permission,
+                        parent_session_id=parent_session_id,
+                        frozen_block=frozen_block,
+                        directives_block=directives_block,
+                        experience_block=experience_block,
+                        model=model,
+                        effort=effort,
+                        transport_effort=transport_effort,
+                    )
+                    run_prompt_cache = (prompt_key, base_system_prompt)
+                base_system_prompt = base_system_prompt + native_search_note
                 request = ChatRequest(
                     model=model,
                     messages=[
