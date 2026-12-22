@@ -716,3 +716,17 @@ tools 描述侧。
   9,728→9,894（+166 token）；预算断言按新基线更新，未删除原有语义测试。
 - 新增 `tests/test_round26_ineffective_thinking_prompt.py` 覆盖全档位/主/子
   代理；相关提示词、预算、契约与 Ultra 指纹测试 **114 passed**。
+
+## 30. 第二十七轮：Shell 截断与外置阈值消融
+
+- 新增离线确定性消融脚本 `backend/scripts/shell_threshold_ablation.py`：
+  14 条语料（pytest 失败、grep、构建日志、单行 JSON、CJK 日志、短输出及
+  6k–160k 尺寸扫描），只改单一变量。
+- **截断保持 4,000**：3k 及以下丢失 pytest 失败详情；4k 保留头尾、状态/
+  退出码和全部失败详情标记；6k 无新增关键事实但 token +50%。
+- **外置阈值 32,768→65,536**：模型 token 总量 16,408→14,680（−10.5%），
+  外置条数 8→2，32–64k 保留完整事件供 `read_history`；128k 再省 290 token
+  但多存 94,910 字符，收益递减。回执仍为 4k 头 + 1k 尾 + 提示。
+- 边界测试 `tests/test_round27_shell_threshold_decision.py`：40k 不外置且
+  事件保留全文，70k 外置；相关定向 **21 passed**。仅离线消融，真实任务
+  成功仍需 `eval_suite` A/B。

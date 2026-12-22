@@ -1,5 +1,15 @@
 # 长期待办（更新：2026-12-15 晚间 · 最终收口 177d826）
 
+## 2026-12-22 · 第二十七轮 Shell 截断与外置阈值消融（PR 分支，不合并 main）
+
+- 新增 `scripts/shell_threshold_ablation.py` 与
+  `docs/shell-threshold-ablation.md`，14 条 shell 语料、6k–160k 尺寸扫描。
+- 截断维持 `SHELL_MODEL_VIEW_CHARS=4,000`；外置阈值
+  `tool_output_externalize_threshold` 由 **32,768→65,536**：模型 token
+  总量 −10.5%，32–64k 保留完整事件；>64k 仍外置，2M 最终保护不变。
+- 新增 `tests/test_round27_shell_threshold_decision.py` 锁定决策与 40k/70k
+  边界；相关定向 **21 passed**。
+
 ## 2026-12-22 · 第二十六轮 系统提示约束无效思考（PR 分支，不合并 main）
 
 - 在 `AGENT_CONTRACT` 的 Reasoning Discipline 追加 5 条硬规则，原有条款与
