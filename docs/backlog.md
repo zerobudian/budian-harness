@@ -1,5 +1,24 @@
 # 长期待办（更新：2026-12-15 晚间 · 最终收口 177d826）
 
+## 2026-12-22 · 第八轮固定 guidance 提示去重（同一 PR 分支，不合并 main）
+
+- **固定 guidance 压缩**：`prompt_guidance.py` 去重并紧句 6 个非逐字块与 7 档
+  调优文本；`AGENT_CONTRACT`（9,003 字符）、`ULTRA_MODE_TUNING`（SHA-256 指纹）、
+  `REPORTING` 报告格式及 persistent 全文保持不动，所有规则/测试标记保留。
+- **实测**：`build_guidance` medium **18,687→17,784 字符（−4.83%）**、
+  **4,675→4,450 估算 token（−4.81%）**；完整 system medium
+  **19,447→18,544 字符 / 4,869→4,643 token（−4.64%）**；high −4.75%、
+  子代理 high −3.61%、persistent −3.91%；工具 schema 仍 21,703 B / 5,072 token。
+- **未纳入实验**：`_write_checkpoint` 单语句 UPSERT/UPDATE RETURNING 变体因
+  纯语句 CPU 回退（5,000 次约 217→254–263 ms）已回退，不留负优化。
+- **验证**：新增 `backend/tests/test_round8_efficiency.py`（预算+保留语义/
+  唯一注入）；定向 prompt/system 相关 71 passed（修复自身新断言大小写后）。
+  全量 `python3 -m pytest tests -q -p no:cacheprovider` → **1960 passed in
+  936.98s (0:15:36)，EXIT 0**（上轮 1959 + 1 条新增）；`compileall`、
+  `git diff --check`、无 UI 文件变化、未合并 main。
+- 详见 `docs/round3-efficiency-quality-report.md` 第 11 节与
+  `docs/token-budget.md` 第八轮。
+
 ## 2026-12-22 · 第七轮 token 与事件查询优化（同一 PR 分支，不合并 main）
 
 - **固定工具 schema 压缩**：17 个工具模块的 141 段描述等义收紧，参数名/

@@ -294,3 +294,41 @@ python3 scripts/kpi_gate.py ../docs/kpi-baseline.json /tmp/kpi-round3.json --tol
 - **全量复验**：`cd backend && python3 -m pytest tests -q -p no:cacheprovider` →
   **1959 passed in 857.03s (0:14:17)，EXIT 0**（上轮 1957 + 2 条新增回归）；
   `compileall`、`git diff --check` 通过；相对 main 无 UI 文件变化，未合并 main。
+
+## 11. 第八轮：固定 guidance 提示去重（2026-12-22）
+
+- **范围与原则**：只压缩 `backend/budian_harness/prompt_guidance.py` 中可等义
+  收紧的非逐字块：`WORKING_STYLE_CONTRACT`、`HARNESS_SPECIFIC`、
+  `DELEGATION_POLICY`、`CHILD_BEHAVIOR`、`AGENTS_TEAM_CONTRACT`、
+  `EFFORT_DISCIPLINE` 与 `EFFORT_TUNING`。保留 `AGENT_CONTRACT`（9,003 字符）与
+  `ULTRA_MODE_TUNING`（现有测试 SHA-256 指纹逐字校验）原文；`REPORTING` 的
+  `budian-harness-VisualUI` schema、`PERSISTENT_MODE_TUNING` 与工具 schema
+  （44 工具 / 21,703 B / 5,072 token）不变。去重 merged 规则而非删除：例如
+  Working Style 与 Contract §2/§6 重复的 purpose/批量要求删去重复表述，
+  Delegation 中与无条件 Team contract 重复的 supervisor/gate 条收拢到后者；
+  所有测试标记、权限/安全/恢复/报告约束仍在。
+- **确定性实测**（同一口径 `context.estimate_tokens`，干净 base worktree vs 当前）：
+  - `build_guidance` medium：**18,687 → 17,784 字符（−903，−4.83%）**，
+    18,709 → 17,806 UTF-8 B，**4,675 → 4,450 估算 token（−225，−4.81%）**；
+  - 完整 system medium（含语言行与 DeepSeek freshness 注记）：
+    **19,447 → 18,544 字符（−903，−4.64%）**，19,491 → 18,588 B，
+    **4,869 → 4,643 token（−226，−4.64%）**；
+  - high：18,856 → 17,960 字符（−4.75%）/ 4,718 → 4,494 token；
+    子代理 high：16,850 → 16,242 字符（−3.61%）/ 4,216 → 4,064 token；
+    persistent：22,010 → 21,150 字符（−3.91%）/ 5,506 → 5,291 token；
+  - 分块：Working Style −334、Delegation −302、Team contract −105、
+    Harness Specific −119、Child behavior −50、Effort discipline −43、
+    Effort tuning 七档合计 −46 字符。
+- **未纳入的 checkpoint 实验**：尝试把 `_write_checkpoint` 先读后 UPSERT 改为
+  单语句 UPSERT/UPDATE ... RETURNING 以减少一次查询；语义对照 16 条返回/读取
+  记录一致，但纯语句 CPU 基准（同进程、无提交 5,000 次）旧实现约 217 ms，
+  新实现约 254–263 ms，属于负优化，已完整回退，不进入本轮提交。
+- **回归**：新增 `backend/tests/test_round8_efficiency.py`（guidance/system
+  字符/字节/token 预算、19 个关键语义标记、章节/团队规则唯一注入、子代理与
+  persistent 预算）。定向：本轮新测试 + `test_prompt_guidance.py` +
+  `test_system_prompt.py` 71 passed in 9.92s；此前 prompt/instruction/tool loop/
+  provider 契约批量 95 条中 94 passed + 1 条自身新断言大小写失败（已修正），
+  修正后相关 71 passed。`compileall`、`git diff --check`、相对 main 无 UI 文件
+  变化均通过。
+- **全量复验**：`cd backend && python3 -m pytest tests -q -p no:cacheprovider` →
+  **1960 passed in 936.98s (0:15:36)，EXIT 0**（上轮 1959 + 1 条新增回归）。

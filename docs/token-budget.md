@@ -6,6 +6,29 @@
 
 ## 2026-12-22 当前实测（44 工具，含 `repo_map`）
 
+### 第八轮（2026-12-22）固定系统提示 guidance 等义去重
+
+范围：`backend/budian_harness/prompt_guidance.py` 中可压缩的非逐字块；不涉及
+44 工具 schema（仍 **21,703 B / 5,072 估算 token**）。保留 `AGENT_CONTRACT`
+（9,003 字符）与 `ULTRA_MODE_TUNING`（SHA-256 指纹不变）原文，`REPORTING`
+报告格式块未改，所有测试要求的章节/规则句仍在。
+
+| 指标（同口径 `context.estimate_tokens`） | 第七轮基线 | 第八轮 | 变化 |
+|---|---:|---:|---:|
+| `build_guidance` medium 字符 / UTF-8 字节 | 18,687 / 18,709 | **17,784 / 17,806** | **−903（−4.83%）/ −903 B** |
+| `build_guidance` medium 估算 token | 4,675 | **4,450** | **−225（−4.81%）** |
+| `build_guidance` high 字符 / token | 18,856 / 4,718 | **17,960 / 4,494** | −896（−4.75%）/ −224（−4.75%） |
+| 子代理 high 字符 / token | 16,850 / 4,216 | **16,242 / 4,064** | −608（−3.61%）/ −152（−3.61%） |
+| persistent 字符 / token | 22,010 / 5,506 | **21,150 / 5,291** | −860（−3.91%）/ −215（−3.90%） |
+| 完整 system（medium，含语言/DeepSeek 注记）chars / bytes / token | 19,447 / 19,491 / 4,869 | **18,544 / 18,588 / 4,643** | −903（−4.64%）/ −903 B / −226（−4.64%） |
+
+分块字符变化：`WORKING_STYLE_CONTRACT` 1,844→1,510（−18.11%）、
+`DELEGATION_POLICY` 1,728→1,426（−17.48%）、`AGENTS_TEAM_CONTRACT`
+1,110→1,005（−9.46%）、`HARNESS_SPECIFIC` 3,030→2,911（−3.93%）、
+`CHILD_BEHAVIOR` 892→842（−5.61%）、`EFFORT_DISCIPLINE` 746→703（−5.76%）、
+`EFFORT_TUNING` 七档合计 2,437→2,391（−46）；长/跨段重复的 purpose 句、
+工具规则、supervisor/gate 条款与档位纪律合并去重，行为含义保留。
+
 ### 第七轮（2026-12-22）等义压缩描述后
 
 - 17 个工具模块的 141 段工具/参数描述收紧；44 工具、参数名、`required`、
