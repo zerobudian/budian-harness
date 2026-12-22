@@ -7,7 +7,8 @@
   GOAL/APPROACH/EDGE 骨架与“别把 be concise 写过头”；见
   `docs/research-anti-overthinking-prompts-2026-12-22.md`。
 - `prompt_guidance.py` 新增 3 条永久契约：歧义熔断/单轮询问/紧凑推理
-  骨架+完整范围；保留 Ultra 原文与既有规则，固定成本 +265 token。
+  骨架+完整范围；保留 Ultra 原文与既有规则，固定成本 guidance +265 token、
+  system +264 token（固定合计 9,894→10,158，+264）。
 - 新增 `tests/test_round28_anti_overthinking_prompt.py`，同步预算断言；
   相关定向 **71 passed**。真实模型效果待 eval A/B。
 

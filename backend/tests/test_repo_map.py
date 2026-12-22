@@ -50,13 +50,17 @@ async def test_repo_map_extracts_signatures_bounded_and_skips_noise(tmp_path):
         "def stub(x: int) -> str: ...\n", encoding="utf-8"
     )
     (ws / "pkg" / "broken.py").write_text("def broken(:\n", encoding="utf-8")
-    (ws / "node_modules").mkdir()
-    (ws / "node_modules" / "dep.py").write_text("def dep(): pass\n", encoding="utf-8")
-    (ws / ".git").mkdir()
-    (ws / ".git" / "hidden.py").write_text("def hidden(): pass\n", encoding="utf-8")
+    (ws / "pkg" / "node_modules").mkdir()
+    (ws / "pkg" / "node_modules" / "dep.py").write_text(
+        "def dep(): pass\n", encoding="utf-8"
+    )
+    (ws / "pkg" / ".git").mkdir()
+    (ws / "pkg" / ".git" / "hidden.py").write_text(
+        "def hidden(): pass\n", encoding="utf-8"
+    )
     (data_dir / "secret.py").write_text("def secret(): pass\n", encoding="utf-8")
-    (ws / "leak").symlink_to(data_dir, target_is_directory=True)
-    (ws / "link.py").symlink_to(data_dir / "secret.py")
+    (ws / "pkg" / "leak").symlink_to(data_dir, target_is_directory=True)
+    (ws / "pkg" / "link.py").symlink_to(data_dir / "secret.py")
 
     tool = RepoMapTool()
     ctx = _ctx(ws, data_dir)
@@ -251,3 +255,77 @@ async def test_repo_map_includes_bounded_nested_definitions(tmp_path):
     assert "body-hidden" not in result.content
     assert "must-not-leak" not in result.content
     assert estimate_tokens(result.content) <= 800
+
+
+@pytest.mark.asyncio
+async def test_repo_map_handles_bom_coding_cookies_and_control_flow(tmp_path):
+    ws = tmp_path / "ws"
+    ws.mkdir()
+    (ws / "bom.py").write_bytes(
+        b"\xef\xbb\xbfdef bom_func() -> int:\n    return 1\n"
+    )
+    (ws / "latin.py").write_bytes(
+        b"# -*- coding: latin-1 -*-\n"
+        b"# caf\xe9 comment\n"
+        b"def caf\xe9() -> str:\n"
+        b"    return 'caf\xe9'\n"
+    )
+    (ws / "flow.py").write_text(
+        "if True:\n"
+        "    def cond_func(x: int) -> int:\n"
+        "        return x\n"
+        "try:\n"
+        "    import conditional_dep\n"
+        "except ImportError:\n"
+        "    conditional_dep = None\n"
+        "with open('x') as fh:\n"
+        "    class WithClass:\n"
+        "        def with_method(self) -> None:\n"
+        "            pass\n"
+        "for _item in range(1):\n"
+        "    def loop_func() -> None:\n"
+        "        pass\n"
+        "while False:\n"
+        "    def while_func() -> None:\n"
+        "        pass\n"
+        "match 1:\n"
+        "    case 1:\n"
+        "        def match_func() -> None:\n"
+        "            pass\n"
+        "    case _:\n"
+        "        def wildcard_func() -> None:\n"
+        "            pass\n"
+        "class Outer:\n"
+        "    if True:\n"
+        "        class Inner:\n"
+        "            if True:\n"
+        "                def inner_method(self) -> None:\n"
+        "                    if True:\n"
+        "                        def too_deep_flow() -> None:\n"
+        "                            pass\n"
+        "        def conditional_method(self) -> None:\n"
+        "            pass\n",
+        encoding="utf-8",
+    )
+
+    result = await RepoMapTool().run(
+        {"path": ".", "max_tokens": 2000}, _ctx(ws)
+    )
+    assert not result.is_error, result.content
+    content = result.content
+    assert "def bom_func() -> int" in content
+    assert "def café() -> str" in content
+    assert "cafÃ©" not in content and "\ufffd" not in content
+    assert "def cond_func(x: int) -> int" in content
+    assert "import conditional_dep" in content
+    assert "class WithClass" in content
+    assert "def with_method(self) -> None" in content
+    assert "def loop_func() -> None" in content
+    assert "def while_func() -> None" in content
+    assert "def match_func() -> None" in content
+    assert "def wildcard_func() -> None" in content
+    assert "class Outer" in content
+    assert "class Inner" in content
+    assert "def inner_method(self) -> None" in content
+    assert "def conditional_method(self) -> None" in content
+    assert "too_deep_flow" not in content

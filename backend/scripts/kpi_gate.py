@@ -3,6 +3,8 @@
 Metrics whose names end in ``_ms`` are lower-is-better latency measurements.
 A candidate value passes when it is <= baseline * (1 + tolerance) + abs_floor_ms.
 Other scalar fields are treated as informational and ignored by the gate.
+A comparison with no ``_ms`` metrics to check (empty baseline or only
+informational fields) fails: ``passed`` is false and the CLI exits 1.
 
 Usage:
   python3 scripts/kpi_gate.py baseline.json candidate.json [--tolerance 0.10]
@@ -56,11 +58,12 @@ def compare_metrics(
             })
         else:
             passed += 1
+    checked = passed + len(regressions) + len(missing)
     return {
-        "passed": not regressions and not missing,
+        "passed": checked > 0 and not regressions and not missing,
         "tolerance": tolerance,
         "abs_floor_ms": abs_floor_ms,
-        "checked": passed + len(regressions) + len(missing),
+        "checked": checked,
         "passed_metrics": passed,
         "regressions": regressions,
         "missing": missing,

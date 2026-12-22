@@ -97,7 +97,7 @@ def version_is_newer(remote: Any, local: Any) -> bool:
     return bool(remote_key is not None and local_key is not None and remote_key > local_key)
 
 
-_APP_VERSION_CACHE: dict[tuple[str, int, int, int], str | None] = {}
+_APP_VERSION_CACHE: dict[tuple[str, int, int, int, int, int], str | None] = {}
 
 
 def read_app_version(ui_dir: Path | None) -> str | None:
@@ -108,7 +108,16 @@ def read_app_version(ui_dir: Path | None) -> str | None:
         info = path.stat()
     except OSError:
         return None
-    key = (str(path), info.st_mtime_ns, info.st_size, info.st_ino)
+    # st_ctime_ns catches same-inode/same-size rewrites that preserve mtime
+    # (e.g. tools restoring the original timestamp after updating the file).
+    key = (
+        str(path),
+        info.st_dev,
+        info.st_ino,
+        info.st_size,
+        info.st_mtime_ns,
+        info.st_ctime_ns,
+    )
     if key in _APP_VERSION_CACHE:
         return _APP_VERSION_CACHE[key]
     try:

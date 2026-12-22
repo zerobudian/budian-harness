@@ -92,6 +92,10 @@ def test_compaction_ratio_and_recovery_accuracy():
     summary = result.summary
     assert "把压缩率做成可量化的验收项" in summary, "goal 文本未进摘要"
     assert "量化压缩率" in summary, "plan 项未进摘要"
+    assert "1. 构造合成历史" in summary, "plan 项未渲染为编号行"
+    assert "2. 量化压缩率" in summary, "plan 项未渲染为编号行"
+    assert "3. 验证恢复准确率" in summary, "plan 项未渲染为编号行"
+    assert "data=" not in summary, "plan 退回了原始 JSON data= 兜底"
     assert "path=app.py" in summary and "+15 -3" in summary, "文件 +15/-3 未进摘要"
     assert "1200 ms" in summary, "思考时长未进摘要"
 

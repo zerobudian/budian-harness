@@ -135,8 +135,16 @@ def test_sections_are_complete_unique_ordered_and_deterministic(
             ultra=ultra_flag, is_child=is_child, model="model-x", effort=effort
         )
 
+        expected_contract = (
+            AGENT_CONTRACT.replace(
+                "use `ask_user` when available.",
+                "ask the main agent with `send_agent_message` (target=parent).",
+            )
+            if is_child
+            else AGENT_CONTRACT
+        )
         for block in (
-            AGENT_CONTRACT,
+            expected_contract,
             WORKING_STYLE_CONTRACT,
             HARNESS_SPECIFIC,
             AGENTS_TEAM_CONTRACT,
@@ -191,7 +199,7 @@ def test_sections_are_complete_unique_ordered_and_deterministic(
             assert EFFORT_DISCIPLINE not in text
 
         ordered = [
-            AGENT_CONTRACT,
+            expected_contract,
             WORKING_STYLE_CONTRACT,
             HARNESS_SPECIFIC,
             CHILD_BEHAVIOR if is_child else DELEGATION_POLICY,
@@ -361,7 +369,7 @@ def test_lossless_dedup_preserves_key_instructions_and_reduces_budget() -> None:
     assert "supervisor and gate" in child
     assert "Every spawn_agent dispatch must state five things" in child
     assert (
-        "Dispatch, gate, and subteam rules follow the team contract below."
+        "Dispatch, gate, and subteam rules follow the team contract above."
         in persistent
     )
 

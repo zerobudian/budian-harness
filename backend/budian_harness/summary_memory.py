@@ -126,13 +126,18 @@ _HEADING_RE = re.compile(r"^##[ \t]+(.+?)[ \t]*$")
 _FENCE_RE = re.compile(r"^ {0,3}(`{3,}|~{3,})")
 
 
-def _scan_headings(value: str) -> list[tuple[int, int, str]]:
+def _scan_headings(
+    value: str, *, allow_implicit_close: bool = True,
+) -> list[tuple[int, int, str]]:
     """Return ``(line_start, line_end, heading)`` for template-level headings.
 
     Headings inside fenced code blocks are content, not template structure.
-    A fence left unclosed by an earlier truncation is closed implicitly when
-    the next expected template heading appears, so persisted history remains
-    parseable.
+    When ``allow_implicit_close`` is true, a fence left unclosed by an earlier
+    truncation can be closed implicitly at the next expected template heading
+    so persisted history remains parseable.  The parser first scans with real
+    closing fences only (``allow_implicit_close=False``) and only falls back to
+    implicit closing when that cannot recover the required template headings;
+    a normally closed fence quoting a template heading therefore stays content.
     """
 
     lines = value.split("\n")
@@ -156,7 +161,8 @@ def _scan_headings(value: str) -> list[tuple[int, int, str]]:
                 fence_char = ""
                 fence_len = 0
             elif (
-                match is not None
+                allow_implicit_close
+                and match is not None
                 and expected_index < len(expected)
                 and match.group(1).strip().casefold() == expected[expected_index]
             ):
@@ -184,27 +190,63 @@ def _scan_headings(value: str) -> list[tuple[int, int, str]]:
     return headings
 
 
+def _template_headings(value: str) -> list[tuple[int, int, str]] | None:
+    """Find headings satisfying the template, preferring real fences.
+
+    Extra level-2 headings outside code fences are tolerated so summaries
+    persisted before the stricter five-heading check (for example one with an
+    added ``## Notes`` section) remain parseable.  Missing, duplicated, or
+    out-of-order required headings are still rejected.
+    """
+
+    expected = [heading.casefold() for heading in SUMMARY_SECTION_HEADINGS]
+    for allow_implicit_close in (False, True):
+        matches = _scan_headings(
+            value, allow_implicit_close=allow_implicit_close,
+        )
+        headings = [heading.casefold() for _, _, heading in matches]
+        if any(headings.count(heading) != 1 for heading in expected):
+            continue
+        positions = [headings.index(heading) for heading in expected]
+        if positions == sorted(positions):
+            return matches
+    return None
+
+
 def _has_fixed_template(value: str) -> bool:
     """True when all required headings appear once, in the fixed order."""
 
-    headings = [heading.casefold() for _, _, heading in _scan_headings(value)]
-    expected = [heading.casefold() for heading in SUMMARY_SECTION_HEADINGS]
-    return headings == expected
+    return _template_headings(value) is not None
 
 
 def _parse_document(value: str) -> tuple[str, dict[str, str]] | None:
     """Split a fixed-template summary into (preamble, heading -> body)."""
 
-    if not _has_fixed_template(value):
+    matches = _template_headings(value)
+    if matches is None:
         return None
-    matches = _scan_headings(value)
-    preamble = value[: matches[0][0]].strip()
     canonical = {heading.casefold(): heading for heading in SUMMARY_SECTION_HEADINGS}
-    sections: dict[str, str] = {}
-    for index, (_, line_end, heading_text) in enumerate(matches):
-        heading = canonical[heading_text.casefold()]
+    sections: dict[str, str] = {heading: "" for heading in SUMMARY_SECTION_HEADINGS}
+    preamble = value[: matches[0][0]].strip()
+    current: str | None = None
+    for index, (start, line_end, heading_text) in enumerate(matches):
         end = matches[index + 1][0] if index + 1 < len(matches) else len(value)
-        sections[heading] = value[line_end:end].strip()
+        key = heading_text.casefold()
+        if key in canonical:
+            current = canonical[key]
+            sections[current] = value[line_end:end].strip()
+        else:
+            # Backward compatibility: keep legacy/extra sections (e.g.
+            # "## Notes") by folding them into the preceding canonical section
+            # instead of dropping their content.
+            block = value[start:end].strip()
+            if current is None:
+                preamble = (preamble + "\n\n" + block).strip() if preamble else block
+            else:
+                existing = sections.get(current, "").strip()
+                sections[current] = (
+                    existing + "\n\n" + block if existing else block
+                ).strip()
     return preamble, sections
 
 
@@ -342,9 +384,6 @@ def section_body(summary: str, heading: str) -> str:
     return sections.get(heading, "").strip()
 
 
-_RETRACTION_HINTS = (
-    "撤回", "取消", "不用", "不再", "别再", "忽略之前", "删除这条", "删掉这条",
-)
 _RETRACTION_PATTERNS = (
     re.compile(r"\bretract(?:s|ed|ing)?\b", re.IGNORECASE),
     re.compile(r"\brevoke(?:s|d|ing)?\b", re.IGNORECASE),
@@ -360,6 +399,28 @@ _RETRACTION_PATTERNS = (
         r"\b(?:remove|drop)\s+(?:the|that|this)\s+(?:rule|constraint|preference)\b",
         re.IGNORECASE,
     ),
+)
+# Chinese retraction hints require an explicit retraction object/semantic
+# pattern.  Bare words such as "取消", "不用", "不再", or "别再" also occur in
+# ordinary requests ("不要取消这个功能", "这个问题不用管", "不再兼容旧字段")
+# and must not authorize dropping recorded constraints.
+_RETRACTION_ACTION_RE = re.compile(
+    r"(撤回|撤销|取消|删除|删掉|废除|作废|移除|去掉|忽略)"
+    r"(?:掉|了|这条|那条|所有|全部|之前|此前|原来|原先|以前|旧的?|的|\s)*"
+    r"(约束|规则|偏好|限制|要求|指令|指示|习惯|设定)"
+)
+_NEGATED_RETRACTION_RE = re.compile(
+    r"(?:不要|不用|不必|无需|不需要|不能|不可|禁止|勿|别|未|不)"
+    r"[^，,。.;；!！?？\n]{0,4}$"
+)
+_RETRACTION_OBLIGATION_RE = re.compile(
+    r"(?:不再|别再|不要再|不用再|无需再|不必再|不用|无需|不必)"
+    r"(?:要求|遵守|遵循)"
+)
+_RETRACTION_OBJECT_FIRST_RE = re.compile(
+    r"(?:之前|此前|原来|原先|以前|旧的?)(?:的)?"
+    r"(?:约束|规则|偏好|限制|要求|指令|指示|习惯|设定)"
+    r"(?:都|也)?(?:撤回|撤销|取消|删除|删掉|去掉|作废)"
 )
 _PLACEHOLDER_LINES = {"(none)", "- (none)", "* (none)"}
 _CONSTRAINT_TOKEN_RE = re.compile(r"[a-z0-9_]+|[\u4e00-\u9fff]", re.IGNORECASE)
@@ -419,11 +480,23 @@ def _constraint_covered(item: str, candidates: list[str]) -> bool:
     return False
 
 
+def _is_negated_retraction(text: str, action_start: int) -> bool:
+    window = text[max(0, action_start - 12):action_start]
+    return bool(_NEGATED_RETRACTION_RE.search(window))
+
+
 def _has_retraction_hint(text: str) -> bool:
-    folded = str(text or "").casefold()
-    if any(hint in folded for hint in _RETRACTION_HINTS):
+    raw = str(text or "")
+    if any(pattern.search(raw) for pattern in _RETRACTION_PATTERNS):
         return True
-    return any(pattern.search(str(text or "")) for pattern in _RETRACTION_PATTERNS)
+    if _RETRACTION_OBLIGATION_RE.search(raw):
+        return True
+    if _RETRACTION_OBJECT_FIRST_RE.search(raw):
+        return True
+    for match in _RETRACTION_ACTION_RE.finditer(raw):
+        if not _is_negated_retraction(raw, match.start()):
+            return True
+    return False
 
 
 def _section_is_empty(body: str) -> bool:

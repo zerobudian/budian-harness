@@ -415,11 +415,12 @@ class AnthropicMessagesProvider:
                         if isinstance(delta, dict) and isinstance(delta.get("stop_reason"), str):
                             stop_reason = delta["stop_reason"]
                     elif event_type == "message_stop":
-                        completed = True
-                        state = _state_chunk(blocks_by_index)
-                        if state is not None:
-                            yield state
-                        yield Chunk(type="done", finish_reason=stop_reason)
+                        if not completed:
+                            completed = True
+                            state = _state_chunk(blocks_by_index)
+                            if state is not None:
+                                yield state
+                            yield Chunk(type="done", finish_reason=stop_reason)
                     elif event_type == "error":
                         error = event.get("error")
                         if not isinstance(error, dict):

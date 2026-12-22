@@ -569,9 +569,10 @@ def _format_search_results(results: list[dict[str, Any]]) -> str:
     """Render search results deterministically within the output budget.
 
     Duplicate URLs are merged in first-seen order, and truncation happens at
-    whole-result boundaries so the final source is never cut mid-URL.
+    whole-result boundaries (or by trimming fields before assembling) so the
+    final source is never cut mid-block or mid-URL.
     """
-    blocks: list[str] = []
+    entries: list[tuple[str, str, str, str]] = []
     seen_urls: set[str] = set()
     duplicates = 0
     for item in results:
@@ -584,28 +585,60 @@ def _format_search_results(results: list[dict[str, Any]]) -> str:
             seen_urls.add(url)
         summary = _search_text(item.get("summary")) or _search_text(item.get("snippet"))
         content = _search_text(item.get("content"))
+        entries.append((title, url, summary, content))
+    header = f"搜索到 {len(entries)} 条结果"
+    if duplicates:
+        header += f"（已合并 {duplicates} 条重复链接）"
+    text = header + "："
+    truncated = False
+
+    def render(
+        number: int, title: str, url: str, summary: str, content: str
+    ) -> str:
         lines = [
-            f"{len(blocks) + 1}. {title}",
+            f"{number}. {title}",
             f"   {url}",
             f"   {summary[:SEARCH_SUMMARY_CHARS]}",
         ]
         if content:
             lines.append(f"   正文：{content[:SEARCH_CONTENT_CHARS]}")
-        blocks.append("\n".join(lines))
-    header = f"搜索到 {len(blocks)} 条结果"
-    if duplicates:
-        header += f"（已合并 {duplicates} 条重复链接）"
-    text = header + "："
-    truncated = False
-    for index, block in enumerate(blocks):
-        addition = "\n" + block
-        if len(text) + len(addition) > SEARCH_OUTPUT_CHARS:
-            room = SEARCH_OUTPUT_CHARS - len(text)
-            if index == 0 and room > 0:
-                text += addition[:room]
-            truncated = True
-            break
-        text += addition
+        return "\n".join(lines)
+
+    for number, (title, url, summary, content) in enumerate(entries, 1):
+        addition = "\n" + render(number, title, url, summary, content)
+        if len(text) + len(addition) <= SEARCH_OUTPUT_CHARS:
+            text += addition
+            continue
+        truncated = True
+        if number == 1:
+            # Keep the first result's complete URL, trimming only the title
+            # and variable-length fields so the source link survives intact.
+            remaining = SEARCH_OUTPUT_CHARS - len(text) - 1  # "\n" + block
+            prefix = f"{number}. "
+            url_line = f"\n   {url}"
+            fixed = len(prefix) + len(url_line)
+            if fixed <= remaining:
+                title_room = remaining - fixed
+                if len(title) > title_room:
+                    display_title = (
+                        title[:title_room - 1] + "…" if title_room > 0 else ""
+                    )
+                else:
+                    display_title = title
+                block = prefix + display_title + url_line
+                room = remaining - len(block)
+                if summary and room > 0:
+                    snippet = summary[: max(0, room - len("\n   "))]
+                    if snippet:
+                        block += "\n   " + snippet
+                        room -= len("\n   ") + len(snippet)
+                if content and room > 0:
+                    marker = "\n   正文："
+                    available = room - len(marker)
+                    if available > 0:
+                        block += marker + content[:available]
+                text += "\n" + block
+        break
     if truncated:
         text += "\n\n[truncated]"
     return text
@@ -642,10 +675,20 @@ class WebSearchTool:
             return ToolResult("缺少 query 参数或 query 为空。", is_error=True)
         if len(query.strip()) > 128:
             return ToolResult("query 不能超过 128 字符。", is_error=True)
+        count = args.get("count", 10)
+        if (
+            isinstance(count, bool)
+            or not isinstance(count, int)
+            or not 1 <= count <= 50
+        ):
+            return ToolResult(
+                f"count 必须是 1 到 50 之间的整数（收到 {count!r}）。",
+                is_error=True,
+            )
         try:
             payload = await client.search(
                 query,
-                count=int(args.get("count", 10) or 10),
+                count=count,
                 need_content=need_content_raw,
             )
         except Exception as exc:  # noqa: BLE001 - tool boundary

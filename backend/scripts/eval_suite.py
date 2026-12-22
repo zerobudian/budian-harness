@@ -42,6 +42,7 @@ def test_add():
 REQUIRED_CATEGORIES = ("fix", "implement", "refactor", "doc-analysis", "long-context")
 MIN_TASKS = 12
 TERMINAL_TYPES = {"run.completed", "run.failed", "run.cancelled"}
+AGENT_TERMINAL_TYPES = {"agent.completed", "agent.failed"}
 CANCEL_WAIT_SECONDS = 30.0
 TOKEN_KEYS = (
     "prompt_tokens",
@@ -629,6 +630,65 @@ def _usage_tokens(usage: Any) -> dict[str, int]:
     return numbers if numbers is not None else _zero_tokens()
 
 
+def _agent_usage_numbers(usage: Any) -> dict[str, int] | None:
+    """Normalize child-session usage carried by ``agent.completed/failed``.
+
+    Delegated usage may arrive under Anthropic/Responses-style ``input_tokens``
+    / ``output_tokens`` aliases or with a top-level ``cached_tokens`` counter.
+    Map those onto the suite's ``TOKEN_KEYS`` structure so child tokens are
+    accounted once alongside parent runs.
+    """
+
+    if not isinstance(usage, dict) or usage.get("billing_source") == "mock":
+        return None
+
+    def _non_negative_int(value: Any) -> int | None:
+        if isinstance(value, bool) or not isinstance(value, (int, float)):
+            return None
+        if value < 0:
+            return None
+        return int(value)
+
+    prompt_tokens = _non_negative_int(usage.get("prompt_tokens"))
+    if prompt_tokens is None:
+        prompt_tokens = _non_negative_int(usage.get("input_tokens"))
+    completion_tokens = _non_negative_int(usage.get("completion_tokens"))
+    if completion_tokens is None:
+        completion_tokens = _non_negative_int(usage.get("output_tokens"))
+    explicit_total = usage.get("total_tokens")
+    has_total = type(explicit_total) is int and explicit_total >= 0
+    if not has_total and (prompt_tokens is None or completion_tokens is None):
+        return None
+    prompt_value = prompt_tokens or 0
+    completion_value = completion_tokens or 0
+    prompt_details = _as_dict(usage.get("prompt_tokens_details"))
+    input_details = _as_dict(usage.get("input_tokens_details"))
+    completion_details = _as_dict(usage.get("completion_tokens_details"))
+    output_details = _as_dict(usage.get("output_tokens_details"))
+    opencode_tokens = _as_dict(_as_dict(usage.get("opencode")).get("tokens"))
+    cached_tokens = _first_int(
+        prompt_details.get("cached_tokens"),
+        input_details.get("cached_tokens"),
+        usage.get("prompt_cache_hit_tokens"),
+        usage.get("cache_read_input_tokens"),
+        usage.get("cached_tokens"),
+        opencode_tokens.get("cache_read"),
+    )
+    reasoning_tokens = _first_int(
+        completion_details.get("reasoning_tokens"),
+        output_details.get("reasoning_tokens"),
+        usage.get("reasoning_tokens"),
+    )
+    total_tokens = int(explicit_total) if has_total else prompt_value + completion_value
+    return {
+        "prompt_tokens": prompt_value,
+        "completion_tokens": completion_value,
+        "total_tokens": total_tokens,
+        "cached_tokens": cached_tokens,
+        "reasoning_tokens": reasoning_tokens,
+    }
+
+
 def cache_hit_rate(tokens: dict[str, Any]) -> float:
     """Cache hit ratio from token totals (never an average of per-run ratios)."""
 
@@ -732,10 +792,23 @@ def summarize_events(events: list[dict[str, Any]]) -> dict[str, Any]:
     assistant step usages are summed once per ``(run_id, step)`` with an
     explicit ``total_tokens`` preferred over a derived fallback. Run totals are
     authoritative and never added on top of step usage.
+
+    Delegated (subagent) usage: parent streams record child usage on
+    ``agent.completed`` / ``agent.failed`` events (``data["agent_id"]`` names
+    the child session and ``data["usage"]`` is the child run total). Those
+    tokens are added to ``tokens`` and therefore to ``cache_hit_rate``. Such
+    events carry no reliable round/tool-call counts, so only tokens (and their
+    cache/reasoning breakdown) are aggregated from them. When the event list
+    also contains the child session's own usage-bearing events, those child
+    runs are already counted by the normal run/step logic: the parent
+    ``agent.*`` usage is then skipped, deduped by child session id
+    (``agent_id``) or shared ``run_id``. Repeated ``agent.*`` events for the
+    same child are counted once.
     """
 
     event_list = events if isinstance(events, (list, tuple)) else []
-    prepared: list[tuple[str, dict[str, Any], str | None]] = []
+    prepared: list[tuple[str, dict[str, Any], str | None, str | None]] = []
+    agent_events: list[tuple[str, dict[str, Any]]] = []
     named_runs: set[str] = set()
     for raw_event in event_list:
         if not isinstance(raw_event, dict):
@@ -747,6 +820,15 @@ def summarize_events(events: list[dict[str, Any]]) -> dict[str, Any]:
         if raw_data is not None and not isinstance(raw_data, dict):
             continue
         data = _as_dict(raw_data)
+        if event_type in AGENT_TERMINAL_TYPES:
+            agent_events.append((event_type, data))
+            continue
+        raw_session_id = raw_event.get("session_id")
+        session_id = (
+            raw_session_id
+            if isinstance(raw_session_id, str) and raw_session_id.strip()
+            else None
+        )
         raw_run_id = data.get("run_id")
         run_id = (
             raw_run_id
@@ -755,7 +837,25 @@ def summarize_events(events: list[dict[str, Any]]) -> dict[str, Any]:
         )
         if run_id is not None:
             named_runs.add(run_id)
-        prepared.append((event_type, data, run_id))
+        prepared.append((event_type, data, run_id, session_id))
+
+    child_ids: set[str] = set()
+    for _, data in agent_events:
+        for key in ("agent_id", "child_session_id"):
+            value = data.get(key)
+            if isinstance(value, str) and value.strip():
+                child_ids.add(value.strip())
+    sessions_with_usage: set[str] = set()
+    runs_with_usage: set[str] = set()
+    for event_type, data, run_id, session_id in prepared:
+        if event_type not in {"assistant.message", "run.completed", "run.failed", "run.cancelled"}:
+            continue
+        if _valid_usage_numbers(data.get("usage")) is None:
+            continue
+        if run_id is not None:
+            runs_with_usage.add(run_id)
+        if session_id is not None and session_id in child_ids:
+            sessions_with_usage.add(session_id)
 
     # Legacy/partial logs sometimes omit run_id on assistant/tool events while
     # the terminal event names a single run; attribute them to that run so its
@@ -764,7 +864,7 @@ def summarize_events(events: list[dict[str, Any]]) -> dict[str, Any]:
     buckets: dict[str | None, dict[str, Any]] = {}
     terminal_event: dict[str, Any] | None = None
 
-    for event_type, data, raw_run_id in prepared:
+    for event_type, data, raw_run_id, _session_id in prepared:
         run_id = raw_run_id if raw_run_id is not None else sole_run_id
         bucket = buckets.setdefault(run_id, _new_run_bucket())
 
@@ -796,6 +896,42 @@ def summarize_events(events: list[dict[str, Any]]) -> dict[str, Any]:
             bucket["terminal"] = {"type": event_type, "data": data}
             terminal_event = {"type": event_type, "data": data}
 
+    child_tokens = _zero_tokens()
+    subagents: list[dict[str, Any]] = []
+    seen_agent_keys: set[str] = set()
+    for event_type, data in agent_events:
+        numbers = _agent_usage_numbers(data.get("usage"))
+        if numbers is None:
+            continue
+        raw_agent_id = data.get("agent_id")
+        agent_id = (
+            raw_agent_id.strip()
+            if isinstance(raw_agent_id, str) and raw_agent_id.strip()
+            else None
+        )
+        raw_agent_run_id = data.get("run_id")
+        agent_run_id = (
+            raw_agent_run_id.strip()
+            if isinstance(raw_agent_run_id, str) and raw_agent_run_id.strip()
+            else None
+        )
+        dedupe_key = agent_id or agent_run_id
+        if dedupe_key is not None:
+            if dedupe_key in seen_agent_keys:
+                continue
+            seen_agent_keys.add(dedupe_key)
+        if agent_id is not None and agent_id in sessions_with_usage:
+            continue
+        if agent_run_id is not None and agent_run_id in runs_with_usage:
+            continue
+        for key in TOKEN_KEYS:
+            child_tokens[key] += int(numbers.get(key, 0))
+        subagents.append({
+            "id": agent_id or agent_run_id,
+            "type": event_type,
+            "tokens": numbers,
+        })
+
     bucket_summaries: dict[str | None, dict[str, Any]] = {
         run_id: _summarize_bucket(bucket) for run_id, bucket in buckets.items()
     }
@@ -821,6 +957,10 @@ def summarize_events(events: list[dict[str, Any]]) -> dict[str, Any]:
         if summary["usage_source"] == "steps":
             has_step_usage = True
 
+    for key in TOKEN_KEYS:
+        tokens[key] += int(child_tokens[key])
+    has_any_usage = has_step_usage or any(int(child_tokens[key]) > 0 for key in TOKEN_KEYS)
+
     status: str | None = None
     usage: dict[str, Any] = {}
     error: str | None = None
@@ -841,7 +981,7 @@ def summarize_events(events: list[dict[str, Any]]) -> dict[str, Any]:
         terminal_usage = data.get("usage")
         if _valid_usage_numbers(terminal_usage) is not None:
             usage = terminal_usage
-        elif has_step_usage:
+        elif has_any_usage:
             usage = {
                 "prompt_tokens": tokens["prompt_tokens"],
                 "completion_tokens": tokens["completion_tokens"],
@@ -862,6 +1002,7 @@ def summarize_events(events: list[dict[str, Any]]) -> dict[str, Any]:
         "cache_hit_rate": cache_hit_rate(tokens),
         "usage": usage,
         "per_run": per_run,
+        "subagents": subagents,
         "error": error,
         "error_code": error_code,
         "stop_reason": stop_reason,

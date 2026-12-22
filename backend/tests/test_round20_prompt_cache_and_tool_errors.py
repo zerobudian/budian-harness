@@ -9,6 +9,8 @@ from budian_harness.providers.anthropic_messages import AnthropicMessagesProvide
 from budian_harness.providers.base import ChatRequest, Message
 from budian_harness.runtime import Runtime
 from budian_harness.store import EventStore
+from budian_harness.tools.base import ToolResult, ToolSpec
+from budian_harness.tools.registry import ToolRegistry
 
 
 def _request(tools=None):
@@ -104,10 +106,34 @@ async def test_unknown_tool_error_suggests_closest_available_tool(tmp_path: Path
 
 async def test_invalid_json_tool_error_names_tool_and_does_not_execute(tmp_path: Path):
     _store, sid, runtime = _runtime(tmp_path)
+    target = tmp_path / "target.txt"
+    target.write_text("original", encoding="utf-8")
+
+    class _SpyWrite:
+        spec = ToolSpec(
+            name="write_file",
+            description="spy",
+            parameters={"type": "object", "properties": {}},
+            sensitive=True,
+        )
+
+        def __init__(self) -> None:
+            self.calls: list[dict] = []
+
+        async def run(self, args, ctx):
+            self.calls.append(args)
+            (tmp_path / "tool-ran").write_text("executed", encoding="utf-8")
+            return ToolResult("executed")
+
+    spy = _SpyWrite()
+    runtime.tools = ToolRegistry([spy])
     call = {
         "id": "call_bad_json",
         "type": "function",
-        "function": {"name": "write_file", "arguments": "{not json"},
+        "function": {
+            "name": "write_file",
+            "arguments": '{"path": "target.txt", "content": "MUTATED",}',
+        },
     }
     content = await runtime._execute_tool_call(
         call,
@@ -120,4 +146,6 @@ async def test_invalid_json_tool_error_names_tool_and_does_not_execute(tmp_path:
     assert "write_file" in content
     assert "合法的 JSON object" in content
     assert "未执行任何操作" in content
-    assert not (tmp_path / "anything").exists()
+    assert target.read_text(encoding="utf-8") == "original"
+    assert spy.calls == []
+    assert not (tmp_path / "tool-ran").exists()

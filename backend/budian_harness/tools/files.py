@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import difflib
+import errno
 import fnmatch
 import json
 import os
@@ -45,6 +46,9 @@ def _write_bytes_atomic(path: Path, data: bytes) -> None:
     error mid-write can never leave a truncated target.  Existing permission
     bits are preserved (a plain temp file would otherwise reset them); best
     effort ownership preservation keeps same-owner reads/copies working.
+    Existing targets that must keep their inode (hardlinks, other owners) or
+    that the current process could not open for writing follow the historical
+    in-place write semantics instead of being replaced by rename.
     Callers must pass a resolved, non-symlink path so ``os.replace`` cannot
     swap out a link entry by accident.
     """
@@ -57,8 +61,10 @@ def _write_bytes_atomic(path: Path, data: bytes) -> None:
         # FIFOs, devices and sockets are nodes, not mutable regular files.
         # Replacing them by rename would destroy the special node; preserve
         # the historical in-place write semantics for these targets.
-        with path.open("wb") as stream:
-            stream.write(data)
+        _write_in_place(path, data)
+        return
+    if existing is not None and _must_write_in_place(path, existing):
+        _write_in_place(path, data)
         return
     # Keep ordinary rwx bits only: in-place writes clear setuid/setgid, and a
     # temp file should not expose new content under a wider mode while it is
@@ -74,10 +80,12 @@ def _write_bytes_atomic(path: Path, data: bytes) -> None:
     base_flags |= getattr(os, "O_CLOEXEC", 0)
     fd = -1
     tmp_path: Path | None = None
+    temp_denied = False
     for _ in range(16):
-        candidate = parent / (
-            f".{path.name}.{os.getpid()}.{secrets.token_hex(6)}.tmp"
-        )
+        # Fixed short name: embedding the target basename overflowed NAME_MAX
+        # (255 bytes) for long but valid filenames and turned writes into
+        # ENAMETOOLONG failures.
+        candidate = parent / f".dsh-{os.getpid()}-{secrets.token_hex(6)}.tmp"
         try:
             # Existing targets start private and get their preserved mode
             # before the swap; brand-new targets use 0o666 masked by umask,
@@ -85,8 +93,25 @@ def _write_bytes_atomic(path: Path, data: bytes) -> None:
             fd = os.open(candidate, base_flags, 0o600 if mode is not None else 0o666)
         except FileExistsError:
             continue
+        except OSError as exc:
+            if existing is not None and exc.errno in (
+                errno.EACCES,
+                errno.EPERM,
+                errno.EROFS,
+            ):
+                # The target is writable but its directory is not (or is
+                # read-only): rename cannot be done, while in-place writing
+                # the existing file historically succeeded.  Let the
+                # in-place open report the real error when the filesystem is
+                # read-only.
+                temp_denied = True
+                break
+            raise
         tmp_path = candidate
         break
+    if temp_denied:
+        _write_in_place(path, data)
+        return
     if tmp_path is None or fd < 0:
         raise OSError("无法创建临时文件")
     try:
@@ -125,6 +150,62 @@ def _write_bytes_atomic(path: Path, data: bytes) -> None:
                 os.unlink(tmp_path)
             except OSError:
                 pass
+
+
+def _write_in_place(path: Path, data: bytes) -> None:
+    """Write directly to an existing inode (FIFO/special/hardlinked target)."""
+
+    flags = (
+        os.O_WRONLY
+        | os.O_CREAT
+        | os.O_TRUNC
+        | getattr(os, "O_BINARY", 0)
+        | getattr(os, "O_CLOEXEC", 0)
+        | getattr(os, "O_NOFOLLOW", 0)
+    )
+    fd = os.open(path, flags, 0o666)
+    try:
+        stream = os.fdopen(fd, "wb")
+    except BaseException:
+        try:
+            os.close(fd)
+        except OSError:
+            pass
+        raise
+    with stream:
+        stream.write(data)
+
+
+def _path_is_writable(path: Path) -> bool:
+    try:
+        return os.access(path, os.W_OK)
+    except (OSError, NotImplementedError):
+        return False
+
+
+def _must_write_in_place(path: Path, existing: os.stat_result) -> bool:
+    """True when rename-replacing would bypass old in-place semantics."""
+
+    # Match the historical write_text() permission check: a non-writable
+    # target (for non-root) must fail, not be replaced via a writable parent
+    # directory.  Root can open read-only files, so os.access() keeps that
+    # behavior too.
+    if not _path_is_writable(path):
+        return True
+    try:
+        parent_writable = os.access(path.parent, os.W_OK)
+    except (OSError, NotImplementedError):
+        parent_writable = True
+    if not parent_writable:
+        # Rename needs a writable directory even when the file itself is
+        # writable; historical in-place writes only needed the file.
+        return True
+    # Renaming breaks hardlink aliases and (for non-root) changes ownership.
+    if existing.st_nlink > 1:
+        return True
+    if hasattr(os, "geteuid") and existing.st_uid != os.geteuid():
+        return True
+    return False
 
 
 def _normalized_newlines_with_index(raw: str) -> tuple[str, list[int]]:
@@ -834,6 +915,22 @@ def _page_lines(raw: bytes, offset: int, limit: int) -> tuple[list[str], int]:
     return lines[offset - 1:offset - 1 + limit], len(lines)
 
 
+def _opened_path(fd: int) -> Path | None:
+    """Return the actual path behind an open fd via /proc when available."""
+
+    try:
+        target = os.readlink(f"/proc/self/fd/{fd}")
+    except OSError:
+        return None
+    if not target or not os.path.isabs(target):
+        return None
+    if target.endswith(" (deleted)"):
+        target = target[: -len(" (deleted)")]
+        if not target:
+            return None
+    return Path(target)
+
+
 class ReadFileTool:
     spec = ToolSpec(
         name="read_file",
@@ -851,7 +948,11 @@ class ReadFileTool:
     )
 
     async def run(self, args: dict[str, Any], ctx: ToolContext) -> ToolResult:
-        path = ctx.pre_resolved_path or _resolve(ctx, str(args["path"]))
+        # Always resolve from the caller's argument at execution time.  A
+        # pre-resolved path hint can be stale if a symlink was swapped after
+        # approval/preparation, and blindly trusting it would bypass both the
+        # data_dir and pseudo-fs policy checks.
+        path = _resolve(ctx, str(args["path"]))
         denied = _denied_path(ctx, path, resolved=True)
         if denied:
             return ToolResult(denied, is_error=True)
@@ -859,7 +960,9 @@ class ReadFileTool:
         try:
             # NONBLOCK prevents opening a FIFO from waiting for a writer. Check
             # the opened descriptor rather than the path to avoid replacement races.
-            fd = os.open(path, os.O_RDONLY | getattr(os, "O_NONBLOCK", 0))
+            flags = os.O_RDONLY | getattr(os, "O_NONBLOCK", 0)
+            flags |= getattr(os, "O_NOFOLLOW", 0)
+            fd = os.open(path, flags)
             try:
                 stream = os.fdopen(fd, "rb")
             except BaseException:
@@ -870,6 +973,11 @@ class ReadFileTool:
                 raise
             with stream:
                 info = os.fstat(stream.fileno())
+                opened = _opened_path(stream.fileno())
+                if opened is not None:
+                    opened_denied = _denied_path(ctx, opened, resolved=True)
+                    if opened_denied:
+                        return ToolResult(opened_denied, is_error=True)
                 if stat.S_ISDIR(info.st_mode):
                     return ToolResult(f"这是一个目录，请使用 list_dir：{path}", is_error=True)
                 if not stat.S_ISREG(info.st_mode):

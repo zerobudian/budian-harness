@@ -80,6 +80,86 @@ def test_count_active_descendants_includes_nested_runs(tmp_path):
     assert store.count_active_descendants(root) == 0
 
 
+def test_acp_reconcile_stale_runs_updates_child_agent_status(tmp_path):
+    from budian_harness.acp import _reconcile_stale_runs
+
+    store = EventStore(tmp_path / "h.sqlite3")
+    root = store.create_session(title="root", workspace=str(tmp_path), mode="full")["id"]
+    completed = store.create_session(
+        session_id="ses_completed_child",
+        title="completed",
+        workspace=str(tmp_path),
+        parent_session_id=root,
+        agent_name="completed",
+        agent_permission="read-only",
+        agent_status="running",
+    )["id"]
+    failed = store.create_session(
+        session_id="ses_failed_child",
+        title="failed",
+        workspace=str(tmp_path),
+        parent_session_id=root,
+        agent_name="failed",
+        agent_permission="read-only",
+        agent_status="running",
+    )["id"]
+    interrupted = store.create_session(
+        session_id="ses_interrupted_child",
+        title="interrupted",
+        workspace=str(tmp_path),
+        parent_session_id=root,
+        agent_name="interrupted",
+        agent_permission="read-only",
+        agent_status="running",
+    )["id"]
+
+    root_run = store.create_run(root, model="m", effort="high")
+    completed_run = store.create_run(completed, model="m", effort="high")
+    failed_run = store.create_run(failed, model="m", effort="high")
+    interrupted_run = store.create_run(interrupted, model="m", effort="high")
+    # completed/failed crashed after persisting their terminal event but
+    # before finish_run; the interrupted child has no terminal event.
+    store.append_event(completed, "run.completed", {
+        "run_id": completed_run["id"], "usage": {"total_tokens": 3},
+    })
+    store.append_event(failed, "run.failed", {
+        "run_id": failed_run["id"], "error": "boom",
+    })
+    assert store.count_active_descendants(root) == 3
+
+    class _RuntimeStub:
+        def _append(self, session_id, event_type, data):
+            return store.append_event(session_id, event_type, data)
+
+    _reconcile_stale_runs(store, _RuntimeStub())
+
+    assert store.get_run(root_run["id"])["status"] == "interrupted"
+    assert store.get_run(completed_run["id"])["status"] == "completed"
+    assert store.get_run(failed_run["id"])["status"] == "failed"
+    assert store.get_run(interrupted_run["id"])["status"] == "interrupted"
+    assert store.get_session(completed)["agent_status"] == "completed"
+    assert store.get_session(failed)["agent_status"] == "failed"
+    assert store.get_session(interrupted)["agent_status"] == "failed"
+    # Root sessions are not agents; only agent children update their status.
+    assert store.get_session(root)["agent_status"] is None
+    assert store.count_active_descendants(root) == 0
+    # Only the child without a persisted terminal event gets run.interrupted.
+    assert not [
+        event for event in store.all_events(completed)
+        if event["type"] == "run.interrupted"
+    ]
+    assert not [
+        event for event in store.all_events(failed)
+        if event["type"] == "run.interrupted"
+    ]
+    interrupted_events = [
+        event for event in store.all_events(interrupted)
+        if event["type"] == "run.interrupted"
+    ]
+    assert len(interrupted_events) == 1
+    assert interrupted_events[0]["data"]["run_id"] == interrupted_run["id"]
+
+
 @pytest.mark.asyncio
 async def test_nested_spawn_cannot_bypass_root_team_limit(tmp_path):
     provider = _GatedProvider()

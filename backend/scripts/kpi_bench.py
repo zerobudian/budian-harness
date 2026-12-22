@@ -5,8 +5,13 @@ network latency). Outputs JSON with millisecond metrics whose names end in
 ``_ms`` so ``kpi_gate.py`` can compare candidate runs against a baseline.
 
 Usage:
-  python3 scripts/kpi_bench.py [--runs 3] [--out ../docs/kpi-baseline.json]
+  python3 scripts/kpi_bench.py [--runs 3] [--skip-ws] > candidate.json
+  python3 scripts/kpi_bench.py [--runs 3] --out /tmp/kpi-candidate.json
+  python3 scripts/kpi_bench.py --out ../docs/kpi-baseline.json  # explicit baseline refresh
   python3 scripts/kpi_bench.py --skip-ws
+
+Without ``--out`` the JSON is only printed to stdout; the tracked
+``docs/kpi-baseline.json`` is never overwritten implicitly.
 """
 
 from __future__ import annotations
@@ -274,15 +279,17 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--out",
         type=Path,
-        default=ROOT.parent / "docs" / "kpi-baseline.json",
+        default=None,
+        help="explicit output path; omit to print JSON to stdout only",
     )
     args = parser.parse_args(argv)
     metrics = collect_metrics(runs=max(1, args.runs), skip_ws=args.skip_ws)
     rendered = json.dumps(metrics, ensure_ascii=False, indent=2)
     print(rendered)
-    args.out.parent.mkdir(parents=True, exist_ok=True)
-    args.out.write_text(rendered + "\n", encoding="utf-8")
-    print(f"\nwritten to {args.out}")
+    if args.out is not None:
+        args.out.parent.mkdir(parents=True, exist_ok=True)
+        args.out.write_text(rendered + "\n", encoding="utf-8")
+        print(f"written to {args.out}", file=sys.stderr)
     return 0
 
 

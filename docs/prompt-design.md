@@ -174,8 +174,10 @@ python3 -m pytest -q tests/test_prompt_guidance.py tests/test_prefix_cache.py \
   二次精炼路径使用相同边界。重写失败或抛错时用确定性合并保留旧摘要中的长期记忆。
 - **模板保护**：摘要截断、合并和 fallback 都保留 `# Session handoff` 等 preamble 与
   固定五章节标题；已有 `Constraints and pitfalls` 在无撤回线索时被候选清空会拒绝改写。
-- **提醒去重**：历史投影只保留最新一条 `<context-reminder>`；状态变化产生新 reminder 时，
-  会先从 messages 移除旧 reminder 再追加一条。rebuild 后 directives/experience 已冻结进
-  system 时，尾部 reminder 不再重复其全文。
-- **固定工具成本**：43 工具 schema 实测 22,747 B / 5,272 估算 token，详见
-  `docs/token-budget.md` 的 2026-12-21 实测节；未启用 schema 渐进披露。
+- **提醒 append-only**：历史投影中的 `<context-reminder>` 只追加、不原地替换或删除旧提醒；
+  状态变化产生新 reminder 时追加一条，最后一条为当前状态的权威版本（旧提醒留在已缓存
+  前缀中，避免截断前缀缓存）。压缩/重建历史时才自然清理旧提醒；状态未变时不重复追加，
+  rebuild 后 directives/experience 已冻结进 system 时，尾部 reminder 不再重复其全文。
+- **固定工具成本**：43 工具 schema 实测 22,747 B / 5,272 估算 token（2026-12-21 口径；
+  2026-12-22 当前 44 工具为 22,196 B / 5,185 估算 token，详见
+  `docs/token-budget.md` 的 2026-12-22 当前实测节）；未启用 schema 渐进披露。

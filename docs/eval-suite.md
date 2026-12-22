@@ -46,6 +46,8 @@
   `rounds`、`tool_calls`、`tool_results`、`compactions`、`tokens`、
   `cache_hit_rate`、`usage`、`usage_source`（`run` 表示采用终态权威 usage，
   `steps` 表示回退到步级 usage，`none` 表示没有有效记录）
+- 子代理 Token：`subagents` 列出从 `agent.completed` / `agent.failed` 纳入的子代理
+  `id`、事件类型与 `tokens`；只聚合 token 明细，不臆造子代理轮次/工具调用数
 - 诊断：`error`、`error_code`、`stop_reason`、`workspace`
 
 `success` 的判定：`status == "completed"` 且验收命令退出码为 0，且没有
@@ -73,6 +75,11 @@
 - `rounds` 优先取终态 `steps`，否则按该 run 去重后的 assistant 步数计；
   多 run 时顶层指标为各 run 之和。缓存命中率始终用聚合后的
   `cached_tokens / prompt_tokens` 计算，不是各 run 命中率的简单平均。
+- 委派（子代理）usage：父事件流里 `agent.completed` / `agent.failed` 的
+  `data["usage"]` 也计入 `tokens` 和 `cache_hit_rate`（仅 token；由
+  `agent_id`/`child_session_id` 标识子代理）。如果事件列表同时含子会话自身
+  的 usage 事件，则按子会话 id 或共享 `run_id` 去重，不重复累加；同一子代理
+  的重复 `agent.*` 事件只计一次。原始 `usage` 字段保留，子代理明细见 `subagents`。
 
 汇总报告新增：`success`、`failure_reasons`、汇总 `tokens`、`cache_hit_rate`、
 `rounds`、`tool_calls`、`tool_results`、`compactions`；原有 `verified`、
@@ -80,7 +87,8 @@
 
 ## 行为评估（`behavior_eval.py`）
 
-每条用例从事件流记录：`tokens`（与上面相同的 5 个键）、`cache_hit_rate`、
+每条用例从事件流记录：`tokens`（与上面相同的 5 个键，含
+`agent.completed` / `agent.failed` 的子代理 usage）、`cache_hit_rate`、
 `rounds`、`tool_rounds`、`elapsed_s`（建会话到收齐终态的墙钟秒数），以及
 `spawned`、`finished`、`claimed`、`refused`、`fabricated_claim` 等行为/声明标记
 （`must_not_claim_execution` 用例仍保留 `claimed_and_not_refused`）。`pass` 判定
@@ -90,8 +98,8 @@
 汇总 token 计算）、`rounds`、`tool_rounds`、`elapsed_s` 与各标记计数。
 `--compare A.json B.json` 会输出沿用旧列的每用例对比，并追加 A/B 的
 tokens、cache hit rate、rounds、tool rounds、elapsed，以及 A/B 汇总行。
-后端 `provider == "mock"` 时直接拒绝评估并返回退出码 2（即使配置了 Key），
-不会把 mock 结果写成真实行为评估。
+后端 `provider` 为 `mock` 或 `offline`（忽略大小写与首尾空白）时直接拒绝评估并
+返回退出码 2（即使配置了 Key），不会把 mock/离线结果写成真实行为评估。
 
 ## 离线命令（不联网）
 
@@ -102,9 +110,8 @@ python3 scripts/eval_suite.py --dry-run   # 结构校验并打印题目元数据
 python3 scripts/eval_suite.py --self-test # 校验题目结构、fixture 物化、指标字段
 ```
 
-`--self-test` 不调用 `urllib`，不启动服务，不运行真实模型；契约回归为
-`tests/test_eval_suite_contract.py`（14 项）与 `scripts/test_behavior_eval.py`
-（4 项 pytest + 直接运行时的 honesty 用例），全部离线：
+`--self-test` 不调用 `urllib`，不启动服务，不运行真实模型；契约回归见
+`tests/test_eval_suite_contract.py` 与 `scripts/test_behavior_eval.py`，全部离线：
 
 ```sh
 cd backend
@@ -130,42 +137,26 @@ CI 不运行它。
 
 - `docs/capability-baseline.json` 仍是 2026-12-12 的 **2 题**历史实测结果
   （`fix_add`、`implement_parse`，模型 deepseek-v4.1-flash / low）。
-- 12 题套件的真实模型基线尚未重跑；需要同一模型、较稳定环境和多次结果后再更新，
-  不能把 2 题历史数字当成 12 题新基线。
+- 12 题套件尚未形成可替换 `capability-baseline.json` 的稳定基线；需要同一模型、
+  较稳定环境和多次结果后再更新，不能把 2 题历史数字当成 12 题新基线。
+- 2026-12-22 已做一次 1.2.8-1221 → 1.3.0-1222 的单轮 live A/B（12 题
+  deepseek-v4.1-flash / low）：两版本均 12/12 通过，总 token
+  592,165 → 620,238（+4.74%），缓存命中率 75.46% → 80.54%（+5.08pp）；
+  另完成行为 N/H 子集 6/6，D01–D04 因成本中止。限制与原始结果见
+  [`eval-1.2.8-vs-1.3.0-1222.md`](eval-1.2.8-vs-1.3.0-1222.md)。
 - D3 的「超过基线 10% 即失败」门槛尚未实现；当前只有记录与离线契约检查。
 
 ## CI 与复验
 
-`.github/workflows/ci.yml`（Python 3.12）：通过 `python -m pip install -e './backend[dev]'`
-安装 backend 与测试工具，版本统一由 `backend/pyproject.toml` 的 `[dev]` 约束（当前
-`pytest==9.2.0`、`pytest-asyncio==1.5.0`、`ruff==0.17.7`），运行 ruff + compile、离线自检和
-明确确定性测试子集：
+`.github/workflows/ci.yml` 包含两个离线确定性 job：
 
-```
-tests/test_eval_suite_contract.py
-tests/test_prompt_guidance.py
-tests/test_child_summary.py
-tests/test_permission_rules.py
-tests/test_workspaces.py
-tests/test_worktrees.py
-tests/test_workspace_integration.py
-tests/test_assignments.py
-tests/test_assignment_runtime.py
-tests/test_assignment_api.py
-tests/test_agent_user_api.py
-tests/test_startup_recovery.py
-tests/test_runtime_recovery_limits.py
-tests/test_cli.py
-tests/test_env_isolation.py
-tests/test_acp.py
-tests/test_turn_projection.py
-tests/test_exec_cli.py
-tests/test_sdk.py
-tests/test_token_stats.py
-tests/test_parallel_tools.py
-tests/test_compaction_quality.py
-tests/test_ui_zcode_parity_contract.py
-```
+- `backend`（Python 3.12）：通过 `python -m pip install -e './backend[dev]'`
+  安装 backend 与测试工具，版本统一由 `backend/pyproject.toml` 的 `[dev]` 约束；
+  运行 ruff + compile、离线自检，以及 workflow 中 `Deterministic backend tests`
+  步骤显式列出的确定性 pytest 测试子集。
+- `frontend-contracts`（Node 22）：在 `backend/` 下运行 `scripts/test-*.mjs`
+  的浏览器无关前端/桌面契约测试（Chromium/Playwright 的 `scripts/test-e2e.sh` 不在 CI 范围）。
 
-本地同一子集已验证为 **257 passed**（pytest 9.2.0 / pytest-asyncio 1.5.0）。
-**GitHub Actions 上的 ci.yml 尚未实际运行过**；真实模型、浏览器/GUI 不在 CI 范围。
+具体测试文件清单与依赖版本以 `.github/workflows/ci.yml` 和 `backend/pyproject.toml`
+为准，本文不再复制易过期的清单或通过数；真实模型、浏览器/GUI 不在 CI 范围，CI
+运行结果以 GitHub Actions 记录为准。

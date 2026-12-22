@@ -157,8 +157,11 @@ def test_latest_goal_and_plan_are_pinned_into_summary() -> None:
         ("plan.updated", {"text": "旧计划：不要出现"}, "evt_plan_old"),
         ("goal.updated", {"text": "交付 context.py 与测试", "status": "active"}, "evt_goal_new"),
         ("plan.updated", {
-            "status": "approved",
-            "steps": ["实现 compact_events", "补充确定性测试", "运行 pytest"],
+            "items": [
+                {"id": "p1", "text": "实现 compact_events", "status": "completed"},
+                {"id": "p2", "text": "补充确定性测试", "status": "in_progress"},
+                {"id": "p3", "text": "运行 pytest", "status": "pending"},
+            ],
         }, "evt_plan_new"),
     ])
 
@@ -171,12 +174,104 @@ def test_latest_goal_and_plan_are_pinned_into_summary() -> None:
     assert "[trace:evt_goal_new]" in result.summary
     assert "补充确定性测试" in result.summary
     assert "运行 pytest" in result.summary
+    assert "1. 实现 compact_events" in result.summary
+    assert "2. 补充确定性测试" in result.summary
+    assert "3. 运行 pytest" in result.summary
+    assert "data=" not in result.summary
     assert "旧目标：不要出现" not in result.summary
     assert "旧计划：不要出现" not in result.summary
 
     # Same input must produce byte-identical output (no model, no clock).
     assert again.summary == result.summary
     assert again.messages == result.messages
+
+
+def test_legacy_plan_steps_render_as_numbered_lines() -> None:
+    events = _large_events(extra_old=[
+        ("plan.updated", {
+            "status": "approved",
+            "steps": ["实现 compact_events", "补充确定性测试", "运行 pytest"],
+        }, "evt_plan_legacy"),
+    ])
+
+    result = compact_events(events, context_limit=1_000, threshold=0.80)
+
+    assert "status=approved" in result.summary
+    assert "1. 实现 compact_events" in result.summary
+    assert "2. 补充确定性测试" in result.summary
+    assert "3. 运行 pytest" in result.summary
+    assert "data=" not in result.summary
+
+
+def test_synthetic_only_task_survives_compaction_boundary() -> None:
+    task = "子代理任务：修复合成消息的压缩边界"
+    for flags in (
+        {"synthetic": True},
+        {"synthetic": True, "goal_continuation": True},
+        {"synthetic": True, "injection": True},
+    ):
+        events = [
+            _event("evt_syn", "user.message", {"text": task, **flags}, 1),
+            _event("evt_a1", "assistant.message", {"text": "开始处理"}, 2),
+            _event("evt_r1", "tool.result", {
+                "tool_call_id": "call_big",
+                "content": "R" * 12_000,
+            }, 3),
+            _event("evt_a2", "assistant.message", {"text": "继续"}, 4),
+        ]
+
+        result = compact_events(events, context_limit=1_000, threshold=0.80)
+
+        assert result.triggered is True
+        assert result.messages[0] == {"role": "user", "content": task}
+        assert result.kept_event_ids[0] == "evt_syn"
+
+
+def test_synthetic_active_task_after_old_history_is_replayed() -> None:
+    events = [
+        _event("evt_u_old", "user.message", {"text": "旧问题"}, 1),
+        _event("evt_a_old", "assistant.message", {"text": "旧回答"}, 2),
+        _event("evt_syn", "user.message", {
+            "text": "合成追问：继续修复边界",
+            "synthetic": True,
+            "injection": True,
+        }, 3),
+        _event("evt_a1", "assistant.message", {"text": "继续处理"}, 4),
+        _event("evt_r1", "tool.result", {
+            "tool_call_id": "call_big",
+            "content": "R" * 12_000,
+        }, 5),
+    ]
+
+    result = compact_events(events, context_limit=1_000, threshold=0.80)
+
+    assert result.triggered is True
+    assert result.messages[0] == {
+        "role": "user",
+        "content": "合成追问：继续修复边界",
+    }
+    assert "[trace:evt_u_old]" in result.summary
+    assert "旧问题" not in result.summary
+    assert "合成追问" not in result.summary
+
+
+def test_synthetic_events_are_not_permanent_user_requirements() -> None:
+    events = [
+        _event("evt_s1", "user.message", {
+            "text": "合成任务一", "synthetic": True,
+        }, 1),
+        _event("evt_a1", "assistant.message", {"text": "处理一"}, 2),
+        _event("evt_s2", "user.message", {
+            "text": "合成任务二", "injection": True,
+        }, 3),
+        _event("evt_a2", "assistant.message", {"text": "处理二"}, 4),
+    ]
+
+    result = compact_events(events, context_limit=1, threshold=0.0)
+
+    assert result.messages[0] == {"role": "user", "content": "合成任务二"}
+    assert "(synthetic/injected; not a user requirement)" in result.summary
+    assert "user.message (original text archived; read_history)" not in result.summary
 
 
 def test_summary_omits_telemetry_and_superseded_memory_snapshots() -> None:

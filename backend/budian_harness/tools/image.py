@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 from typing import Any
 
 from ..media import DEFAULT_MAX_IMAGE_BYTES, MediaError, inspect_image_file
@@ -27,7 +28,9 @@ class ReadImageTool:
         if not path.is_file():
             return ToolResult(f"图片不存在：{path}", is_error=True)
         try:
-            info = inspect_image_file(path, max_bytes=DEFAULT_MAX_IMAGE_BYTES)
+            info = await asyncio.to_thread(
+                inspect_image_file, path, max_bytes=DEFAULT_MAX_IMAGE_BYTES
+            )
         except MediaError as exc:
             return ToolResult(f"不是受支持的图片：{exc}", is_error=True)
         try:

@@ -642,6 +642,170 @@ def test_malformed_usage_and_mock_billing_are_ignored() -> None:
     assert all_mock["cache_hit_rate"] == 0.0
 
 
+def test_summarize_events_includes_subagent_usage_from_agent_events() -> None:
+    suite = _load()
+    events = [
+        {"type": "assistant.message", "data": {
+            "run_id": "parent-run", "step": 1,
+            "usage": {"prompt_tokens": 10, "completion_tokens": 5},
+        }},
+        {"type": "run.completed", "data": {
+            "run_id": "parent-run",
+            "steps": 1,
+            "usage": {
+                "prompt_tokens": 100,
+                "completion_tokens": 20,
+                "total_tokens": 120,
+                "prompt_tokens_details": {"cached_tokens": 40},
+                "completion_tokens_details": {"reasoning_tokens": 5},
+            },
+        }},
+        # Nested message-only usage: input/output aliases and top-level cache.
+        {"type": "agent.completed", "data": {
+            "agent_id": "child-1",
+            "usage": {
+                "input_tokens": 50,
+                "output_tokens": 10,
+                "cached_tokens": 10,
+                "total_tokens": 60,
+            },
+        }},
+        # Same child completion duplicate must only count once.
+        {"type": "agent.completed", "data": {
+            "agent_id": "child-1",
+            "usage": {
+                "input_tokens": 50,
+                "output_tokens": 10,
+                "cached_tokens": 10,
+                "total_tokens": 60,
+            },
+        }},
+        # Failed child still spent tokens; normalize provider-style details.
+        {"type": "agent.failed", "data": {
+            "agent_id": "child-2",
+            "usage": {
+                "prompt_tokens": 20,
+                "completion_tokens": 5,
+                "prompt_tokens_details": {"cached_tokens": 4},
+                "completion_tokens_details": {"reasoning_tokens": 2},
+            },
+        }},
+        # Mock and malformed child usage contribute nothing.
+        {"type": "agent.completed", "data": {
+            "agent_id": "child-mock",
+            "usage": {
+                "prompt_tokens": 999,
+                "completion_tokens": 999,
+                "billing_source": "mock",
+            },
+        }},
+        {"type": "agent.completed", "data": {
+            "agent_id": "child-bad",
+            "usage": {"prompt_tokens": 10},
+        }},
+    ]
+    info = suite.summarize_events(events)
+    assert info["tokens"] == {
+        "prompt_tokens": 170,
+        "completion_tokens": 35,
+        "total_tokens": 205,
+        "cached_tokens": 54,
+        "reasoning_tokens": 7,
+    }
+    assert info["cache_hit_rate"] == round(54 / 170, 4)
+    # agent.* events do not carry reliable round/tool-call counts.
+    assert info["rounds"] == 1
+    assert info["tool_calls"] == 0
+    assert [item["id"] for item in info["subagents"]] == ["child-1", "child-2"]
+
+
+def test_summarize_events_dedupes_child_run_events_with_agent_completed() -> None:
+    suite = _load()
+    parent = [
+        {"type": "assistant.message", "session_id": "parent-ses", "data": {
+            "run_id": "parent-run", "step": 1,
+            "usage": {"prompt_tokens": 100, "completion_tokens": 20},
+        }},
+        {"type": "run.completed", "session_id": "parent-ses", "data": {
+            "run_id": "parent-run",
+            "steps": 1,
+            "usage": {
+                "prompt_tokens": 100,
+                "completion_tokens": 20,
+                "total_tokens": 120,
+                "prompt_tokens_details": {"cached_tokens": 40},
+            },
+        }},
+        {"type": "agent.completed", "session_id": "parent-ses", "data": {
+            "agent_id": "child-ses",
+            "usage": {
+                "prompt_tokens": 30,
+                "completion_tokens": 10,
+                "total_tokens": 40,
+                "prompt_tokens_details": {"cached_tokens": 10},
+            },
+        }},
+    ]
+    child = [
+        {"type": "assistant.message", "session_id": "child-ses", "data": {
+            "run_id": "child-run", "step": 1,
+            "usage": {"prompt_tokens": 10, "completion_tokens": 5},
+        }},
+        {"type": "run.completed", "session_id": "child-ses", "data": {
+            "run_id": "child-run",
+            "steps": 1,
+            "usage": {
+                "prompt_tokens": 30,
+                "completion_tokens": 10,
+                "total_tokens": 40,
+                "prompt_tokens_details": {"cached_tokens": 10},
+            },
+        }},
+    ]
+    info = suite.summarize_events(parent + child)
+    assert info["tokens"] == {
+        "prompt_tokens": 130,
+        "completion_tokens": 30,
+        "total_tokens": 160,
+        "cached_tokens": 50,
+        "reasoning_tokens": 0,
+    }
+    assert info["cache_hit_rate"] == round(50 / 130, 4)
+    # Child events contribute their own rounds once (1 parent + 1 child).
+    assert info["rounds"] == 2
+    # Only the parent completion summary was deduped away.
+    assert [item["id"] for item in info["subagents"]] == []
+
+    # Legacy agent.completed carrying the child run_id (no session_id on child
+    # events) must also dedupe against that child run.
+    legacy = [
+        {"type": "run.completed", "data": {
+            "run_id": "child-run-2",
+            "usage": {
+                "prompt_tokens": 20,
+                "completion_tokens": 5,
+                "total_tokens": 25,
+            },
+        }},
+        {"type": "agent.completed", "data": {
+            "run_id": "child-run-2",
+            "usage": {
+                "prompt_tokens": 20,
+                "completion_tokens": 5,
+                "total_tokens": 25,
+            },
+        }},
+    ]
+    legacy_info = suite.summarize_events(legacy)
+    assert legacy_info["tokens"] == {
+        "prompt_tokens": 20,
+        "completion_tokens": 5,
+        "total_tokens": 25,
+        "cached_tokens": 0,
+        "reasoning_tokens": 0,
+    }
+
+
 def test_per_run_grouping_and_aggregate_cache_hit_rate_uses_totals() -> None:
     suite = _load()
     events = [

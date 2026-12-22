@@ -37,7 +37,8 @@
 
 ## 2. 实测数据
 
-同机 KPI (`backend/scripts/kpi_bench.py --runs 3`) 与已存基线
+同机 KPI (`backend/scripts/kpi_bench.py --runs 3 --out /tmp/kpi-round3.json`；默认只向
+stdout 打印 JSON，不会覆盖 `docs/kpi-baseline.json`) 与已存基线
 `docs/kpi-baseline.json` 对比，使用 `--tolerance 0.15` 时 **9/9 通过**（未修改基线；
 设备负载导致 runtime/WS 有波动，单次 10% 容差曾出现噪声性回退，不能把 15% 结果
 解读为每个指标都显著变快）：
@@ -177,8 +178,8 @@ python3 scripts/kpi_gate.py ../docs/kpi-baseline.json /tmp/kpi-round3.json --tol
   usage 按 `(run_id, step)` 去重、显式 total 覆盖回退；旧事件缺少 `run_id` 且仅一个
   具名 run 时归属该 run；缓存命中率用汇总 `cached_tokens / prompt_tokens` 计算；
   新增 `per_run`、`cache_hit_rate`。`behavior_eval` 增加每例 tokens/缓存/rounds/
-  tool_rounds/elapsed/声明标记、汇总指标和 A/B 对比列；`provider == "mock"` 始终
-  拒绝（exit 2）。详见 `docs/eval-suite.md`。
+  tool_rounds/elapsed/声明标记、汇总指标和 A/B 对比列；`provider` 为 `mock` 或
+  `offline` 时始终拒绝（exit 2）。详见 `docs/eval-suite.md`。
 - **嵌套团队并发上限**：`spawn_agent` 按根会话团队统计所有后代的活动名额
   （`runs.status='running'` 或预占 `agent_status='running'`），嵌套 spawn 不能
   借每父会话计数绕过 `max_subagents`；不同根团队互不阻塞，完成/取消释放名额。
@@ -739,7 +740,8 @@ tools 描述侧。
   X 的 GOAL/APPROACH/EDGE 结构化骨架和“be concise 可能压过头”提醒。
 - 在永久 `AGENT_CONTRACT` 增加 3 条：歧义熔断、单轮 `ask_user` 询问、
   紧凑推理骨架+完整请求范围；Ultra 原文与既有规则不动。固定成本
-  guidance medium +1,059 字符/+265 token，system 同步 +265 token。
+  guidance medium +1,059 字符/+265 token，system 同步 +1,059 字符/+264 token
+  （固定合计 9,894→10,158，+264）。
 - 新增 `tests/test_round28_anti_overthinking_prompt.py` 锁定三规则；
   同步预算阈值；提示词相关定向 **71 passed**。仅离线/契约验证，真实
   效果待模型 A/B。

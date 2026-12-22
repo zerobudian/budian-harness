@@ -9,6 +9,7 @@ import pytest
 from budian_harness.config import Settings
 from budian_harness.context import (
     SHELL_MODEL_VIEW_CHARS,
+    _project_tool_result_content,
     compact_events,
     compact_shell_model_view,
     compact_tool_model_view,
@@ -153,6 +154,104 @@ async def test_generic_storage_truncated_current_and_history_agree(tmp_path: Pat
     projected = compact_events(events, context_limit=10_000_000)
     tool_messages = [m for m in projected.messages if m.get("role") == "tool"]
     assert tool_messages[-1]["content"] == model_content
+
+
+@pytest.mark.asyncio
+async def test_shell_storage_truncated_current_and_history_agree(tmp_path: Path):
+    settings = Settings(data_dir=tmp_path / "data", provider="mock", serve_ui=False)
+    settings.tool_output_externalize_threshold = 0
+    settings.max_stored_tool_chars = 6_000
+    settings.ensure_dirs()
+    store = EventStore(settings.db_path)
+    workspace = tmp_path / "ws"
+    workspace.mkdir(exist_ok=True)
+    session = store.create_session(
+        title="shell model view", workspace=str(workspace), mode="full",
+    )
+    runtime = Runtime(
+        store,
+        MockProvider(),
+        settings,
+        default_model="m",
+        model_contexts={"m": 100_000},
+    )
+    command = (
+        "python3 -c \"import sys; print('HEAD-MARK'); "
+        "print('X' * 12000); print('TAIL-MARK'); sys.exit(7)\""
+    )
+    try:
+        model_content = await runtime._execute_tool_call(
+            {
+                "id": "call_shell_trunc",
+                "function": {
+                    "name": "shell",
+                    "arguments": json.dumps({"command": command}),
+                },
+            },
+            session_id=session["id"],
+            run_id="run_shell_trunc",
+            workspace=workspace,
+            mode="full",
+            step=1,
+        )
+    finally:
+        await runtime.shutdown()
+    events = store.all_events(session["id"])
+    event = next(e for e in events if e["type"] == "tool.result")
+    data = event["data"]
+    assert data["storage_truncated"] is True
+    assert "shell_meta" in data and "model_content" not in data
+    assert isinstance(model_content, str)
+    assert len(model_content) <= SHELL_MODEL_VIEW_CHARS
+    assert "status: failed · exit 7" in model_content
+    assert "HEAD-MARK" in model_content
+    assert "stored history was size-truncated" in model_content
+    assert f"read_history(event_id={data['trace_id']})" in model_content
+
+    projected = compact_events(events, context_limit=10_000_000)
+    assert projected.triggered is False
+    tool_messages = [m for m in projected.messages if m.get("role") == "tool"]
+    assert tool_messages[-1]["content"] == model_content
+
+
+def test_shell_storage_truncated_projection_keeps_header_and_flags() -> None:
+    meta = shell_projection_meta({
+        "command": "python3 build.py",
+        "status": "failed",
+        "exit_code": 7,
+        "duration_ms": 12,
+        "truncated": True,
+        "dropped_bytes": 42,
+        "incomplete": True,
+        "reader_timed_out": True,
+        "output": "X" * 12_000,
+    })
+    content = (
+        "$ python3 build.py\nstatus: failed · exit 7 · 12ms\n"
+        "flags: capture truncated (dropped_bytes=42)\n"
+        + "HEAD-MARK\n" + "X" * 12_000 + "\nTAIL-ERROR"
+        + "\n\n[storage truncated at 6000 chars]"
+    )
+    data = {
+        "content": content,
+        "shell_meta": meta,
+        "storage_truncated": True,
+        "trace_id": "trc_shell_trunc",
+        "tool_call_id": "call_shell_trunc",
+    }
+
+    view = _project_tool_result_content(data, "evt_shell")
+    expected = compact_shell_model_view(
+        content, meta, trace_id="trc_shell_trunc", storage_truncated=True,
+    )
+
+    assert view == expected
+    assert len(view) <= SHELL_MODEL_VIEW_CHARS
+    assert "status: failed · exit 7" in view
+    assert "capture truncated (dropped_bytes=42)" in view
+    assert "output incomplete (reader timed out" in view
+    assert "stored history was size-truncated" in view
+    assert "read_history(event_id=trc_shell_trunc)" in view
 
 
 def test_model_views_preserve_bounds_and_markers_for_random_inputs():

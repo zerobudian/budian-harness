@@ -48,6 +48,8 @@ class UpdateDirectivesTool:
 
     async def run(self, args: dict[str, Any], ctx: ToolContext) -> ToolResult:
         persist_rules = args.get("persist_rules", False)
+        if persist_rules is None:
+            persist_rules = False
         if not isinstance(persist_rules, bool):
             return ToolResult("persist_rules 必须是布尔值。", is_error=True)
         current = from_event(ctx.store.latest_event(ctx.session_id, EVENT_TYPE))

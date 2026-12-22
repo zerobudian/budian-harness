@@ -1,11 +1,13 @@
 from __future__ import annotations
 
+import os
 import random
 from pathlib import Path
 
 import pytest
 
 from budian_harness.tools import ToolContext
+from budian_harness.tools import files as file_tools
 from budian_harness.tools.files import (
     EditFileTool,
     ReadFileTool,
@@ -178,6 +180,89 @@ async def test_symlink_to_data_dir_is_rejected_for_all_file_mutations(tmp_path):
     assert edited.is_error and "数据目录" in edited.content
     assert secret.read_bytes() == original
     assert link.is_symlink()
+
+
+@pytest.mark.asyncio
+async def test_read_file_ignores_stale_pre_resolved_path_after_symlink_swap(tmp_path):
+    workspace = tmp_path / "ws"
+    data_dir = tmp_path / "data"
+    workspace.mkdir()
+    data_dir.mkdir()
+    secret = data_dir / "secrets.json"
+    secret.write_text('{"key": "nope"}', encoding="utf-8")
+    safe = workspace / "safe.txt"
+    safe.write_text("safe\n", encoding="utf-8")
+    other = workspace / "other.txt"
+    other.write_text("other\n", encoding="utf-8")
+    link = workspace / "linked.json"
+    link.symlink_to(secret)
+    ctx = _ctx(workspace, data_dir)
+
+    # Runtime may have cached the resolved path before the file was swapped
+    # for a symlink to the private data directory.
+    ctx.pre_resolved_path = safe.resolve()
+    safe.unlink()
+    safe.symlink_to(secret)
+    swapped = await ReadFileTool().run({"path": "safe.txt"}, ctx)
+    assert swapped.is_error and "数据目录" in swapped.content
+    assert "nope" not in swapped.content
+
+    # A stale allowed hint must not mask a denied argument either.
+    ctx.pre_resolved_path = other.resolve()
+    denied = await ReadFileTool().run({"path": "linked.json"}, ctx)
+    assert denied.is_error and "数据目录" in denied.content
+
+    ctx.pre_resolved_path = None
+    ok = await ReadFileTool().run({"path": "other.txt"}, ctx)
+    assert not ok.is_error and "other" in ok.content
+
+
+@pytest.mark.asyncio
+async def test_read_file_rechecks_actual_opened_target(tmp_path, monkeypatch):
+    workspace = tmp_path / "ws"
+    data_dir = tmp_path / "data"
+    workspace.mkdir()
+    data_dir.mkdir()
+    allowed = workspace / "allowed.txt"
+    allowed.write_text("public\n", encoding="utf-8")
+    secret = data_dir / "secrets.json"
+    secret.write_text("super-secret\n", encoding="utf-8")
+    ctx = _ctx(workspace, data_dir)
+    real_open = os.open
+    allowed_resolved = str(allowed.resolve())
+
+    def redirected(target, flags, *args, **kwargs):
+        if str(target) == allowed_resolved:
+            return real_open(secret, flags, *args, **kwargs)
+        return real_open(target, flags, *args, **kwargs)
+
+    monkeypatch.setattr(file_tools.os, "open", redirected)
+    result = await ReadFileTool().run({"path": "allowed.txt"}, ctx)
+    assert result.is_error and "数据目录" in result.content
+    assert "super-secret" not in result.content
+
+
+@pytest.mark.skipif(not hasattr(os, "O_NOFOLLOW"), reason="POSIX O_NOFOLLOW")
+@pytest.mark.asyncio
+async def test_read_file_opens_with_nofollow(tmp_path, monkeypatch):
+    workspace = tmp_path / "ws"
+    workspace.mkdir()
+    target = workspace / "plain.txt"
+    target.write_text("plain\n", encoding="utf-8")
+    ctx = _ctx(workspace)
+    real_open = os.open
+    resolved = str(target.resolve())
+    seen_flags: list[int] = []
+
+    def spy(path, flags, *args, **kwargs):
+        if str(path) == resolved:
+            seen_flags.append(flags)
+        return real_open(path, flags, *args, **kwargs)
+
+    monkeypatch.setattr(file_tools.os, "open", spy)
+    result = await ReadFileTool().run({"path": "plain.txt"}, ctx)
+    assert not result.is_error and "plain" in result.content
+    assert seen_flags and seen_flags[0] & os.O_NOFOLLOW
 
 
 def test_replace_text_randomized_preserves_normalized_result_and_edges():

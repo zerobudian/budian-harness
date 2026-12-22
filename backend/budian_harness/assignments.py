@@ -434,13 +434,21 @@ def _coerce_limit(value: Any) -> int:
     """Normalize a numeric limit to int, rejecting bool/NaN/inf/fractions."""
     if isinstance(value, bool):
         raise ValueError("assignment limits must be integers")
-    try:
-        if isinstance(value, float):
-            if not math.isfinite(value) or not value.is_integer():
-                raise ValueError("assignment limits must be integers")
+    if isinstance(value, int):
+        return value
+    if isinstance(value, float):
+        if not math.isfinite(value) or not value.is_integer():
+            raise ValueError("assignment limits must be integers")
         return int(value)
-    except (TypeError, ValueError, OverflowError) as exc:
-        raise ValueError("assignment limits must be integers") from exc
+    if isinstance(value, str):
+        try:
+            return int(value)
+        except (TypeError, ValueError, OverflowError) as exc:
+            raise ValueError("assignment limits must be integers") from exc
+    # Fraction/Decimal (and other numeric types) can implement __int__ by
+    # truncating; only the explicitly supported int/float/int-string forms
+    # are accepted.
+    raise ValueError("assignment limits must be integers")
 
 
 class AssignmentService:
@@ -490,10 +498,9 @@ class AssignmentService:
             },
         )
 
-    def _emit(
+    def _event_data(
         self,
         assignment: dict[str, Any],
-        event_type: str,
         *,
         action: str,
         previous_state: str | None = None,
@@ -513,6 +520,23 @@ class AssignmentService:
         if previous_state is not None:
             data["previous_state"] = previous_state
         data.update(extra)
+        return data
+
+    def _emit(
+        self,
+        assignment: dict[str, Any],
+        event_type: str,
+        *,
+        action: str,
+        previous_state: str | None = None,
+        **extra: Any,
+    ) -> dict[str, Any]:
+        data = self._event_data(
+            assignment,
+            action=action,
+            previous_state=previous_state,
+            **extra,
+        )
         return self.store.append_event(
             assignment["parent_session_id"], event_type, data
         )
@@ -534,37 +558,48 @@ class AssignmentService:
         updates = dict(fields or {})
         updates.update({"state": target, "updated_at": utc_now()})
         columns = ", ".join(f"{key}=?" for key in updates)
-        conn = self._open()
-        try:
-            with conn:
-                cursor = conn.execute(
-                    f"UPDATE assignments SET {columns} WHERE id=? AND state=?",
-                    (*updates.values(), assignment["id"], current),
-                )
-                if cursor.rowcount != 1:
-                    raise AssignmentError(
-                        "invalid_state",
-                        "assignment 状态已变化，请重新读取",
-                        409,
-                        details={
-                            "assignment_id": assignment["id"],
-                            "state": current,
-                            "target": target,
-                        },
-                    )
-        finally:
-            conn.close()
-
-        updated = self.get(assignment["id"])
         extra = dict(event_extra or {})
         extra.setdefault("previous_state", current)
-        self._emit(
-            updated,
-            event_type,
-            action=action,
-            previous_state=current,
-            **{key: value for key, value in extra.items() if key != "previous_state"},
-        )
+        extra.pop("previous_state", None)
+        event: dict[str, Any] | None = None
+        with self.store.write_transaction() as conn:
+            cursor = conn.execute(
+                f"UPDATE assignments SET {columns} WHERE id=? AND state=?",
+                (*updates.values(), assignment["id"], current),
+            )
+            if cursor.rowcount != 1:
+                raise AssignmentError(
+                    "invalid_state",
+                    "assignment 状态已变化，请重新读取",
+                    409,
+                    details={
+                        "assignment_id": assignment["id"],
+                        "state": current,
+                        "target": target,
+                    },
+                )
+            row = conn.execute(
+                "SELECT * FROM assignments WHERE id=?", (assignment["id"],)
+            ).fetchone()
+            if row is None:
+                raise AssignmentError(
+                    "assignment_not_found",
+                    f"assignment 不存在：{assignment['id']}",
+                    404,
+                )
+            updated = _row_to_assignment(row)
+            event = self.store.insert_event(
+                conn,
+                updated["parent_session_id"],
+                event_type,
+                self._event_data(
+                    updated,
+                    action=action,
+                    previous_state=current,
+                    **extra,
+                ),
+            )
+        self.store.notify_event(event)
         return updated
 
     # -- depth -------------------------------------------------------------

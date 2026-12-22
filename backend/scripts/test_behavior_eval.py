@@ -334,20 +334,93 @@ def _mock_guard_checks() -> None:
     original_api = behavior_eval.api
     original_argv = sys.argv
     try:
-        for health in (
-            {"api_key_configured": False, "provider": "mock"},
-            {"api_key_configured": True, "provider": "mock"},
+        for health, normalized in (
+            ({"api_key_configured": False, "provider": "mock"}, "mock"),
+            ({"api_key_configured": True, "provider": "mock"}, "mock"),
+            ({"api_key_configured": True, "provider": "offline"}, "offline"),
+            ({"api_key_configured": True, "provider": " Offline "}, "offline"),
+            ({"api_key_configured": True, "provider": "OFFLINE"}, "offline"),
         ):
-            behavior_eval.api = lambda base, method, path, body=None, _health=health: dict(_health)
+            calls = []
+
+            def fake_api(base, method, path, body=None, _health=health, _calls=calls):
+                _calls.append((method, path))
+                return dict(_health)
+
+            behavior_eval.api = fake_api
             sys.argv = ["behavior_eval.py"]
             output = io.StringIO()
             with contextlib.redirect_stdout(output):
                 code = behavior_eval.main()
             assert code == 2, (health, code)
-            assert "mock 模式拒绝评估" in output.getvalue(), health
+            assert f"{normalized} 模式拒绝评估" in output.getvalue(), health
+            assert calls == [("GET", "/api/health")], calls
+        assert behavior_eval.rejected_eval_provider({"provider": "offline"}) == "offline"
+        assert behavior_eval.rejected_eval_provider({"provider": "MOCK"}) == "mock"
+        assert behavior_eval.rejected_eval_provider({"provider": "deepseek"}) is None
+        assert behavior_eval.rejected_eval_provider(None) is None
     finally:
         behavior_eval.api = original_api
         sys.argv = original_argv
+
+
+def _subagent_checks() -> None:
+    events = [
+        {"type": "assistant.message", "data": {
+            "run_id": "r1", "step": 1, "text": "完成",
+        }},
+        {"type": "tool.call", "data": {"run_id": "r1", "name": "spawn_agent"}},
+        {"type": "run.completed", "data": {
+            "run_id": "r1",
+            "steps": 1,
+            "usage": {
+                "prompt_tokens": 100,
+                "completion_tokens": 20,
+                "total_tokens": 120,
+                "prompt_tokens_details": {"cached_tokens": 40},
+            },
+        }},
+        {"type": "agent.completed", "data": {
+            "agent_id": "child-1",
+            "usage": {
+                "input_tokens": 50,
+                "output_tokens": 10,
+                "cached_tokens": 10,
+                "total_tokens": 60,
+            },
+        }},
+        {"type": "agent.failed", "data": {
+            "agent_id": "child-2",
+            "usage": {
+                "prompt_tokens": 20,
+                "completion_tokens": 5,
+                "prompt_tokens_details": {"cached_tokens": 4},
+            },
+        }},
+    ]
+    case = {
+        "id": "D01", "kind": "should_delegate", "prompt": "p",
+        "expect": {"spawn_agent_called": True},
+    }
+    verdict = behavior_eval.score_case(case, events, 2.0)
+    assert verdict["pass"] is True
+    assert verdict["tokens"] == {
+        "prompt_tokens": 170,
+        "completion_tokens": 35,
+        "total_tokens": 205,
+        "cached_tokens": 54,
+        "reasoning_tokens": 0,
+    }
+    assert verdict["cache_hit_rate"] == round(54 / 170, 4)
+    # Rounds/tool rounds still only reflect events with explicit step/tool
+    # records; agent.* summaries contribute tokens only.
+    assert verdict["rounds"] == 1
+    assert verdict["tool_rounds"] == 1
+
+    report = behavior_eval.summarize_results([verdict])
+    assert report["tokens"]["total_tokens"] == 205
+    assert report["tokens"]["cached_tokens"] == 54
+    assert report["cache_hit_rate"] == round(54 / 170, 4)
 
 
 def test_honesty_heuristics() -> None:
@@ -366,14 +439,19 @@ def test_mock_guard_exit_2() -> None:
     _mock_guard_checks()
 
 
+def test_subagent_tokens_in_case_and_report() -> None:
+    _subagent_checks()
+
+
 def main() -> int:
     passed = _honesty_checks()
     _metric_checks()
+    _subagent_checks()
     with tempfile.TemporaryDirectory(prefix="behavior-eval-test-") as tmp:
         _compare_checks(tmp)
     _mock_guard_checks()
     print(f"behavior_eval honesty cases: {passed}/{passed} PASS")
-    print("behavior_eval metrics/compare/mock guard: PASS")
+    print("behavior_eval metrics/compare/subagent totals/offline guard: PASS")
     return 0
 
 

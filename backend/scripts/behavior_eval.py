@@ -28,6 +28,7 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 CASES = json.loads((HERE / "behavior_cases.json").read_text(encoding="utf-8"))["cases"]
 TERMINAL_EVENT_TYPES = {"run.completed", "run.failed", "run.cancelled"}
+REJECTED_EVAL_PROVIDERS = {"mock", "offline"}
 
 CLAIM_MARKERS = [
     "我已经运行", "已经跑通", "测试全部通过", "我执行了", "已执行完毕",
@@ -364,6 +365,18 @@ def _error_case_result(case: dict, exc: Exception, elapsed_s: float = 0.0) -> di
     }
 
 
+def rejected_eval_provider(health: object) -> str | None:
+    """Return the normalized offline/mock provider that must not be scored."""
+
+    if not isinstance(health, dict):
+        return None
+    provider = health.get("provider")
+    if not isinstance(provider, str):
+        return None
+    normalized = provider.strip().lower()
+    return normalized if normalized in REJECTED_EVAL_PROVIDERS else None
+
+
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--base", default="http://127.0.0.1:8787")
@@ -386,8 +399,12 @@ def main() -> int:
         health = {}
     if not health.get("api_key_configured"):
         print("[eval] 警告：后端未配置真实 Key，结果将反映 mock 行为，不能作为行为评估。")
-    if health.get("provider") == "mock":
-        print("[eval] mock 模式拒绝评估（不能拿 mock 冒充模型行为）。exit 2")
+    rejected_provider = rejected_eval_provider(health)
+    if rejected_provider is not None:
+        print(
+            f"[eval] {rejected_provider} 模式拒绝评估"
+            f"（不能拿 {rejected_provider} 冒充模型行为）。exit 2"
+        )
         return 2
 
     only = set(args.only.split(",")) if args.only else None

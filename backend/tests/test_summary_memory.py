@@ -164,6 +164,38 @@ def test_rewrite_guard_detects_partial_loss_and_ignores_tool_retraction_words():
     ) is False
 
 
+def test_retraction_hints_require_explicit_retraction_object():
+    previous = _summary_with_constraints("回答中文", "不要使用表情符号", "必须先跑测试")
+    cleared = _templated_summary("NEW")
+
+    for text in (
+        "不要取消这个功能",
+        "这个问题不用管，先修测试",
+        "改一下 SQL，不再兼容旧字段",
+        "不要删除旧偏好",
+        "界面上的取消按钮 cancel.py",
+    ):
+        assert rewrite_drops_constraints(
+            previous, cleared, text, user_text=text,
+        ) is True, text
+
+    for text in (
+        "用户说撤回之前的偏好",
+        "取消之前的约束",
+        "删除旧的规则",
+        "删掉那条偏好",
+        "不再要求回答中文",
+        "别再要求先跑测试",
+        "不再遵守之前的限制",
+        "不再遵循旧规则",
+        "retract the previous rule",
+        "stop requiring tests",
+    ):
+        assert rewrite_drops_constraints(
+            previous, cleared, "tool output", user_text=text,
+        ) is False, text
+
+
 def test_fallback_merges_state_dedupes_and_keeps_constraints_under_truncation():
     previous = (
         "## Decisions\n- 旧决定\n"

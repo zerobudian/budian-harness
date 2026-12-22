@@ -75,7 +75,8 @@ class AskUserTool:
         manager = getattr(ctx, "questions", None)
         if manager is None:
             return ToolResult(
-                "QuestionManager 未配置：当前上下文无法向用户提问（缺少 ctx.questions）。",
+                "QuestionManager 未配置：当前上下文无法向用户提问（缺少 ctx.questions）。"
+                "子代理请用 send_agent_message(target=parent) 联系主代理。",
                 is_error=True,
             )
         if not isinstance(manager, QuestionManager) and not hasattr(manager, "create"):

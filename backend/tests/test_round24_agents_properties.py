@@ -9,6 +9,8 @@ from __future__ import annotations
 
 import random
 import threading
+from decimal import Decimal
+from fractions import Fraction
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -548,6 +550,27 @@ def test_assignment_limits_reject_non_integers_cleanly(env: SimpleNamespace, bad
         AssignmentService(env.store, max_assignment_depth=bad)
 
 
+@pytest.mark.parametrize(
+    "bad",
+    [
+        Fraction(3, 2),
+        Fraction(2, 1),
+        Decimal("1.5"),
+        Decimal("2"),
+        complex(2, 0),
+    ],
+)
+def test_assignment_limits_reject_fraction_decimal_and_unsupported_numeric_types(
+    env: SimpleNamespace, bad
+):
+    # Fraction/Decimal can define __int__ by truncating; they must not be
+    # silently accepted as integral limits.
+    with pytest.raises(ValueError, match="assignment limits must be integers"):
+        AssignmentService(env.store, max_rework_rounds=bad)
+    with pytest.raises(ValueError, match="assignment limits must be integers"):
+        AssignmentService(env.store, max_assignment_depth=bad)
+
+
 def test_assignment_limits_accept_int_like_values(env: SimpleNamespace):
     service = AssignmentService(
         env.store,
@@ -644,6 +667,18 @@ def test_randomized_state_machine_matches_reference_model(tmp_path: Path):
             max_assignment_depth=3,
         )
         aid = service.create(parent["id"], child["id"], "task")["id"]
+        # Deterministic prelude: exercise both report-validation failures so
+        # the 400/409 distinction is not left to the random walk.
+        with pytest.raises(AssignmentError) as excinfo:
+            service.report(aid, summary="   ")
+        assert excinfo.value.code == "invalid_state"
+        assert excinfo.value.status_code == 409
+        service.start(aid)
+        with pytest.raises(AssignmentError) as excinfo:
+            service.report(aid, summary="   ")
+        assert excinfo.value.code == "invalid_report"
+        assert excinfo.value.status_code == 400
+        assert service.get(aid)["state"] == "running"
         rng = random.Random(seed + 1)
 
         def all_events() -> list[dict]:
@@ -723,17 +758,19 @@ def test_randomized_state_machine_matches_reference_model(tmp_path: Path):
                     assert after["state"] in ASSIGNMENT_STATES
             else:
                 assert error is not None, (seed, op, before, after)
-                assert error.status_code == 409
                 if bad_report:
-                    assert error.code == (
-                        "invalid_report"
-                        if before["state"] == "running"
-                        else "invalid_state"
-                    )
+                    if before["state"] == "running":
+                        assert error.code == "invalid_report"
+                        assert error.status_code == 400
+                    else:
+                        assert error.code == "invalid_state"
+                        assert error.status_code == 409
                 elif op == "rework" and before["state"] == "reported":
                     assert error.code == "max_rework_rounds_exceeded"
+                    assert error.status_code == 409
                 else:
                     assert error.code == "invalid_state"
+                    assert error.status_code == 409
                 assert after == before
                 assert len(events_after) == len(events_before)
             assert after["state"] in ASSIGNMENT_STATES
@@ -954,3 +991,102 @@ def test_parallel_transition_race_has_single_winner_and_event(env: SimpleNamespa
         ]
         assert len(reviewed) == 1
         assert reviewed[0]["data"]["state"] == final_winner["state"]
+
+
+def test_paused_transition_cannot_interleave_event_order_before_commit(
+    env: SimpleNamespace, monkeypatch
+):
+    child_id = _new_child(env)
+    assignment = env.service.create(env.parent["id"], child_id, "atomic")
+    aid = assignment["id"]
+    store = env.store
+    original_insert = store.insert_event
+    paused = threading.Event()
+    release = threading.Event()
+
+    def paused_insert(conn, session_id, event_type, data):
+        # Pause after the UPDATE statement has run but before the transition
+        # event is inserted, inside the same transaction.
+        if data.get("action") == "start" and not paused.is_set():
+            paused.set()
+            assert release.wait(5), "paused transition was never released"
+        return original_insert(conn, session_id, event_type, data)
+
+    monkeypatch.setattr(store, "insert_event", paused_insert)
+
+    start_results: list[dict] = []
+    start_errors: list[BaseException] = []
+
+    def start_worker() -> None:
+        try:
+            start_results.append(env.service.start(aid))
+        except BaseException as exc:  # pragma: no cover - assertion aid
+            start_errors.append(exc)
+
+    worker = threading.Thread(target=start_worker)
+    worker.start()
+    assert paused.wait(5), "start transition never reached event insertion"
+
+    # While the first transition is between UPDATE and event insert, the
+    # uncommitted state is invisible and no second event may jump ahead.
+    assert env.service.get(aid)["state"] == "queued"
+    assert [
+        event["type"]
+        for event in _all_assignment_events(env)
+        if event["data"].get("assignment_id") == aid
+    ] == ["assignment.created"]
+
+    contender: dict[str, object] = {}
+
+    def report_worker() -> None:
+        try:
+            contender["ok"] = env.service.report(aid, summary="done")
+        except BaseException as exc:
+            contender["error"] = exc
+
+    other = threading.Thread(target=report_worker)
+    other.start()
+    other.join(timeout=2)
+    assert not other.is_alive()
+    # The contender only sees the committed pre-transition state, so it is
+    # rejected instead of emitting assignment.reported ahead of start.
+    assert isinstance(contender.get("error"), AssignmentError)
+    error = contender["error"]
+    assert error.code == "invalid_state"
+    assert error.status_code == 409
+    assert "ok" not in contender
+
+    release.set()
+    worker.join(timeout=5)
+    assert not worker.is_alive()
+    assert start_errors == []
+    assert len(start_results) == 1
+    assert start_results[0]["state"] == "running"
+
+    events = [
+        event
+        for event in _all_assignment_events(env)
+        if event["data"].get("assignment_id") == aid
+    ]
+    assert [event["type"] for event in events] == [
+        "assignment.created",
+        "assignment.updated",
+    ]
+    assert events[-1]["data"]["action"] == "start"
+    assert events[-1]["data"]["state"] == "running"
+    assert events[-1]["data"]["previous_state"] == "queued"
+
+    # A legal follow-up operation after the atomic transition emitted its
+    # event still appends strictly after it.
+    reported = env.service.report(aid, summary="done")
+    assert reported["state"] == "reported"
+    events = [
+        event
+        for event in _all_assignment_events(env)
+        if event["data"].get("assignment_id") == aid
+    ]
+    assert [event["type"] for event in events] == [
+        "assignment.created",
+        "assignment.updated",
+        "assignment.reported",
+    ]

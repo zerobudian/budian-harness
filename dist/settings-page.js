@@ -151,7 +151,7 @@ if (typeof i18nRegister === 'function') i18nRegister({
 });
 
 // 版本号只从这里读取，设置页与关于页共用同一份展示文案。
-const APP_VERSION='1.2.8-1221';
+const APP_VERSION='1.3.0-1222';
 function releaseVersionText(){return t('正式版 · 版本 {version}',{version:APP_VERSION});}
 
 // 语言触发器显示当前界面语言（简体中文 / English 是菜单专有名词，不进词典）。

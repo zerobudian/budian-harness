@@ -212,7 +212,8 @@ def build_runtime(
 def _reconcile_stale_runs(store: EventStore, runtime: Runtime) -> None:
     for stale in store.list_runs("running"):
         session_id = stale["session_id"]
-        if store.get_session(session_id) is None:
+        session = store.get_session(session_id)
+        if session is None:
             continue
         terminal = store.terminal_run_event(session_id, stale["id"])
         if terminal is not None:
@@ -223,6 +224,11 @@ def _reconcile_stale_runs(store: EventStore, runtime: Runtime) -> None:
             usage = data.get("usage") if isinstance(data.get("usage"), dict) else None
             error = data.get("error") if isinstance(data.get("error"), str) else None
             store.finish_run(stale["id"], status=status, usage=usage, error=error)
+            if session.get("parent_session_id"):
+                store.update_session(
+                    session_id,
+                    agent_status="completed" if status == "completed" else "failed",
+                )
             continue
         runtime._append(session_id, "run.interrupted", {
             "run_id": stale["id"],
@@ -230,6 +236,8 @@ def _reconcile_stale_runs(store: EventStore, runtime: Runtime) -> None:
             "started_at": stale.get("started_at"),
         })
         store.finish_run(stale["id"], status="interrupted")
+        if session.get("parent_session_id"):
+            store.update_session(session_id, agent_status="failed")
 
 
 def _tool_kind(name: str) -> str:

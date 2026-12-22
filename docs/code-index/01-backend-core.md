@@ -153,7 +153,7 @@
 | run.completed | 1705 / 1267 / 1218 | 正常结束(run_id,message_id,steps,duration_ms,usage) / compact(command,result) / 命令 |
 | run.failed | 1792 / 1005 / 1232 | run 异常 / 启动兜底 / 命令兜底：run_id,error,retryable |
 | run.cancelled / run.interrupted | 1765 / `app.py:505` | 取消 / 启动对账孤儿 run（reason=process_restart） |
-| context.updated | 2418 | 每次 run 结束：used_tokens,context_limit,percent,threshold,compaction_required,cached_tokens,cache_hit_rate,tokens_per_second,cost |
+| context.updated | 4958 | 每次 run 结束：used_tokens,context_limit,percent,threshold,compaction_required,completion_tokens,reasoning_tokens,cached_tokens,input_tokens,cache_hit_rate,generation_ms,tokens_per_second,duration_ms,cost；缓存命中率为会话累计，输出速度为带计时步的输出阶段加权平均 |
 | context.compacted | 746 / 822 / 841 | 自动(投影有变) / 手动 no_gain(summary="") / 手动生效：before-,after_tokens,kept_events,compacted_events,summary |
 | context.recompacted | 1392 | 运行中重压缩：step,prompt_tokens,context_limit,threshold |
 | goal.updated | 921 / 2468 | `/goal`（goal_id,text,status=active,source=command）/ 触顶转 paused(source=system,reason) |

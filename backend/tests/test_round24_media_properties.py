@@ -4,6 +4,7 @@ import asyncio
 import io
 import random
 import struct
+import threading
 import zlib
 from pathlib import Path
 from types import SimpleNamespace
@@ -20,6 +21,7 @@ from budian_harness.media import (
     sniff_image_mime,
 )
 from budian_harness.tools.base import ToolContext
+from budian_harness.tools import image as image_tool_mod
 from budian_harness.tools.image import ReadImageTool
 
 PNG_MAGIC = b"\x89PNG\r\n\x1a\n"
@@ -171,6 +173,81 @@ def test_read_image_rejects_extension_header_mismatch(tmp_path: Path):
 
     assert result.is_error
     assert "不一致" in result.content
+
+
+def test_read_image_accepts_multi_frame_mpo_as_jpeg(tmp_path: Path):
+    workspace = tmp_path / "ws"
+    workspace.mkdir()
+    path = workspace / "panorama.jpg"
+    frames = [Image.new("RGB", (8, 6), (index * 80, 20, 40)) for index in range(2)]
+    buffer = io.BytesIO()
+    frames[0].save(buffer, format="MPO", save_all=True, append_images=frames[1:])
+    data = buffer.getvalue()
+    path.write_bytes(data)
+
+    info = inspect_image_file(path)
+    assert (info.mime, info.size, info.width, info.height) == (
+        "image/jpeg",
+        len(data),
+        8,
+        6,
+    )
+    result = _run_read_image(path, workspace)
+    assert not result.is_error, result.content
+    assert result.data["mime"] == "image/jpeg"
+    assert result.data["bytes"] == len(data)
+
+
+def test_read_image_rejects_mpo_payload_with_non_jpeg_extension(tmp_path: Path):
+    workspace = tmp_path / "ws"
+    workspace.mkdir()
+    path = workspace / "panorama.png"
+    frames = [Image.new("RGB", (8, 6), (index * 80, 20, 40)) for index in range(2)]
+    buffer = io.BytesIO()
+    frames[0].save(buffer, format="MPO", save_all=True, append_images=frames[1:])
+    path.write_bytes(buffer.getvalue())
+
+    result = _run_read_image(path, workspace)
+    assert result.is_error
+    assert "不一致" in result.content
+
+
+def test_read_image_inspection_runs_off_event_loop(
+    tmp_path: Path, monkeypatch
+):
+    workspace = tmp_path / "ws"
+    workspace.mkdir()
+    path = workspace / "pixel.png"
+    path.write_bytes(_image_bytes("PNG"))
+    real_inspect = media.inspect_image_file
+    started = threading.Event()
+    release = threading.Event()
+
+    def slow_inspect(*args, **kwargs):
+        started.set()
+        if not release.wait(timeout=10):
+            raise AssertionError("timed out waiting for release")
+        return real_inspect(*args, **kwargs)
+
+    monkeypatch.setattr(image_tool_mod, "inspect_image_file", slow_inspect)
+
+    async def scenario():
+        task = asyncio.create_task(
+            ReadImageTool().run({"path": "pixel.png"}, _ctx(workspace))
+        )
+        try:
+            while not started.is_set():
+                await asyncio.sleep(0.005)
+            # Reaching here while slow_inspect is still blocked proves the
+            # sync inspection did not block the event loop.
+            assert not task.done()
+        finally:
+            release.set()
+        return await asyncio.wait_for(task, timeout=10)
+
+    result = asyncio.run(asyncio.wait_for(scenario(), timeout=10))
+    assert not result.is_error, result.content
+    assert result.data["mime"] == "image/png"
 
 
 def test_read_image_rejects_animated_gif_over_frame_limit(tmp_path: Path):

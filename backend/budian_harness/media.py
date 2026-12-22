@@ -55,6 +55,11 @@ _CANONICAL_SUFFIX = {
 _PIL_FORMAT_MIME = {
     "PNG": "image/png",
     "JPEG": "image/jpeg",
+    # Pillow reports multi-frame JPEG/MPO files as "MPO"; the on-disk payload
+    # is still JPEG (FF D8 FF magic), which the pre-decode sniff already maps
+    # to image/jpeg.  Without this alias valid JPEGs containing an MPO index
+    # were rejected after decoding.
+    "MPO": "image/jpeg",
     "GIF": "image/gif",
     "WEBP": "image/webp",
 }

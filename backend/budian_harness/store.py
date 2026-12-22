@@ -4,6 +4,7 @@ import inspect
 import json
 import threading
 import weakref
+from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Callable
@@ -395,33 +396,31 @@ class EventStore:
         return self.get_session(session_id)
 
     # -- events -----------------------------------------------------------
-    def append_event(self, session_id: str, event_type: str, data: dict[str, Any]) -> dict[str, Any]:
+    def insert_event(
+        self,
+        conn: Any,
+        session_id: str,
+        event_type: str,
+        data: dict[str, Any],
+    ) -> dict[str, Any]:
+        """Insert one event on an already-open write transaction.
+
+        The caller must hold :meth:`write_transaction`'s lock/transaction.
+        Listeners are not notified here; call :meth:`notify_event` after the
+        transaction commits.
+        """
         event_id = new_id("evt")
         created_at = utc_now()
-        with self._write_lock:
-            conn = connect(self.db_path)
-            try:
-                conn.execute("BEGIN IMMEDIATE")
-                row = conn.execute(
-                    "SELECT COALESCE(MAX(seq), 0) AS seq FROM events WHERE session_id=?",
-                    (session_id,),
-                ).fetchone()
-                seq = int(row["seq"]) + 1
-                conn.execute(
-                    "INSERT INTO events(session_id, seq, id, type, data, created_at) VALUES(?,?,?,?,?,?)",
-                    (session_id, seq, event_id, event_type, json.dumps(data, ensure_ascii=False), created_at),
-                )
-                conn.execute("UPDATE sessions SET updated_at=? WHERE id=?", (created_at, session_id))
-                conn.execute("COMMIT")
-            except Exception:
-                try:
-                    conn.rollback()
-                except Exception:
-                    pass
-                raise
-            finally:
-                conn.close()
-        self._notify_event_listeners(session_id, seq)
+        row = conn.execute(
+            "SELECT COALESCE(MAX(seq), 0) AS seq FROM events WHERE session_id=?",
+            (session_id,),
+        ).fetchone()
+        seq = int(row["seq"]) + 1
+        conn.execute(
+            "INSERT INTO events(session_id, seq, id, type, data, created_at) VALUES(?,?,?,?,?,?)",
+            (session_id, seq, event_id, event_type, json.dumps(data, ensure_ascii=False), created_at),
+        )
+        conn.execute("UPDATE sessions SET updated_at=? WHERE id=?", (created_at, session_id))
         return {
             "id": event_id,
             "session_id": session_id,
@@ -430,6 +429,42 @@ class EventStore:
             "data": data,
             "created_at": created_at,
         }
+
+    @contextmanager
+    def write_transaction(self):
+        """Serialize a write transaction with event appends and other writers.
+
+        Yields a connection inside ``BEGIN IMMEDIATE`` while holding the
+        store's write lock.  Use :meth:`insert_event` on the connection so a
+        state change and its audit event commit (or roll back) atomically.
+        """
+        with self._write_lock:
+            conn = connect(self.db_path)
+            try:
+                conn.execute("BEGIN IMMEDIATE")
+                yield conn
+                conn.execute("COMMIT")
+            except BaseException:
+                try:
+                    conn.rollback()
+                except Exception:
+                    pass
+                raise
+            finally:
+                conn.close()
+
+    def notify_event(self, event: dict[str, Any]) -> None:
+        """Notify listeners for a committed event returned by ``insert_event``."""
+        session_id = event.get("session_id")
+        seq = event.get("seq")
+        if isinstance(session_id, str) and isinstance(seq, int):
+            self._notify_event_listeners(session_id, seq)
+
+    def append_event(self, session_id: str, event_type: str, data: dict[str, Any]) -> dict[str, Any]:
+        with self.write_transaction() as conn:
+            event = self.insert_event(conn, session_id, event_type, data)
+        self.notify_event(event)
+        return event
 
     def append_event_with_checkpoint(
         self,

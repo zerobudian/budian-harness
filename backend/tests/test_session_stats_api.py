@@ -19,6 +19,7 @@ def test_stats_endpoint_empty_session_contract(client: TestClient):
     assert body["cached_tokens"] == 0
     assert body["cache_hit_rate"] == 0.0
     assert body["duration_ms"] == 0
+    assert body["generation_ms"] == 0
     assert body["steps"] == 0
     assert body["files_changed"] == 0
     assert body["tokens_per_second"] == 0.0
@@ -32,6 +33,13 @@ def test_stats_endpoint_aggregates_events(client: TestClient):
     store.append_event(sid, "run.started", {"run_id": "r1", "model": "deepseek-v4.1-flash"})
     store.append_event(sid, "tool.call", {"run_id": "r1", "tool_call_id": "c1"})
     store.append_event(sid, "tool.call", {"run_id": "r1", "tool_call_id": "c2"})
+    store.append_event(sid, "assistant.message", {
+        "run_id": "r1", "step": 1, "generation_ms": 2_000,
+        "usage": {
+            "prompt_tokens": 1_500, "completion_tokens": 300,
+            "prompt_tokens_details": {"cached_tokens": 1_200},
+        },
+    })
     for path in ("a.py", "b.py", "a.py"):
         store.append_event(sid, "file.changed", {"run_id": "r1", "path": path})
     store.append_event(sid, "run.completed", {
@@ -51,9 +59,11 @@ def test_stats_endpoint_aggregates_events(client: TestClient):
     assert body["cached_tokens"] == 1_200
     assert body["cache_hit_rate"] == 0.8
     assert body["duration_ms"] == 10_000
+    assert body["generation_ms"] == 2_000
     assert body["steps"] == 2
     assert body["files_changed"] == 2
-    assert body["tokens_per_second"] == 30.0
+    # 300 output / 2s 生成区间 = 150 tok/s；整轮 10s 中的工具/排队时间不计。
+    assert body["tokens_per_second"] == 150.0
     assert body["context"] == {"used_tokens": 372_000, "limit": 1_000_000, "percent": 0.372}
 
 

@@ -13,6 +13,10 @@ REQUIRED_RULES = [
     "- When asking is necessary, make it one check-in: state the relevant known facts in 2–3 sentences and ask once. For finite choices, offer 2–4 concrete options with the recommended one first; for open intent, ask one concise question; use `ask_user` when available. After the answer, proceed without reopening the choice.",
     "- Keep deeper reasoning compact: goal, approach, and main risk or edge case; stop once those are settled. Never invent hypothetical future requirements or bundle unrequested cleanups, but complete the full requested scope. Brevity applies to the final reply, not to necessary verification.",
 ]
+ASK_RULE_INDEX = 1
+CHILD_ASK_REPLACEMENT = (
+    "ask the main agent with `send_agent_message` (target=parent)."
+)
 
 
 def test_anti_overthinking_rules_are_in_permanent_contract() -> None:
@@ -29,8 +33,19 @@ def test_anti_overthinking_rules_in_all_guidance_variants(
     effort: str | None, is_child: bool
 ) -> None:
     text = build_guidance(is_child=is_child, model="m", effort=effort)
-    for rule in REQUIRED_RULES:
-        assert text.count(rule) == 1
+    if is_child:
+        for index, rule in enumerate(REQUIRED_RULES):
+            if index == ASK_RULE_INDEX:
+                child_rule = rule.replace(
+                    "use `ask_user` when available.", CHILD_ASK_REPLACEMENT,
+                )
+                assert text.count(child_rule) == 1
+            else:
+                assert text.count(rule) == 1
+        assert "ask_user" not in text
+    else:
+        for rule in REQUIRED_RULES:
+            assert text.count(rule) == 1
 
 
 def test_anti_overthinking_rules_in_main_system_prompt(tmp_path: Path) -> None:

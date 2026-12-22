@@ -168,6 +168,60 @@ def test_template_parser_handles_crlf_and_unclosed_clipped_fence():
     assert recovered[1]["Constraints and pitfalls"] == "- 不要删偏好"
 
 
+def test_closed_fence_quoting_next_template_heading_is_content():
+    decisions = "```md\n## Files changed\n- example inside fence\n```\n- real decision"
+    summary = _summary(
+        {
+            "Decisions": decisions,
+            "Files changed": "- a.py",
+            "Current task and remaining work": "- next",
+            "Constraints and pitfalls": "- 回答中文",
+            "Key commands": "- pytest",
+        }
+    )
+
+    document = _parse_document(summary)
+    assert document is not None
+    assert document[1]["Decisions"] == decisions
+    assert document[1]["Files changed"] == "- a.py"
+    assert section_body(summary, "Key commands") == "- pytest"
+    assert clean_summary(summary, require_template=True) == summary
+
+
+def test_legacy_extra_sections_remain_parseable_and_preserve_memory():
+    old = (
+        "# Session handoff\n\n"
+        "## Decisions\n- old decision\n"
+        "## Files changed\n- a.py\n"
+        "## Notes\n- legacy-note\n"
+        "## Current task and remaining work\n- old task\n"
+        "## Constraints and pitfalls\n- 回答中文\n- 不要删除旧偏好\n"
+        "## Key commands\n- pytest\n"
+        "## Appendix\n- legacy-appendix"
+    )
+
+    document = _parse_document(old)
+    assert document is not None
+    preamble, sections = document
+    assert preamble == "# Session handoff"
+    assert list(sections) == list(SUMMARY_SECTION_HEADINGS)
+    assert "legacy-note" in sections["Files changed"]
+    assert "legacy-appendix" in sections["Key commands"]
+    assert "回答中文" in sections["Constraints and pitfalls"]
+
+    merged = merge_summary_fallback(old, _summary({"Decisions": "- new"}), limit=4000)
+    assert "legacy-note" in merged and "legacy-appendix" in merged
+    assert "回答中文" in merged and "不要删除旧偏好" in merged
+    assert "- new" in merged
+    assert _parse_document(merged) is not None
+
+    dropped = _summary({})
+    assert rewrite_drops_constraints(old, dropped, "updated code") is True
+    assert rewrite_drops_constraints(
+        old, dropped, "用户说撤回之前的偏好",
+    ) is False
+
+
 def test_heading_regex_never_matches_across_lines():
     broken = (
         "## \nDecisions\n"

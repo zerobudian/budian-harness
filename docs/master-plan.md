@@ -220,8 +220,9 @@ python3 -m ruff check scripts/eval_suite.py tests/test_eval_suite_contract.py
 python3 -m py_compile scripts/eval_suite.py tests/test_eval_suite_contract.py
 ```
 
-CI（`.github/workflows/ci.yml`）使用 Python 3.12，通过 `pip install -e './backend[dev]'`
-统一安装测试工具（当前 `pytest==9.2.0`、`pytest-asyncio==1.5.0`、`ruff==0.17.7`，
-由 `backend/pyproject.toml` 的 `[dev]` 约束），运行上述离线自检、ruff/compile 与
-确定性测试子集。
-**该 workflow 尚未在 GitHub 上实际运行过**；本地已验证同一测试子集 **257 passed**。
+CI（`.github/workflows/ci.yml`）包含 `backend`（Python 3.12）与 `frontend-contracts`
+（Node 22）两个 job：backend 通过 `pip install -e './backend[dev]'` 统一安装测试工具，
+版本由 `backend/pyproject.toml` 的 `[dev]` 约束，运行上述离线自检、ruff/compile 与
+确定性测试子集；frontend-contracts 运行 `backend/scripts/test-*.mjs` 契约测试。
+具体清单与版本以 workflow 和 `pyproject.toml` 为准；CI 运行结果以 GitHub Actions
+记录为准，真实模型、浏览器/GUI 不在 CI 范围。

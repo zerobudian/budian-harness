@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import errno
 import os
 import random
 import stat
@@ -216,3 +217,139 @@ def test_atomic_write_preserves_non_regular_fifo(tmp_path):
     thread.join(timeout=5)
     assert received == [b"hello"]
     assert stat.S_ISFIFO(fifo.stat().st_mode)
+
+
+@pytest.mark.asyncio
+async def test_atomic_write_handles_long_basename(tmp_path):
+    name = "a" * 236 + ".txt"
+    assert len(name.encode()) == 240
+
+    result = await WriteFileTool().run(
+        {"path": name, "content": "long name ok"}, _ctx(tmp_path),
+    )
+
+    assert not result.is_error, result.content
+    target = tmp_path / name
+    assert target.read_bytes() == b"long name ok"
+    assert _temp_leftovers(tmp_path) == []
+
+
+@pytest.mark.skipif(not POSIX, reason="POSIX permission bits")
+@pytest.mark.asyncio
+async def test_non_writable_target_writes_in_place_instead_of_rename(
+    tmp_path, monkeypatch
+):
+    ctx = _ctx(tmp_path)
+    target = tmp_path / "readonly.txt"
+    target.write_bytes(b"old\n")
+    os.chmod(target, 0o644)
+    monkeypatch.setattr(file_tools, "_path_is_writable", lambda _path: False)
+
+    def fail_replace(_src, _dst):
+        raise AssertionError("a non-writable target must not be replaced by rename")
+
+    monkeypatch.setattr(file_tools.os, "replace", fail_replace)
+    result = await WriteFileTool().run(
+        {"path": "readonly.txt", "content": "new\n"}, ctx,
+    )
+    assert not result.is_error, result.content
+    assert target.read_bytes() == b"new\n"
+
+
+@pytest.mark.skipif(
+    not POSIX or os.geteuid() != 0,
+    reason="root can write read-only files in place",
+)
+@pytest.mark.asyncio
+async def test_readonly_mode_target_remains_writable_for_root(tmp_path):
+    target = tmp_path / "ro.txt"
+    target.write_bytes(b"old\n")
+    os.chmod(target, 0o444)
+
+    result = await WriteFileTool().run(
+        {"path": "ro.txt", "content": "new\n"}, _ctx(tmp_path),
+    )
+    assert not result.is_error, result.content
+    assert target.read_bytes() == b"new\n"
+    assert _mode(target) == 0o444
+    assert _temp_leftovers(tmp_path) == []
+
+
+@pytest.mark.skipif(not POSIX, reason="POSIX permission simulation")
+@pytest.mark.asyncio
+async def test_non_writable_parent_falls_back_to_in_place_write(
+    tmp_path, monkeypatch
+):
+    ctx = _ctx(tmp_path)
+    target = tmp_path / "keep.txt"
+    target.write_bytes(b"old\n")
+    real_open = os.open
+    temp_prefix = str(tmp_path / ".dsh-")
+
+    def open_without_temp_dir_entry(path, flags, *args, **kwargs):
+        if str(path).startswith(temp_prefix) and str(path).endswith(".tmp"):
+            raise PermissionError(
+                errno.EACCES, "simulated non-writable directory", str(path)
+            )
+        return real_open(path, flags, *args, **kwargs)
+
+    monkeypatch.setattr(file_tools.os, "open", open_without_temp_dir_entry)
+    result = await WriteFileTool().run(
+        {"path": "keep.txt", "content": "new\n"}, ctx,
+    )
+    assert not result.is_error, result.content
+    assert target.read_bytes() == b"new\n"
+    assert _temp_leftovers(tmp_path) == []
+
+
+@pytest.mark.skipif(not POSIX, reason="POSIX permission simulation")
+@pytest.mark.asyncio
+async def test_non_writable_parent_access_check_skips_rename(
+    tmp_path, monkeypatch
+):
+    ctx = _ctx(tmp_path)
+    target = tmp_path / "keep-access.txt"
+    target.write_bytes(b"old\n")
+    target_resolved = target.resolve()
+    parent_resolved = tmp_path.resolve()
+    real_access = os.access
+
+    def access(path, mode, *args, **kwargs):
+        try:
+            resolved = Path(path).resolve()
+        except OSError:
+            resolved = Path(path)
+        if mode == os.W_OK and resolved == parent_resolved and resolved != target_resolved:
+            return False
+        return real_access(path, mode, *args, **kwargs)
+
+    def fail_replace(_src, _dst):
+        raise AssertionError("non-writable parent must not use rename")
+
+    monkeypatch.setattr(file_tools.os, "access", access)
+    monkeypatch.setattr(file_tools.os, "replace", fail_replace)
+    result = await WriteFileTool().run(
+        {"path": "keep-access.txt", "content": "new\n"}, ctx,
+    )
+    assert not result.is_error, result.content
+    assert target.read_bytes() == b"new\n"
+    assert _temp_leftovers(tmp_path) == []
+
+
+@pytest.mark.skipif(not POSIX or not hasattr(os, "link"), reason="POSIX hardlinks")
+@pytest.mark.asyncio
+async def test_atomic_write_preserves_hardlink_aliases(tmp_path):
+    target = tmp_path / "orig.txt"
+    alias = tmp_path / "alias.txt"
+    target.write_bytes(b"old\n")
+    os.link(target, alias)
+    inode = target.stat().st_ino
+
+    result = await WriteFileTool().run(
+        {"path": "orig.txt", "content": "new\n"}, _ctx(tmp_path),
+    )
+    assert not result.is_error, result.content
+    assert target.read_bytes() == b"new\n"
+    assert alias.read_bytes() == b"new\n"
+    assert target.stat().st_ino == alias.stat().st_ino == inode
+    assert _temp_leftovers(tmp_path) == []

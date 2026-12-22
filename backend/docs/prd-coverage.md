@@ -132,7 +132,7 @@
 
 | # | 需求 | 实现 | 证据 | 状态 | 缺口/说明 |
 | --- | --- | --- | --- | --- | --- |
-| P8-1 | 上下文详情：占用、缓存命中率、平均速度 | `context.updated` 带 `used_tokens`/`context_limit`/`percent`/`threshold`/`cache_hit_rate`/`tokens_per_second`/`cost` | `runtime.py:_publish_context`；`tests/test_runtime_extra.py::test_context_updated_has_cache_and_speed` | 完成 | 平均值需前端聚合；“以近况为准” |
+| P8-1 | 上下文详情：占用、缓存命中率、输出速度 | `context.updated` 带 `used_tokens`/`context_limit`/`percent`/`threshold`/`cache_hit_rate`/`cached_tokens`/`input_tokens`/`tokens_per_second`/`generation_ms`/`cost` | `runtime.py:_publish_context`；`tests/test_session_stats.py`；`tests/test_pr4_runtime_fixes.py::test_output_speed_uses_first_to_last_token_and_session_cache_rate` | 完成 | 缓存命中率=当前会话累计 cached_tokens/累计 input_tokens；输出速度=Σ带计时步的输出 token（`completion_tokens`，含 reasoning/thinking）/Σ`generation_ms`，只含首 token→末 token 的生成区间，TTFT/排队/工具执行不计；无计时的旧事件不兜底 |
 | P8-2 | Goal 展开/修改/开始/停止/删除 | 模型工具 + 会话级 REST `POST /api/sessions/{sid}/goal`；pause 不取消在途运行；8892 真实页面实测 暂停/继续/结束，chip 与面板状态同步 | `tools/state.py`、`app.py`、`tests/test_goal_api.py` | 完成 | 事件序列：goal.updated active→paused→active→deleted（source=user） |
 | P8-3 | 权限常驻、完全权限标红 | 会话 `mode` 字段；PATCH 可切换 | `app.py`（`PATCH /api/sessions/{id}`） | 前端 | 配色/常驻位置属前端 |
 

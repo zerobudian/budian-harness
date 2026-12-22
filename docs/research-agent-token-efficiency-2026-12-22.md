@@ -14,7 +14,7 @@
 ## 1. 结论摘要
 
 1. **多轮编码 Agent 的主要成本是反复发送的输入上下文，不是模型输出。** 公开研究测得模型自身输出只占会话 token 的约 0.6%（[Measuring the Wrong Number](https://dl.acm.org/doi/10.1145/3843282.3844423)，B）；TurnCost 语料中 98.6% 输入 token 由前缀缓存服务（[TurnCost](https://arxiv.org/html/2610.15093)，B）。因此“让回答更短”“只砍输出 token”不是主杠杆，甚至可能是假节省。
-2. **本仓库当前固定前缀约 9,728 估算 token**（44 工具 schema 5,185 + 完整 system 4,543，medium）；这还未计 AGENTS.md、技能列表、自定义指令、MCP 名称等可变前缀。工具描述文字只占约 1,183 token，参数描述约 707 token，**固定 schema 的大头在参数结构而非说明文案**。
+2. **本仓库第 25 轮调研时固定前缀约 9,728 估算 token**（44 工具 schema 5,185 + 完整 system 4,543，medium）；第 26/28 轮提示词规则后 HEAD 复测为 5,185 + 4,973 = **10,158**（guidance 4,780，见 `docs/agent-quality-token-usability-roadmap.md` 当前实测基线）；这还未计 AGENTS.md、技能列表、自定义指令、MCP 名称等可变前缀。工具描述文字只占约 1,183 token，参数描述约 707 token，**固定 schema 的大头在参数结构而非说明文案**。
 3. **Anthropic 前缀缓存已覆盖 `tools + system`，但消息历史没有显式断点；OpenAI 路径未设置稳定的 `prompt_cache_key`；DeepSeek 自动磁盘缓存无需客户端字段。** 最大且最确定的公开杠杆是：保持严格字节稳定的前缀，并让不断增长的消息历史进入缓存（Anthropic 消息断点/顶层自动缓存、OpenAI 稳定 `prompt_cache_key`）；不要在会话中途切换模型、effort 或工具集。
 4. **工具输出上限已有 4k 模型视图与 trace 回读，变量成本更多由轮次与历史重放决定。** “Where the Tokens Go”测得固定前缀占禁用缓存基线输入 token 的 76.6%，其中工具 schema 占 69.1%；但 [TurnCost](https://arxiv.org/html/2610.15093) 与 [Token Reduction Is Not Cost Reduction](https://arxiv.org/html/2607.12161) 都表明：压缩工具输出未必降低账单，可能因额外检索/诊断轮次而反升。**减少不必要的轮次、避免重放失败调用，与减少历史 observation 同等重要。**
 5. **旧 observation 优先 masking，不要动辄 LLM 摘要；压缩摘要会丢关键状态，必须保留可检索的完整记录。** [The Complexity Trap](https://arxiv.org/html/2508.21433v3) 显示 observation masking 在 SWE-bench Verified 上把成本减半且质量不降（甚至略超 LLM 摘要）；[Compact-Bench](https://arxiv.org/abs/2610.31710) 显示摘要式续跑会损伤部分原本可解任务，且 LLM 摘要最多保留 16.0% 的反复出现细节，远低于机械抽取的 79.1%；[You Don’t Need Long Context, You Need the Record](https://arxiv.org/html/2611.39334) 说明有可搜索记录并明确要求检索时，回忆质量显著优于仅看摘要。本仓库已有 append-only 事件库、`read_history`/`search_history` 与 trace 指针，应把“何时必须回读”写进工作规则并验证模型是否照做。
@@ -27,13 +27,13 @@
 
 ---
 
-## 2. 当前 token 结构与实测
+## 2. 第 25 轮 token 结构与实测（快照）
 
 ### 2.1 固定成本（每次请求都位于前缀）
 
 以下复用 `docs/token-budget.md` 的 44 工具基线口径，并在本机用只读脚本复测（`context.estimate_tokens`；ASCII 4 字符≈1 token、CJK/全角约 0.6 token/字，另加 4 固定开销）：
 
-| 组成 | 实测（2026-12-22） | 说明 |
+| 组成 | 实测（2026-12-22 第 25 轮） | 说明 |
 | --- | --- | --- |
 | 44 个内置工具 OpenAI schema（JSON） | **22,196 B / 5,185 估算 token** | `tools/registry.py`；顶层为 `{"type":"function","function":{...}}` |
 | 其中：工具 `description` 文本 | 2,589 字符 / **1,183 估算 token** | 单工具均摊约 27 token；描述最长的 `update_directives` 225 字符 |
@@ -46,7 +46,9 @@
 | 固定前缀（44 schema + system medium） | **9,728 估算 token** | Anthropic 对 system 块的一个 `cache_control` 同时覆盖 `tools → system`；`docs/token-budget.md` 的 9,646 是较早 guidance 口径 |
 | 各协议 wire bytes（文档既有实测） | OpenAI 20,956 B；Anthropic 19,680 B；Responses 20,384 B；XML 24,203 B | 未在本轮重测；`docs/token-budget.md:31-33` |
 
-补充：`prompt_guidance.py` 的文档口径在 `docs/token-budget.md:28-30` 记为 guidance 4,349、完整 system 4,654，而本轮测得 complete system 4,543（同一 `medium`，空工作区，含语言/身份行）。差异来自口径/近期裁剪，报告后续以本轮实测为准，不把旧数字当精确账单。
+补充：第 25 轮时 `docs/token-budget.md` 的旧口径与本轮测得 complete system 4,543（同一 `medium`，空工作区，含语言/身份行）存在差异（旧口径 guidance 4,349、完整 system 4,654 的记录见该文档第 11 轮基线）；差异来自口径/近期裁剪，本表以第 25 轮实测为准，不把旧数字当精确账单。
+
+注：本表固定成本为第 25 轮快照；第 26/28 轮提示词新增永久规则后，当前 guidance 19,104 字符 / 4,780 token、完整 system 19,864 字符 / 4,973 token、固定合计 10,158 token，详见 `docs/token-budget.md` 的 2026-12-22 当前实测节与 `docs/agent-quality-token-usability-roadmap.md`。
 
 ### 2.2 可变成本、上限与触发点
 
@@ -57,7 +59,7 @@
 | 自动压缩阈值 | `config.py:110` `compact_threshold=0.75`；`runtime.py:1840-1845` 以「交接摘要+新轨迹」或增量估算判断；`runtime.py:2900-2915` 用上一步真实 `prompt_tokens` 判断运行中重压 | 1M 上下文模型默认要到约 75 万估算 token 才触发；小上下文/自定义模型更早触发；大量工具输出在达到阈值前已由 4k 视图限制 |
 | 确定性摘要 | `context.py:compact_events`（1115 起）；`summary_memory.py:18` `SUMMARY_MAX_CHARS=6000`；`runtime.py:1214` `COMPACTION_SUMMARY_CHARS`；`summary_memory.py:19` `SUMMARY_INPUT_MAX_CHARS=48_000` | 摘要最多 6,000 字符（按 ASCII 约 1,504 token、纯 CJK 约 3,604 估算 token，仅作量级参考）；原始事件不删除，trace 可回读 |
 | 模型摘要重写 | `runtime.py:1399-1463` `_generate_summary`；manual `/compact` 同步调用（`runtime.py:2093-2119`）；auto compaction 在下一次 run 开始或运行中越过阈值时调用 `_refine_auto_compaction`（`runtime.py:1527+`, `2813-2825`, `2905-2913`） | 摘要请求输入是 `SummaryDraft` 拼出的 system + 上一版摘要 + digest（digest 上限 48,000 字符），`max_tokens=2000`。按字符上限推算：纯 ASCII 约 12,000 输入 token，纯 CJK 按 0.6/字符可到约 28,800 输入 token（未计上一版摘要与模板），另加最多 2,000 输出 token；这是**每次压缩的一笔额外请求成本**，应在 A/B 中单列 |
-| 子代理输出 | `runtime.py:5864-5972` `_notify_parent`：父模型侧正文上限 4,000 字符，超出后给事件 ID + `read_history` 提示；事件 `output` 在 `runtime.py:5925` 截到 `[:20_000]`；`spawn_agent` 继承父会话 model/effort（`runtime.py:6117-6121` 等） | 父会话模型侧单次子代理回传最多约 4,000 字符（约 1,004 ASCII token 量级）；子代理自己的完整轨迹在独立会话里重放。**注意**：超过 20,000 字符时事件里的 `output` 已被截断，但回传提示仍写“完整内容见事件”，这是一个应修的诚实性/质量缺口 |
+| 子代理输出 | `runtime.py:5864-5972` `_notify_parent`：父模型侧正文上限 4,000 字符，超出后给事件 ID + `read_history` 提示；事件 `output` 最多保存 20,000 字符并记录 `output_chars`/`output_truncated`（`runtime.py:5921-5948`）；`spawn_agent` 继承父会话 model/effort（`runtime.py:6117-6121` 等） | 父会话模型侧单次子代理回传最多约 4,000 字符（约 1,004 ASCII token 量级）；子代理自己的完整轨迹在独立会话里重放。**历史问题，第 25 轮已修复**：超过 20,000 字符时事件里的 `output` 只保存前 20,000 字符，父通知明确说明其余未保存并提示分段发送或落盘，不再谎称“完整内容见事件”；见 `runtime.py:_notify_parent`、`tests/test_round25_child_output_honesty.py`、`docs/backlog.md` 与 `docs/token-budget.md` 第二十五轮 |
 | 缓存预热 | `config.py:120-129` 默认开启 `cache_prewarm=True`，间隔 300s，最多 3 个会话，`max_tokens=1`；`prewarm.py:1-24` 解释：重放逐字节相同的前缀 + “OK”，刷新供应商缓存 TTL，不写事件 | 默认最多每 5 分钟对 3 个会话各重放一次完整前缀；按缓存读取费率计费并产生 1 个输出 token。对 5 分钟 TTL 的 Anthropic 可能避免冷启动，但对 TTL 更长的供应商或用户不再回来的闲置会话是纯开销；需用真实 `cache_read`/`cache_write` 与账单数据验证 ROI |
 | 图片 token 估算 | `context.py:868-881` 与 `runtime.py:2005-2013` 对历史图片只按路径字符串/文本估算；`docs/token-budget.md:36-37`、`docs/round3-efficiency-quality-report.md` 已明确这是待补口径 | 当前会显著低估多模态消息的真实 token，可能推迟压缩/超限；不是“省钱项”，而是准确性与防溢出项 |
 
@@ -137,7 +139,7 @@
 
 | 编号 | 优先级 | 改进 | 预期节省（固定/每轮） | 质量风险 | 工作量 |
 | --- | --- | --- | --- | --- | --- |
-| P0-1 | P0 | 消息历史缓存断点 + OpenAI 稳定 `prompt_cache_key` + 会话内前缀稳定性 | 固定 9.7k 已在 Anthropic 命中；历史部分从 1× 输入变 0.1×/0.05× 读取；收益随历史长度/轮次增长 | 低（若只对官方端点、保留逃生开关） | 中 |
+| P0-1 | P0 | 消息历史缓存断点 + OpenAI 稳定 `prompt_cache_key` + 会话内前缀稳定性 | 固定前缀（第 25 轮快照约 9.7k，当前约 10.2k）已在 Anthropic 命中；历史部分从 1× 输入变 0.1×/0.05× 读取；收益随历史长度/轮次增长 | 低（若只对官方端点、保留逃生开关） | 中 |
 | P0-2 | P0 | 每成功任务成本与缓存遥测门控（含子代理） | 不直接省，但让 10–30% 的浪费可见、可回归 | 无 | 小-中 |
 | P0-3 | P0 | 常驻记录回读规则 + 压缩后 trace 提醒，并验证依从性 | 为更轻摘要/旧 observation masking 解锁质量保障；直接省 token 小 | 低-中（可能增加检索轮次） | 小 |
 | P1-1 | P1 | 按年龄分层的旧 observation masking（保留最新 4k，旧结果折叠到短摘要+trace） | 每个旧工具结果从约 1,004 降到约 250 估算 token；每 20 个旧结果约省 15k 上下文的估算占用（缓存后账单折扣需实测） | 中-高（截断过狠会掉成功率） | 中 |
@@ -155,7 +157,7 @@
 
 #### P0-1 消息历史前缀缓存与稳定缓存键
 
-- **预期节省**：固定 `tools + system`（约 9.7k token）在 Anthropic 已由 system 断点覆盖；但当前只有 system 被标记 `cache_control`，后续历史输入无断点。按 Anthropic 官方机制，在消息末尾/自动顶层加断点后，每轮前缀可由缓存读取（约 0.1× 输入价）替代重新计费；OpenAI 自动缓存依赖稳定前缀与稳定路由，补 `prompt_cache_key` 可能提升旧模型路由稳定性。收益不固定，随会话轮次/历史长度增长；对首轮或缓存冷启动无收益，且有 1.25× 缓存写入溢价（5 分钟 TTL），短会话可能不划算。
+- **预期节省**：固定 `tools + system`（第 25 轮约 9.7k，当前约 10.2k token）在 Anthropic 已由 system 断点覆盖；但当前只有 system 被标记 `cache_control`，后续历史输入无断点。按 Anthropic 官方机制，在消息末尾/自动顶层加断点后，每轮前缀可由缓存读取（约 0.1× 输入价）替代重新计费；OpenAI 自动缓存依赖稳定前缀与稳定路由，补 `prompt_cache_key` 可能提升旧模型路由稳定性。收益不固定，随会话轮次/历史长度增长；对首轮或缓存冷启动无收益，且有 1.25× 缓存写入溢价（5 分钟 TTL），短会话可能不划算。
 - **质量风险**：低。只改请求元数据/块结构，不改提示内容；风险在第三方兼容端点不接受 `cache_control`/新字段或改变消息块形状导致网关丢缓存。需保留 `prompt_caching=False` 逃生开关与主机白名单。
 - **仓库触点**：`backend/budian_harness/providers/anthropic_messages.py:248-259`（现在只给 system 块断点；加消息断点/顶层自动缓存需构造消息块）、`providers/openai_chat.py:143-207`、`providers/openai_responses.py:368+`（加稳定 per-session key/缓存选项，保持请求主体不变）、`runtime.py` 历史投影（保证每轮前缀字节稳定，不重排工具/提醒）。
 - **护栏/测试**：只在官方/已知支持主机默认启用；消息内容与 tools 形状不变；`prompt_caching=False` 回归；请求体快照断言（system/tools 在前、messages 字节不被改写）；对模拟网关返回 400/marker 被丢弃时能降级；记录 `cache_read_input_tokens` 与 `cache_creation_input_tokens`（Anthropic）或 `cached_tokens`/`cache_write_tokens`（OpenAI）。测试入口可沿用 `test_round20_prompt_cache_and_tool_errors.py`、`test_prefix_cache.py`，新增消息断点/缓存键契约测试。
@@ -205,7 +207,7 @@
 
 #### P1-4 子代理 token 记账、预算与诚实输出契约
 
-- **预期节省**：不是立即省固定 token，而是防止多代理失控（Anthropic 自报 15× 聊天 token）并让委派决策可证伪。当前子代理继承父模型/effort，`pending` 并发最多 8、嵌套深度 3；子代理自己的长轨迹不进入父上下文（这是节省点），但父会话仍承担其回传与唤醒轮次。加预算/告警可在长任务中阻止无底洞式重试；修复 >20,000 字符事件截断可避免“以为全文可回读”的隐性失败。
+- **预期节省**：不是立即省固定 token，而是防止多代理失控（Anthropic 自报 15× 聊天 token）并让委派决策可证伪。当前子代理继承父模型/effort，`pending` 并发最多 8、嵌套深度 3；子代理自己的长轨迹不进入父上下文（这是节省点），但父会话仍承担其回传与唤醒轮次。加预算/告警可在长任务中阻止无底洞式重试；第 25 轮已修复 >20,000 字符事件截断的通知诚实性（见上表与 `runtime.py:_notify_parent`），避免“以为全文可回读”的隐性失败；预算与分段报告约定仍待落地。
 - **质量风险**：中。硬预算可能截断合法长任务；应先做软告警/可见预算，再考虑强制上限与返工。
 - **仓库触点**：`runtime.py:_notify_parent`（5864-5972，尤其 `output[:20_000]` 与 4,000 字符摘要）、`spawn_agent`（6037+）、`assignments.py`、`session_stats.py`、`eval_suite.py` 的 `per_run`/usage 聚合、`agent.completed` 事件。
 - **护栏/测试**：子代理 token 归因不能丢失、不能重复计入父会话；mock provider 不计真实成本；预算/超限应发事件/状态而非丢结果；修复事件存储（可按 `max_stored_tool_chars` 或外置文件保存完整输出并给出可读指针），同步更新提示文案与测试；保持父会话对子代理输出的 untrusted 声明与信封（B8 回归：17 passed 既有）。
@@ -231,7 +233,7 @@
 
 #### P2-1 内置工具渐进披露 / 会话级工具 profile
 
-- **预期节省**：当前 44 工具固定 schema 5,185 估算 token/请求，是固定前缀最大项；如果按会话模式/任务类型稳定减到 15–25 个工具，按比例约省 2,000–3,500 估算 token/请求（固定前缀从 9.7k 降到约 6–7k 量级；具体需按实际工具集重测）。但在 Anthropic 已缓存固定前缀时，后续轮次等效成本约 0.1×；对无缓存/缓存失效的 DeepSeek 未命中或 OpenAI 冷启动价值更大。MCP 已通过 `mcp_list`/`mcp_call` 做到名称列表+按需加载（`runtime.py:637` 附近），可作为内置工具参考。
+- **预期节省**：当前 44 工具固定 schema 5,185 估算 token/请求，是固定前缀最大项；如果按会话模式/任务类型稳定减到 15–25 个工具，按比例约省 2,000–3,500 估算 token/请求（固定前缀从当前约 10.2k 降到约 7–8k 量级；具体需按实际工具集重测）。但在 Anthropic 已缓存固定前缀时，后续轮次等效成本约 0.1×；对无缓存/缓存失效的 DeepSeek 未命中或 OpenAI 冷启动价值更大。MCP 已通过 `mcp_list`/`mcp_call` 做到名称列表+按需加载（`runtime.py:637` 附近），可作为内置工具参考。
 - **质量风险**：中-高。证据显示工具检索/动态切换可能增加一轮选择、漏触发或改变工具集合打断前缀缓存（Anthropic 文档与 Claude Code 缓存文档都强调工具定义变化会失效缓存）；[Anthropic Advanced tool use](https://www.anthropic.com/engineering/advanced-tool-use) 的按需发现主要针对 55k–134k token 级的大目录，本仓库 5.2k 小目录不能直接外推大收益。
 - **仓库触点**：`tools/registry.py`、`tools/__init__.py`、`tool_ir.py`、`runtime.py` 工具集构建（`READ_ONLY_TOOLS` 已有只读子代理子集）、`prompt_guidance.py` 工具使用说明；如做渐进披露需新增稳定工具 profile/延迟定义机制，并保持 `tool_ir` 契约。
 - **护栏/测试**：先做离线 profile 测量与 mock 工具选择回归；工具 profile 在同一会话内**不变**，不因 MCP 连接/权限变化动态改工具列表；保留 `strict`/schema 根约束与未知工具提示；真实 A/B 必须看成功率与额外轮次，不只看 schema 字节。
@@ -292,9 +294,9 @@
 
 ### 5.4 本仓库特有的已知风险/缺口
 
-1. `runtime.py:5925` 子代理事件 `output` 截到 20,000 字符，但回传摘要说“完整内容见事件”；>20k 时不可回读全文，需修复或更改文案。事件备注称原始完整输出未截断，但代码确实截了。
+1. ~~`runtime.py:5925` 子代理事件 `output` 截到 20,000 字符，但回传摘要说“完整内容见事件”；>20k 时不可回读全文，需修复或更改文案。事件备注称原始完整输出未截断，但代码确实截了。~~ **已在第 25 轮修复**：事件记录 `output_chars`/`output_truncated`；父通知在超过 20,000 字符时明确“仅保存前 20,000 字符，其余未保存”，并提示分段发送或落盘（`runtime.py:_notify_parent`、`tests/test_round25_child_output_honesty.py`；见 `docs/backlog.md` 与 `docs/token-budget.md` 第二十五轮）。
 2. 图片 token 仍按路径文本估算（`context.py:868-881`、`runtime.py:2005-2013`），多模态可能低估并延迟压缩。
-3. `docs/token-budget.md` 的 guidance/system 数字有轻微滞后（4,461/4,654 vs 当前复测 4,349/4,543）；不应把旧值当精确账单。
+3. ~~`docs/token-budget.md` 的 guidance/system 数字有轻微滞后（4,461/4,654 vs 当前复测 4,349/4,543）；不应把旧值当精确账单。~~ **已对齐**：`docs/token-budget.md` 的 2026-12-22 当前实测已记为 guidance 4,780 / system 4,973（19,104 / 19,864 字符）；本报告 2.1 为第 25 轮快照（4,349 / 4,543）。
 4. `docs/eval-suite.md:129-135`：12 题真实基线未重跑，且 D3 10% 门控未实现；任何优化结论在真实模型基线完成前只能算“方向性”。
 5. `prewarm` 默认开启且全供应商、全部最近会话生效；需真实使用数据验证 ROI，特别是 DeepSeek 自动缓存/OpenAI 长 TTL 与用户离开场景。
 6. `docs/round3-efficiency-quality-report.md` 末尾列出残余：runtime 图片估算、schema token 仍在工具描述侧等；本轮补充了量化：描述文字并非 schema 大头（结构约 3,295 / 5,185）。

@@ -60,7 +60,7 @@ from .providers.router import (
 )
 from .questions import QuestionManager
 from .queue import QueueError, QueueRegistry
-from .session_stats import format_tokens
+from .session_stats import collect_session_stats, format_tokens
 from .store import EventStore, is_terminal_run_status, repair_tool_call_pairs, utc_now
 from .summary_memory import (
     SUMMARY_MAX_CHARS,
@@ -490,6 +490,20 @@ def _elapsed_ms(started_at: Any, ended_at: Any = None) -> int:
     return max(0, int((ended - started).total_seconds() * 1000))
 
 
+def _generation_ms(first_at: float | None, last_at: float | None) -> int:
+    """Measured output phase, from the first output token to the last one.
+
+    Both timestamps come from the monotonic event loop clock, so queue/TTFT
+    delay before the first token and tool execution between model calls are
+    excluded.  A single-chunk/non-streamed response yields 0: it has no
+    measurable generation interval and must not fall back to whole-run time.
+    """
+
+    if first_at is None or last_at is None or last_at <= first_at:
+        return 0
+    return max(0, int((last_at - first_at) * 1000))
+
+
 def _format_agent_roster(agents: list[dict[str, Any]], *, is_child: bool) -> str:
     status_label = {"running": "running", "idle": "idle"}
     child_lines = [
@@ -888,6 +902,9 @@ class Runtime:
         self._token_stats: dict[str, tuple[int, int, int]] = {}
         # provider 消息的增量投影：事件只追加，新事件映射后拼到缓存尾部。
         self._provider_cache: dict[str, dict[str, Any]] = {}
+        # 压缩后的 provider 增量投影：锚定到当前 context.compacted 标记的
+        # replay 点；与 _provider_cache 分开，标记变化/手动压缩时自然失效。
+        self._compacted_provider_cache: dict[str, dict[str, Any]] = {}
         # 系统提示里的技能/MCP 清单只在会话首次与上下文重建时更新；
         # 中途安装技能或改 MCP 不重写 system（保住前缀缓存），只在尾部通知。
         self._prompt_freeze: dict[str, dict[str, Any]] = {}
@@ -954,6 +971,44 @@ class Runtime:
             return mode
         return str(session.get("mode") or "approval")
 
+    @staticmethod
+    def _contains_untrusted_content(text: Any) -> bool:
+        return isinstance(text, str) and UNTRUSTED_PREFIX in text
+
+    def _mark_untrusted_received(self, session_id: str, text: Any) -> None:
+        """Remember that a subagent consumed untrusted content.
+
+        The marker is consumed when that subagent reports to its parent (or
+        sends a direct message), so an injected envelope or a tool result whose
+        envelope is not at byte zero still propagates taint.
+        """
+
+        if not self._contains_untrusted_content(text):
+            return
+        try:
+            session = self.store.get_session(session_id)
+        except Exception:
+            return
+        if session and session.get("parent_session_id"):
+            self._untrusted_output_sessions.add(session_id)
+
+    def _prepare_agent_payload(
+        self, from_session_id: str, message: str,
+    ) -> tuple[str, bool]:
+        """Wrap agent-to-agent text when its sender or content is untrusted."""
+
+        untrusted = (
+            from_session_id in self._untrusted_output_sessions
+            or self._contains_untrusted_content(message)
+        )
+        if not untrusted:
+            return message, False
+        if message.startswith(UNTRUSTED_PREFIX) and message.endswith(
+            UNTRUSTED_SUFFIX
+        ):
+            return message, True
+        return wrap_untrusted(message), True
+
     async def _wake_or_inject(
         self,
         session_id: str,
@@ -971,6 +1026,7 @@ class Runtime:
         报错。这里统一兜底：先查一次，失败再查一次，仍未抢到就排队。
         """
 
+        self._mark_untrusted_received(session_id, text)
         session = self.store.get_session(session_id) or {}
         if self.store.active_run(session_id) is not None:
             self._queue_injection(session_id, text, source=source)
@@ -1000,6 +1056,7 @@ class Runtime:
         queued 事件 + delivered 标记构成恢复账本：启动对账把「已入队未投递」的
         注入放回内存队列，下轮工具调用照常送达。
         """
+        self._mark_untrusted_received(session_id, text)
         injection_id = new_id("inj")
         self._pending_injections.setdefault(session_id, []).append(text)
         self._pending_injection_ids.setdefault(session_id, []).append(injection_id)
@@ -1055,6 +1112,7 @@ class Runtime:
                 continue
             self._pending_injections.setdefault(session_id, []).append(str(text or ""))
             self._pending_injection_ids.setdefault(session_id, []).append(injection_id)
+            self._mark_untrusted_received(session_id, text)
             known_ids.add(injection_id)
             restored += 1
         return restored
@@ -1211,6 +1269,95 @@ class Runtime:
             return combined
         return repair_tool_call_pairs(combined)
 
+    def _compacted_provider_history(
+        self,
+        session_id: str,
+        *,
+        after_seq: int,
+        marker_id: str,
+        prepend_event_id: str | None = None,
+    ) -> list[dict[str, Any]]:
+        """Incrementally build provider history after a compaction marker.
+
+        Mirrors ``_provider_history`` but anchors at the marker's replay point.
+        Cached raw items keep their identity so the outer history projection
+        can reuse already-mapped messages after compaction as well.
+        """
+
+        after = max(0, int(after_seq or 0))
+        anchor = (str(marker_id or ""), after)
+        cache = self._compacted_provider_cache.get(session_id)
+        if (
+            cache is None
+            or cache.get("anchor") != anchor
+            or int(cache.get("seq") or 0) < after
+        ):
+            cache = None
+        old_prepend_item = None
+        if (
+            cache is not None
+            and prepend_event_id
+            and cache.get("prepend_event_id") == prepend_event_id
+        ):
+            old_prepend_item = cache.get("prepend_item")
+        if cache is None:
+            items, last_seq = self.store.provider_messages_since(
+                session_id,
+                after,
+                include_reminders=True,
+                include_tool_meta=True,
+            )
+            combined = list(items)
+            has_tool_calls = any(
+                item.get("role") == "assistant" and bool(item.get("tool_calls"))
+                for item in combined
+            )
+        else:
+            items, last_seq = self.store.provider_messages_since(
+                session_id,
+                int(cache.get("seq") or 0),
+                include_reminders=True,
+                include_tool_meta=True,
+            )
+            combined = [*cache.get("items", []), *items]
+            has_tool_calls = bool(cache.get("has_tool_calls")) or any(
+                item.get("role") == "assistant" and bool(item.get("tool_calls"))
+                for item in items
+            )
+        last_seq = int(last_seq)
+        cache = {
+            "anchor": anchor,
+            "seq": last_seq,
+            "items": combined,
+            "has_tool_calls": has_tool_calls,
+        }
+        final: list[dict[str, Any]] = combined
+        if prepend_event_id:
+            active_item = (
+                old_prepend_item
+                if old_prepend_item is not None
+                else self._provider_user_item(
+                    self.store.event_by_id(str(prepend_event_id))
+                )
+            )
+            has_newer_user = any(
+                item.get("role") == "user"
+                and not str(item.get("content") or "").startswith(
+                    CONTEXT_REMINDER_MARKER
+                )
+                for item in combined
+            )
+            if active_item is not None and not has_newer_user:
+                # Keep the exact dict object across turns so the outer
+                # history-cache prefix comparison can reuse this message.
+                final = [active_item, *combined]
+                cache["prepend_event_id"] = prepend_event_id
+                cache["prepend_item"] = active_item
+        self._compacted_provider_cache[session_id] = cache
+        if not has_tool_calls:
+            return final
+        return repair_tool_call_pairs(final)
+
     COMPACTION_SUMMARY_CHARS = SUMMARY_MAX_CHARS
 
     def _latest_compaction(self, session_id: str) -> dict[str, Any] | None:
@@ -1360,20 +1507,68 @@ class Runtime:
     ) -> str:
         """Raw user texts in the new delta, used only for retraction hints."""
 
-        delta = cls._compaction_delta_events(
+        return cls._real_user_texts(
             events,
             previous_replay_after_seq=int(previous_replay_after_seq or 0),
             boundary_seq=boundary_seq,
         )
+
+    @classmethod
+    def _real_user_texts(
+        cls,
+        events: list[dict[str, Any]],
+        *,
+        previous_replay_after_seq: int | None,
+        boundary_seq: int | None = None,
+        include_kept: bool = False,
+    ) -> str:
+        """Real human user texts not yet covered by the prior summary.
+
+        Synthetic/injected/command-result messages are never authority for
+        retracting a stored constraint.  With ``include_kept`` the still-replayed
+        recent user turns are included too, so a legitimate retraction in the
+        active turn is visible to the rewrite guard.
+        """
+
+        low = max(0, int(previous_replay_after_seq or 0))
         texts: list[str] = []
-        for event in delta:
+        for event in events:
             if event.get("type") != "user.message":
                 continue
+            seq = event.get("seq")
+            if isinstance(seq, int):
+                if seq <= low:
+                    continue
+                if (
+                    not include_kept
+                    and boundary_seq is not None
+                    and seq >= boundary_seq
+                ):
+                    continue
             data = event.get("data")
             text = data.get("text") if isinstance(data, dict) else None
+            if isinstance(data, dict) and (
+                data.get("synthetic")
+                or data.get("injection")
+                or data.get("command_result")
+            ):
+                continue
             if isinstance(text, str) and text.strip():
                 texts.append(text)
         return "\n".join(texts)
+
+    @classmethod
+    def _retraction_user_text(
+        cls,
+        events: list[dict[str, Any]],
+        *,
+        previous_replay_after_seq: int | None,
+    ) -> str:
+        return cls._real_user_texts(
+            events,
+            previous_replay_after_seq=previous_replay_after_seq,
+            include_kept=True,
+        )
 
     def _persistent_stretch_anchor(self, session_id: str) -> datetime | None:
         """Earliest run in the current continuous persistent-mode stretch."""
@@ -1456,8 +1651,11 @@ class Runtime:
         )
         if cleaned is None:
             return None
+        guard_user_text = user_delta
+        if active_user and active_user not in guard_user_text:
+            guard_user_text = f"{guard_user_text}\n{active_user}".strip()
         if previous_summary and rewrite_drops_constraints(
-            previous_summary, cleaned, digest, user_text=user_delta,
+            previous_summary, cleaned, digest, user_text=guard_user_text,
         ):
             return None
         return cleaned
@@ -1575,10 +1773,9 @@ class Runtime:
             previous_replay_after_seq=previous_replay_after_seq,
             boundary_seq=boundary_seq,
         )
-        user_delta = self._delta_user_text(
+        user_delta = self._retraction_user_text(
             events,
             previous_replay_after_seq=previous_replay_after_seq,
-            boundary_seq=boundary_seq,
         )
         if not digest:
             self._publish_compaction_event(session_id, "context.compaction_finished", {
@@ -1902,39 +2099,23 @@ class Runtime:
                     history = result.messages
         if history is None:
             if compaction_summary and compaction_seq:
+                prepend_event_id: str | None = None
                 if compaction_data.get("summary_mode") == "model":
                     # Model-maintained summary: all old trajectory (including
                     # the current turn's tool loop) is dropped.  Only events
                     # after the compaction marker replay; the active user turn
                     # is reinserted verbatim until a newer user turn arrives.
-                    history, _ = self.store.provider_messages_since(
-                        session_id,
-                        replay_after_seq,
-                        include_reminders=True,
-                        include_tool_meta=True,
+                    prepend_event_id = (
+                        str(compaction_data.get("active_user_event_id") or "")
+                        or None
                     )
-                    has_newer_user = any(
-                        item.get("role") == "user"
-                        and not str(item.get("content") or "").startswith(
-                            CONTEXT_REMINDER_MARKER
-                        )
-                        for item in history
-                    )
-                    if not has_newer_user:
-                        active_item = self._provider_user_item(
-                            self.store.event_by_id(
-                                str(compaction_data.get("active_user_event_id") or "")
-                            )
-                        )
-                        if active_item is not None:
-                            history = [active_item, *history]
-                else:
-                    history, _ = self.store.provider_messages_since(
-                        session_id,
-                        replay_after_seq,
-                        include_reminders=True,
-                        include_tool_meta=True,
-                    )
+                history = self._compacted_provider_history(
+                    session_id,
+                    after_seq=replay_after_seq,
+                    marker_id=str(latest_compaction.get("id") or ""),
+                    prepend_event_id=prepend_event_id,
+                )
+                history_already_repaired = True
             else:
                 history = self._provider_history(session_id)
                 history_already_repaired = True
@@ -1986,8 +2167,7 @@ class Runtime:
                 image_boundary = len(history)
         reuse = 0
         if (
-            history_already_repaired
-            and cached is not None
+            cached is not None
             and cached.get("clip_limit") == clip_limit
             and old_items is not None
             and isinstance(cached.get("messages"), list)
@@ -2026,7 +2206,7 @@ class Runtime:
             "model": model,
             "summary": self._last_compaction_summaries.get(session_id),
             "limit": limit,
-            "items": history if history_already_repaired else None,
+            "items": history,
             "clip_limit": clip_limit,
             "compact_threshold": compact_threshold,
             "image_boundary": image_boundary,
@@ -2075,10 +2255,9 @@ class Runtime:
             previous_replay_after_seq=previous_replay_after_seq,
             boundary_seq=result.boundary_seq,
         )
-        user_delta = self._delta_user_text(
+        user_delta = self._retraction_user_text(
             events,
             previous_replay_after_seq=previous_replay_after_seq,
-            boundary_seq=result.boundary_seq,
         )
         deterministic = merge_summary_fallback(
             previous_summary,
@@ -2255,6 +2434,7 @@ class Runtime:
             "reason": "context_overflow",
         })
         self._history_cache.pop(session_id, None)
+        self._compacted_provider_cache.pop(session_id, None)
         return True
 
     async def start_run(
@@ -2277,6 +2457,7 @@ class Runtime:
     ) -> dict[str, Any]:
         if not text.strip():
             raise ValueError("message text is empty")
+        self._mark_untrusted_received(session_id, text)
         async with self._lock_for(session_id):
             return await self._start_run_locked(
                 session_id, text=text, model=model, effort=effort, mode=mode,
@@ -2798,6 +2979,8 @@ class Runtime:
         last_tool_signature: str | None = None
         repeat_count = 0
         last_finish_reason: str | None = None
+        output_first_at: float | None = None
+        output_last_at: float | None = None
         try:
             session = self.store.get_session(session_id) or {}
             workspace_value = session.get("workspace")
@@ -2920,6 +3103,8 @@ class Runtime:
                 # PRD §4/§13：轨迹里要保留"模型思考时长"。此前完全没记（审计 P0-4），
                 # 只在 UI 端由瞬时事件假装计时；这里按步骤落库真实耗时。
                 step_started = asyncio.get_running_loop().time()
+                output_first_at = None
+                output_last_at = None
                 for injection_id, injection in self._pop_injections(session_id):
                     self._append(session_id, "user.message", {
                         "message_id": new_id("msg"),
@@ -3184,6 +3369,16 @@ class Runtime:
                         raise
 
                 async for chunk in _tracked_stream():
+                    # 输出速度只量“首 token 到达 → 本步最后一个输出 token 到达”；
+                    # 之前的 TTFT/排队、之后的工具执行和步间等待都不计入。
+                    if (
+                        (chunk.type in {"text", "reasoning"} and chunk.text)
+                        or (chunk.type == "tool_call" and chunk.tool_call)
+                    ):
+                        output_at = asyncio.get_running_loop().time()
+                        if output_first_at is None:
+                            output_first_at = output_at
+                        output_last_at = output_at
                     if chunk.type == "text" and chunk.text:
                         current_text += chunk.text
                         self.bus.publish(session_id, {
@@ -3306,6 +3501,7 @@ class Runtime:
                 ]
 
                 last_finish_reason = finish_reason
+                generation_ms = _generation_ms(output_first_at, output_last_at)
                 if not tool_calls:
                     if (
                         not current_text
@@ -3326,6 +3522,7 @@ class Runtime:
                         "effort": effort,
                         "step": step,
                         "usage": step_usage,
+                        "generation_ms": generation_ms,
                         "thinking_ms": int((asyncio.get_running_loop().time() - step_started) * 1000),
                         # DeepSeek 官方：带 tools 的请求必须完整回传历史 reasoning_content（截断会 400）。
                         "reasoning": reasoning_summary or None,
@@ -3374,6 +3571,7 @@ class Runtime:
                         "effort": effort,
                         "step": step,
                         "usage": step_usage,
+                        "generation_ms": generation_ms,
                         "thinking_ms": int((asyncio.get_running_loop().time() - step_started) * 1000),
                         "reasoning": reasoning_summary or None,
                         "reasoning_tokens": step_reasoning_tokens,
@@ -3398,6 +3596,7 @@ class Runtime:
                     "effort": effort,
                     "step": step,
                     "usage": step_usage,
+                    "generation_ms": generation_ms,
                     "thinking_ms": int((asyncio.get_running_loop().time() - step_started) * 1000),
                     "reasoning": reasoning_summary or None,
                     "reasoning_tokens": step_reasoning_tokens,
@@ -3614,6 +3813,7 @@ class Runtime:
                     "model": model,
                     "effort": effort,
                     "step": step,
+                    "generation_ms": _generation_ms(output_first_at, output_last_at),
                     "interrupted": True,
                 })
             self._append(session_id, "run.cancelled", {"run_id": run_id})
@@ -3824,12 +4024,15 @@ class Runtime:
 
     @staticmethod
     def _read_cache_target(workspace: Path, path_value: str) -> Path:
-        target = Path(path_value).expanduser()
+        try:
+            target = Path(path_value).expanduser()
+        except (OSError, RuntimeError, ValueError, TypeError):
+            target = Path(path_value)
         if not target.is_absolute():
             target = workspace / target
         try:
             return target.resolve()
-        except OSError:
+        except (OSError, RuntimeError, ValueError):
             return target.absolute()
 
     @staticmethod
@@ -3863,13 +4066,18 @@ class Runtime:
         path = args.get("path")
         if not isinstance(path, str) or not path.strip():
             return None, None
-        if target is None:
-            target = self._read_cache_target(workspace, path)
+        try:
+            if target is None:
+                target = self._read_cache_target(workspace, path)
+            offset = int(args.get("offset") or 0)
+            limit = int(args.get("limit") or 0)
+        except (OSError, RuntimeError, ValueError, TypeError):
+            return None, None
         try:
             stat = target.stat()
         except OSError:
             return None, None
-        key = (str(workspace), str(target), int(args.get("offset") or 0), int(args.get("limit") or 0))
+        key = (str(workspace), str(target), offset, limit)
         entry = self._read_cache.get(key)
         if entry is None:
             return None, stat
@@ -3907,14 +4115,19 @@ class Runtime:
         path = args.get("path")
         if not isinstance(path, str) or not path.strip():
             return
-        if target is None:
-            target = self._read_cache_target(workspace, path)
+        try:
+            if target is None:
+                target = self._read_cache_target(workspace, path)
+            offset = int(args.get("offset") or 0)
+            limit = int(args.get("limit") or 0)
+        except (OSError, RuntimeError, ValueError, TypeError):
+            return
         if stat is None:
             try:
                 stat = target.stat()
             except OSError:
                 return
-        key = (str(workspace), str(target), int(args.get("offset") or 0), int(args.get("limit") or 0))
+        key = (str(workspace), str(target), offset, limit)
         self._read_cache.pop(key, None)
         self._read_cache[key] = (self._read_cache_stamp(stat), result)
         while len(self._read_cache) > _READ_CACHE_MAX_ENTRIES:
@@ -4414,7 +4627,6 @@ class Runtime:
                 workspace_resolved=True,
             )
             allowed, detail = decision
-            approved_scope = getattr(decision, "scope", None)
             if not allowed:
                 result = ToolResult(f"用户未允许该工具调用（{detail}）。", is_error=True)
             else:
@@ -4422,26 +4634,16 @@ class Runtime:
                 if name == "read_file":
                     raw_path = parsed.get("path")
                     if isinstance(raw_path, str) and raw_path.strip():
-                        reusable = (
-                            getattr(approved_scope, "scope_type", None) == "file_path"
-                            and bool(getattr(approved_scope, "rememberable", False))
-                            and not getattr(approved_scope, "reason", "")
-                        )
-                        if reusable:
-                            # _file_scope already checked every component for
-                            # symlinks and rejected ``..`` / directories, so its
-                            # lexical target is the canonical resolved path.
-                            scope_value = getattr(approved_scope, "scope", "")
-                            if isinstance(scope_value, str) and scope_value:
-                                pre_resolved = Path(scope_value)
-                        if pre_resolved is None:
-                            try:
-                                candidate = Path(raw_path).expanduser()
-                                if not candidate.is_absolute():
-                                    candidate = workspace / candidate
-                                pre_resolved = candidate.resolve()
-                            except (OSError, RuntimeError, ValueError):
-                                pre_resolved = None
+                        # Approval may have waited a long time; never execute
+                        # against a path canonicalised before that wait.  The
+                        # file tool also re-validates the opened target.
+                        try:
+                            candidate = Path(raw_path).expanduser()
+                            if not candidate.is_absolute():
+                                candidate = workspace / candidate
+                            pre_resolved = candidate.resolve()
+                        except (OSError, RuntimeError, ValueError):
+                            pre_resolved = None
                 observed_stat: Any = None
                 if name == "read_file":
                     cached, observed_stat = self._cached_read_checked(
@@ -4450,6 +4652,14 @@ class Runtime:
                 if name == "read_file" and cached is not None:
                     result = cached
                 else:
+                    questions = self.questions
+                    if (
+                        name == "ask_user"
+                        and self._agents_root_id(session_id) != session_id
+                    ):
+                        # Subagents escalate through send_agent_message(parent);
+                        # they have no direct user channel.
+                        questions = None
                     ctx = ToolContext(
                         session_id=session_id,
                         run_id=run_id,
@@ -4457,7 +4667,7 @@ class Runtime:
                         store=self.store,
                         mode=mode,
                         tool_call_id=call_id,
-                        questions=self.questions,
+                        questions=questions,
                         runtime=self,
                         data_dir=self.settings.data_dir,
                         workspace_resolved=True,
@@ -4499,17 +4709,7 @@ class Runtime:
                 shell_data.update({"run_id": run_id, "tool_call_id": call_id})
                 self._append(session_id, shell_event["type"], shell_data)
 
-        if (
-            isinstance(result.content, str)
-            and result.content.startswith(UNTRUSTED_PREFIX)
-            and session_id not in self._untrusted_output_sessions
-        ):
-            try:
-                owner = self.store.get_session(session_id)
-                if owner and owner.get("parent_session_id"):
-                    self._untrusted_output_sessions.add(session_id)
-            except Exception:
-                pass
+        self._mark_untrusted_received(session_id, result.content)
         stored_content = result.content
         original_chars = len(stored_content)
         externalized: dict[str, Any] | None = None
@@ -4768,18 +4968,19 @@ class Runtime:
             return
         percent = min(1.0, prompt_tokens / limit) if limit else 0.0
         completion_tokens = int(usage.get("completion_tokens") or 0)
-        cached_tokens = int(
-            (usage.get("prompt_tokens_details") or {}).get("cached_tokens")
-            or usage.get("prompt_cache_hit_tokens")
-            or 0
-        )
         reasoning_tokens = int(
             (usage.get("completion_tokens_details") or {}).get("reasoning_tokens") or 0
         )
-        cache_hit_rate = round(cached_tokens / prompt_tokens, 4) if prompt_tokens else 0.0
-        tokens_per_second = (
-            round(completion_tokens / (duration_ms / 1000), 2)
-            if duration_ms > 0 else 0.0
+        # Context.updated 是上下文详情展示的最新快照；这里的“平均”统计属于
+        # 整个会话：
+        # - cache_hit_rate = 当前会话累计 cached_tokens / 累计 prompt_tokens；
+        # - tokens_per_second = 各步“首 token（含思考）→末 token”输出 token
+        #   （含 reasoning/thinking）/ 生成耗时之和，不含 TTFT/排队与工具执行时间。
+        session_stats = collect_session_stats(
+            self.store.all_events(session_id),
+            model_contexts=self.model_contexts,
+            compact_threshold=self.settings.compact_threshold,
+            session_model=model,
         )
         self._append(session_id, "context.updated", {
             "model": model,
@@ -4790,9 +4991,11 @@ class Runtime:
             "compaction_required": percent >= self.settings.compact_threshold,
             "completion_tokens": completion_tokens,
             "reasoning_tokens": reasoning_tokens,
-            "cached_tokens": cached_tokens,
-            "cache_hit_rate": cache_hit_rate,
-            "tokens_per_second": tokens_per_second,
+            "cached_tokens": session_stats["cached_tokens"],
+            "input_tokens": session_stats["input_tokens"],
+            "cache_hit_rate": session_stats["cache_hit_rate"],
+            "generation_ms": session_stats["generation_ms"],
+            "tokens_per_second": session_stats["tokens_per_second"],
             "duration_ms": duration_ms,
             "cost": usage.get("cost", 0),
         })
@@ -5534,6 +5737,7 @@ class Runtime:
                 break
             except MediaError as exc:
                 fail_item(queued, exc)
+        self._mark_untrusted_received(session_id, queued.text)
         session = self.store.get_session(session_id)
         workspace = (
             Path(str(session.get("workspace"))).expanduser()
@@ -6581,6 +6785,10 @@ class Runtime:
             raise KeyError(from_session_id)
         if not message.strip():
             raise ValueError("消息不能为空")
+        delivery_message, untrusted = self._prepare_agent_payload(
+            from_session_id, message,
+        )
+        untrusted_note = {"untrusted": True} if untrusted else {}
         if from_session_id != root_id and target in {"parent", root_id}:
             recipient_session = self.store.get_session(root_id)
             if recipient_session is None:
@@ -6591,8 +6799,12 @@ class Runtime:
                 "to": "parent",
                 "kind": kind,
                 "message": message,
+                **untrusted_note,
             })
-            text = f"[子代理「{from_session.get('agent_name') or from_session_id}」消息]\n{message}"
+            text = (
+                f"[子代理「{from_session.get('agent_name') or from_session_id}」消息]\n"
+                f"{delivery_message}"
+            )
             if self.store.active_run(root_id) is not None:
                 self.enqueue_message(root_id, text=text, mode=self._continuation_mode(root_id))
                 return {"status": "queued", "target": "parent"}
@@ -6620,14 +6832,15 @@ class Runtime:
             "to_id": child["id"],
             "kind": kind,
             "message": message,
+            **untrusted_note,
         })
         if self.store.active_run(child["id"]) is not None:
-            self._queue_injection(child["id"], message, source="agent-message")
+            self._queue_injection(child["id"], delivery_message, source="agent-message")
             return {"status": "queued", "target": child["id"], "name": child.get("agent_name")}
         try:
             await self.start_run(
                 child["id"],
-                text=message,
+                text=delivery_message,
                 model=child.get("model"),
                 effort=child.get("effort"),
                 mode=self._continuation_mode(child["id"]),
@@ -6635,7 +6848,7 @@ class Runtime:
             )
         except ActiveRunError:
             # 同父分支：抢占失败时进入注入账本，下轮工具调用照常送达（审计 M8）。
-            self._queue_injection(child["id"], message, source="agent-message")
+            self._queue_injection(child["id"], delivery_message, source="agent-message")
             return {"status": "queued", "target": child["id"], "name": child.get("agent_name")}
         return {"status": "woken", "target": child["id"], "name": child.get("agent_name")}
 
@@ -6643,11 +6856,15 @@ class Runtime:
         root_id, from_session = self._agents_root(from_session_id)
         if from_session is None:
             raise KeyError(from_session_id)
+        delivery_message, untrusted = self._prepare_agent_payload(
+            from_session_id, message,
+        )
+        untrusted_note = {"untrusted": True} if untrusted else {}
         count = 0
         delivered_to_parent = False
         if from_session_id != root_id:
             # PRD §7：@all 是公共消息，主代理同样要看到（运行中注入下一轮，否则唤醒）。
-            await self._wake_or_inject(root_id, message, source="agent-broadcast")
+            await self._wake_or_inject(root_id, delivery_message, source="agent-broadcast")
             delivered_to_parent = True
         for child in self.store.list_children(root_id):
             if child.get("agent_status") not in {"running", "idle"}:
@@ -6656,7 +6873,7 @@ class Runtime:
                 continue
             # PRD §7：不在运行的子代理收到公共消息时唤醒，而不是跳过；
             # 抢占失败落进注入账本，count 仍然算送达。
-            await self._wake_or_inject(child["id"], message, source="agent-broadcast")
+            await self._wake_or_inject(child["id"], delivery_message, source="agent-broadcast")
             count += 1
         self._append(root_id, "agent.broadcast", {
             "from_agent": from_session.get("agent_name") or "main",
@@ -6664,6 +6881,7 @@ class Runtime:
             "count": count,
             # 父代理是否也被唤醒：count 只统计子代理，排障时需要区分。
             "parent_woken": delivered_to_parent,
+            **untrusted_note,
         })
         return count
 

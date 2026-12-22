@@ -65,6 +65,10 @@ def _normalize_items(value: Any) -> list[str]:
 class Experience:
     entries: list[str] = None  # type: ignore[assignment]
     updated_at: str = ""
+    # Entries removed from earlier snapshots that are still absent.  Kept in
+    # the event payload (and propagated by reminder_section) so the "removed"
+    # supersede notice persists while an old snapshot may still be present.
+    removed: tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
         if self.entries is None:
@@ -79,7 +83,13 @@ class Experience:
         return not self.entries
 
     def as_event_data(self) -> dict[str, Any]:
-        return {"entries": list(self.entries), "updated_at": self.updated_at}
+        data: dict[str, Any] = {
+            "entries": list(self.entries),
+            "updated_at": self.updated_at,
+        }
+        if self.removed:
+            data["removed"] = list(self.removed)
+        return data
 
 
 def from_event(event: dict[str, Any] | None) -> Experience:
@@ -89,16 +99,41 @@ def from_event(event: dict[str, Any] | None) -> Experience:
     data = event.get("data")
     if not isinstance(data, dict):
         return Experience()
+    raw_removed = data.get("removed")
+    removed: list[str] = []
+    if isinstance(raw_removed, list):
+        for item in raw_removed:
+            if isinstance(item, str) and item and item not in removed:
+                removed.append(item)
     return Experience(
         entries=list(data.get("entries") or []),
         updated_at=str(data.get("updated_at") or ""),
+        removed=tuple(removed),
     )
 
 
 def replace(current: Experience, entries: Any, *, updated_at: str = "") -> Experience:
     """Full replacement: the model must keep/drop/merge entries explicitly."""
     items = _normalize_items(entries)
-    return Experience(entries=items, updated_at=updated_at or current.updated_at)
+    removed: list[str] = []
+    for item in (*current.removed, *current.entries):
+        if item not in items and item not in removed:
+            removed.append(item)
+    if len(removed) > EXPERIENCE_MAX_ITEMS:
+        removed = removed[-EXPERIENCE_MAX_ITEMS:]
+    bounded: list[str] = []
+    total = 0
+    for item in reversed(removed):
+        if total + len(item) > EXPERIENCE_LIMIT:
+            break
+        bounded.append(item)
+        total += len(item)
+    removed = list(reversed(bounded))
+    return Experience(
+        entries=items,
+        updated_at=updated_at or current.updated_at,
+        removed=tuple(removed),
+    )
 
 
 def reminder_section(experience: Experience, previous: Experience | None) -> str:
@@ -106,30 +141,41 @@ def reminder_section(experience: Experience, previous: Experience | None) -> str
 
     Unchanged blocks stay byte-identical; only a real change gets a marker.
     """
+    removed: list[str] = [
+        item
+        for item in experience.removed
+        if item not in experience.entries
+    ]
+    if previous is not None:
+        for item in (*previous.removed, *previous.entries):
+            if item not in experience.entries and item not in removed:
+                removed.append(item)
+    if tuple(removed) != experience.removed:
+        # Keep the sticky state on the object the runtime stores for the next
+        # turn, even when the event payload predates the removed marker.
+        experience.removed = tuple(removed)
     if experience.is_empty():
-        if previous is not None and not previous.is_empty():
-            return (
-                "## Session experience (just updated — this tail notice supersedes "
-                "earlier experience and any frozen system-prompt snapshot)\n"
-                "- (all entries cleared — supersedes earlier)"
-            )
-        return ""
+        if not experience.removed:
+            return ""
+        return (
+            "## Session experience (just updated — this tail notice supersedes "
+            "earlier experience and any frozen system-prompt snapshot)\n"
+            "- (all entries cleared — supersedes earlier)"
+        )
     changed = previous is None or previous.entries != experience.entries
     header = "## Session experience (dynamically maintained by the model; rewrite, merge, and delete stale entries)"
     if previous is not None and changed:
         header += " (just updated)"
     lines = [header]
-    if previous is not None and changed:
+    if experience.removed or (previous is not None and changed):
         lines.append(
             "This tail notice supersedes earlier experience, including any snapshot "
             "merged into the system prompt."
         )
     lines.extend(f"- {item}" for item in experience.entries)
-    if previous is not None and changed:
-        removed = [item for item in previous.entries if item not in experience.entries]
-        if removed:
-            lines.append("Removed (no longer applies):")
-            lines.extend(f"- {item}" for item in removed)
+    if experience.removed:
+        lines.append("Removed (no longer applies):")
+        lines.extend(f"- {item}" for item in experience.removed)
     return "\n".join(lines)
 
 

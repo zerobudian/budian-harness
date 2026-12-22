@@ -82,7 +82,7 @@ async def _run_read(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, path: str,
 
 
 @pytest.mark.asyncio
-async def test_safe_read_reuses_permission_scope_without_second_resolve(
+async def test_safe_read_resolves_path_at_execution(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     workspace = tmp_path / "ws"
@@ -94,7 +94,9 @@ async def test_safe_read_reuses_permission_scope_without_second_resolve(
     )
     tool_result = next(event for event in events if event["type"] == "tool.result")
     assert "hello" in str(tool_result["data"]["content"])
-    assert not any(call.endswith("note.txt") for call in resolve_calls), resolve_calls
+    # The approval scope is not a trusted pre-resolved path: read_file resolves
+    # the caller's raw argument again when the tool actually executes.
+    assert any(call.endswith("note.txt") for call in resolve_calls), resolve_calls
 
 
 @pytest.mark.asyncio

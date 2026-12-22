@@ -47,14 +47,46 @@ def _image_parts(value: Any) -> list[dict[str, Any]]:
 
 _RETRYABLE_CHAT_ERROR_MARKERS = (
     "rate_limit",
+    "rate limit",
+    "too many requests",
     "overloaded",
     "server_error",
     "internal_error",
     "api_error",
     "timeout",
+    "timed out",
     "temporar",
     "unavailable",
 )
+
+# Labels that carry no actionable classification beyond "something failed";
+# free-text message markers may still classify these payloads.
+_NON_INFORMATIVE_ERROR_LABELS = frozenset({
+    "",
+    "error",
+    "unknown",
+    "none",
+    "null",
+    "generic",
+    "failure",
+    "failed",
+})
+
+
+def _http_status_value(value: Any) -> int | None:
+    """Parse numeric/string HTTP status codes (``502`` / ``"503"``)."""
+
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, (int, float)):
+        if isinstance(value, float) and not value.is_integer():
+            return None
+        return int(value)
+    if isinstance(value, str):
+        text = value.strip()
+        if text.isdigit():
+            return int(text)
+    return None
 
 
 def _chat_error_is_retryable(error: Any, event: dict[str, Any]) -> bool:
@@ -63,6 +95,9 @@ def _chat_error_is_retryable(error: Any, event: dict[str, Any]) -> bool:
     HTTP 429/5xx responses are already retryable; error *events* delivered
     inside a 200 SSE stream must follow the same policy.  An explicit
     ``retryable`` flag always wins so gateways can override the heuristic.
+    Numeric/string HTTP status codes (``429``, ``"503"``) in ``status`` or
+    ``code`` are honoured, and free-text ``message`` markers are consulted
+    only when no informative error type/code is present.
     """
 
     nested = error if isinstance(error, dict) else {}
@@ -71,24 +106,62 @@ def _chat_error_is_retryable(error: Any, event: dict[str, Any]) -> bool:
         explicit = event.get("retryable")
     if isinstance(explicit, bool):
         return explicit
-    status = nested.get("status")
-    if status is None:
-        status = event.get("status")
-    if (
-        isinstance(status, int)
-        and not isinstance(status, bool)
-        and (status == 429 or status >= 500)
-    ):
+
+    http_statuses = [
+        parsed
+        for parsed in (
+            _http_status_value(value)
+            for value in (
+                nested.get("status"),
+                event.get("status"),
+                nested.get("code"),
+                event.get("code"),
+            )
+        )
+        if parsed is not None
+    ]
+    if any(status == 429 or status >= 500 for status in http_statuses):
         return True
+
     code = nested.get("code")
     if code is None:
         code = event.get("code")
     error_type = nested.get("type")
     if error_type is None:
         error_type = event.get("error_type")
-    error_text = error.strip() if isinstance(error, str) else ""
-    marker_text = f"{code or ''} {error_type or ''} {error_text}".lower()
-    return any(marker in marker_text for marker in _RETRYABLE_CHAT_ERROR_MARKERS)
+
+    label_text = " ".join(
+        value for value in (code, error_type) if isinstance(value, str)
+    ).lower()
+    if any(marker in label_text for marker in _RETRYABLE_CHAT_ERROR_MARKERS):
+        return True
+    if any(400 <= status < 500 for status in http_statuses):
+        return False
+    informative_labels = [
+        value.strip().lower()
+        for value in (code, error_type)
+        if isinstance(value, str)
+        and value.strip().lower() not in _NON_INFORMATIVE_ERROR_LABELS
+    ]
+    if informative_labels:
+        # An explicit non-retryable type/code (e.g. invalid_request_error,
+        # insufficient_quota) wins over loose message wording.
+        return False
+
+    message_parts: list[str] = []
+    if isinstance(error, str):
+        message_parts.append(error)
+    else:
+        for key in ("message", "detail"):
+            value = nested.get(key)
+            if isinstance(value, str):
+                message_parts.append(value)
+    for key in ("message", "detail"):
+        value = event.get(key)
+        if isinstance(value, str):
+            message_parts.append(value)
+    message_text = " ".join(message_parts).lower()
+    return any(marker in message_text for marker in _RETRYABLE_CHAT_ERROR_MARKERS)
 
 
 class OpenAIChatProvider:

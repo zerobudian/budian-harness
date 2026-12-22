@@ -62,7 +62,7 @@ You are in persistent mode, the highest reasoning tier, above Ultra. The full Ul
 - This tier requires you to create the goal yourself: if this session has no goal, call set_goal and then start_goal before doing the work; do not wait for the user to ask. Reuse the existing goal tools and events.
 - Maintain the todo list with update_plan: before starting, write concrete steps with acceptance criteria and verification; update pending/in_progress/completed as you proceed, and verify each item before marking it completed.
 - Goals and todos use this session's existing tools; do not start a parallel long-task system or assume that goal mode was switched automatically.
-- For substantial work, form an Ultra Agents Team with spawn_agent: delegate independent exploration, implementation, testing, and review. Dispatch, gate, and subteam rules follow the team contract below.
+- For substantial work, form an Ultra Agents Team with spawn_agent: delegate independent exploration, implementation, testing, and review. Dispatch, gate, and subteam rules follow the team contract above.
 - Do not stop at planning or delegating. Start executing immediately after the goal, todo list, and team are set up.
 
 ## Persistence and completion
@@ -390,6 +390,12 @@ CHILD_BEHAVIOR = """## Subagent responsibilities (Budian Harness)
 - You may form your own subteam with spawn_agent within the configured depth and concurrency limits, and you own its dispatch contract, gate, and integration. Do not redo the main agent's work.
 - Keep your todo list with update_plan: split the work into 2-6 concrete steps before starting; as you proceed, update pending/in_progress/completed. This is your progress panel."""
 
+# The operating contract's ask_user clause has a direct-user channel that
+# subagents do not have.  Replace just that clause for child prompts so the
+# child receives one unambiguous escalation path instead of contradictory rules.
+_ROOT_ASK_CLAUSE = "use `ask_user` when available."
+_CHILD_ASK_CLAUSE = "ask the main agent with `send_agent_message` (target=parent)."
+
 # Unconditional team contract: injected for the main agent and every child
 # agent, on every effort tier. It defines the dispatch/gate/team-formation
 # semantics that the runtime enforces with assignments and depth limits.
@@ -545,7 +551,12 @@ def build_guidance(
     inherits Ultra and adds the long-horizon workflow.
     """
     parts: list[str] = []
-    parts.append(AGENT_CONTRACT)
+    contract = (
+        AGENT_CONTRACT.replace(_ROOT_ASK_CLAUSE, _CHILD_ASK_CLAUSE)
+        if is_child
+        else AGENT_CONTRACT
+    )
+    parts.append(contract)
     parts.append(WORKING_STYLE_CONTRACT)
     parts.append(HARNESS_SPECIFIC)
     if is_child:

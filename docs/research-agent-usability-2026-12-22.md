@@ -13,7 +13,7 @@
    - **审批/计划模式拒绝语义混在一起**：模型只看到 `用户未允许该工具调用（plan_mode / deny / approval timed out）`，无法区分「用户拒绝」「计划模式硬闸」「审批超时」，也没有下一步指引（`runtime.py:4419`、`permissions.py:267`）。
    - **子代理生命周期在「完成后」不可见**：`list_agents` 只返回 running/idle（`runtime.py:6699-6706`），完成事件只在通知里闪现；`send_agent_message`/`kill_agent` 对已结束子代理只报「已结束，不能唤醒/不能停止」（`runtime.py:6600`、`runtime.py:6782`），不指向 `agent.completed` 事件或 `read_history`。压缩或重启后父代理容易重复 spawn。
    - **`spawn_agent` 的 schema 与运行时要求不一致**：schema 强制 7 个必填字段（`tools/agents.py:88-91`），运行时只强制 `name`/`prompt`（`tools/agents.py:102-108`）；且所有 spawn 都 `sensitive=True`（`tools/agents.py:93-94`），在默认 `approval` 模式（`runtime.py:955`）下连只读子代理也可能触发人工审批/审计往返，直接抬高并行委派门槛。
-3. **叙述与 token 成本是一对张力（【证据】+【推断】）**：运行契约第 2 节强制「每次工具调用前给一句可见说明，且不得因为例行调用省略」（`prompt_guidance.py:157-190`），主模式固定指南约 17,382 字符 / 4,349 估算 token（`docs/token-budget.md:26-30`），工具 schema 约 5,272 估算 token（`docs/prompt-design.md:180-181`）。多工具任务里「一句一工具」会放大进度噪音与 token；但完全静默又损害透明度。需要**按意图/批次播报 + UI 瞬时状态承载细粒度进度**，并用 A/B 验证，而不是简单删规则。
+3. **叙述与 token 成本是一对张力（【证据】+【推断】）**：运行契约第 2 节强制「每次工具调用前给一句可见说明，且不得因为例行调用省略」（`prompt_guidance.py:157-190`），主模式固定指南约 19,104 字符 / 4,780 估算 token（`docs/token-budget.md` 的 2026-12-22 当前实测节），44 工具 schema 约 5,185 估算 token（22,196 B，同上）。多工具任务里「一句一工具」会放大进度噪音与 token；但完全静默又损害透明度。需要**按意图/批次播报 + UI 瞬时状态承载细粒度进度**，并用 A/B 验证，而不是简单删规则。
 4. **公开一手资料的方向高度一致**：透明度不等于全部倾倒，而是「可理解、按需、逐步披露」（Microsoft HAI / PAIR）；错误信息要具体、可操作、面向恢复（Anthropic 工具设计、clig.dev）；权限要分层并提供安全默认与明确范围（Claude Code、Codex、Cursor）；审批疲劳是真实系统性问题（2026 年 21 个生产代理系统分析）；冗长回答会降低满意度与信任（2025 大样本研究，预印本，需谨慎外推）。
 5. **建议节奏**：先做 3 个 P0（审批拒绝语义化、子代理完成结果可查、spawn schema/审批降噪），每项都配套确定性测试 + `behavior_eval` / `eval_suite` 指标（轮数、`tool_calls`、参数错误率、恢复率、完成率、token），再做 P1 的叙述收敛、错误结构、工具描述与审批 UX；P2 做首启预设/渐进披露与评测体系扩展。**不要以主观「感觉更顺」作为上线依据。**
 
@@ -34,7 +34,7 @@
 | 阶段 | 用户/代理动作 | 仓库实现触点 | 可感知摩擦（【证据】/【推断】） |
 | --- | --- | --- | --- |
 | 首次启动 | 克隆后 `./start.sh`，打开 `127.0.0.1:8787`（`README.md:17-25`） | 默认 router 模式、默认模型/会话模式见 `runtime.py:2038`、`runtime.py:955` | 默认会话模式是 `approval`；用户不知道哪些操作会弹审批、哪些会被自动裁决/白名单放行（【推断】首启理解成本） |
-| 配置与能力发现 | 配置模型/Key、权限、工作区 | 44 个工具注册在 `tools/registry.py:81-131`；43 个 schema 实测 22,747 B / 5,272 token（`docs/prompt-design.md:180-181`） | 工具多且始终暴露，没有场景预设或渐进披露；「能做什么」靠宿主 prompt 与工具描述（【证据】+【推断】） |
+| 配置与能力发现 | 配置模型/Key、权限、工作区 | 44 个工具注册在 `tools/registry.py:81-131`；44 个 schema 实测 22,196 B / 5,185 token（`docs/token-budget.md` 的 2026-12-22 当前实测节） | 工具多且始终暴露，没有场景预设或渐进披露；「能做什么」靠宿主 prompt 与工具描述（【证据】+【推断】） |
 | 首个任务 | 提问、`/plan`、`/goal`、`@` 引用 | `/plan` 计划模式唯一允许「先规划后等批准」（`runtime.py:701-704`、`runtime.py:2321-2325`）；goal 完成/受阻需二次确认（`tools/state.py:389-391`、`runtime.py:683-690`） | `/plan` 期间写操作被硬闸拒绝，但模型收到的是「用户未允许该工具调用（plan_mode）」，易误解为「用户拒绝」（`permissions.py:267`、`runtime.py:4419`） |
 | 执行工具 | 读/写/编辑/Shell/网页/浏览器 | 只读工具同轮并行（`runtime.py:4200+` 注释与调度）；审批流 `permissions.py:249-460`；循环提醒/中止 `runtime.py:3490-3517` | 只读白名单与审计员已降噪；但 `web_search`/`web_fetch` 每次外发都需显式人工审批且不可记住（`permissions.py:308-320`）；审批超时 600s（`config.py:76`），等待体验无进度说明（【推断】） |
 | 并行委派 | `spawn_agent` → 子代理执行 → 完成/验收 | 最多 8 并发（`tools/agents.py:58`、`runtime.py:6090` 附近）；工作树隔离；完成时 `agent.completed`+唤醒/注入父会话（`runtime.py:5912-5975`）；assignment 报告需 `accept_assignment`（`tools/assignments.py`） | schema 7 必填 vs handler 只需 2 必填（`tools/agents.py:88-91/102-108`）；spawn 一律敏感（`tools/agents.py:93-94`）；`list_agents` 文本只输出 4 列（`tools/agents.py:229-233`），不含 runtime 已收集的耗时/用量/描述（`runtime.py:6720-6732`） |
@@ -61,13 +61,13 @@
 | F3 | `list_agents` 只列运行中；已完成子代理不可枚举；报错不指向结果事件 | `runtime.py:6699-6706`、`runtime.py:6600`、`runtime.py:6782`、`tools/agents.py:214-233` | 生命周期 / 可观测性 |
 | F4 | roster 与 `list_agents` 输出未利用已有 elapsed/usage/description 数据 | `runtime.py:493-517`、`runtime.py:6720-6732`、`tools/agents.py:229-233` | 进度 / 可观测性 |
 | F5 | `spawn_agent` schema 7 必填与 handler 2 必填不一致；全部 spawn 敏感 | `tools/agents.py:57-95`、`tools/agents.py:102-108` | 工具可用性 / 审批摩擦 |
-| F6 | 每次工具调用前强制播报且不得省略；固定指南 17,382 字符 | `prompt_guidance.py:157-190`、`docs/token-budget.md:26-30` | 响应风格 / token |
+| F6 | 每次工具调用前强制播报且不得省略；固定指南 19,104 字符 / 4,780 token | `prompt_guidance.py:157-190`、`docs/token-budget.md` 的 2026-12-22 当前实测节 | 响应风格 / token |
 | F7 | 工具错误无统一 `error_code`/`retryable`/`next_step`；`old_string` 未找到无再读提示 | 各 `tools/*.py` 的 `is_error=True`；`tools/files.py:198-203` | 错误恢复 / 可评测性 |
 | F8 | 工具描述详略不均，缺少「副作用/是否审批/不使用场景/最小示例」 | `tools/files.py:902-905`（write_file）、`tools/web.py:616-630`、`tools/ask.py:22-26`、`tools/present.py:51-55` | 工具工效学 |
 | F9 | 外发工具每次人工审批且不可记住；审批等待可达 600s 无解释 | `permissions.py:308-320`、`config.py:76` | 审批 UX / 摩擦 |
 | F10 | 循环提醒对用户隐藏（`hidden: True`），中止原因只在失败码里；同一 run 失败原因不回灌 | `runtime.py:3508-3517`、`docs/master-plan.md` §B B7 | 恢复 / 可解释性 |
 | F11 | `write_file` 覆盖已有文件无「优先用 edit_file」提示；覆盖是破坏性默认动作 | `tools/files.py:902-905`、`tools/files.py:954-957` | 反模式 / 安全 |
-| F12 | 首启无场景预设/工具渐进披露；43 个工具 schema 常驻 | `tools/registry.py:81-131`、`docs/prompt-design.md:180-181` | 上手 / 认知负担 |
+| F12 | 首启无场景预设/工具渐进披露；44 个工具 schema 常驻（22,196 B / 5,185 token） | `tools/registry.py:81-131`、`docs/token-budget.md` 的 2026-12-22 当前实测节 | 上手 / 认知负担 |
 | F13 | `questions.py` 顶部文档仍写「Blocking / 非阻塞未实现」，与 `create()` 非阻塞实现及 `ask_user` 描述不一致 | `questions.py:1-11`、`questions.py:49-71`、`tools/ask.py:22-26` | 维护者工效学 / 文档漂移 |
 
 ---
@@ -192,7 +192,7 @@
 
 #### P1-1 进度叙述与最终回复：按意图/批次播报，而不是逐工具刷屏
 
-- **证据/现状**：契约 §2 要求「Before EVERY tool call」一句可见说明，示例逐条列举，并明确「Never omit communication merely because a tool call is routine」（`prompt_guidance.py:157-190`）。固定指南 17,382 字符 / 4,349 估算 token（`docs/token-budget.md:26-30`），A/B 显示完整契约使两题 prompt token 增加 14,288（+24.0%）（`docs/prompt-design.md:107-115`）。【观点】在全量 44 工具、长任务、并行调用场景，逐调用一句会制造「机械播报」并挤压正文信息价值；HCI 证据（§3.2/3.5）支持「少而准、按需展开」。
+- **证据/现状**：契约 §2 要求「Before EVERY tool call」一句可见说明，示例逐条列举，并明确「Never omit communication merely because a tool call is routine」（`prompt_guidance.py:157-190`）。固定指南 19,104 字符 / 4,780 估算 token（`docs/token-budget.md` 的 2026-12-22 当前实测节），A/B 显示完整契约使两题 prompt token 增加 14,288（+24.0%）（`docs/prompt-design.md:107-115`）。【观点】在全量 44 工具、长任务、并行调用场景，逐调用一句会制造「机械播报」并挤压正文信息价值；HCI 证据（§3.2/3.5）支持「少而准、按需展开」。
 - **建议**：
   1. 修改契约 §2 为：**每个意图/每批并行调用/阶段或计划变更前给一句**（≤30–40 字）说明；同一连续工具链（如多次 read/grep）只在开始与阶段切换时说明；遇到失败、权限/审批、计划变更、需要用户决定时**必须**说明；不得用播报代替实际结果；保留「不复述参数、不预告未发生的结果」。
   2. 最终汇报采用固定最小结构（≤5 行，除非用户要求详细）：`结果` / `改动文件（+/-）` / `验证命令与结果` / `未验证或风险`；`budian-harness-VisualUI` 仅在宿主支持时使用，否则给等价纯文本表格/列表，避免 ACP/CLI 用户看到无用围栏（`prompt_guidance.py:396-403` 目前是仓库强格式）。
@@ -222,7 +222,7 @@
 #### P1-3 工具描述补「最小示例 + 副作用 + 审批 + 不使用场景」，并控 schema token
 
 - **证据/现状**：各工具描述风格不一：`edit_file` 说明原子/唯一性较好（`tools/files.py:954-957`）；`read_file` 未说明工作区外/凭据读取会触发审批（`tools/files.py:839-843` vs `permissions.py:84-140`）；`write_file` 未提示「已有文件优先 edit_file」且整体覆盖（`tools/files.py:902-905`）；`web_search`/`web_fetch` 未提示默认审批模式下每次外发需确认且不可记住（`tools/web.py:616-630`、`695-707`、`permissions.py:308-320`）；`ask_user` 未给「何时问、何时不问」的简短准则（`tools/ask.py:22-26`）；`spawn_agent` 描述拥挤但无一例（`tools/agents.py:57-60`）。Anthropic 建议对工具描述做 prompt engineering 与评估，参数/边界/示例可显著减少错误（[写作工具](https://www.anthropic.com/research/writing-tools-for-agents)、[Building effective agents](https://www.anthropic.com/engineering/building-effective-agents)）。
-- **建议**：建立「工具描述模板」：首句用途 + `When to use / Don't use`（各一句）+ 关键参数说明/示例（1 行 JSON 参数示例）+ `Side effects`（是否写盘/联网/审批）+ 输出形状要点；对 `write_file`、`read_file`、`web_search/web_fetch`、`spawn_agent`、`ask_user`、`present_files` 先落地。把可复用通用说明（审批规则、输出截断、回读指针）收进 `HARNESS_SPECIFIC` 一次，避免每个工具重复导致 schema 膨胀（当前 43 schema ≈5,272 估算 token，`docs/prompt-design.md:180-181`）。
+- **建议**：建立「工具描述模板」：首句用途 + `When to use / Don't use`（各一句）+ 关键参数说明/示例（1 行 JSON 参数示例）+ `Side effects`（是否写盘/联网/审批）+ 输出形状要点；对 `write_file`、`read_file`、`web_search/web_fetch`、`spawn_agent`、`ask_user`、`present_files` 先落地。把可复用通用说明（审批规则、输出截断、回读指针）收进 `HARNESS_SPECIFIC` 一次，避免每个工具重复导致 schema 膨胀（当前 44 工具 schema ≈5,185 估算 token / 22,196 B，`docs/token-budget.md` 的 2026-12-22 当前实测节）。
 - **受益**：模型首次调用正确率提高，参数错误与误用（用 write_file 重写整文件、反复触发外发审批、过度提问）减少。
 - **风险**：schema token 增长，直接影响每轮 prompt 成本与前缀缓存（须保持静态稳定）；描述过长可能挤占上下文；描述与实现漂移需至少一条契约测试（如关键字符串/参数名）与行为评测。
 - **工作量**：M（文本 + 定向评测；建议用现有工具评测任务做消融）。
@@ -278,7 +278,7 @@
 
 #### P2-1 首启场景预设与工具渐进披露（solo / team / research）
 
-- **证据/现状**：工具注册表固定 44 个（`tools/registry.py:81-131`），43 schema ≈5,272 估算 token（`docs/prompt-design.md:180-181`），且文档明确「未启用 schema 渐进披露」。主流实践支持按需加载工具/技能以减负（[OpenAI 工具搜索](https://developers.openai.com/zh-Hans/api/docs/guides/function-calling?api-mode=responses)、[Agent Skills 渐进披露](https://learn.microsoft.com/en-us/agent-framework/agents/skills)），但 Cursor 2.0 也展示「减少显式 @ 选项让代理自行收集上下文」的收益与风险（[Cursor 2.0](https://cursor.com/changelog/2-0)）。
+- **证据/现状**：工具注册表固定 44 个（`tools/registry.py:81-131`），44 个 schema ≈5,185 估算 token（22,196 B，`docs/token-budget.md` 的 2026-12-22 当前实测节），且文档明确「未启用 schema 渐进披露」。主流实践支持按需加载工具/技能以减负（[OpenAI 工具搜索](https://developers.openai.com/zh-Hans/api/docs/guides/function-calling?api-mode=responses)、[Agent Skills 渐进披露](https://learn.microsoft.com/en-us/agent-framework/agents/skills)），但 Cursor 2.0 也展示「减少显式 @ 选项让代理自行收集上下文」的收益与风险（[Cursor 2.0](https://cursor.com/changelog/2-0)）。
 - **建议**：首启/设置提供 3 个明确预设（可随时切换）：
   - **Solo coding（默认）**：文件/Shell/只读搜索/计划/询问 + 精简并行/子代理入口；不默认暴露 schedule、browser、MCP、assignments 全套。
   - **Team**：暴露完整子代理/assignment/worktree 工具与名册。
@@ -293,7 +293,7 @@
 
 #### P2-2 系统指南瘦身与条款化（保持契约覆盖，不删安全/诚实）
 
-- **证据/现状**：固定指南（guidance）已从 4,461→4,349 估算 token（字符 17,828→17,382，`docs/token-budget.md:26-30`）；完整契约约 8,728 字符 / 2,186 token（`docs/prompt-design.md:90-93`）；A/B 显示完整契约使 prompt tokens 增加 14,288（+24.0%）（`docs/prompt-design.md:105-115`）。长文本重复规则增加维护成本与 token，且可能让模型抓不住重点（【推断】）。
+- **证据/现状**：固定指南（guidance）第 24 轮去重后为 4,349 估算 token（字符 17,382），第 26/28 轮加入永久规则后当前为 19,104 字符 / 4,780 估算 token（`docs/token-budget.md` 的 2026-12-22 当前实测节）；完整契约约 8,728 字符 / 2,186 token（`docs/prompt-design.md:90-93`）；A/B 显示完整契约使 prompt tokens 增加 14,288（+24.0%）（`docs/prompt-design.md:105-115`）。长文本重复规则增加维护成本与 token，且可能让模型抓不住重点（【推断】）。
 - **建议**：在保持 `CONTRACT_REQUIRED_MARKERS` 覆盖的前提下，逐步把重复表述合并为「短规则 + 检查清单」，删除修辞性重复；把外部可引用细节移入 `docs/` 而不进常驻 prompt；将 §2 沟通条款与 P1-1 一起收敛。**不要**为了 token 删除安全/诚实/验证条款（已有测试守护）。
 - **受益**：固定 token 降、重点更清晰、缓存前缀仍静态。
 - **风险**：契约丢失导致行为回退（最难测）；改动需同步全部变体测试（low/medium/high/child/ultra/子代理+Ultra 及 7 档位，见 `docs/prompt-design.md:128-140`）。
@@ -312,7 +312,7 @@
 #### P2-4 将可用性/信任指标纳入 `eval_suite` / `behavior_eval` 与回归门
 
 - **证据/现状**：`eval_suite` 已记录 `status/success/failure_reason/verified/rounds/tool_calls/tool_results/compactions/tokens/cache_hit_rate/duration_s`（`docs/eval-suite.md:29-52`），`behavior_eval` 记录 `pass/rounds/tool_rounds/spawned/finished/claimed/refused/fabricated_claim`（`docs/eval-suite.md:81-94`），但尚无工具错误分类、审批次数/等待、恢复率、播报/报告长度、子代理重复等可用性指标；12 题真实基线尚未重跑（`docs/eval-suite.md:129-135`），D3 回归门未实现。
-- **建议**：扩展离线可测账本与 live 汇总列（详见 §8），并把这些指标纳入后续 A/B 与回归门；先记录不设硬门槛，积累 3 次以上基线后再设容差（避免把噪声当退化，与 docs/eval-suite D3 口径一致）。同时保持 `provider == "mock"` 拒绝写行为评估的门禁（`docs/eval-suite.md:93-94`）。
+- **建议**：扩展离线可测账本与 live 汇总列（详见 §8），并把这些指标纳入后续 A/B 与回归门；先记录不设硬门槛，积累 3 次以上基线后再设容差（避免把噪声当退化，与 docs/eval-suite D3 口径一致）。同时保持 `provider` 为 `mock`/`offline` 时拒绝写行为评估的门禁（`docs/eval-suite.md`）。
 - **受益**：改进可量化、可回归；避免「主观觉得更顺」或 token 变贵换性能。
 - **风险**：指标过多增加脚本复杂度；会话文本统计易受模型波动影响，需要固定任务/seed 思路（至少在评估任务上控制 prompt/模型/档位）与重复次数；隐私（不要把用户真实会话内容上传，仅本地统计）。
 - **工作量**：M–L（脚本扩展为主，低产品风险）。

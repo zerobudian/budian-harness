@@ -3,6 +3,7 @@ from __future__ import annotations
 import ast
 import os
 import stat
+from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 
@@ -53,6 +54,54 @@ def _class_header(node: ast.ClassDef) -> str:
     return _clip_text(header)
 
 
+def _iter_symbol_statements(body: list[ast.stmt]) -> Iterator[ast.stmt]:
+    """Yield top-level symbols, descending into control-flow blocks.
+
+    Definitions/imports guarded by ``if``/``try``/``with``/loops/match are
+    still part of the module or enclosing body.  Class/function bodies are not
+    entered here: callers handle those separately so the depth limit applies
+    exactly as before.
+    """
+
+    match_type = getattr(ast, "Match", None)
+    try_star_type = getattr(ast, "TryStar", None)
+    stack = list(reversed(body))
+    while stack:
+        node = stack.pop()
+        if isinstance(
+            node,
+            (
+                ast.ClassDef,
+                ast.FunctionDef,
+                ast.AsyncFunctionDef,
+                ast.Import,
+                ast.ImportFrom,
+            ),
+        ):
+            yield node
+            continue
+        children: list[ast.stmt] = []
+        if isinstance(node, ast.If):
+            children = [*node.body, *node.orelse]
+        elif isinstance(node, (ast.For, ast.AsyncFor, ast.While)):
+            children = [*node.body, *node.orelse]
+        elif isinstance(node, (ast.With, ast.AsyncWith)):
+            children = list(node.body)
+        elif isinstance(node, ast.Try) or (
+            try_star_type is not None and isinstance(node, try_star_type)
+        ):
+            children = list(node.body)
+            for handler in node.handlers:
+                children.extend(handler.body)
+            children.extend(node.orelse)
+            children.extend(node.finalbody)
+        elif match_type is not None and isinstance(node, match_type):
+            for case in node.cases:
+                children.extend(case.body)
+        if children:
+            stack.extend(reversed(children))
+
+
 def _append_nested_symbols(
     body: list[ast.stmt],
     *,
@@ -61,7 +110,7 @@ def _append_nested_symbols(
     output: list[str],
 ) -> None:
     """Append definitions down to ``_MAX_NESTED_DEPTH``; never include bodies."""
-    for child in body:
+    for child in _iter_symbol_statements(body):
         if isinstance(child, ast.ClassDef):
             output.append(indent + _class_header(child))
             if depth < _MAX_NESTED_DEPTH:
@@ -82,16 +131,20 @@ def _append_nested_symbols(
                 )
 
 
-def _parse_symbols(source: str) -> tuple[list[list[str]], str | None, bool]:
+def _parse_symbols(source: str | bytes) -> tuple[list[list[str]], str | None, bool]:
     """Return (symbol line groups, compact import line, parse_failed)."""
 
     try:
+        # ast.parse accepts bytes and applies PEP 263 coding cookies and a
+        # UTF-8 BOM exactly like the Python interpreter.  Decoding to str
+        # ourselves used to leave U+FEFF behind or mojibake non-UTF-8 files.
         tree = ast.parse(source)
     except (SyntaxError, ValueError, RecursionError, MemoryError, TypeError):
         return [], None, True
 
     imports: list[str] = []
-    for node in tree.body:
+    groups: list[list[str]] = []
+    for node in _iter_symbol_statements(tree.body):
         if isinstance(node, ast.Import):
             for alias in node.names:
                 suffix = f" as {alias.asname}" if alias.asname else ""
@@ -103,16 +156,7 @@ def _parse_symbols(source: str) -> tuple[list[list[str]], str | None, bool]:
                 for alias in node.names
             )
             imports.append(f"from {module} import {names}")
-    unique_imports = list(dict.fromkeys(imports))
-    imports_text = (
-        _clip_text("imports: " + "; ".join(unique_imports), _MAX_LINE_CHARS)
-        if unique_imports
-        else None
-    )
-
-    groups: list[list[str]] = []
-    for node in tree.body:
-        if isinstance(node, ast.ClassDef):
+        elif isinstance(node, ast.ClassDef):
             group = [_class_header(node)]
             _append_nested_symbols(
                 node.body, indent="  ", depth=1, output=group
@@ -124,10 +168,16 @@ def _parse_symbols(source: str) -> tuple[list[list[str]], str | None, bool]:
                 node.body, indent="  ", depth=1, output=group
             )
             groups.append(group)
+    unique_imports = list(dict.fromkeys(imports))
+    imports_text = (
+        _clip_text("imports: " + "; ".join(unique_imports), _MAX_LINE_CHARS)
+        if unique_imports
+        else None
+    )
     return groups, imports_text, False
 
 
-def _read_source(path: Path) -> str | None:
+def _read_source(path: Path) -> bytes | None:
     flags = (
         os.O_RDONLY
         | getattr(os, "O_NONBLOCK", 0)
@@ -146,7 +196,7 @@ def _read_source(path: Path) -> str | None:
             raw = stream.read(_MAX_FILE_BYTES + 1)
         if len(raw) > _MAX_FILE_BYTES:
             return None
-        return raw.decode("utf-8", errors="replace")
+        return raw
     except OSError:
         return None
     finally:

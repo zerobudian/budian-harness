@@ -156,6 +156,11 @@ async def test_anthropic_compat_eof_after_stop_reason_still_completes():
     assert "".join(c.text or "" for c in chunks if c.type == "text") == "半截"
     assert [c.type for c in chunks if c.type == "done"] == ["done"]
     assert chunks[-1].finish_reason == "end_turn"
+    state_indices = [
+        index for index, chunk in enumerate(chunks) if chunk.type == "provider_state"
+    ]
+    assert len(state_indices) == 1
+    assert state_indices[0] < len(chunks) - 1
 
 
 CANONICAL_EVENTS: list[dict] = [
@@ -378,9 +383,40 @@ async def test_randomized_anthropic_stream_termination_property():
         assert len(done) == 1
         assert chunks[-1].type == "done"
         state_indices = [i for i, c in enumerate(chunks) if c.type == "provider_state"]
-        assert len(state_indices) <= 1
-        if state_indices:
-            assert state_indices[0] < len(chunks) - 1
+        # Every generated terminal stream carries at least one content block;
+        # its replay state must be emitted exactly once before the terminal
+        # done chunk (otherwise thinking signatures / tool_use blocks are lost
+        # and deletion of the state-yield path would go unnoticed).
+        assert len(state_indices) == 1, (terminal, events, chunks)
+        assert state_indices[0] < len(chunks) - 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "tail",
+    [
+        [{"type": "message_stop"}],
+        ["[DONE]"],
+        ["[DONE]", {"type": "message_stop"}],
+        ["[DONE]", "[DONE]"],
+        [{"type": "message_stop"}, {"type": "message_stop"}],
+    ],
+)
+async def test_anthropic_duplicate_terminal_events_complete_once(tail):
+    events = CANONICAL_EVENTS + tail
+    chunks, error = await _collect(events)
+
+    assert error is None
+    assert "".join(c.text or "" for c in chunks if c.type == "text") == "完成"
+    done = [c for c in chunks if c.type == "done"]
+    assert len(done) == 1
+    assert done[0].finish_reason == "tool_use"
+    assert chunks[-1].type == "done"
+    state_indices = [
+        index for index, chunk in enumerate(chunks) if chunk.type == "provider_state"
+    ]
+    assert len(state_indices) == 1
+    assert state_indices[0] < len(chunks) - 1
 
 
 def test_anthropic_normalize_usage_property_is_additive_and_idempotent():

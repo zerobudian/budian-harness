@@ -61,18 +61,45 @@ def test_gate_rejects_negative_tolerance():
         gate.compare_metrics({"a_ms": 1}, {"a_ms": 1}, tolerance=-0.1)
 
 
+def test_gate_fails_when_no_metrics_are_checked():
+    empty = gate.compare_metrics({}, {"a_ms": 10})
+    assert empty["passed"] is False
+    assert empty["checked"] == 0
+    assert empty["regressions"] == []
+    assert empty["missing"] == []
+
+    informational = gate.compare_metrics(
+        {"runs": 3, "platform": "linux", "read_page_bytes": 100},
+        {"runs": 99, "platform": "other", "read_page_bytes": 1},
+    )
+    assert informational["passed"] is False
+    assert informational["checked"] == 0
+
+
 def test_gate_cli_exit_codes(tmp_path: Path, capsys):
     base = tmp_path / "base.json"
     good = tmp_path / "good.json"
     bad = tmp_path / "bad.json"
+    empty = tmp_path / "empty.json"
+    info_only = tmp_path / "info-only.json"
     base.write_text(json.dumps({"a_ms": 100}), encoding="utf-8")
     good.write_text(json.dumps({"a_ms": 105}), encoding="utf-8")
     bad.write_text(json.dumps({"a_ms": 140}), encoding="utf-8")
+    empty.write_text("{}", encoding="utf-8")
+    info_only.write_text(json.dumps({"runs": 3, "notes": "x"}), encoding="utf-8")
 
     assert gate.main([str(base), str(good), "--abs-floor-ms", "0"]) == 0
     assert json.loads(capsys.readouterr().out)["passed"] is True
     assert gate.main([str(base), str(bad), "--abs-floor-ms", "0"]) == 1
     assert json.loads(capsys.readouterr().out)["passed"] is False
+    assert gate.main([str(empty), str(good)]) == 1
+    empty_report = json.loads(capsys.readouterr().out)
+    assert empty_report["passed"] is False
+    assert empty_report["checked"] == 0
+    assert gate.main([str(info_only), str(good)]) == 1
+    info_report = json.loads(capsys.readouterr().out)
+    assert info_report["passed"] is False
+    assert info_report["checked"] == 0
 
 
 def test_local_bench_collects_required_metrics():
@@ -91,3 +118,40 @@ def test_local_bench_collects_required_metrics():
     assert metrics["skills_count"] == 20
     assert metrics["build_diff_chars"] > 0
     assert "ws_batch_replay_ms" not in metrics
+
+
+def test_bench_default_prints_json_without_overwriting_tracked_baseline(
+    monkeypatch, capsys
+):
+    baseline = SCRIPTS.parent / "docs" / "kpi-baseline.json"
+    before = baseline.read_bytes() if baseline.exists() else None
+    metrics = {"runtime_ms": 12.5, "tool_count": 3}
+    monkeypatch.setattr(
+        bench,
+        "collect_metrics",
+        lambda **kwargs: dict(metrics),
+    )
+
+    assert bench.main([]) == 0
+    captured = capsys.readouterr()
+    assert json.loads(captured.out) == metrics
+    assert "written to" not in captured.out
+    assert captured.err == ""
+    after = baseline.read_bytes() if baseline.exists() else None
+    assert after == before
+
+
+def test_bench_writes_only_explicit_out_path(tmp_path: Path, monkeypatch, capsys):
+    metrics = {"runtime_ms": 12.5, "tool_count": 3}
+    monkeypatch.setattr(
+        bench,
+        "collect_metrics",
+        lambda **kwargs: dict(metrics),
+    )
+    out = tmp_path / "nested" / "candidate.json"
+
+    assert bench.main(["--out", str(out)]) == 0
+    captured = capsys.readouterr()
+    assert json.loads(captured.out) == metrics
+    assert json.loads(out.read_text(encoding="utf-8")) == metrics
+    assert "written to" in captured.err

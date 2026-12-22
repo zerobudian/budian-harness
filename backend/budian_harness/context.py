@@ -150,14 +150,16 @@ def _is_visible_user_message(event: dict[str, Any]) -> bool:
     ``_build_messages`` skips command results and empty texts, so the compaction
     boundary must skip them too; otherwise the real current instruction could
     still fall before the boundary and only survive inside a truncated summary.
+    Synthetic/injected user messages are model-visible turns (for example a
+    subagent task, an ask_user answer, or a goal continuation) and therefore
+    count as boundary candidates; ``_is_user_requirement`` stays strict so they
+    never become permanent user requirements.
     """
 
     if event.get("type") != "user.message" or _is_command_result(event):
         return False
     data = _data(event)
-    if data.get("synthetic") or data.get("injection"):
-        return False
-    text = _data(event).get("text")
+    text = data.get("text")
     return isinstance(text, str) and bool(text)
 
 
@@ -491,13 +493,6 @@ def _project_tool_result_content(data: dict[str, Any], event_id: str) -> str:
     meta = data.get("shell_meta")
     if isinstance(meta, dict) and content:
         trace_id = data.get("trace_id") or event_id
-        if data.get("storage_truncated"):
-            return _clip_with_note(
-                content,
-                SHELL_MODEL_VIEW_CHARS,
-                "stored history was size-truncated; "
-                f"full result pointer: read_history(event_id={trace_id})",
-            )
         return compact_shell_model_view(
             content,
             meta,
@@ -734,14 +729,20 @@ def _describe_plan(latest: tuple[int, dict[str, Any]] | None) -> list[str]:
     nested = data.get("plan")
     text = _pick_text(data)
     status = data.get("status") or data.get("state")
-    steps = data.get("steps")
+    items = data.get("items")
+    steps = items if isinstance(items, list) else data.get("steps")
     if isinstance(nested, str) and nested.strip():
         text = text or nested
     elif isinstance(nested, dict):
         text = text or _pick_text(nested)
         status = status or nested.get("status") or nested.get("state")
         if not isinstance(steps, list):
-            steps = nested.get("steps")
+            nested_items = nested.get("items")
+            steps = (
+                nested_items
+                if isinstance(nested_items, list)
+                else nested.get("steps")
+            )
 
     header = f"- {_trace(event_id)}"
     if status is not None:

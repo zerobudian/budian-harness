@@ -13,6 +13,7 @@ Two wire-contract defects:
 
 from __future__ import annotations
 
+import copy
 import json
 import random
 
@@ -85,6 +86,20 @@ def _legacy_tools(irs: list[ToolIR]) -> list[dict]:
     return [tool.as_openai() for tool in irs]
 
 
+def _expected_anthropic_tool_choice(choice) -> dict | None:
+    """Independent expected wire mapping (not calling the production helper)."""
+
+    if choice is None:
+        return None
+    if choice == "auto":
+        return {"type": "auto"}
+    if choice == "none":
+        return {"type": "none"}
+    if choice in {"any", "required"}:
+        return {"type": "any"}
+    return {"type": "tool", "name": choice}
+
+
 # ---------------------------------------------------------------------------
 # Chat SSE error retryability
 # ---------------------------------------------------------------------------
@@ -148,6 +163,47 @@ def _legacy_tools(irs: list[ToolIR]) -> list[dict]:
             True,
         ),
         (
+            {"error": {"message": "Rate limit reached for requests"}},
+            "Rate limit reached for requests",
+            True,
+        ),
+        (
+            {"error": {"message": "Request timed out"}},
+            "Request timed out",
+            True,
+        ),
+        (
+            {"error": {"code": 502, "message": "bad gateway"}},
+            "bad gateway",
+            True,
+        ),
+        (
+            {"error": {"status": "503", "message": "service unavailable"}},
+            "service unavailable",
+            True,
+        ),
+        (
+            {
+                "error": {
+                    "status": 503,
+                    "message": "override to false",
+                    "retryable": False,
+                }
+            },
+            "override to false",
+            False,
+        ),
+        (
+            {
+                "error": {
+                    "status": 400,
+                    "message": "invalid request",
+                }
+            },
+            "invalid request",
+            False,
+        ),
+        (
             {"error": "temporarily unavailable"},
             "temporarily unavailable",
             True,
@@ -171,6 +227,21 @@ async def test_openai_chat_sse_error_retryability(
 
     assert str(caught.value) == f"provider error: {expected_message}"
     assert caught.value.retryable is retryable
+
+
+def test_openai_chat_retryability_uses_event_message_and_ignores_generic_label():
+    assert _chat_error_is_retryable(
+        {"type": "error"},
+        {"message": "Request timed out"},
+    ) is True
+    assert _chat_error_is_retryable(
+        {"type": "error"},
+        {"message": "invalid request"},
+    ) is False
+    assert _chat_error_is_retryable(
+        {"type": "invalid_request_error"},
+        {"message": "Rate limit reached"},
+    ) is False
 
 
 @pytest.mark.asyncio
@@ -483,6 +554,7 @@ def test_tool_choice_payload_invariants_randomized():
         )
 
         for provider_cls in processors:
+            irs_before = copy.deepcopy(irs)
             provider = provider_cls(api_key="k")
             with_choice = provider._body(
                 _chat_request(
@@ -518,17 +590,14 @@ def test_tool_choice_payload_invariants_randomized():
             assert with_choice["tools"] == default["tools"]
 
             if provider_cls is AnthropicMessagesProvider:
-                if choice is None:
+                expected_choice = _expected_anthropic_tool_choice(choice)
+                if expected_choice is None:
                     assert "tool_choice" not in with_choice
                 else:
-                    assert with_choice["tool_choice"] == _anthropic_tool_choice(
-                        choice
-                    )
+                    assert with_choice["tool_choice"] == expected_choice
             else:
                 assert with_choice["tool_choice"] == (choice or "auto")
                 assert default["tool_choice"] == "auto"
 
-            # Original IR objects are untouched.
-            for tool in irs:
-                assert tool.name.startswith("tool_")
-                assert tool.parameters["type"] == "object"
+            # Tool selection/rendering must not mutate any original IR object.
+            assert irs == irs_before

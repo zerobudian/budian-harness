@@ -145,6 +145,31 @@ async def test_search_output_budget_truncates_on_result_boundaries():
     assert len(first.data["results"]) == 120
 
 
+async def test_search_output_keeps_first_complete_url_when_first_result_is_huge():
+    first_url = "https://example.com/first/complete-url"
+    raw_results = [
+        {
+            "title": "T" * (SEARCH_OUTPUT_CHARS - 30),
+            "url": first_url,
+            "summary": "s" * (SEARCH_OUTPUT_CHARS * 2),
+            "content": "c" * (SEARCH_OUTPUT_CHARS * 2),
+        },
+        {
+            "title": "Second",
+            "url": "https://example.com/second/complete-url",
+            "summary": "small",
+        },
+    ]
+    result, _ = await _run_search(payload={"results": raw_results})
+    assert result.is_error is False
+    inner = _unwrap(result.content)
+    assert inner.endswith("\n\n[truncated]")
+    assert len(inner) <= SEARCH_OUTPUT_CHARS + len("\n\n[truncated]")
+    assert first_url in inner
+    urls = re.findall(r"https://example\.com/\S*", inner)
+    assert urls == [first_url]
+
+
 async def test_search_results_stable_dedup_preserves_first_seen_order():
     raw_results = [
         {"title": "A", "url": "https://example.com/a", "summary": "first"},
@@ -180,6 +205,32 @@ async def test_web_search_local_input_errors_never_call_client():
         assert result.is_error is True
         assert not result.content.startswith(UNTRUSTED_PREFIX)
         assert stub.calls == []
+
+
+@pytest.mark.parametrize(
+    "bad_count", [True, False, 0, -1, 51, 100, "10", 10.0, 1.5, None, [1]]
+)
+async def test_web_search_invalid_count_is_a_local_error(bad_count):
+    result, stub = await _run_search(
+        {"query": "probe", "count": bad_count}, payload={"results": []}
+    )
+    assert result.is_error is True
+    assert "count" in result.content
+    assert "搜索失败" not in result.content
+    assert not result.content.startswith(UNTRUSTED_PREFIX)
+    assert stub.calls == []
+
+
+async def test_web_search_count_boundaries_and_default():
+    cases = [
+        ({"query": "probe"}, 10),
+        ({"query": "probe", "count": 1}, 1),
+        ({"query": "probe", "count": 50}, 50),
+    ]
+    for args, expected_count in cases:
+        result, stub = await _run_search(args, payload={"results": []})
+        assert result.is_error is False, (args, result.content)
+        assert stub.calls == [("probe", expected_count, False)]
 
 
 async def test_web_search_randomized_payloads_are_total_and_bounded():
