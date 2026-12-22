@@ -51,10 +51,10 @@ def test_fixed_token_audit_baseline(tmp_path: Path) -> None:
     system = build_system_prompt(
         tmp_path, model="deepseek-v4.1-flash", effort="medium"
     )
-    assert len(guidance) <= 17_850
-    assert estimate_tokens(guidance) <= 4_480
-    assert len(system) <= 18_650
-    assert estimate_tokens(system) <= 4_680
+    assert len(guidance) <= 18_100
+    assert estimate_tokens(guidance) <= 4_530
+    assert len(system) <= 18_900
+    assert estimate_tokens(system) <= 4_730
     assert "On failure or fix, state impact, recovery/fix, verification, and current status." in guidance
 
 

@@ -330,17 +330,17 @@ def test_randomized_build_guidance_has_no_duplicate_or_injected_headings() -> No
 
 def test_lossless_dedup_preserves_key_instructions_and_reduces_budget() -> None:
     medium = build_guidance(model="deepseek-v4.1-flash", effort="medium")
-    assert len(medium) <= 17_500
-    assert estimate_tokens(medium) <= 4_380
+    assert len(medium) <= 18_100
+    assert estimate_tokens(medium) <= 4_530
     high = build_guidance(model="deepseek-v4.1-flash", effort="high")
-    assert len(high) <= 17_700
-    assert estimate_tokens(high) <= 4_420
+    assert len(high) <= 18_300
+    assert estimate_tokens(high) <= 4_580
     child = build_guidance(is_child=True, model="m", effort="high")
-    assert len(child) <= 16_000
-    assert estimate_tokens(child) <= 4_000
+    assert len(child) <= 16_600
+    assert estimate_tokens(child) <= 4_150
     persistent = build_guidance(model="deepseek-v4.1-flash", effort="persistent")
-    assert len(persistent) <= 20_800
-    assert estimate_tokens(persistent) <= 5_200
+    assert len(persistent) <= 21_400
+    assert estimate_tokens(persistent) <= 5_350
 
     for marker in (
         "Work in small, verifiable steps",

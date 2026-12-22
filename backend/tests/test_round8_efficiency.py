@@ -9,16 +9,16 @@ from budian_harness.runtime import build_system_prompt
 
 def test_prompt_guidance_budget_and_preserved_semantics(tmp_path: Path):
     guidance = build_guidance(model="deepseek-v4.1-flash", effort="medium")
-    assert len(guidance) <= 17_850
-    assert len(guidance.encode("utf-8")) <= 17_900
-    assert estimate_tokens(guidance) <= 4_480
+    assert len(guidance) <= 18_100
+    assert len(guidance.encode("utf-8")) <= 18_150
+    assert estimate_tokens(guidance) <= 4_530
 
     system = build_system_prompt(
         tmp_path, model="deepseek-v4.1-flash", effort="medium"
     )
-    assert len(system) <= 18_650
-    assert len(system.encode("utf-8")) <= 18_700
-    assert estimate_tokens(system) <= 4_680
+    assert len(system) <= 18_900
+    assert len(system.encode("utf-8")) <= 18_950
+    assert estimate_tokens(system) <= 4_730
 
     for marker in (
         "# Agent Operating Contract",
@@ -66,9 +66,9 @@ def test_prompt_guidance_budget_and_preserved_semantics(tmp_path: Path):
         "Each teammate is a supervisor and gate for its scope",
     ):
         assert marker in child, marker
-    assert len(child) <= 16_300
-    assert estimate_tokens(child) <= 4_090
+    assert len(child) <= 16_600
+    assert estimate_tokens(child) <= 4_150
 
     persistent = build_guidance(model="kimi-k3.1-pro", effort="persistent")
-    assert len(persistent) <= 21_200
-    assert estimate_tokens(persistent) <= 5_320
+    assert len(persistent) <= 21_400
+    assert estimate_tokens(persistent) <= 5_350

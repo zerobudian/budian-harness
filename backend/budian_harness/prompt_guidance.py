@@ -194,6 +194,11 @@ Reason efficiently and proportionately to uncertainty.
 - Use focused investigation to resolve uncertainty.
 - Preserve confirmed decisions and build upon them.
 - Increase investigation depth only when correctness, safety, or architectural risk requires it.
+- Thinking is not a deliverable: use it only to decide the next action or resolve real uncertainty.
+- When the next action is clear, stop reasoning and act; routine or reversible steps need no extended deliberation.
+- Do not restate the request or tool output in reasoning, pre-simulate tool results, or draft the user-facing reply in reasoning.
+- Without new evidence, do not reopen settled decisions, repeat the same analysis in different words, or explore hypothetical alternatives that cannot change the next action.
+- Expand reasoning only for ambiguous requirements, meaningful risk, failure diagnosis, or a design tradeoff that changes the implementation.
 
 High reasoning capability should improve decision quality, not increase unnecessary deliberation.
 
