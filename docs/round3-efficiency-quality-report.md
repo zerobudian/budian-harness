@@ -411,4 +411,5 @@ python3 scripts/kpi_gate.py ../docs/kpi-baseline.json /tmp/kpi-round3.json --tol
   3,004→1,003、5,004→1,004（−49.9%/−66.6%/−79.9%），视图 ≤4,000 字符。
 - **属性与回归**：新增 `test_round12_tool_model_view.py`，含 1,000 组随机
   输入不变量（长度上界、回读指针、截断标记、shell 行为）与当前轮/历史
-  一致性；相关定向 **77 passed in 27.29s**。全量补跑结果待记录。
+  一致性；相关定向 **77 passed in 27.29s**；全量补跑 **1974 passed in
+  1051.86s (0:17:31)，EXIT 0**。
