@@ -224,14 +224,25 @@ jobs:
                       digest.update(chunk)
               return digest.hexdigest()
 
+          def release_asset_name(path: Path) -> str:
+              # GitHub replaces spaces in release asset names with dots.
+              return path.name.replace(" ", ".")
+
           manifest_path.write_text(
-              "\n".join(f"{sha256(path)}  {path.name}" for path in sorted(files)) + "\n",
+              "\n".join(
+                  f"{sha256(path)}  {release_asset_name(path)}"
+                  for path in sorted(files)
+              )
+              + "\n",
               encoding="utf-8",
           )
+          by_asset_name = {release_asset_name(path): path for path in files}
           verified = {}
           for line in manifest_path.read_text(encoding="utf-8").splitlines():
               expected_hash, name = line.split("  ", 1)
-              match = next(path for path in files if path.name == name)
+              match = by_asset_name.get(name)
+              if match is None:
+                  sys.exit(f"checksum manifest references unknown artifact: {name}")
               actual_hash = sha256(match)
               if actual_hash != expected_hash:
                   sys.exit(f"checksum verification failed for {name}")
@@ -360,7 +371,11 @@ jobs:
           entries = 0
           for line in manifests[0].read_text(encoding="utf-8").splitlines():
               expected_hash, name = line.split("  ", 1)
-              matches = [path for path in root.rglob(name) if path.is_file()]
+              matches = [
+                  path
+                  for path in root.rglob("*")
+                  if path.is_file() and path.name.replace(" ", ".") == name
+              ]
               if not matches:
                   sys.exit(f"uploaded artifact is missing {name}")
               digest = hashlib.sha256()

@@ -283,25 +283,25 @@ def test_embedded_checksum_scripts_execute_end_to_end():
             "Linux",
             "budian-harness-linux",
             {
-                "deb/budian_harness_1.2.5-1221_amd64.deb": b"deb-payload",
-                "appimage/budian_harness_1.2.5-1221_amd64.AppImage": b"appimage-payload",
+                "deb/budian harness_1.2.5-1221_amd64.deb": b"deb-payload",
+                "appimage/budian harness_1.2.5-1221_amd64.AppImage": b"appimage-payload",
             },
-            ["deb/budian_harness_1.2.5-1221_amd64.deb", "appimage/budian_harness_1.2.5-1221_amd64.AppImage"],
+            ["deb/budian harness_1.2.5-1221_amd64.deb", "appimage/budian harness_1.2.5-1221_amd64.AppImage"],
         ),
         (
             "Windows",
             "budian-harness-windows",
             {
-                "msi/budian_harness_1.2.5-1221_x64_en-US.msi": b"msi-payload",
-                "nsis/budian_harness_1.2.5-1221_x64-setup.exe": b"nsis-payload",
+                "msi/budian harness_1.2.5-1221_x64_en-US.msi": b"msi-payload",
+                "nsis/budian harness_1.2.5-1221_x64-setup.exe": b"nsis-payload",
             },
-            ["msi/budian_harness_1.2.5-1221_x64_en-US.msi", "nsis/budian_harness_1.2.5-1221_x64-setup.exe"],
+            ["msi/budian harness_1.2.5-1221_x64_en-US.msi", "nsis/budian harness_1.2.5-1221_x64-setup.exe"],
         ),
         (
             "macOS",
             "budian-harness-macos-arm64",
-            {"dmg/budian_harness_1.2.5-1221_aarch64.dmg": b"dmg-payload"},
-            ["dmg/budian_harness_1.2.5-1221_aarch64.dmg"],
+            {"dmg/budian harness_1.2.5-1221_aarch64.dmg": b"dmg-payload"},
+            ["dmg/budian harness_1.2.5-1221_aarch64.dmg"],
         ),
     ]
 
@@ -323,7 +323,7 @@ def test_embedded_checksum_scripts_execute_end_to_end():
             lines = manifest.read_text(encoding="utf-8").splitlines()
             assert len(lines) == len(files)
             expected = {
-                Path(rel).name: hashlib.sha256(payload).hexdigest()
+                Path(rel).name.replace(" ", "."): hashlib.sha256(payload).hexdigest()
                 for rel, payload in files.items()
             }
             for line in lines:
