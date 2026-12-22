@@ -1774,9 +1774,39 @@ class Runtime:
         # 都从旧提醒位置截断前缀缓存。
         if not history_already_repaired:
             history = repair_tool_call_pairs(history)
-        messages: list[Message] = []
         clip_limit = int(self.settings.tool_output_limit)
-        for item in history:
+        # Reuse already-mapped messages when the repaired provider history is a
+        # strict identity-preserving prefix extension.  Keep image-bearing
+        # entries out of the reusable prefix because their embedded payload is
+        # read from disk and must be refreshed.
+        image_boundary = len(history)
+        for index, item in enumerate(history):
+            if (
+                item.get("role") == "user"
+                and isinstance(item.get("images"), list)
+                and item.get("images")
+            ):
+                image_boundary = index
+                break
+        reuse = 0
+        if (
+            history_already_repaired
+            and cached is not None
+            and cached.get("clip_limit") == clip_limit
+            and isinstance(cached.get("items"), list)
+            and isinstance(cached.get("messages"), list)
+            and len(cached["items"]) == len(cached["messages"])
+        ):
+            old_items = cached["items"]
+            cap = min(len(old_items), len(history), image_boundary)
+            while reuse < cap and old_items[reuse] is history[reuse]:
+                reuse += 1
+        messages: list[Message] = (
+            list(cached["messages"][:reuse])
+            if reuse and cached is not None
+            else []
+        )
+        for item in history[reuse:]:
             role = item.get("role")
             content: str | list[dict[str, Any]] = item.get("content") or ""
             images = item.get("images")
@@ -1828,6 +1858,8 @@ class Runtime:
             "model": model,
             "summary": self._last_compaction_summaries.get(session_id),
             "limit": limit,
+            "items": history if history_already_repaired else None,
+            "clip_limit": clip_limit,
             "messages": list(messages),
         }
         return messages

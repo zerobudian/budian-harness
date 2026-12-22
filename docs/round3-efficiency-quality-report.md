@@ -444,3 +444,16 @@ python3 scripts/kpi_gate.py ../docs/kpi-baseline.json /tmp/kpi-round3.json --tol
   shell、当前轮一致、公开接口形状、小结果不变、25 组随机属性）；
   相关定向 **69 passed in 20.46s**；全量补跑 **1980 passed in 981.90s
   (0:16:21)，EXIT 0**。未改 UI，未合并 main。
+
+## 18. 第十五轮：历史消息前缀缓存（2026-12-22）
+
+- **增量映射**：新增事件导致历史缓存未命中时，若新的 provider 历史是上次已修复
+  列表的身份保持前缀扩展，且 `tool_output_limit` 未变、图片边界之前，则复用
+  已构造的 `Message` 前缀；只映射尾部。clip 设置变化、图片条目之后或非
+  `_provider_history` 分支一律全量重建。
+- **不变量**：孤立 tool_call 的 synthetic 占位被真实 tool.result 替换时，
+  前缀在差异位置失效并重映射；随机事件序列（user/assistant/tool/reminder）
+  下，带前缀缓存的输出与清空 `_history_cache` 的全量重建逐条相等。
+- **确定性验证**：200 条消息后追加 1 条事件，映射调用 200→1；新增
+  `test_round15_history_prefix_cache.py`（5 项），相关定向 **29 passed in
+  13.81s**；不引用波动大的墙钟时间。全量待补跑；未改 UI，未合并 main。
