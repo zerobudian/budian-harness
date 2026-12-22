@@ -442,4 +442,5 @@ python3 scripts/kpi_gate.py ../docs/kpi-baseline.json /tmp/kpi-round3.json --tol
   trace_id 时不伪造 ID，做有水印的有界裁剪。
 - **验证**：新增 `test_round14_history_projection.py`（普通历史非 shell/
   shell、当前轮一致、公开接口形状、小结果不变、25 组随机属性）；
-  相关定向 **69 passed in 20.46s**；全量待补跑。未改 UI，未合并 main。
+  相关定向 **69 passed in 20.46s**；全量补跑 **1980 passed in 981.90s
+  (0:16:21)，EXIT 0**。未改 UI，未合并 main。
