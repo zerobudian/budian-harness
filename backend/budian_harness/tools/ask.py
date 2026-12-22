@@ -20,9 +20,9 @@ class AskUserTool:
     spec = ToolSpec(
         name="ask_user",
         description=(
-            "向用户提问（非阻塞）：可一次提交多题，每题 "
-            f"0-{MAX_OPTIONS} 个预设选项（A/B/C），allow_custom 允许自定义补充。"
-            "调用立即返回，回答下一轮注入。"
+            "向用户提问（非阻塞）：可多题，每题 "
+            f"0-{MAX_OPTIONS} 预设选项（A/B/C），allow_custom 可补充；"
+            "立即返回，回答下轮注入。"
         ),
         allowed_in_plan=True,
         parameters={
@@ -30,7 +30,7 @@ class AskUserTool:
             "properties": {
                 "questions": {
                     "type": "array",
-                    "description": "问题列表，至少 1 题",
+                    "description": "问题列表（≥1 题）",
                     "minItems": 1,
                     "items": {
                         "type": "object",
@@ -41,7 +41,7 @@ class AskUserTool:
                             },
                             "options": {
                                 "type": "array",
-                                "description": "预设选项，最多 6 个，可为空",
+                                "description": "预设选项（≤6 个，可空）",
                                 "maxItems": MAX_OPTIONS,
                                 "items": {
                                     "type": "object",
@@ -60,7 +60,7 @@ class AskUserTool:
                             },
                             "allow_custom": {
                                 "type": "boolean",
-                                "description": "允许用户补充自定义选项，默认 false",
+                                "description": "允许自定义补充，默认 false",
                             },
                         },
                         "required": ["question"],
@@ -75,7 +75,8 @@ class AskUserTool:
         manager = getattr(ctx, "questions", None)
         if manager is None:
             return ToolResult(
-                "QuestionManager 未配置：当前上下文无法向用户提问（缺少 ctx.questions）。",
+                "QuestionManager 未配置：当前上下文无法向用户提问（缺少 ctx.questions）。"
+                "子代理请用 send_agent_message(target=parent) 联系主代理。",
                 is_error=True,
             )
         if not isinstance(manager, QuestionManager) and not hasattr(manager, "create"):

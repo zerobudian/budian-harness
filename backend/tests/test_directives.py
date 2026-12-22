@@ -70,6 +70,65 @@ def test_empty_directives_render_nothing():
     assert system_prompt_section(Directives()) == ""
 
 
+def test_cleared_directives_emit_explicit_supersede_notice():
+    previous = Directives(user_instruction="旧目标", session_rules="旧规则")
+    cleared = reminder_section(Directives(), previous)
+    assert "supersedes earlier" in cleared
+    assert cleared.count("cleared — supersedes earlier") == 2
+
+    partial = reminder_section(
+        Directives(user_instruction="旧目标"), previous,
+    )
+    assert "User instruction" in partial
+    assert "Session rules (just updated): (cleared — supersedes earlier)" in partial
+    assert "supersedes earlier directives" in partial
+
+
+def test_cleared_directives_notice_persists_after_change_turn():
+    previous = Directives(user_instruction="旧目标", session_rules="旧规则")
+    cleared = Directives()
+    first = reminder_section(cleared, previous)
+    assert "cleared — supersedes earlier" in first
+    assert cleared.cleared == ("user_instruction", "session_rules")
+
+    # Next turn: runtime parses a fresh empty object from the same event and
+    # only remembers the previous turn's object.
+    next_turn = Directives()
+    second = reminder_section(next_turn, cleared)
+    assert second == first
+    assert next_turn.cleared == ("user_instruction", "session_rules")
+
+    third = reminder_section(Directives(), next_turn)
+    assert third == first
+
+
+def test_partial_clear_metadata_persists_across_turns():
+    current = Directives(user_instruction="旧目标", session_rules="旧规则")
+    updated = merge_update(current, user_instruction="")
+    assert updated.cleared == ("user_instruction",)
+    data = updated.as_event_data()
+    assert data["cleared"] == ["user_instruction"]
+    parsed = from_event({"data": data})
+    assert parsed.cleared == ("user_instruction",)
+
+    first = reminder_section(parsed, current)
+    assert "Session rules (just updated)" not in first
+    assert "User instruction (just updated): (cleared — supersedes earlier)" in first
+    assert "supersedes earlier directives" in first
+
+    # Even after the event becomes the previous state, the cleared-slot
+    # notice remains authoritative while the slot is still empty.
+    persisted = reminder_section(from_event({"data": data}), parsed)
+    assert "User instruction (just updated): (cleared — supersedes earlier)" in persisted
+    assert "supersedes earlier directives" in persisted
+    # Re-setting the slot clears the stale marker and restores the normal block.
+    reset = merge_update(parsed, user_instruction="新目标")
+    assert reset.cleared == ()
+    reset_text = reminder_section(reset, parsed)
+    assert "cleared — supersedes earlier" not in reset_text
+    assert "User instruction (just updated)" in reset_text
+
+
 def test_agents_md_promotion_is_idempotent(tmp_path: Path):
     target = append_rules_to_agents_md(tmp_path, "提交前必须跑测试")
     assert target is not None
@@ -98,6 +157,28 @@ async def test_tool_persists_and_validates(tmp_path: Path):
     promoted = await tool.run({"session_rules": "提交前必须跑测试", "persist_rules": True}, ctx)
     assert not promoted.is_error
     assert "AGENTS.md" in promoted.content
+
+
+@pytest.mark.asyncio
+async def test_tool_persist_rules_null_defaults_to_false(tmp_path: Path):
+    store = EventStore(tmp_path / "h.sqlite3")
+    session = store.create_session(title="dir", workspace=str(tmp_path))
+    ctx = ToolContext(session_id=session["id"], run_id="r", workspace=tmp_path, store=store,
+                      emit=lambda etype, data: store.append_event(session["id"], etype, data))
+    tool = UpdateDirectivesTool()
+
+    result = await tool.run(
+        {"session_rules": "规则一", "persist_rules": None}, ctx
+    )
+    assert not result.is_error
+    assert not (tmp_path / "AGENTS.md").exists()
+    stored = from_event(store.latest_event(session["id"], "session.directives"))
+    assert stored.session_rules == "规则一"
+
+    bad = await tool.run({"session_rules": "规则二", "persist_rules": "false"}, ctx)
+    assert bad.is_error and "persist_rules" in bad.content
+    stored_after = from_event(store.latest_event(session["id"], "session.directives"))
+    assert stored_after.session_rules == "规则一"
 
 
 class Capture:
@@ -151,6 +232,15 @@ async def test_runtime_injects_directives_in_tail_and_merges_after_rebuild(tmp_p
         third = runtime.provider.requests[2]
         assert "先做 MCP" in third.messages[0].content
         assert "merged into the system prompt" in third.messages[0].content
+        third_reminders = [
+            message.content for message in third.messages
+            if message.role == "user"
+            and "<context-reminder>" in str(message.content)
+        ]
+        assert len(third_reminders) == 3
+        assert "Session rules" not in third_reminders[-1]
+        # append-only：旧提醒保留在历史中，最后一份为权威。
+        assert "Session rules" in third_reminders[0]
         # 重建后的下一轮：已并入的指令块必须继续冻结在系统提示里，
         # 不能因 rebuild=false 被拿掉；状态未变时也不追加新的 reminder。
         await drive("第四轮")
@@ -161,6 +251,30 @@ async def test_runtime_injects_directives_in_tail_and_merges_after_rebuild(tmp_p
             event for event in store.all_events(sid)
             if event["type"] == "context.reminder"
         ]) == 3
+
+        # 撤回：system 继续冻结不重建，尾部明确 supersede 已并入的旧规则。
+        store.append_event(sid, "session.directives", {
+            "user_instruction": "", "session_rules": "", "updated_at": "t3",
+        })
+        await drive("第五轮")
+        fifth = runtime.provider.requests[4]
+        assert fifth.messages[0].content == fourth.messages[0].content
+        assert "先做 MCP" in fifth.messages[0].content
+        assert "cleared — supersedes earlier" in fifth.messages[-1].content
+        assert "supersedes earlier directives" in fifth.messages[-1].content
+
+        # 下一轮没有新指令事件，但冻结的系统提示仍含旧指令；清除声明必须
+        # 继续留在最新的 context-reminder 中，而不是只在变化当轮出现。
+        await drive("第六轮")
+        sixth = runtime.provider.requests[5]
+        assert sixth.messages[0].content == fifth.messages[0].content
+        sixth_reminders = [
+            message.content for message in sixth.messages
+            if message.role == "user"
+            and "<context-reminder>" in str(message.content)
+        ]
+        assert "cleared — supersedes earlier" in sixth_reminders[-1]
+        assert "supersedes earlier directives" in sixth_reminders[-1]
     finally:
         await runtime.shutdown()
 
@@ -200,6 +314,16 @@ async def test_agent_roster_is_only_repeated_when_it_changes(tmp_path: Path):
 
 def test_update_directives_is_sensitive():
     assert UpdateDirectivesTool.spec.sensitive is True
+
+
+def test_update_directives_description_guides_durable_preferences():
+    description = UpdateDirectivesTool.spec.description
+    assert "用户小习惯/偏好" in description
+    assert "仅当用户明确撤回或覆盖才删旧偏好" in description
+    assert "不复述原话" in description
+    assert "不要记进度或笔记" in description
+    session_rules = UpdateDirectivesTool.spec.parameters["properties"]["session_rules"]
+    assert "用户偏好/小习惯" in session_rules["description"]
 
 
 def test_agents_md_symlink_is_refused_without_modifying_target(tmp_path: Path):

@@ -3,6 +3,7 @@ from __future__ import annotations
 import base64
 import io
 import os
+import stat
 import warnings
 from dataclasses import dataclass
 from pathlib import Path
@@ -54,6 +55,11 @@ _CANONICAL_SUFFIX = {
 _PIL_FORMAT_MIME = {
     "PNG": "image/png",
     "JPEG": "image/jpeg",
+    # Pillow reports multi-frame JPEG/MPO files as "MPO"; the on-disk payload
+    # is still JPEG (FF D8 FF magic), which the pre-decode sniff already maps
+    # to image/jpeg.  Without this alias valid JPEGs containing an MPO index
+    # were rejected after decoding.
+    "MPO": "image/jpeg",
     "GIF": "image/gif",
     "WEBP": "image/webp",
 }
@@ -73,6 +79,17 @@ class NormalizedImage:
     mime: str
     size: int
     reencoded: bool
+
+
+@dataclass(frozen=True)
+class ImageInfo:
+    """A validated image file; its bytes are not retained by the caller."""
+
+    path: Path
+    mime: str
+    size: int
+    width: int
+    height: int
 
 
 def _read_header(path: Path) -> bytes:
@@ -269,6 +286,72 @@ def _decode_image(
         image.close()
         raise
     return image, mime
+
+
+def inspect_image_file(
+    path: Path,
+    *,
+    max_bytes: int = DEFAULT_MAX_IMAGE_BYTES,
+    max_pixels: int = MAX_IMAGE_PIXELS,
+    max_frames: int = MAX_ANIMATION_FRAMES,
+    max_animation_pixels: int = MAX_ANIMATION_PIXELS,
+    max_duration_ms: int = MAX_ANIMATION_DURATION_MS,
+    max_dimension: int = MAX_ANIMATION_DIMENSION,
+) -> ImageInfo:
+    """Validate an existing image file strictly and report its real format.
+
+    Extension and magic bytes must agree (matching :func:`guess_mime`), and
+    the payload is decoded under the same pixel, frame, duration and dimension
+    bounds as uploads.  Magic-byte-only checks let truncated/corrupt files and
+    decompression bombs reach the model via ``read_image``; this closes that
+    gap without changing the data-URL path used for stored synthetic headers.
+    """
+    path = Path(path)
+    expected = _EXTENSION_MIME.get(path.suffix.lower())
+    if expected is None:
+        suffix = path.suffix or "(无扩展名)"
+        raise MediaError(f"不支持的图片扩展名: {suffix}")
+
+    try:
+        with path.open("rb") as handle:
+            data = handle.read(max_bytes + 1)
+    except OSError as exc:
+        raise MediaError(f"无法读取图片文件: {path}") from exc
+    if not data:
+        raise MediaError(f"图片文件为空: {path}")
+    if len(data) > max_bytes:
+        raise MediaError(f"图片文件过大: 超过 {max_bytes} 字节上限")
+
+    sniffed = sniff_image_mime(data[:_HEADER_SIZE])
+    if sniffed is None:
+        hint = _unsupported_format_hint(data)
+        if hint is not None:
+            raise MediaError(f"不支持的图片格式: {hint}，仅支持 PNG/JPEG/GIF/WebP")
+        raise MediaError(f"无法识别的图片文件头: {path.name}")
+    if sniffed != expected:
+        raise MediaError(
+            f"图片扩展名与文件头不一致: {path.name} 扩展名为 {expected}，文件头为 {sniffed}"
+        )
+
+    image, mime = _decode_image(
+        data,
+        max_pixels=max_pixels,
+        max_frames=max_frames,
+        max_animation_pixels=max_animation_pixels,
+        max_duration_ms=max_duration_ms,
+        max_dimension=max_dimension,
+    )
+    try:
+        if sniffed != mime:
+            raise MediaError(
+                f"图片文件头（{sniffed}）与解码结果（{mime}）不一致，已拒绝"
+            )
+        width, height = image.size
+    finally:
+        image.close()
+    return ImageInfo(
+        path=path, mime=mime, size=len(data), width=width, height=height
+    )
 
 
 def _transpose(image: Image.Image) -> Image.Image:
@@ -486,24 +569,31 @@ def encode_image_data_url(path: Path, *, max_bytes: int = DEFAULT_MAX_IMAGE_BYTE
     """Encode an image file as a base64 data URL."""
     path = Path(path)
     try:
-        size = path.stat().st_size
+        info = path.stat()
     except OSError as exc:
         raise MediaError(f"无法读取图片文件: {path}") from exc
 
-    if size == 0:
+    if not stat.S_ISREG(info.st_mode):
+        raise MediaError(f"无法读取图片文件: {path}（不是常规文件）")
+    if info.st_size == 0:
         raise MediaError(f"图片文件为空: {path}")
-    if size > max_bytes:
-        raise MediaError(f"图片文件过大: {size} 字节，上限为 {max_bytes} 字节")
+    if info.st_size > max_bytes:
+        raise MediaError(
+            f"图片文件过大: {info.st_size} 字节，上限为 {max_bytes} 字节"
+        )
 
     try:
-        data = path.read_bytes()
+        # Bound the read even if the file grows after stat(): read_bytes() on a
+        # concurrently-written file would allocate an unbounded buffer.
+        with path.open("rb") as handle:
+            data = handle.read(max_bytes + 1)
     except OSError as exc:
         raise MediaError(f"无法读取图片文件: {path}") from exc
 
     if not data:
         raise MediaError(f"图片文件为空: {path}")
     if len(data) > max_bytes:
-        raise MediaError(f"图片文件过大: {len(data)} 字节，上限为 {max_bytes} 字节")
+        raise MediaError(f"图片文件过大: 超过 {max_bytes} 字节上限")
 
     expected = _EXTENSION_MIME.get(path.suffix.lower())
     if expected is None:

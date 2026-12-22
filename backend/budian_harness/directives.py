@@ -53,16 +53,24 @@ class Directives:
     user_instruction: str = ""
     session_rules: str = ""
     updated_at: str = ""
+    # Slots whose earlier non-empty value was cleared and that are still
+    # empty.  Kept in the event payload (and propagated in memory by
+    # reminder_section) so the supersede notice does not vanish on the next
+    # turn while an older snapshot may still be in the prompt/history.
+    cleared: tuple[str, ...] = ()
 
     def is_empty(self) -> bool:
         return not self.user_instruction and not self.session_rules
 
     def as_event_data(self) -> dict[str, Any]:
-        return {
+        data: dict[str, Any] = {
             "user_instruction": self.user_instruction,
             "session_rules": self.session_rules,
             "updated_at": self.updated_at,
         }
+        if self.cleared:
+            data["cleared"] = list(self.cleared)
+        return data
 
 
 def from_event(event: dict[str, Any] | None) -> Directives:
@@ -72,10 +80,21 @@ def from_event(event: dict[str, Any] | None) -> Directives:
     data = event.get("data")
     if not isinstance(data, dict):
         return Directives()
+    raw_cleared = data.get("cleared")
+    cleared = (
+        tuple(
+            slot
+            for slot in ("user_instruction", "session_rules")
+            if slot in raw_cleared
+        )
+        if isinstance(raw_cleared, list)
+        else ()
+    )
     return Directives(
         user_instruction=str(data.get("user_instruction") or ""),
         session_rules=str(data.get("session_rules") or ""),
         updated_at=str(data.get("updated_at") or ""),
+        cleared=cleared,
     )
 
 
@@ -111,10 +130,26 @@ def merge_update(
         if session_rules is None
         else _clean(session_rules, SESSION_RULES_LIMIT, "session_rules")
     )
+    cleared = set(current.cleared)
+    if user_instruction is not None:
+        if instruction:
+            cleared.discard("user_instruction")
+        elif current.user_instruction:
+            cleared.add("user_instruction")
+    if session_rules is not None:
+        if rules:
+            cleared.discard("session_rules")
+        elif current.session_rules:
+            cleared.add("session_rules")
     return Directives(
         user_instruction=instruction,
         session_rules=rules,
         updated_at=updated_at or current.updated_at,
+        cleared=tuple(
+            slot
+            for slot in ("user_instruction", "session_rules")
+            if slot in cleared
+        ),
     )
 
 
@@ -125,8 +160,41 @@ def reminder_section(directives: Directives, previous: Directives | None) -> str
     whole block is new. Field-level markers keep the notice proportional to the
     change instead of repeating the whole block as "updated".
     """
+    cleared = set(directives.cleared)
+    if previous is not None:
+        cleared.update(previous.cleared)
+        for slot in ("user_instruction", "session_rules"):
+            if (
+                not getattr(directives, slot)
+                and getattr(previous, slot)
+            ):
+                cleared.add(slot)
+    # A freshly written value supersedes any earlier clear notice for that slot.
+    for slot in ("user_instruction", "session_rules"):
+        if getattr(directives, slot):
+            cleared.discard(slot)
+    cleared_tuple = tuple(
+        slot
+        for slot in ("user_instruction", "session_rules")
+        if slot in cleared
+    )
+    if directives.cleared != cleared_tuple:
+        # Keep the sticky state on the object the runtime stores for the next
+        # turn, even when the event payload predates the cleared marker.
+        directives.cleared = cleared_tuple
+
     if directives.is_empty():
-        return ""
+        if not directives.cleared:
+            return ""
+        lines = [
+            "## Session directives (just updated — this tail notice supersedes "
+            "earlier directives and any frozen system-prompt snapshot)"
+        ]
+        if "user_instruction" in directives.cleared:
+            lines.append("User instruction (cleared — supersedes earlier): (none)")
+        if "session_rules" in directives.cleared:
+            lines.append("Session rules (cleared — supersedes earlier): (none)")
+        return "\n".join(lines)
     changed_instruction = previous is None or previous.user_instruction != directives.user_instruction
     changed_rules = previous is None or previous.session_rules != directives.session_rules
     if previous is not None and not changed_instruction and not changed_rules:
@@ -136,12 +204,24 @@ def reminder_section(directives: Directives, previous: Directives | None) -> str
     if directives.user_instruction:
         marker = " (just updated)" if changed_instruction and previous is not None else ""
         lines.append(f"User instruction{marker}:\n{directives.user_instruction}")
+    elif "user_instruction" in directives.cleared or (
+        previous is not None and previous.user_instruction
+    ):
+        lines.append("User instruction (just updated): (cleared — supersedes earlier)")
     if directives.session_rules:
         marker = " (just updated)" if changed_rules and previous is not None else ""
         lines.append(f"Session rules{marker}:\n{directives.session_rules}")
-    if previous is not None and (changed_instruction or changed_rules):
+    elif "session_rules" in directives.cleared or (
+        previous is not None and previous.session_rules
+    ):
+        lines.append("Session rules (just updated): (cleared — supersedes earlier)")
+    if directives.cleared or (
+        previous is not None and (changed_instruction or changed_rules)
+    ):
         lines.append(
-            "Only changed fields are marked above; unchanged content is not repeated. "
+            "This tail notice supersedes earlier directives, including any snapshot merged "
+            "into the system prompt. Only changed fields are marked above; all current "
+            "fields are repeated in full. "
             "Promote long-lived rules to AGENTS.md; they are merged automatically when the context is rebuilt."
         )
     return "\n".join(lines)

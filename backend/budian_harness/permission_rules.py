@@ -21,6 +21,7 @@ import json
 import os
 import re
 import shlex
+import stat
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -42,6 +43,7 @@ _FILE_TOOLS = frozenset({
     "glob",
     "grep",
     "read_image",
+    "repo_map",
 })
 _SHELL_TOOLS = frozenset({"shell", "shell_start"})
 
@@ -95,11 +97,16 @@ def _exact_args_scope(tool: str, arguments: Any, arg_hash: str) -> RememberScope
     )
 
 
-def _workspace_path(workspace: Any) -> Path:
+def _workspace_path(workspace: Any, resolved: bool = False) -> Path:
     if workspace is None or (isinstance(workspace, str) and not workspace.strip()):
         return Path.cwd().resolve()
+    if resolved and isinstance(workspace, Path):
+        # Runtime already validated/resolved the workspace; avoid rebuilding and
+        # expanduser() on the same Path at every tool authorization.
+        return workspace
     try:
-        return Path(workspace).expanduser().resolve()
+        raw = Path(workspace).expanduser()
+        return raw if resolved else raw.resolve()
     except (OSError, RuntimeError, ValueError):
         return Path(workspace).expanduser().absolute()
 
@@ -125,6 +132,18 @@ def _has_parent_segment(raw: str) -> bool:
 
 def _symlink_component(raw: Path, base: Path) -> bool:
     """True when any component of the supplied path is a symlink."""
+    return _symlink_component_and_final(raw, base)[0]
+
+
+def _symlink_component_and_final(
+    raw: Path, base: Path,
+) -> tuple[bool, os.stat_result | None]:
+    """Check symlinks and return the final component's lstat when available.
+
+    Callers can use the final lstat mode to answer ``is_dir`` without a second
+    ``stat`` syscall on the common safe path. Missing components behave like
+    ``Path.is_symlink`` (not a symlink) and yield ``None``.
+    """
     try:
         if raw.is_absolute():
             parts = raw.parts[1:]
@@ -132,15 +151,26 @@ def _symlink_component(raw: Path, base: Path) -> bool:
         else:
             parts = [part for part in raw.parts if part not in ("", ".")]
             current = base
+        final_info: os.stat_result | None = None
         for part in parts:
             if part == "..":
-                return True
+                return True, None
             current = current / part
-            if current.is_symlink():
-                return True
+            try:
+                info = os.lstat(current)
+            except OSError:
+                info = None
+            if info is not None and stat.S_ISLNK(info.st_mode):
+                return True, None
+            final_info = info
+        if not parts:
+            try:
+                final_info = os.lstat(current)
+            except OSError:
+                final_info = None
+        return False, final_info
     except (OSError, RuntimeError, ValueError):
-        return True
-    return False
+        return True, None
 
 
 def _file_scope(
@@ -148,11 +178,13 @@ def _file_scope(
     arguments: dict[str, Any],
     workspace: Any,
     arg_hash: str,
+    *,
+    workspace_resolved: bool = False,
 ) -> RememberScope | None:
     raw_value = arguments.get("path")
     if not isinstance(raw_value, str) or not raw_value.strip():
         return None
-    base = _workspace_path(workspace)
+    base = _workspace_path(workspace, workspace_resolved)
     raw_text = raw_value
     try:
         raw_path = Path(os.path.expanduser(raw_text))
@@ -161,22 +193,37 @@ def _file_scope(
     absolute = raw_path if raw_path.is_absolute() else base / raw_path
 
     reasons: list[str] = []
-    if _has_parent_segment(raw_text):
+    if str(absolute).startswith("//"):
+        # Path("//proc/...") keeps anchor "//" and is not canonical: POSIX
+        # treats it as implementation-defined, while resolved checks expect
+        # a single "/".  Never reuse such a lexical scope.
+        reasons.append("路径包含非规范前导斜杠")
+    has_parent = _has_parent_segment(raw_text)
+    if has_parent:
         reasons.append("路径包含 .. 段")
-    if _symlink_component(raw_path, base):
+    has_symlink, final_info = _symlink_component_and_final(raw_path, base)
+    if has_symlink:
         reasons.append("路径包含符号链接")
 
-    try:
-        target = absolute.resolve(strict=False)
-    except (OSError, RuntimeError, ValueError):
-        target = absolute.absolute()
-        reasons.append("路径无法解析")
+    if not reasons:
+        # No ``..`` and every component was checked as a non-symlink above:
+        # the lexical absolute path already equals realpath(absolute).
+        target = absolute
+    else:
+        try:
+            target = absolute.resolve(strict=False)
+        except (OSError, RuntimeError, ValueError):
+            target = absolute.absolute()
+            reasons.append("路径无法解析")
 
     is_directory = False
-    try:
-        is_directory = target.is_dir() or target == base
-    except OSError:
-        is_directory = target == base
+    if not reasons and final_info is not None:
+        is_directory = stat.S_ISDIR(final_info.st_mode) or target == base
+    else:
+        try:
+            is_directory = target.is_dir() or target == base
+        except OSError:
+            is_directory = target == base
     if is_directory:
         reasons.append("不能按目录或整个工作区保存规则")
 
@@ -191,8 +238,8 @@ def _file_scope(
     )
 
 
-def _shell_cwd(workspace: Any) -> str:
-    return str(_workspace_path(workspace))
+def _shell_cwd(workspace: Any, resolved: bool = False) -> str:
+    return str(_workspace_path(workspace, resolved))
 
 
 def _shell_scope(
@@ -200,9 +247,11 @@ def _shell_scope(
     arguments: dict[str, Any],
     workspace: Any,
     arg_hash: str,
+    *,
+    workspace_resolved: bool = False,
 ) -> RememberScope:
     command = arguments.get("command")
-    cwd = _shell_cwd(workspace)
+    cwd = _shell_cwd(workspace, workspace_resolved)
     if not isinstance(command, str) or not command.strip():
         return RememberScope(
             scope_type="shell_argv",
@@ -280,6 +329,7 @@ def build_scope(
     *,
     workspace: Path | str | None = None,
     spec: Any = None,
+    workspace_resolved: bool = False,
 ) -> RememberScope:
     """Reduce one tool call to the narrowest rule scope we can justify."""
     if not isinstance(arguments, dict):
@@ -321,10 +371,16 @@ def build_scope(
         )
 
     if tool_name in _SHELL_TOOLS:
-        return _shell_scope(tool_name, arguments, workspace, arg_hash)
+        return _shell_scope(
+            tool_name, arguments, workspace, arg_hash,
+            workspace_resolved=workspace_resolved,
+        )
 
     if _is_file_tool(tool_name, spec):
-        scoped = _file_scope(tool_name, arguments, workspace, arg_hash)
+        scoped = _file_scope(
+            tool_name, arguments, workspace, arg_hash,
+            workspace_resolved=workspace_resolved,
+        )
         if scoped is not None:
             return scoped
         return _exact_args_scope(tool_name, arguments, arg_hash)
@@ -462,6 +518,26 @@ def find_matching_rule(
     finally:
         conn.close()
     return _row_to_dict(row) if row is not None else None
+
+
+def has_any_rule(
+    store: Any,
+    session_id: str,
+    tool: str,
+    effect: str = "allow",
+) -> bool:
+    """Cheap existence check before building a full path/argv scope."""
+
+    conn = connect(_db_path(store))
+    try:
+        row = conn.execute(
+            "SELECT 1 FROM permission_rules WHERE session_id=? AND tool=? "
+            "AND effect=? LIMIT 1",
+            (session_id, tool, str(effect)),
+        ).fetchone()
+    finally:
+        conn.close()
+    return row is not None
 
 
 def is_denied(

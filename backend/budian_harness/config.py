@@ -101,13 +101,14 @@ class Settings:
     max_stored_tool_chars: int = field(default_factory=lambda: _env_int("BUDIAN_STORED_TOOL_LIMIT", 2_000_000))
     # 超过该字符数的工具结果不再整段塞进上下文/事件，而是落盘到
     # <data_dir>/tool-outputs/<trace_id>.txt，模型只看到「头 + 回执 + 尾」。
-    # 0 表示关闭外置（回退到旧的整段保留行为）。
+    # 0 表示关闭外置（回退到旧的整段保留行为）。第 27 轮消融：64 KiB
+    # 阈值比 32 KiB 少约 288 模型 token/条，并保留中等输出的 read_history 全文。
     tool_output_externalize_threshold: int = field(default_factory=lambda: _env_int(
-        "BUDIAN_TOOL_OUTPUT_EXTERNALIZE", 32_768
+        "BUDIAN_TOOL_OUTPUT_EXTERNALIZE", 65_536
     ))
 
-    # Handwritten PRD P2: 80% of the context window triggers deterministic compaction.
-    compact_threshold: float = field(default_factory=lambda: float(os.getenv("BUDIAN_COMPACT_THRESHOLD", "0.85")))
+    # Compact before the context window fills; default is 75% (overridable).
+    compact_threshold: float = field(default_factory=lambda: float(os.getenv("BUDIAN_COMPACT_THRESHOLD", "0.75")))
     # 上传附件回收：data_dir/uploads 里的文件以前永不删除，反复上传会占满磁盘。
     # 启动时清理超过保留期且未被排队消息引用的上传；默认 7 天，<=0 表示不清理。
     upload_retention_days: float = field(default_factory=lambda: float(os.getenv("BUDIAN_UPLOAD_RETENTION_DAYS", "7")))

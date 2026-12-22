@@ -158,6 +158,77 @@ async def test_three_read_only_parallel_next_to_sensitive(tmp_path: Path):
 
 
 @pytest.mark.asyncio
+async def test_read_only_after_sensitive_waits_for_prior_write(tmp_path: Path):
+    runtime = _runtime(tmp_path)
+    log: list[tuple[str, str, float]] = []
+    target = tmp_path / "data.txt"
+    target.write_text("old", encoding="utf-8")
+
+    class WriteThenRead:
+        def __init__(self, name: str, *, read_only: bool, sensitive: bool):
+            self.spec = ToolSpec(
+                name=name, description=name,
+                parameters={"type": "object", "properties": {}},
+                read_only=read_only, sensitive=sensitive,
+            )
+
+        async def run(self, args: dict[str, Any], ctx: Any) -> ToolResult:
+            log.append(("start", self.spec.name, time.perf_counter()))
+            if self.spec.name == "slow_write":
+                await asyncio.sleep(0.05)
+                target.write_text("new", encoding="utf-8")
+                result = "written"
+            else:
+                result = target.read_text(encoding="utf-8")
+            log.append(("end", self.spec.name, time.perf_counter()))
+            return ToolResult(result)
+
+    runtime.tools = ToolRegistry([
+        WriteThenRead("slow_write", read_only=False, sensitive=True),
+        WriteThenRead("read_after", read_only=True, sensitive=False),
+    ])
+
+    async def allow(**kwargs: Any) -> tuple[bool, str]:
+        return True, "allowed"
+
+    runtime.permissions.authorize = allow  # type: ignore[method-assign]
+
+    calls = [
+        _call("slow_write", "w"),
+        _call("read_after", "r"),
+    ]
+    results = await runtime._execute_tool_calls(calls, **_kwargs(tmp_path))
+    assert results == ["written", "new"]
+    write_end = next(ts for kind, name, ts in log if kind == "end" and name == "slow_write")
+    read_start = next(ts for kind, name, ts in log if kind == "start" and name == "read_after")
+    assert read_start >= write_end
+
+
+@pytest.mark.asyncio
+async def test_read_only_between_sensitive_calls_finishes_before_next_write(tmp_path: Path):
+    runtime = _runtime(tmp_path)
+    log: list[tuple[str, str, float]] = []
+    runtime.tools = ToolRegistry([
+        _FakeTool("write_a", delay=0.02, sensitive=True, log=log),
+        _FakeTool("read_mid", delay=0.02, read_only=True, log=log),
+        _FakeTool("write_b", delay=0.0, sensitive=True, log=log),
+    ])
+    calls = [
+        _call("write_a", "a"),
+        _call("read_mid", "m"),
+        _call("write_b", "b"),
+    ]
+    results = await runtime._execute_tool_calls(calls, **_kwargs(tmp_path))
+    assert results == ["out:write_a", "out:read_mid", "out:write_b"]
+    write_a_end = next(ts for kind, name, ts in log if kind == "end" and name == "write_a")
+    read_start = next(ts for kind, name, ts in log if kind == "start" and name == "read_mid")
+    read_end = next(ts for kind, name, ts in log if kind == "end" and name == "read_mid")
+    write_b_start = next(ts for kind, name, ts in log if kind == "start" and name == "write_b")
+    assert read_start >= write_a_end
+    assert write_b_start >= read_end
+
+
+@pytest.mark.asyncio
 async def test_result_and_event_order_are_deterministic(tmp_path: Path):
     """完成顺序被打乱，返回数组与 tool.call/tool.result 事件序列仍按模型顺序。"""
     first = _runtime(tmp_path / "one")

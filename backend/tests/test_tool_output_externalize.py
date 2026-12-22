@@ -79,7 +79,7 @@ def _tool_result_event(store: EventStore, session_id: str) -> dict:
 
 
 def test_threshold_config_and_env_override(monkeypatch):
-    assert Settings(provider="mock").tool_output_externalize_threshold == 32_768
+    assert Settings(provider="mock").tool_output_externalize_threshold == 65_536
     monkeypatch.setenv("BUDIAN_TOOL_OUTPUT_EXTERNALIZE", "1024")
     assert Settings(provider="mock").tool_output_externalize_threshold == 1024
     monkeypatch.setenv("BUDIAN_TOOL_OUTPUT_EXTERNALIZE", "0")

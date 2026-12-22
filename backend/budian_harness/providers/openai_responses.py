@@ -383,6 +383,7 @@ class OpenAIResponsesProvider:
             body["tools"] = render_responses(request.tool_ir, request.model)
         elif request.tools:
             body["tools"] = [{"type": "function", **tool["function"]} for tool in request.tools if tool.get("type") == "function"]
+        if body.get("tools"):
             body["tool_choice"] = request.tool_choice or "auto"
         if request.extra:
             body.update(request.extra)

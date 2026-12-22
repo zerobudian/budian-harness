@@ -45,6 +45,125 @@ def _image_parts(value: Any) -> list[dict[str, Any]]:
     return images
 
 
+_RETRYABLE_CHAT_ERROR_MARKERS = (
+    "rate_limit",
+    "rate limit",
+    "too many requests",
+    "overloaded",
+    "server_error",
+    "internal_error",
+    "api_error",
+    "timeout",
+    "timed out",
+    "temporar",
+    "unavailable",
+)
+
+# Labels that carry no actionable classification beyond "something failed";
+# free-text message markers may still classify these payloads.
+_NON_INFORMATIVE_ERROR_LABELS = frozenset({
+    "",
+    "error",
+    "unknown",
+    "none",
+    "null",
+    "generic",
+    "failure",
+    "failed",
+})
+
+
+def _http_status_value(value: Any) -> int | None:
+    """Parse numeric/string HTTP status codes (``502`` / ``"503"``)."""
+
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, (int, float)):
+        if isinstance(value, float) and not value.is_integer():
+            return None
+        return int(value)
+    if isinstance(value, str):
+        text = value.strip()
+        if text.isdigit():
+            return int(text)
+    return None
+
+
+def _chat_error_is_retryable(error: Any, event: dict[str, Any]) -> bool:
+    """Classify a Chat Completions SSE error payload like Responses does.
+
+    HTTP 429/5xx responses are already retryable; error *events* delivered
+    inside a 200 SSE stream must follow the same policy.  An explicit
+    ``retryable`` flag always wins so gateways can override the heuristic.
+    Numeric/string HTTP status codes (``429``, ``"503"``) in ``status`` or
+    ``code`` are honoured, and free-text ``message`` markers are consulted
+    only when no informative error type/code is present.
+    """
+
+    nested = error if isinstance(error, dict) else {}
+    explicit = nested.get("retryable")
+    if explicit is None:
+        explicit = event.get("retryable")
+    if isinstance(explicit, bool):
+        return explicit
+
+    http_statuses = [
+        parsed
+        for parsed in (
+            _http_status_value(value)
+            for value in (
+                nested.get("status"),
+                event.get("status"),
+                nested.get("code"),
+                event.get("code"),
+            )
+        )
+        if parsed is not None
+    ]
+    if any(status == 429 or status >= 500 for status in http_statuses):
+        return True
+
+    code = nested.get("code")
+    if code is None:
+        code = event.get("code")
+    error_type = nested.get("type")
+    if error_type is None:
+        error_type = event.get("error_type")
+
+    label_text = " ".join(
+        value for value in (code, error_type) if isinstance(value, str)
+    ).lower()
+    if any(marker in label_text for marker in _RETRYABLE_CHAT_ERROR_MARKERS):
+        return True
+    if any(400 <= status < 500 for status in http_statuses):
+        return False
+    informative_labels = [
+        value.strip().lower()
+        for value in (code, error_type)
+        if isinstance(value, str)
+        and value.strip().lower() not in _NON_INFORMATIVE_ERROR_LABELS
+    ]
+    if informative_labels:
+        # An explicit non-retryable type/code (e.g. invalid_request_error,
+        # insufficient_quota) wins over loose message wording.
+        return False
+
+    message_parts: list[str] = []
+    if isinstance(error, str):
+        message_parts.append(error)
+    else:
+        for key in ("message", "detail"):
+            value = nested.get(key)
+            if isinstance(value, str):
+                message_parts.append(value)
+    for key in ("message", "detail"):
+        value = event.get(key)
+        if isinstance(value, str):
+            message_parts.append(value)
+    message_text = " ".join(message_parts).lower()
+    return any(marker in message_text for marker in _RETRYABLE_CHAT_ERROR_MARKERS)
+
+
 class OpenAIChatProvider:
     """OpenAI Chat Completions adapter.
 
@@ -155,6 +274,7 @@ class OpenAIChatProvider:
             body["tools"] = render_openai(request.tool_ir, request.model) + list(request.server_tools or [])
         elif request.tools or request.server_tools:
             body["tools"] = list(request.tools or []) + list(request.server_tools or [])
+        if body.get("tools"):
             body["tool_choice"] = request.tool_choice or "auto"
         if self.extra_body:
             body.update(self.extra_body)
@@ -210,7 +330,10 @@ class OpenAIChatProvider:
                     if isinstance(event, dict) and event.get("error"):
                         error = event["error"]
                         message = error.get("message") if isinstance(error, dict) else str(error)
-                        raise ProviderError(f"provider error: {message}", retryable=False)
+                        raise ProviderError(
+                            f"provider error: {message}",
+                            retryable=_chat_error_is_retryable(error, event),
+                        )
 
                     usage = event.get("usage") if isinstance(event, dict) else None
                     if isinstance(usage, dict):

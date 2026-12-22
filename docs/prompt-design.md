@@ -162,3 +162,22 @@ python3 -m pytest -q tests/test_prompt_guidance.py tests/test_prefix_cache.py \
 - **摘要重写与回退**：模型调用失败或返回空时使用确定性摘要；当前活跃用户消息以 `active_user_event_id` 单独保留并原话重放。压缩后历史只重放压缩点之后的事件，避免旧工具结果和摘要叠加。
 - **反馈与状态**：压缩进度只通过瞬态 `context.compacting` / `context.compaction_finished` 推送；成功后持久 `context.compacted` 生成对话流内的“已压缩上下文”小字标记（随对话滚动、重启回放保留），进行中显示“正在压缩上下文”。压缩成功不再使用 toast。
 - **验证**：定向测试覆盖摘要重写、压缩回退、经验记忆、提示契约、压缩标记实时/回放/去重与资源版本契约；未跑全量回归。
+
+## 8. 第三轮效率/质量收口（2026-12-21）
+
+- **提示与记忆**：`update_directives` / `update_experience` 的描述继续强调保留用户小习惯/偏好、
+  仅在用户明确撤回或覆盖时删除、不复述原话、不记进度/待办；`prompt_guidance.py` 强化
+  “匹配仓库风格、修改前先读、完成后如实汇报验证”等通用质量要求。
+- **压缩摘要**：确定性摘要在重建历史中只输出事件 trace、状态和必要元数据，不再倾倒
+  用户/助手/工具原文；原文只留在事件库供 `read_history` 回读。模型重写读取
+  “旧摘要 + 上次压缩点之后的新轨迹 delta”，而不是重复摄入整段历史；自动/手动/紧急/
+  二次精炼路径使用相同边界。重写失败或抛错时用确定性合并保留旧摘要中的长期记忆。
+- **模板保护**：摘要截断、合并和 fallback 都保留 `# Session handoff` 等 preamble 与
+  固定五章节标题；已有 `Constraints and pitfalls` 在无撤回线索时被候选清空会拒绝改写。
+- **提醒 append-only**：历史投影中的 `<context-reminder>` 只追加、不原地替换或删除旧提醒；
+  状态变化产生新 reminder 时追加一条，最后一条为当前状态的权威版本（旧提醒留在已缓存
+  前缀中，避免截断前缀缓存）。压缩/重建历史时才自然清理旧提醒；状态未变时不重复追加，
+  rebuild 后 directives/experience 已冻结进 system 时，尾部 reminder 不再重复其全文。
+- **固定工具成本**：43 工具 schema 实测 22,747 B / 5,272 估算 token（2026-12-21 口径；
+  2026-12-22 当前 44 工具为 22,196 B / 5,185 估算 token，详见
+  `docs/token-budget.md` 的 2026-12-22 当前实测节）；未启用 schema 渐进披露。

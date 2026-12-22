@@ -23,6 +23,9 @@ DOH_TIMEOUT = 3.0
 MAX_REDIRECTS = 3
 MAX_URL_CHARS = 8192
 USER_AGENT = "budian-harness/1.0"
+SEARCH_OUTPUT_CHARS = 50_000
+SEARCH_SUMMARY_CHARS = 800
+SEARCH_CONTENT_CHARS = 1500
 
 # HTML 解析边界（审计 2026-12-16 H14）：输入、标签数量都有硬上限；解析本身是
 # 单遍线性扫描，并且由线程+硬超时兜底，避免畸形页面阻塞事件循环。
@@ -515,12 +518,17 @@ async def _direct_fetch_inner(url: str, *, transport: httpx.AsyncBaseTransport |
                 total = 0
                 truncated = False
                 async for chunk in response.aiter_bytes():
-                    total += len(chunk)
-                    if total >= MAX_BYTES:
-                        chunks.append(chunk[: MAX_BYTES - (total - len(chunk))])
+                    if not chunk:
+                        continue
+                    remaining = MAX_BYTES - total
+                    if len(chunk) > remaining:
+                        if remaining > 0:
+                            chunks.append(chunk[:remaining])
+                            total = MAX_BYTES
                         truncated = True
                         break
                     chunks.append(chunk)
+                    total += len(chunk)
                 raw = b"".join(chunks)
                 content_type = (response.headers.get("content-type") or "").split(";")[0].strip().lower()
                 decoded = raw.decode("utf-8", "replace")
@@ -548,19 +556,107 @@ def _client(ctx: ToolContext):
     return getattr(runtime, "search_client", None) if runtime else None
 
 
+def _search_text(value: Any) -> str:
+    """Coerce third-party scalar fields to text without crashing the tool."""
+    if isinstance(value, str):
+        return value
+    if isinstance(value, (int, float, bool)):
+        return str(value)
+    return ""
+
+
+def _format_search_results(results: list[dict[str, Any]]) -> str:
+    """Render search results deterministically within the output budget.
+
+    Duplicate URLs are merged in first-seen order, and truncation happens at
+    whole-result boundaries (or by trimming fields before assembling) so the
+    final source is never cut mid-block or mid-URL.
+    """
+    entries: list[tuple[str, str, str, str]] = []
+    seen_urls: set[str] = set()
+    duplicates = 0
+    for item in results:
+        title = _search_text(item.get("title")).strip() or "(no title)"
+        url = _search_text(item.get("url")).strip()
+        if url:
+            if url in seen_urls:
+                duplicates += 1
+                continue
+            seen_urls.add(url)
+        summary = _search_text(item.get("summary")) or _search_text(item.get("snippet"))
+        content = _search_text(item.get("content"))
+        entries.append((title, url, summary, content))
+    header = f"搜索到 {len(entries)} 条结果"
+    if duplicates:
+        header += f"（已合并 {duplicates} 条重复链接）"
+    text = header + "："
+    truncated = False
+
+    def render(
+        number: int, title: str, url: str, summary: str, content: str
+    ) -> str:
+        lines = [
+            f"{number}. {title}",
+            f"   {url}",
+            f"   {summary[:SEARCH_SUMMARY_CHARS]}",
+        ]
+        if content:
+            lines.append(f"   正文：{content[:SEARCH_CONTENT_CHARS]}")
+        return "\n".join(lines)
+
+    for number, (title, url, summary, content) in enumerate(entries, 1):
+        addition = "\n" + render(number, title, url, summary, content)
+        if len(text) + len(addition) <= SEARCH_OUTPUT_CHARS:
+            text += addition
+            continue
+        truncated = True
+        if number == 1:
+            # Keep the first result's complete URL, trimming only the title
+            # and variable-length fields so the source link survives intact.
+            remaining = SEARCH_OUTPUT_CHARS - len(text) - 1  # "\n" + block
+            prefix = f"{number}. "
+            url_line = f"\n   {url}"
+            fixed = len(prefix) + len(url_line)
+            if fixed <= remaining:
+                title_room = remaining - fixed
+                if len(title) > title_room:
+                    display_title = (
+                        title[:title_room - 1] + "…" if title_room > 0 else ""
+                    )
+                else:
+                    display_title = title
+                block = prefix + display_title + url_line
+                room = remaining - len(block)
+                if summary and room > 0:
+                    snippet = summary[: max(0, room - len("\n   "))]
+                    if snippet:
+                        block += "\n   " + snippet
+                        room -= len("\n   ") + len(snippet)
+                if content and room > 0:
+                    marker = "\n   正文："
+                    available = room - len(marker)
+                    if available > 0:
+                        block += marker + content[:available]
+                text += "\n" + block
+        break
+    if truncated:
+        text += "\n\n[truncated]"
+    return text
+
+
 class WebSearchTool:
     spec = ToolSpec(
         name="web_search",
         description=(
-            "使用 DeepSeek Search API 搜索实时网页，返回标题、URL、摘要与可选正文。"
-            "适合需要最新信息或核实事实时使用。"
+            "用 DeepSeek Search API 搜索实时网页，返回标题、URL、摘要与可选正文；"
+            "适合最新信息或核实事实。"
         ),
         parameters={
             "type": "object",
             "properties": {
-                "query": {"type": "string", "description": "搜索词，最多 128 字符"},
+                "query": {"type": "string", "description": "搜索词（≤128 字符）"},
                 "count": {"type": "integer", "minimum": 1, "maximum": 50, "description": "结果数，默认 10"},
-                "need_content": {"type": "boolean", "description": "是否返回网页正文，默认 false"},
+                "need_content": {"type": "boolean", "description": "返回网页正文，默认 false"},
             },
             "required": ["query"],
         },
@@ -571,31 +667,53 @@ class WebSearchTool:
         client = _client(ctx)
         if client is None:
             return ToolResult("未配置 DeepSeek Search API Key，无法联网搜索。", is_error=True)
+        need_content_raw = args.get("need_content", False)
+        if not isinstance(need_content_raw, bool):
+            return ToolResult("need_content 必须是布尔值。", is_error=True)
+        query = args.get("query")
+        if not isinstance(query, str) or not query.strip():
+            return ToolResult("缺少 query 参数或 query 为空。", is_error=True)
+        if len(query.strip()) > 128:
+            return ToolResult("query 不能超过 128 字符。", is_error=True)
+        count = args.get("count", 10)
+        if (
+            isinstance(count, bool)
+            or not isinstance(count, int)
+            or not 1 <= count <= 50
+        ):
+            return ToolResult(
+                f"count 必须是 1 到 50 之间的整数（收到 {count!r}）。",
+                is_error=True,
+            )
         try:
             payload = await client.search(
-                str(args["query"]),
-                count=int(args.get("count", 10) or 10),
-                need_content=bool(args.get("need_content")),
+                query,
+                count=count,
+                need_content=need_content_raw,
             )
         except Exception as exc:  # noqa: BLE001 - tool boundary
             # The search API is a third party: its error text may quote remote
             # content, so it is marked as data too.
             return ToolResult(wrap_untrusted(f"搜索失败：{exc}"), is_error=True)
-        results = payload.get("results") or []
+        if not isinstance(payload, dict):
+            return ToolResult(
+                wrap_untrusted("搜索失败：搜索 API 返回了无效响应。"), is_error=True
+            )
+        results = payload.get("results")
+        if results is None:
+            results = []
+        if not isinstance(results, list):
+            return ToolResult(
+                wrap_untrusted("搜索失败：搜索 API 返回的结果格式无效。"), is_error=True
+            )
         if not results:
             return ToolResult("没有搜索到结果。")
-        lines = [f"搜索到 {len(results)} 条结果："]
-        for index, item in enumerate(results, start=1):
-            title = item.get("title") or "(no title)"
-            url = item.get("url") or ""
-            summary = item.get("summary") or item.get("snippet") or ""
-            lines.append(f"{index}. {title}\n   {url}\n   {summary[:800]}")
-            content = item.get("content")
-            if content:
-                lines.append(f"   正文：{str(content)[:1500]}")
-        text = "\n".join(lines)
-        if len(text) > 50_000:
-            text = text[:50_000] + "\n\n[truncated]"
+        entries = [item for item in results if isinstance(item, dict)]
+        if not entries:
+            return ToolResult(
+                wrap_untrusted("搜索失败：搜索 API 返回的结果条目无效。"), is_error=True
+            )
+        text = _format_search_results(entries)
         return ToolResult(wrap_untrusted(text), data={"results": results})
 
 
@@ -618,16 +736,13 @@ class WebFetchTool:
     spec = ToolSpec(
         name="web_fetch",
         description=(
-            "读取一个已知 URL 的网页，返回标题与正文文本。"
-            "默认由后端直接抓取公网页面（不依赖搜索 API）；直连以非安全原因失败且已配置 DeepSeek Key 时，"
-            "自动回退 DeepSeek Fetch API。被安全策略拒绝的地址不会发送到远端。"
-            "域名默认使用 Cloudflare DoH 解析，传输不可用时回退系统 DNS；"
-            "系统 DNS 返回 fake-IP 保留段时改用受控 DoH 复核，不安全应答将被拒绝。"
-            "适合查阅官方文档、API 说明等已知地址的内容，不要凭记忆猜测网页内容。"
+            "读取已知 URL 的标题与正文。默认后端直连；非安全失败且配置 DeepSeek Key 时回退 Fetch API，安全拒绝不外发。"
+            "域名默认 Cloudflare DoH，回退系统 DNS；fake-IP 用受控 DoH 复核并拒绝不安全结果。"
+            "适合查官方文档/API，勿凭记忆猜网页。"
         ),
         parameters={
             "type": "object",
-            "properties": {"url": {"type": "string", "description": "http(s) 公网 URL，最多 8192 字符"}},
+            "properties": {"url": {"type": "string", "description": "http(s) 公网 URL（≤8192 字符）"}},
             "required": ["url"],
         },
         read_only=True,

@@ -3,7 +3,9 @@
 The compaction here never calls a model and never mutates the input event
 log.  It only builds the model-visible context for the next request:
 
-* user messages and assistant messages are always kept verbatim;
+* raw user/assistant message text is never copied into the persisted
+  deterministic summary; every compacted message leaves a trace pointer and
+  the original event remains readable from the append-only event store;
 * the newest ``keep_recent_turns`` user turns are kept in full;
 * older tool results are truncated and carry a ``[trace:<event_id>]`` marker
   so ``read_history`` (or the event store) can retrieve the original record;
@@ -55,6 +57,14 @@ _HANDLED_EVENT_TYPES = {
     "goal.updated",
     "plan.updated",
 }
+# UI telemetry and superseded memory snapshots: current values are injected
+# separately; keeping every historical copy bloats the deterministic summary.
+_SUMMARY_OMIT_EVENT_TYPES = {
+    "context.updated",
+    "session.created",
+    "session.directives",
+    "session.experience",
+}
 _TEXT_KEYS = ("text", "content", "title", "description", "summary", "message")
 
 
@@ -93,7 +103,7 @@ def estimate_tokens(text: str) -> int:
     """Deterministic token estimate that is honest about CJK.
 
     纯 len//4 对中文低估 1.7–2.4 倍（审计实测；DeepSeek 自身约 0.6 token/字符），
-    导致 85% 阈值迟迟不触发、上下文先一步超限。这里按字符类别分别估算：
+    导致默认 75% 阈值迟迟不触发、上下文先一步超限。这里按字符类别分别估算：
     CJK/全角字符按 1 字符 ≈ 0.6 token，ASCII 仍按 4 字符 ≈ 1 token。
     仍是确定性估算（不用分词器），但比单一 //4 更接近真实占用。
     """
@@ -140,12 +150,40 @@ def _is_visible_user_message(event: dict[str, Any]) -> bool:
     ``_build_messages`` skips command results and empty texts, so the compaction
     boundary must skip them too; otherwise the real current instruction could
     still fall before the boundary and only survive inside a truncated summary.
+    Synthetic/injected user messages are model-visible turns (for example a
+    subagent task, an ask_user answer, or a goal continuation) and therefore
+    count as boundary candidates; ``_is_user_requirement`` stays strict so they
+    never become permanent user requirements.
     """
 
     if event.get("type") != "user.message" or _is_command_result(event):
         return False
-    text = _data(event).get("text")
+    data = _data(event)
+    text = data.get("text")
     return isinstance(text, str) and bool(text)
+
+
+def _is_synthetic_user_message(event: dict[str, Any]) -> bool:
+    if event.get("type") != "user.message":
+        return False
+    data = _data(event)
+    return bool(data.get("synthetic") or data.get("injection"))
+
+
+def _is_user_requirement(event: dict[str, Any]) -> bool:
+    """A real user turn, never command feedback or a synthetic injection."""
+
+    if event.get("type") != "user.message" or _is_command_result(event):
+        return False
+    data = _data(event)
+    if data.get("synthetic") or data.get("injection"):
+        return False
+    text = data.get("text")
+    images = data.get("images")
+    return bool(
+        (isinstance(text, str) and text)
+        or (isinstance(images, list) and any(isinstance(path, str) and path for path in images))
+    )
 
 
 def _as_text(value: Any) -> str:
@@ -292,6 +330,185 @@ def _tool_result_content(data: dict[str, Any]) -> str:
     return ""
 
 
+SHELL_MODEL_VIEW_CHARS = 4_000
+_SHELL_MODEL_COMMAND_CHARS = 600
+
+
+def shell_projection_meta(shell_result: dict[str, Any]) -> dict[str, Any]:
+    """Small, durable metadata needed to rebuild the shell model view later."""
+    command = str(shell_result.get("command") or "")
+    if len(command) > _SHELL_MODEL_COMMAND_CHARS + 1:
+        command = command[:_SHELL_MODEL_COMMAND_CHARS] + "…"
+    return {
+        "command": command,
+        "status": shell_result.get("status"),
+        "exit_code": shell_result.get("exit_code"),
+        "duration_ms": shell_result.get("duration_ms"),
+        "shell_id": shell_result.get("shell_id"),
+        "truncated": bool(shell_result.get("truncated")),
+        "dropped_bytes": shell_result.get("dropped_bytes") or 0,
+        "incomplete": bool(
+            shell_result.get("incomplete") or shell_result.get("reader_timed_out")
+        ),
+        "output_chars": len(str(shell_result.get("output") or "")),
+        "output_offset": shell_result.get("output_offset"),
+    }
+
+
+def _clip_with_note(text: str, limit: int, note: str) -> str:
+    """Clip both ends while keeping the exact result within ``limit`` chars."""
+    if len(text) <= limit:
+        return text
+    suffix = f"; {note}" if note else ""
+    fixed = len("\n…[ chars omitted") + len(suffix) + len("]\n")
+    available = max(0, limit - fixed - len(str(len(text))))
+    head = available * 2 // 5
+    tail = available - head
+    omitted = len(text) - available
+    marker = f"\n…[{omitted} chars omitted{suffix}]\n"
+    result = text[:head] + marker + (text[-tail:] if tail else "")
+    return result[:limit] if len(result) > limit else result
+
+
+def _assemble_shell_view(
+    header: str,
+    output: str,
+    footer: str,
+    *,
+    limit: int,
+    full_content: str,
+    trace_note: str,
+) -> str:
+    fixed_marker = len("\n…[ chars omitted]\n")
+    content_limit = limit - len(header) - len(footer)
+    if content_limit < fixed_marker + len(str(len(output))) + 20:
+        return _clip_with_note(full_content, limit, f"chars clamped; {trace_note}")
+    if len(output) <= content_limit:
+        body = output
+    else:
+        overhead = fixed_marker + len(str(len(output)))
+        text_budget = max(0, content_limit - overhead)
+        head = text_budget * 2 // 5
+        tail = text_budget - head
+        omitted = len(output) - text_budget
+        body = (
+            output[:head]
+            + f"\n…[{omitted} chars omitted]\n"
+            + (output[-tail:] if tail else "")
+        )
+    result = header + body + footer
+    return result[:limit] if len(result) > limit else result
+
+
+def compact_shell_model_view(
+    full_content: str,
+    meta: dict[str, Any],
+    *,
+    trace_id: str,
+    limit: int = SHELL_MODEL_VIEW_CHARS,
+    storage_truncated: bool = False,
+) -> str:
+    """Return a bounded model-facing shell result while preserving key facts.
+
+    Keeps command/status/exit code, truncation and incomplete flags, both
+    output ends (more tail space for errors), and a read-back pointer.  The
+    stored ``tool.result.content`` remains untouched.
+    """
+    if len(full_content) <= limit:
+        return full_content
+    trace_note = (
+        f"full result: read_history(event_id={trace_id})"
+        + ("; stored history was size-truncated" if storage_truncated else "")
+    )
+    offset = meta.get("output_offset")
+    if isinstance(offset, int) and 0 <= offset <= len(full_content):
+        output = full_content[offset:]
+    else:
+        status_at = full_content.find("\nstatus: ")
+        line_end = (
+            full_content.find("\n", status_at + 1) if status_at >= 0 else -1
+        )
+        output = full_content[line_end + 1 :] if line_end >= 0 else full_content
+    output = output or "(no output)"
+    if meta.get("status") == "backgrounded":
+        header = (
+            f"$ {meta.get('command') or ''}\n"
+            f"用户已将该命令转入后台，任务 ID={meta.get('shell_id') or ''}；"
+            "可用 shell_read 查询，任务结束会通知。\n"
+        )
+    else:
+        header = (
+            f"$ {meta.get('command') or ''}\n"
+            f"status: {meta.get('status')} · exit {meta.get('exit_code')} · "
+            f"{meta.get('duration_ms')}ms\n"
+        )
+        flags: list[str] = []
+        if meta.get("truncated"):
+            flags.append(
+                f"capture truncated (dropped_bytes={meta.get('dropped_bytes', 0)})"
+            )
+        if meta.get("incomplete"):
+            flags.append(
+                "output incomplete (reader timed out; trailing output may be missing)"
+            )
+        if flags:
+            header += "flags: " + "; ".join(flags) + "\n"
+    output_chars = meta.get("output_chars")
+    if not isinstance(output_chars, int) or output_chars < 0:
+        output_chars = len(output)
+    footer = (
+        f"\n\n[shell model view limited to {limit} chars; output "
+        f"{output_chars} chars; {trace_note}]"
+    )
+    return _assemble_shell_view(
+        header,
+        output,
+        footer,
+        limit=limit,
+        full_content=full_content,
+        trace_note=trace_note,
+    )
+
+
+def compact_tool_model_view(
+    full_content: str,
+    *,
+    trace_id: str,
+    limit: int = SHELL_MODEL_VIEW_CHARS,
+    storage_truncated: bool = False,
+) -> str:
+    """Bound a non-shell tool result while keeping both ends and a read pointer.
+
+    The full result remains in the event store (or external file); this view is
+    only what the model sees in the current turn and in cross-turn projection.
+    """
+    trace_note = f"full result: read_history(event_id={trace_id})"
+    if storage_truncated:
+        trace_note += "; stored history was size-truncated"
+    return _clip_with_note(full_content, limit, trace_note)
+
+
+def _project_tool_result_content(data: dict[str, Any], event_id: str) -> str:
+    content = _tool_result_content(data)
+    meta = data.get("shell_meta")
+    if isinstance(meta, dict) and content:
+        trace_id = data.get("trace_id") or event_id
+        return compact_shell_model_view(
+            content,
+            meta,
+            trace_id=str(trace_id),
+            storage_truncated=bool(data.get("storage_truncated")),
+        )
+    if isinstance(content, str) and len(content) > SHELL_MODEL_VIEW_CHARS:
+        trace_id = data.get("trace_id") or event_id
+        return compact_tool_model_view(
+            content,
+            trace_id=str(trace_id),
+            storage_truncated=bool(data.get("storage_truncated")),
+        )
+    return content
+
+
 # -- message projection ---------------------------------------------------
 
 
@@ -409,7 +626,7 @@ def _build_messages(
                 })
                 declared.add(call_id)
 
-            content = _tool_result_content(data)
+            content = _project_tool_result_content(data, event_id)
             images = data.get("images")
             paths = (
                 [p for p in images if isinstance(p, str) and p]
@@ -472,6 +689,13 @@ def _pick_text(data: dict[str, Any]) -> str:
     return ""
 
 
+def _inline_dynamic(text: str) -> str:
+    """Keep generated state text on one line so embedded ``##`` cannot add a
+    template heading and break summary parsing/fallback."""
+
+    return " ".join(str(text or "").splitlines()).strip()
+
+
 def _describe_goal(latest: tuple[int, dict[str, Any]] | None) -> list[str]:
     if latest is None:
         return ["- (none)"]
@@ -488,9 +712,9 @@ def _describe_goal(latest: tuple[int, dict[str, Any]] | None) -> list[str]:
         status = status or nested.get("status") or nested.get("state")
     line = f"- {_trace(event_id)}"
     if status is not None:
-        line += f" status={_as_text(status)}"
+        line += f" status={_inline_dynamic(_as_text(status))}"
     if text:
-        line += f" text={text}"
+        line += f" text={_inline_dynamic(text)}"
     else:
         line += f" data={_compact_json(data, 800)}"
     return [line]
@@ -505,18 +729,24 @@ def _describe_plan(latest: tuple[int, dict[str, Any]] | None) -> list[str]:
     nested = data.get("plan")
     text = _pick_text(data)
     status = data.get("status") or data.get("state")
-    steps = data.get("steps")
+    items = data.get("items")
+    steps = items if isinstance(items, list) else data.get("steps")
     if isinstance(nested, str) and nested.strip():
         text = text or nested
     elif isinstance(nested, dict):
         text = text or _pick_text(nested)
         status = status or nested.get("status") or nested.get("state")
         if not isinstance(steps, list):
-            steps = nested.get("steps")
+            nested_items = nested.get("items")
+            steps = (
+                nested_items
+                if isinstance(nested_items, list)
+                else nested.get("steps")
+            )
 
     header = f"- {_trace(event_id)}"
     if status is not None:
-        header += f" status={_as_text(status)}"
+        header += f" status={_inline_dynamic(_as_text(status))}"
     if isinstance(steps, list) and steps:
         lines = [header]
         for number, step in enumerate(steps, start=1):
@@ -524,12 +754,12 @@ def _describe_plan(latest: tuple[int, dict[str, Any]] | None) -> list[str]:
                 step_text = _pick_text(step) or _compact_json(step, 200)
             else:
                 step_text = _as_text(step)
-            lines.append(f"  {number}. {step_text}")
+            lines.append(f"  {number}. {_inline_dynamic(step_text)}")
         if text:
-            lines.append(f"  summary: {text}")
+            lines.append(f"  summary: {_inline_dynamic(text)}")
         return lines
     if text:
-        return [f"{header} text={text}"]
+        return [f"{header} text={_inline_dynamic(text)}"]
     return [f"{header} data={_compact_json(data, 800)}"]
 
 
@@ -548,9 +778,9 @@ def _describe_file_change(event: dict[str, Any], index: int) -> str:
     plus = _number(fields.get("plus", fields.get("additions", 0)))
     minus = _number(fields.get("minus", fields.get("deletions", 0)))
     operation = fields.get("operation")
-    line = f"- {_trace(_event_id(event, index))} path={path or '(unknown)'}"
+    line = f"- {_trace(_event_id(event, index))} path={_inline_dynamic(path) or '(unknown)'}"
     if isinstance(operation, str) and operation:
-        line += f" operation={operation}"
+        line += f" operation={_inline_dynamic(operation)}"
     line += f" +{plus} -{minus}"
     return line
 
@@ -626,12 +856,12 @@ def _boundary_index(
     return len(events)
 
 
-def _user_requirements(events: list[dict[str, Any]]) -> list[str]:
-    """Every permanent user message verbatim, with its trace id."""
+def _user_requirements(events: list[dict[str, Any]], *, include_text: bool = False) -> list[str]:
+    """Every real user turn by trace id; raw text only for transient rewrites."""
 
     rows: list[str] = []
     for index, event in enumerate(events):
-        if event.get("type") != "user.message" or _is_command_result(event):
+        if not _is_user_requirement(event):
             continue
         data = _data(event)
         text = data.get("text")
@@ -640,11 +870,12 @@ def _user_requirements(events: list[dict[str, Any]]) -> list[str]:
         has_images = isinstance(images, list) and any(
             isinstance(path, str) and path for path in images
         )
-        if not text_value and not has_images:
-            continue
-        row = f"- {_trace(_event_id(event, index))}"
-        if text_value:
-            row += " " + text_value
+        row = f"- {_trace(_event_id(event, index))} user.message"
+        if include_text:
+            if text_value:
+                row += " " + text_value
+        else:
+            row += " (original text archived; read_history)"
         if has_images:
             for path in images:
                 if isinstance(path, str) and path:
@@ -653,8 +884,36 @@ def _user_requirements(events: list[dict[str, Any]]) -> list[str]:
     return rows
 
 
-def _assistant_conclusions(events: list[dict[str, Any]]) -> list[str]:
-    """Every permanent assistant message verbatim, with its trace id."""
+def _synthetic_user_messages(
+    events: list[dict[str, Any]], *, include_text: bool = False,
+) -> list[str]:
+    """Trace pointers for synthetic/injected user events (not requirements)."""
+
+    rows: list[str] = []
+    for index, event in enumerate(events):
+        if not _is_synthetic_user_message(event):
+            continue
+        data = _data(event)
+        text = data.get("text")
+        text_value = text if isinstance(text, str) else ""
+        if not text_value:
+            continue
+        row = (
+            f"- {_trace(_event_id(event, index))} user.message "
+            "(synthetic/injected; not a user requirement)"
+        )
+        if include_text:
+            row += ": " + text_value
+        else:
+            row += "; original text archived; read_history"
+        rows.append(row)
+    return rows
+
+
+def _assistant_conclusions(
+    events: list[dict[str, Any]], *, include_text: bool = False,
+) -> list[str]:
+    """Every assistant message by trace id and metadata, text only transiently."""
 
     rows: list[str] = []
     for index, event in enumerate(events):
@@ -663,22 +922,56 @@ def _assistant_conclusions(events: list[dict[str, Any]]) -> list[str]:
         data = _data(event)
         text = data.get("text")
         text_value = text if isinstance(text, str) else ""
-        extras = {key: value for key, value in data.items() if key != "text"}
-        if not text_value and not extras:
-            continue
+        call_refs: list[str] = []
+        raw_calls = data.get("tool_calls")
+        if isinstance(raw_calls, list):
+            for call in raw_calls:
+                if not isinstance(call, dict):
+                    continue
+                function = call.get("function")
+                name = function.get("name") if isinstance(function, dict) else None
+                call_id = call.get("id")
+                ref = ":".join(
+                    part for part in (
+                        str(call_id) if call_id else "",
+                        str(name) if name else "",
+                    ) if part
+                )
+                if ref:
+                    call_refs.append(ref)
+        meta_parts: list[str] = []
+        if call_refs:
+            meta_parts.append("tool_calls=" + ",".join(call_refs))
+        thinking_ms = data.get("thinking_ms")
+        if isinstance(thinking_ms, int) and thinking_ms > 0:
+            meta_parts.append(f"thinking_ms={thinking_ms}")
         row = f"- {_trace(_event_id(event, index))} assistant.message:"
-        if text_value:
+        if include_text and text_value:
             row += " " + text_value
-        if extras:
-            # Tool calls / reasoning / provider state are part of the
-            # permanent assistant payload; keep them reconstructable too.
-            row += "\n  meta=" + _json_text(extras)
+        elif text_value:
+            row += " (original text archived; read_history)"
+        if meta_parts:
+            # 永久区保留可读结论、工具调用引用与思考时长；整份 provider_state /
+            # reasoning / usage 等大字段不重复塞进摘要，原文由事件 ID 的 trace
+            # 指针通过 read_history 回读，避免压缩后摘要被元数据撑大。
+            row += "\n  meta=" + " ".join(meta_parts)
         rows.append(row)
     return rows
 
 
-def _experience(events: list[dict[str, Any]], max_rows: int = 20, snippet: int = 140) -> list[str]:
-    """What was actually learned/done: tool outcomes with their trace pointers."""
+def _experience(
+    events: list[dict[str, Any]],
+    *,
+    include_text: bool = False,
+    max_rows: int = 20,
+    snippet: int = 140,
+) -> list[str]:
+    """Tool outcomes with trace pointers.
+
+    Only transient rewrite digests carry a short outcome snippet; persisted
+    deterministic summaries keep trace/status/name metadata and read the
+    original output back via ``read_history``.
+    """
 
     rows: list[str] = []
     for index, event in enumerate(events):
@@ -689,10 +982,17 @@ def _experience(events: list[dict[str, Any]], max_rows: int = 20, snippet: int =
         content = data.get("content")
         if not isinstance(content, str):
             content = _json_text(content)
-        text = " ".join(content.split())[:snippet]
-        if data.get("is_error"):
-            text = "ERROR: " + text
-        rows.append(f"- {_trace(_event_id(event, index))} {name}: {text}")
+        if include_text:
+            text = " ".join(content.split())[:snippet]
+            if data.get("is_error"):
+                text = "ERROR: " + text
+            rows.append(f"- {_trace(_event_id(event, index))} {name}: {text}")
+        else:
+            status = " error" if data.get("is_error") else ""
+            rows.append(
+                f"- {_trace(_event_id(event, index))} {name}{status} "
+                "(output archived; read_history)"
+            )
     return rows[-max_rows:]
 
 
@@ -703,6 +1003,7 @@ def _build_summary(
     cutoff: int,
     before_tokens: int,
     max_tool_chars: int,
+    include_message_text: bool = False,
 ) -> str:
     if not triggered:
         return ""
@@ -722,6 +1023,7 @@ def _build_summary(
         f"{_compact_json(_data(event))}"
         for index, event in enumerate(events)
         if event.get("type") not in _HANDLED_EVENT_TYPES
+        and event.get("type") not in _SUMMARY_OMIT_EVENT_TYPES
     ]
     # PRD §4：轨迹里要保留"模型思考时长"。此前完全没进摘要（审计 P0-4）。
     thinking = [
@@ -747,12 +1049,21 @@ def _build_summary(
         "# Session handoff (requirements / experience / state)",
         f"events={len(events)} compacted_region={max(0, min(cutoff, len(events)))} "
         f"before_tokens={before_tokens} threshold_applied={triggered}",
-        f"permanent_zone={len([e for e in events if e.get('type') in PERMANENT_EVENT_TYPES])} "
-        f"user/assistant events kept verbatim; "
-        f"pinned_in_summary={len([e for e in events if e.get('type') in PINNED_IN_SUMMARY_TYPES])} "
-        f"(goal/plan/file-change fields)",
+        (
+            f"permanent_zone={len([e for e in events if e.get('type') in PERMANENT_EVENT_TYPES])} "
+            + (
+                "user/assistant events included transiently for summary rewrite; "
+                if include_message_text
+                else "user/assistant event text archived; trace pointers only; "
+            )
+            + f"pinned_in_summary={len([e for e in events if e.get('type') in PINNED_IN_SUMMARY_TYPES])} "
+            "(goal/plan/file-change fields)"
+        ),
         "",
-        *section(SUMMARY_SECTION_HEADINGS[0], _assistant_conclusions(events)),
+        *section(
+            SUMMARY_SECTION_HEADINGS[0],
+            _assistant_conclusions(events, include_text=include_message_text),
+        ),
         *section(SUMMARY_SECTION_HEADINGS[1], file_changes),
         *section(
             SUMMARY_SECTION_HEADINGS[2],
@@ -764,8 +1075,9 @@ def _build_summary(
         *section(
             SUMMARY_SECTION_HEADINGS[3],
             [
-                *_user_requirements(events),
-                *_experience(events),
+                *_user_requirements(events, include_text=include_message_text),
+                *_synthetic_user_messages(events, include_text=include_message_text),
+                *_experience(events, include_text=include_message_text),
                 *runtime_events,
                 *truncated,
             ],
@@ -786,7 +1098,7 @@ def _recent_cutoff(events: list[dict[str, Any]], keep_recent_turns: int) -> int:
         return len(events)
     user_indexes = [
         index for index, event in enumerate(events)
-        if event.get("type") == "user.message" and not _is_command_result(event)
+        if _is_visible_user_message(event)
     ]
     if not user_indexes:
         return len(events)
@@ -805,7 +1117,7 @@ def compact_events(
     events: list[dict],
     *,
     context_limit: int,
-    threshold: float = 0.85,
+    threshold: float = 0.75,
     keep_recent_turns: int = 4,
     max_tool_chars: int = 800,
     before_tokens: int | None = None,
@@ -841,6 +1153,28 @@ def compact_events(
             for event in events[boundary:]
             if event.get("type") in PINNED_IN_SUMMARY_TYPES
         ]
+        if rebuild_after_seq is not None:
+            summary_events = [
+                event for event in summary_events
+                if (
+                    event.get("type") not in ("goal.updated", "plan.updated")
+                    and (
+                        not isinstance(event.get("seq"), int)
+                        or event["seq"] > rebuild_after_seq
+                    )
+                )
+            ]
+            # 增量重建只重放上次边界之后的轨迹，但当前 goal/plan 是 pinned
+            # 状态，不能因发生在旧边界之前就从确定性摘要中消失。
+            for kind in ("goal.updated", "plan.updated"):
+                latest = next(
+                    (event for event in reversed(events) if event.get("type") == kind),
+                    None,
+                )
+                if latest is not None and not any(
+                    event is latest for event in summary_events
+                ):
+                    summary_events.append(latest)
         messages = _build_messages(
             events[boundary:],
             triggered=False,
@@ -906,12 +1240,14 @@ def compact_events(
 
 
 def summarize_trajectory(events: list[dict[str, Any]], *, max_tool_chars: int = 800) -> str:
-    """Bounded deterministic digest of an arbitrary event slice.
+    """Bounded transient digest of an arbitrary event slice, with raw text.
 
     Used as the new-trajectory input to the model summary rewrite.  Unlike
     ``compact_events``' handoff (which intentionally stops before the active
-    user message), this helper renders every event it is given so current-turn
-    assistant/tool work is not lost from the digest.
+    user message and never persists message text), this helper is called only
+    for the events being compacted/rewritten now and renders them so current
+    preferences and work reach the model once.  The result is never persisted
+    as the fallback summary.
     """
 
     return _build_summary(
@@ -920,6 +1256,7 @@ def summarize_trajectory(events: list[dict[str, Any]], *, max_tool_chars: int = 
         cutoff=len(events),
         before_tokens=0,
         max_tool_chars=max(0, int(max_tool_chars)),
+        include_message_text=True,
     )
 
 

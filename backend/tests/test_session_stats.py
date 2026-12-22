@@ -24,7 +24,7 @@ def test_usage_prefers_run_total_and_ignores_step_double_count():
         _event("assistant.message", {"run_id": "r1", "step": 1, "usage": {
             "prompt_tokens": 100, "completion_tokens": 20,
             "prompt_tokens_details": {"cached_tokens": 80},
-        }}),
+        }, "generation_ms": 1000}),
         _event("run.completed", {"run_id": "r1", "duration_ms": 2000, "usage": {
             "prompt_tokens": 150, "completion_tokens": 30,
             "prompt_tokens_details": {"cached_tokens": 120},
@@ -36,18 +36,23 @@ def test_usage_prefers_run_total_and_ignores_step_double_count():
     assert stats["total_tokens"] == 180
     assert stats["reasoning_tokens"] == 5
     assert stats["cache_hit_rate"] == 0.8
-    assert stats["tokens_per_second"] == 15.0
+    # 速度分母只量该步的生成区间；numerator 是带计时的步输出 (20)，不是
+    # run 级权威总数 (30)，也不使用整轮 2s 的 duration_ms。
+    assert stats["generation_ms"] == 1000
+    assert stats["tokens_per_second"] == 20.0
 
 
 def test_step_usage_is_summed_when_run_usage_missing():
     stats = collect_session_stats([
         _event("run.started", {"run_id": "r2"}),
-        _event("assistant.message", {"run_id": "r2", "step": 1, "usage": {"prompt_tokens": 10, "completion_tokens": 2}}),
-        _event("assistant.message", {"run_id": "r2", "step": 2, "usage": {"prompt_tokens": 20, "completion_tokens": 3}}),
+        _event("assistant.message", {"run_id": "r2", "step": 1, "usage": {"prompt_tokens": 10, "completion_tokens": 2}, "generation_ms": 1000}),
+        _event("assistant.message", {"run_id": "r2", "step": 2, "usage": {"prompt_tokens": 20, "completion_tokens": 3}, "generation_ms": 3000}),
         _event("run.completed", {"run_id": "r2", "duration_ms": 1000}),
     ])
     assert stats["input_tokens"] == 30
     assert stats["output_tokens"] == 5
+    assert stats["generation_ms"] == 4000
+    assert stats["tokens_per_second"] == 1.25
 
 
 def test_steps_files_and_context():
@@ -78,6 +83,75 @@ def test_cache_hit_rate_accepts_provider_shapes():
     ])
     assert stats["cached_tokens"] == 100
     assert stats["cache_hit_rate"] == 0.5
+    # 没有 generation_ms 的旧日志不拿整轮/工具耗时兜底。
+    assert stats["generation_ms"] == 0
+    assert stats["tokens_per_second"] == 0.0
+
+
+def test_cache_hit_rate_uses_all_session_input_tokens():
+    stats = collect_session_stats([
+        _event("run.started", {"run_id": "r1"}),
+        _event("assistant.message", {
+            "run_id": "r1", "step": 1, "generation_ms": 1000,
+            "usage": {
+                "prompt_tokens": 100, "completion_tokens": 10,
+                "prompt_tokens_details": {"cached_tokens": 60},
+            },
+        }),
+        _event("run.completed", {"run_id": "r1", "duration_ms": 9000, "usage": {
+            "prompt_tokens": 100, "completion_tokens": 10,
+            "prompt_tokens_details": {"cached_tokens": 60},
+        }}),
+        _event("run.started", {"run_id": "r2"}),
+        _event("assistant.message", {
+            "run_id": "r2", "step": 1, "generation_ms": 2000,
+            "usage": {
+                "prompt_tokens": 300, "completion_tokens": 20,
+                "prompt_tokens_details": {"cached_tokens": 30},
+            },
+        }),
+        _event("run.completed", {"run_id": "r2", "duration_ms": 9000, "usage": {
+            "prompt_tokens": 300, "completion_tokens": 20,
+            "prompt_tokens_details": {"cached_tokens": 30},
+        }}),
+    ])
+    assert stats["input_tokens"] == 400
+    assert stats["cached_tokens"] == 90
+    assert stats["cache_hit_rate"] == 0.225
+    assert stats["generation_ms"] == 3000
+    assert stats["tokens_per_second"] == 10.0
+
+
+def test_output_speed_excludes_queue_tools_and_unmeasured_steps():
+    stats = collect_session_stats([
+        _event("run.started", {"run_id": "r1"}),
+        _event("assistant.message", {
+            "run_id": "r1", "step": 1, "generation_ms": 1000,
+            "usage": {"prompt_tokens": 1000, "completion_tokens": 20},
+        }),
+        _event("tool.call", {"run_id": "r1", "tool_call_id": "c1"}),
+        _event("assistant.message", {
+            "run_id": "r1", "step": 2, "generation_ms": 3000,
+            "usage": {
+                "prompt_tokens": 2000, "completion_tokens": 60,
+                # completion_tokens 已包含思考 token，速度分子直接用总数。
+                "completion_tokens_details": {"reasoning_tokens": 40},
+            },
+        }),
+        # 旧日志/非流式单块没有生成区间：不计时，也不把它混进有计时的样本。
+        _event("assistant.message", {
+            "run_id": "r1", "step": 3,
+            "usage": {"prompt_tokens": 3000, "completion_tokens": 100},
+        }),
+        _event("run.completed", {"run_id": "r1", "duration_ms": 60000, "usage": {
+            "prompt_tokens": 6000, "completion_tokens": 180,
+            "prompt_tokens_details": {"cached_tokens": 0},
+        }}),
+    ])
+    assert stats["output_tokens"] == 180
+    assert stats["generation_ms"] == 4000
+    # 只算两步带计时的 20+60 输出 / 4s；整轮 60s 与工具等待都不参与。
+    assert stats["tokens_per_second"] == 20.0
 
 
 def test_duration_falls_back_to_event_span():
@@ -102,7 +176,7 @@ def _incremental_log() -> list[dict]:
         _event("assistant.message", {"run_id": "r1", "step": 1, "usage": {
             "prompt_tokens": 100, "completion_tokens": 10,
             "prompt_tokens_details": {"cached_tokens": 60},
-        }}, "2026-12-13T10:00:01.000Z", "e2"),
+        }, "generation_ms": 1000}, "2026-12-13T10:00:01.000Z", "e2"),
         # 同一步重试：只算最后一次
         _event("assistant.message", {"run_id": "r1", "step": 1, "usage": {
             "prompt_tokens": 120, "completion_tokens": 12,
@@ -135,6 +209,8 @@ def test_accumulator_matches_full_scan_when_fed_in_batches():
         accumulator.feed(chunk)
     incremental = accumulator.result(model_contexts={"m": 20000}, session_model="m")
     assert incremental == full
+    assert full["generation_ms"] == 1000
+    assert full["tokens_per_second"] == 10.0
     # seq 追踪取最大值，供接口判断“还有没有新事件”
     assert accumulator.last_seq == 0  # 这些测试事件没有 seq 字段
     assert accumulator._seen == len(events)

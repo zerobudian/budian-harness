@@ -83,10 +83,13 @@ def test_compaction_pins_long_constraint_and_all_old_assistant_messages():
     assert result.triggered is True
     assert set(old_ids) <= set(result.permanent_event_ids)
     summary = result.summary
-    assert long_constraint in summary
+    # Original text is archived in the append-only event store; the summary
+    # carries trace pointers so read_history can recover it without bloating
+    # every subsequent model request.
+    assert long_constraint not in summary
     assert "[trace:old_user_long]" in summary
     for index, text in enumerate(old_assistant_texts):
-        assert text in summary, f"old assistant message {index} lost verbatim content"
+        assert text not in summary, f"old assistant message {index} leaked raw text"
         assert f"[trace:old_assistant_{index}]" in summary
     # Recent turns remain verbatim model messages and are not duplicated in the
     # handoff summary.

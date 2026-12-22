@@ -21,25 +21,25 @@ class UpdateDirectivesTool:
         name="update_directives",
         description=(
             "维护会话两条小记忆（不写入系统提示）：\n"
-            f"- user_instruction：用户此刻真正想要什么，≤{USER_INSTRUCTION_LIMIT} 字，随任务更新；\n"
-            f"- session_rules：本会话必须遵守的规定，≤{SESSION_RULES_LIMIT} 字；\n"
-            "长期规则设 persist_rules=true 追加到工作区 AGENTS.md，之后由系统提示承载。"
-            "只在用户明确新要求或发现理解偏差时更新；不要记进度或笔记。"
+            f"- user_instruction：当前目标，≤{USER_INSTRUCTION_LIMIT} 字；\n"
+            f"- session_rules：规定与用户小习惯/偏好（语气、格式、命名、流程、边界，哪怕只提过一次），≤{SESSION_RULES_LIMIT} 字；\n"
+            "长期规则设 persist_rules=true 追加到工作区 AGENTS.md，由系统提示承载。"
+            "只在明确新要求、提到偏好/习惯或理解偏差时更新；只记提炼规则，不复述原话，不要记进度或笔记；仅当用户明确撤回或覆盖才删旧偏好。"
         ),
         parameters={
             "type": "object",
             "properties": {
                 "user_instruction": {
                     "type": "string",
-                    "description": f"用户当前目标简述（≤{USER_INSTRUCTION_LIMIT} 字）；省略表示不修改。",
+                    "description": f"当前目标（≤{USER_INSTRUCTION_LIMIT} 字）；省略不修改。",
                 },
                 "session_rules": {
                     "type": "string",
-                    "description": f"本会话规则/约束（≤{SESSION_RULES_LIMIT} 字）；省略表示不修改。",
+                    "description": f"会话规则、约束与用户偏好/小习惯（≤{SESSION_RULES_LIMIT} 字）；省略不修改。",
                 },
                 "persist_rules": {
                     "type": "boolean",
-                    "description": "同时把 session_rules 写入工作区 AGENTS.md，作为长期约定。",
+                    "description": "同时写入工作区 AGENTS.md 作长期约定。",
                 },
             },
         },
@@ -47,6 +47,11 @@ class UpdateDirectivesTool:
     )
 
     async def run(self, args: dict[str, Any], ctx: ToolContext) -> ToolResult:
+        persist_rules = args.get("persist_rules", False)
+        if persist_rules is None:
+            persist_rules = False
+        if not isinstance(persist_rules, bool):
+            return ToolResult("persist_rules 必须是布尔值。", is_error=True)
         current = from_event(ctx.store.latest_event(ctx.session_id, EVENT_TYPE))
         try:
             updated = merge_update(
@@ -61,15 +66,18 @@ class UpdateDirectivesTool:
         if updated == current:
             return ToolResult(content="指令没有变化，未更新。")
 
-        ctx.event(EVENT_TYPE, updated.as_event_data())
-        notes = []
-        if args.get("persist_rules"):
+        notes: list[str] = []
+        if persist_rules:
             try:
                 target = append_rules_to_agents_md(ctx.workspace, updated.session_rules)
             except OSError as exc:
-                notes.append(f"写入 AGENTS.md 失败：{exc}")
+                return ToolResult(
+                    content=f"会话指令未更新：写入 AGENTS.md 失败：{exc}",
+                    is_error=True,
+                )
             else:
                 notes.append(f"已写入 {target}" if target else "AGENTS.md 中已存在相同规则，未重复写入。")
+        ctx.event(EVENT_TYPE, updated.as_event_data())
         return ToolResult(
             content="会话指令已更新。"
             + ("\n" + "\n".join(notes) if notes else "")

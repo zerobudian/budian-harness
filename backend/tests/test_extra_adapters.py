@@ -84,7 +84,11 @@ async def test_anthropic_messages_contract_and_sse_parsing():
     assert captured["body"]["model"] == "claude-haiku-5-5"
     assert captured["body"]["max_tokens"] == 4096
     assert captured["body"]["stream"] is True
-    assert captured["body"]["system"] == "规则一\n\n规则二"
+    assert captured["body"]["system"] == [{
+        "type": "text",
+        "text": "规则一\n\n规则二",
+        "cache_control": {"type": "ephemeral"},
+    }]
     assert captured["body"]["messages"] == [{"role": "user", "content": "你好"}]
 
     assert "".join(c.text or "" for c in chunks if c.type == "text") == "你好"

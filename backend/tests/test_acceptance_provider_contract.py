@@ -194,7 +194,11 @@ async def test_anthropic_messages_sends_identity_headers_and_messages_body():
     assert body["model"] == "claude-haiku-5-5"
     assert body["stream"] is True
     assert body["max_tokens"] == 4096  # protocol default
-    assert body["system"] == "规则一\n\n规则二"
+    assert body["system"] == [{
+        "type": "text",
+        "text": "规则一\n\n规则二",
+        "cache_control": {"type": "ephemeral"},
+    }]
     assert body["messages"] == [{"role": "user", "content": "你好"}]
     assert body["output_config"] == {"effort": "high"}
     assert body["tools"] == [{

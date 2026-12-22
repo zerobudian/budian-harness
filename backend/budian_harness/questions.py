@@ -160,15 +160,17 @@ class QuestionManager:
             "answers": answers,
         }
 
-    def answer(self, question_id: str, answers: list[dict[str, Any]]) -> bool:
-        """Resolve a pending question.  Duplicate or stale answers return False."""
+    def answer_normalized(
+        self, question_id: str, answers: list[dict[str, Any]],
+    ) -> list[dict[str, Any]] | None:
+        """Resolve a pending question and return the canonical stored answers."""
 
         payload = self._meta.get(question_id)
         if payload is None:
-            return False
+            return None
         future = self._pending.get(question_id)
         if future is not None and future.done():
-            return False
+            return None
 
         normalized = self._normalize_answers(payload["questions"], answers)
         run_id = payload.get("run_id")
@@ -180,7 +182,12 @@ class QuestionManager:
             **payload,
             "answers": normalized,
         })
-        return True
+        return normalized
+
+    def answer(self, question_id: str, answers: list[dict[str, Any]]) -> bool:
+        """Resolve a pending question.  Duplicate or stale answers return False."""
+
+        return self.answer_normalized(question_id, answers) is not None
 
     def pending(self, session_id: str | None = None) -> list[dict[str, Any]]:
         """Return unresolved questions, optionally filtered by session."""

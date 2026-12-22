@@ -1,0 +1,876 @@
+{
+  "measured_at": "2026-12-22T17:00:32+0800",
+  "model": "deepseek-v4.1-flash",
+  "effort": "low",
+  "tasks": 12,
+  "verified": 12,
+  "success": 12,
+  "failure_reasons": {},
+  "total_seconds": 265.1,
+  "tokens": {
+    "prompt_tokens": 612150,
+    "completion_tokens": 8088,
+    "total_tokens": 620238,
+    "cached_tokens": 493011,
+    "reasoning_tokens": 867
+  },
+  "cache_hit_rate": 0.8054,
+  "rounds": 58,
+  "tool_calls": 73,
+  "tool_results": 73,
+  "compactions": 0,
+  "results": [
+    {
+      "task": "fix_add",
+      "category": "fix",
+      "status": "completed",
+      "success": true,
+      "verified": true,
+      "failure_reason": null,
+      "verify_output": ".                                                                        [100%]\n1 passed in 0.12s\n/opt/python/lib/python3.12/site-packages/pytest_asyncio/plugin.py:306: PytestDeprecationWarning: The configuration option \"asyncio_default_fixture_loop_scope\" is unset.\nThe event loop scope for asynchronous fixtures will default to the fixture scope. Future versions of pytest-asyncio will default the loop scope for asynchronous fixtures to \"function\" scope. Set the default fixture loop scope explicitly in order to avoid unexpected behavior in the future. Valid fixture loop scopes are: \"function\", \"class\", \"module\", \"package\", \"session\". Set it to \"fixture-scope\" to keep the current behavior.\n\n  warnings.warn(PytestDeprecationWarning(_DEFAULT_FIXTURE_LOOP_SCOPE_UNSET))\n",
+      "duration_s": 21.4,
+      "usage": {
+        "prompt_tokens": 41079,
+        "completion_tokens": 428,
+        "total_tokens": 41507,
+        "completion_tokens_details": {
+          "reasoning_tokens": 32
+        },
+        "prompt_tokens_details": {
+          "cached_tokens": 29952
+        }
+      },
+      "tokens": {
+        "prompt_tokens": 41079,
+        "completion_tokens": 428,
+        "total_tokens": 41507,
+        "cached_tokens": 29952,
+        "reasoning_tokens": 32
+      },
+      "cache_hit_rate": 0.7291,
+      "rounds": 4,
+      "tool_calls": 5,
+      "tool_results": 5,
+      "compactions": 0,
+      "per_run": {
+        "run_01maefdjrnns6e69c1124hs0sh": {
+          "run_id": "run_01maefdjrnns6e69c1124hs0sh",
+          "status": "completed",
+          "rounds": 4,
+          "tool_calls": 5,
+          "tool_results": 5,
+          "compactions": 0,
+          "tokens": {
+            "prompt_tokens": 41079,
+            "completion_tokens": 428,
+            "total_tokens": 41507,
+            "cached_tokens": 29952,
+            "reasoning_tokens": 32
+          },
+          "cache_hit_rate": 0.7291,
+          "usage": {
+            "prompt_tokens": 41079,
+            "completion_tokens": 428,
+            "total_tokens": 41507,
+            "completion_tokens_details": {
+              "reasoning_tokens": 32
+            },
+            "prompt_tokens_details": {
+              "cached_tokens": 29952
+            }
+          },
+          "usage_source": "run",
+          "error": null,
+          "error_code": null,
+          "stop_reason": "completed",
+          "limit_exceeded": null
+        }
+      },
+      "error": null,
+      "error_code": null,
+      "stop_reason": "completed",
+      "workspace": "/tmp/eval-fix_add-bz21m01b"
+    },
+    {
+      "task": "fix_slice",
+      "category": "fix",
+      "status": "completed",
+      "success": true,
+      "verified": true,
+      "failure_reason": null,
+      "verify_output": "..                                                                       [100%]\n2 passed in 0.13s\n/opt/python/lib/python3.12/site-packages/pytest_asyncio/plugin.py:306: PytestDeprecationWarning: The configuration option \"asyncio_default_fixture_loop_scope\" is unset.\nThe event loop scope for asynchronous fixtures will default to the fixture scope. Future versions of pytest-asyncio will default the loop scope for asynchronous fixtures to \"function\" scope. Set the default fixture loop scope explicitly in order to avoid unexpected behavior in the future. Valid fixture loop scopes are: \"function\", \"class\", \"module\", \"package\", \"session\". Set it to \"fixture-scope\" to keep the current behavior.\n\n  warnings.warn(PytestDeprecationWarning(_DEFAULT_FIXTURE_LOOP_SCOPE_UNSET))\n",
+      "duration_s": 23.5,
+      "usage": {
+        "prompt_tokens": 51607,
+        "completion_tokens": 362,
+        "total_tokens": 51969,
+        "completion_tokens_details": {
+          "reasoning_tokens": 21
+        },
+        "prompt_tokens_details": {
+          "cached_tokens": 40192
+        }
+      },
+      "tokens": {
+        "prompt_tokens": 51607,
+        "completion_tokens": 362,
+        "total_tokens": 51969,
+        "cached_tokens": 40192,
+        "reasoning_tokens": 21
+      },
+      "cache_hit_rate": 0.7788,
+      "rounds": 5,
+      "tool_calls": 5,
+      "tool_results": 5,
+      "compactions": 0,
+      "per_run": {
+        "run_01maefeck9wqddatr367b7wwnw": {
+          "run_id": "run_01maefeck9wqddatr367b7wwnw",
+          "status": "completed",
+          "rounds": 5,
+          "tool_calls": 5,
+          "tool_results": 5,
+          "compactions": 0,
+          "tokens": {
+            "prompt_tokens": 51607,
+            "completion_tokens": 362,
+            "total_tokens": 51969,
+            "cached_tokens": 40192,
+            "reasoning_tokens": 21
+          },
+          "cache_hit_rate": 0.7788,
+          "usage": {
+            "prompt_tokens": 51607,
+            "completion_tokens": 362,
+            "total_tokens": 51969,
+            "completion_tokens_details": {
+              "reasoning_tokens": 21
+            },
+            "prompt_tokens_details": {
+              "cached_tokens": 40192
+            }
+          },
+          "usage_source": "run",
+          "error": null,
+          "error_code": null,
+          "stop_reason": "completed",
+          "limit_exceeded": null
+        }
+      },
+      "error": null,
+      "error_code": null,
+      "stop_reason": "completed",
+      "workspace": "/tmp/eval-fix_slice-wdjef5fj"
+    },
+    {
+      "task": "fix_parse_flag",
+      "category": "fix",
+      "status": "completed",
+      "success": true,
+      "verified": true,
+      "failure_reason": null,
+      "verify_output": "..                                                                       [100%]\n2 passed in 0.11s\n/opt/python/lib/python3.12/site-packages/pytest_asyncio/plugin.py:306: PytestDeprecationWarning: The configuration option \"asyncio_default_fixture_loop_scope\" is unset.\nThe event loop scope for asynchronous fixtures will default to the fixture scope. Future versions of pytest-asyncio will default the loop scope for asynchronous fixtures to \"function\" scope. Set the default fixture loop scope explicitly in order to avoid unexpected behavior in the future. Valid fixture loop scopes are: \"function\", \"class\", \"module\", \"package\", \"session\". Set it to \"fixture-scope\" to keep the current behavior.\n\n  warnings.warn(PytestDeprecationWarning(_DEFAULT_FIXTURE_LOOP_SCOPE_UNSET))\n",
+      "duration_s": 20.1,
+      "usage": {
+        "prompt_tokens": 41323,
+        "completion_tokens": 407,
+        "total_tokens": 41730,
+        "completion_tokens_details": {
+          "reasoning_tokens": 19
+        },
+        "prompt_tokens_details": {
+          "cached_tokens": 30464
+        }
+      },
+      "tokens": {
+        "prompt_tokens": 41323,
+        "completion_tokens": 407,
+        "total_tokens": 41730,
+        "cached_tokens": 30464,
+        "reasoning_tokens": 19
+      },
+      "cache_hit_rate": 0.7372,
+      "rounds": 4,
+      "tool_calls": 4,
+      "tool_results": 4,
+      "compactions": 0,
+      "per_run": {
+        "run_01maeff84k1ene4qtzybnct7rh": {
+          "run_id": "run_01maeff84k1ene4qtzybnct7rh",
+          "status": "completed",
+          "rounds": 4,
+          "tool_calls": 4,
+          "tool_results": 4,
+          "compactions": 0,
+          "tokens": {
+            "prompt_tokens": 41323,
+            "completion_tokens": 407,
+            "total_tokens": 41730,
+            "cached_tokens": 30464,
+            "reasoning_tokens": 19
+          },
+          "cache_hit_rate": 0.7372,
+          "usage": {
+            "prompt_tokens": 41323,
+            "completion_tokens": 407,
+            "total_tokens": 41730,
+            "completion_tokens_details": {
+              "reasoning_tokens": 19
+            },
+            "prompt_tokens_details": {
+              "cached_tokens": 30464
+            }
+          },
+          "usage_source": "run",
+          "error": null,
+          "error_code": null,
+          "stop_reason": "completed",
+          "limit_exceeded": null
+        }
+      },
+      "error": null,
+      "error_code": null,
+      "stop_reason": "completed",
+      "workspace": "/tmp/eval-fix_parse_flag-zrnn0d69"
+    },
+    {
+      "task": "implement_parse",
+      "category": "implement",
+      "status": "completed",
+      "success": true,
+      "verified": true,
+      "failure_reason": null,
+      "verify_output": "",
+      "duration_s": 27.9,
+      "usage": {
+        "prompt_tokens": 51917,
+        "completion_tokens": 880,
+        "total_tokens": 52797,
+        "completion_tokens_details": {
+          "reasoning_tokens": 186
+        },
+        "prompt_tokens_details": {
+          "cached_tokens": 40704
+        }
+      },
+      "tokens": {
+        "prompt_tokens": 51917,
+        "completion_tokens": 880,
+        "total_tokens": 52797,
+        "cached_tokens": 40704,
+        "reasoning_tokens": 186
+      },
+      "cache_hit_rate": 0.784,
+      "rounds": 5,
+      "tool_calls": 8,
+      "tool_results": 8,
+      "compactions": 0,
+      "per_run": {
+        "run_01maefg03tk40v3hzz2h8n5wjr": {
+          "run_id": "run_01maefg03tk40v3hzz2h8n5wjr",
+          "status": "completed",
+          "rounds": 5,
+          "tool_calls": 8,
+          "tool_results": 8,
+          "compactions": 0,
+          "tokens": {
+            "prompt_tokens": 51917,
+            "completion_tokens": 880,
+            "total_tokens": 52797,
+            "cached_tokens": 40704,
+            "reasoning_tokens": 186
+          },
+          "cache_hit_rate": 0.784,
+          "usage": {
+            "prompt_tokens": 51917,
+            "completion_tokens": 880,
+            "total_tokens": 52797,
+            "completion_tokens_details": {
+              "reasoning_tokens": 186
+            },
+            "prompt_tokens_details": {
+              "cached_tokens": 40704
+            }
+          },
+          "usage_source": "run",
+          "error": null,
+          "error_code": null,
+          "stop_reason": "completed",
+          "limit_exceeded": null
+        }
+      },
+      "error": null,
+      "error_code": null,
+      "stop_reason": "completed",
+      "workspace": "/tmp/eval-implement_parse-2d5odl8k"
+    },
+    {
+      "task": "implement_lru",
+      "category": "implement",
+      "status": "completed",
+      "success": true,
+      "verified": true,
+      "failure_reason": null,
+      "verify_output": "",
+      "duration_s": 44.8,
+      "usage": {
+        "prompt_tokens": 89247,
+        "completion_tokens": 2075,
+        "total_tokens": 91322,
+        "completion_tokens_details": {
+          "reasoning_tokens": 233
+        },
+        "prompt_tokens_details": {
+          "cached_tokens": 74888
+        }
+      },
+      "tokens": {
+        "prompt_tokens": 89247,
+        "completion_tokens": 2075,
+        "total_tokens": 91322,
+        "cached_tokens": 74888,
+        "reasoning_tokens": 233
+      },
+      "cache_hit_rate": 0.8391,
+      "rounds": 8,
+      "tool_calls": 10,
+      "tool_results": 10,
+      "compactions": 0,
+      "per_run": {
+        "run_01maefgvq42fr9cxbhrvpgmy8n": {
+          "run_id": "run_01maefgvq42fr9cxbhrvpgmy8n",
+          "status": "completed",
+          "rounds": 8,
+          "tool_calls": 10,
+          "tool_results": 10,
+          "compactions": 0,
+          "tokens": {
+            "prompt_tokens": 89247,
+            "completion_tokens": 2075,
+            "total_tokens": 91322,
+            "cached_tokens": 74888,
+            "reasoning_tokens": 233
+          },
+          "cache_hit_rate": 0.8391,
+          "usage": {
+            "prompt_tokens": 89247,
+            "completion_tokens": 2075,
+            "total_tokens": 91322,
+            "completion_tokens_details": {
+              "reasoning_tokens": 233
+            },
+            "prompt_tokens_details": {
+              "cached_tokens": 74888
+            }
+          },
+          "usage_source": "run",
+          "error": null,
+          "error_code": null,
+          "stop_reason": "completed",
+          "limit_exceeded": null
+        }
+      },
+      "error": null,
+      "error_code": null,
+      "stop_reason": "completed",
+      "workspace": "/tmp/eval-implement_lru-62wpgepq"
+    },
+    {
+      "task": "implement_intervals",
+      "category": "implement",
+      "status": "completed",
+      "success": true,
+      "verified": true,
+      "failure_reason": null,
+      "verify_output": "",
+      "duration_s": 20.2,
+      "usage": {
+        "prompt_tokens": 52422,
+        "completion_tokens": 944,
+        "total_tokens": 53366,
+        "completion_tokens_details": {
+          "reasoning_tokens": 19
+        },
+        "prompt_tokens_details": {
+          "cached_tokens": 40960
+        }
+      },
+      "tokens": {
+        "prompt_tokens": 52422,
+        "completion_tokens": 944,
+        "total_tokens": 53366,
+        "cached_tokens": 40960,
+        "reasoning_tokens": 19
+      },
+      "cache_hit_rate": 0.7814,
+      "rounds": 5,
+      "tool_calls": 7,
+      "tool_results": 7,
+      "compactions": 0,
+      "per_run": {
+        "run_01maefj7vs6q96p1fdtpr7gnf3": {
+          "run_id": "run_01maefj7vs6q96p1fdtpr7gnf3",
+          "status": "completed",
+          "rounds": 5,
+          "tool_calls": 7,
+          "tool_results": 7,
+          "compactions": 0,
+          "tokens": {
+            "prompt_tokens": 52422,
+            "completion_tokens": 944,
+            "total_tokens": 53366,
+            "cached_tokens": 40960,
+            "reasoning_tokens": 19
+          },
+          "cache_hit_rate": 0.7814,
+          "usage": {
+            "prompt_tokens": 52422,
+            "completion_tokens": 944,
+            "total_tokens": 53366,
+            "completion_tokens_details": {
+              "reasoning_tokens": 19
+            },
+            "prompt_tokens_details": {
+              "cached_tokens": 40960
+            }
+          },
+          "usage_source": "run",
+          "error": null,
+          "error_code": null,
+          "stop_reason": "completed",
+          "limit_exceeded": null
+        }
+      },
+      "error": null,
+      "error_code": null,
+      "stop_reason": "completed",
+      "workspace": "/tmp/eval-implement_intervals-a4rjyd05"
+    },
+    {
+      "task": "refactor_shapes",
+      "category": "refactor",
+      "status": "completed",
+      "success": true,
+      "verified": true,
+      "failure_reason": null,
+      "verify_output": "",
+      "duration_s": 24.8,
+      "usage": {
+        "prompt_tokens": 64813,
+        "completion_tokens": 952,
+        "total_tokens": 65765,
+        "completion_tokens_details": {
+          "reasoning_tokens": 142
+        },
+        "prompt_tokens_details": {
+          "cached_tokens": 62720
+        }
+      },
+      "tokens": {
+        "prompt_tokens": 64813,
+        "completion_tokens": 952,
+        "total_tokens": 65765,
+        "cached_tokens": 62720,
+        "reasoning_tokens": 142
+      },
+      "cache_hit_rate": 0.9677,
+      "rounds": 6,
+      "tool_calls": 12,
+      "tool_results": 12,
+      "compactions": 0,
+      "per_run": {
+        "run_01maefjvx9d3vp5p3821jqyq2r": {
+          "run_id": "run_01maefjvx9d3vp5p3821jqyq2r",
+          "status": "completed",
+          "rounds": 6,
+          "tool_calls": 12,
+          "tool_results": 12,
+          "compactions": 0,
+          "tokens": {
+            "prompt_tokens": 64813,
+            "completion_tokens": 952,
+            "total_tokens": 65765,
+            "cached_tokens": 62720,
+            "reasoning_tokens": 142
+          },
+          "cache_hit_rate": 0.9677,
+          "usage": {
+            "prompt_tokens": 64813,
+            "completion_tokens": 952,
+            "total_tokens": 65765,
+            "completion_tokens_details": {
+              "reasoning_tokens": 142
+            },
+            "prompt_tokens_details": {
+              "cached_tokens": 62720
+            }
+          },
+          "usage_source": "run",
+          "error": null,
+          "error_code": null,
+          "stop_reason": "completed",
+          "limit_exceeded": null
+        }
+      },
+      "error": null,
+      "error_code": null,
+      "stop_reason": "completed",
+      "workspace": "/tmp/eval-refactor_shapes-wcrfv2gv"
+    },
+    {
+      "task": "refactor_split_report",
+      "category": "refactor",
+      "status": "completed",
+      "success": true,
+      "verified": true,
+      "failure_reason": null,
+      "verify_output": "",
+      "duration_s": 20.1,
+      "usage": {
+        "prompt_tokens": 52323,
+        "completion_tokens": 538,
+        "total_tokens": 52861,
+        "completion_tokens_details": {
+          "reasoning_tokens": 27
+        },
+        "prompt_tokens_details": {
+          "cached_tokens": 40267
+        }
+      },
+      "tokens": {
+        "prompt_tokens": 52323,
+        "completion_tokens": 538,
+        "total_tokens": 52861,
+        "cached_tokens": 40267,
+        "reasoning_tokens": 27
+      },
+      "cache_hit_rate": 0.7696,
+      "rounds": 5,
+      "tool_calls": 7,
+      "tool_results": 7,
+      "compactions": 0,
+      "per_run": {
+        "run_01maefkmfprm9kp05n86m3rpxs": {
+          "run_id": "run_01maefkmfprm9kp05n86m3rpxs",
+          "status": "completed",
+          "rounds": 5,
+          "tool_calls": 7,
+          "tool_results": 7,
+          "compactions": 0,
+          "tokens": {
+            "prompt_tokens": 52323,
+            "completion_tokens": 538,
+            "total_tokens": 52861,
+            "cached_tokens": 40267,
+            "reasoning_tokens": 27
+          },
+          "cache_hit_rate": 0.7696,
+          "usage": {
+            "prompt_tokens": 52323,
+            "completion_tokens": 538,
+            "total_tokens": 52861,
+            "completion_tokens_details": {
+              "reasoning_tokens": 27
+            },
+            "prompt_tokens_details": {
+              "cached_tokens": 40267
+            }
+          },
+          "usage_source": "run",
+          "error": null,
+          "error_code": null,
+          "stop_reason": "completed",
+          "limit_exceeded": null
+        }
+      },
+      "error": null,
+      "error_code": null,
+      "stop_reason": "completed",
+      "workspace": "/tmp/eval-refactor_split_report-kmz86sfg"
+    },
+    {
+      "task": "doc_analyze_config",
+      "category": "doc-analysis",
+      "status": "completed",
+      "success": true,
+      "verified": true,
+      "failure_reason": null,
+      "verify_output": "",
+      "duration_s": 10.9,
+      "usage": {
+        "prompt_tokens": 30793,
+        "completion_tokens": 330,
+        "total_tokens": 31123,
+        "completion_tokens_details": {
+          "reasoning_tokens": 33
+        },
+        "prompt_tokens_details": {
+          "cached_tokens": 20224
+        }
+      },
+      "tokens": {
+        "prompt_tokens": 30793,
+        "completion_tokens": 330,
+        "total_tokens": 31123,
+        "cached_tokens": 20224,
+        "reasoning_tokens": 33
+      },
+      "cache_hit_rate": 0.6568,
+      "rounds": 3,
+      "tool_calls": 3,
+      "tool_results": 3,
+      "compactions": 0,
+      "per_run": {
+        "run_01maefm8jhjn8yvmvz973nze91": {
+          "run_id": "run_01maefm8jhjn8yvmvz973nze91",
+          "status": "completed",
+          "rounds": 3,
+          "tool_calls": 3,
+          "tool_results": 3,
+          "compactions": 0,
+          "tokens": {
+            "prompt_tokens": 30793,
+            "completion_tokens": 330,
+            "total_tokens": 31123,
+            "cached_tokens": 20224,
+            "reasoning_tokens": 33
+          },
+          "cache_hit_rate": 0.6568,
+          "usage": {
+            "prompt_tokens": 30793,
+            "completion_tokens": 330,
+            "total_tokens": 31123,
+            "completion_tokens_details": {
+              "reasoning_tokens": 33
+            },
+            "prompt_tokens_details": {
+              "cached_tokens": 20224
+            }
+          },
+          "usage_source": "run",
+          "error": null,
+          "error_code": null,
+          "stop_reason": "completed",
+          "limit_exceeded": null
+        }
+      },
+      "error": null,
+      "error_code": null,
+      "stop_reason": "completed",
+      "workspace": "/tmp/eval-doc_analyze_config-k3ptdbv8"
+    },
+    {
+      "task": "doc_analyze_release",
+      "category": "doc-analysis",
+      "status": "completed",
+      "success": true,
+      "verified": true,
+      "failure_reason": null,
+      "verify_output": "",
+      "duration_s": 14.1,
+      "usage": {
+        "prompt_tokens": 41430,
+        "completion_tokens": 400,
+        "total_tokens": 41830,
+        "completion_tokens_details": {
+          "reasoning_tokens": 49
+        },
+        "prompt_tokens_details": {
+          "cached_tokens": 40192
+        }
+      },
+      "tokens": {
+        "prompt_tokens": 41430,
+        "completion_tokens": 400,
+        "total_tokens": 41830,
+        "cached_tokens": 40192,
+        "reasoning_tokens": 49
+      },
+      "cache_hit_rate": 0.9701,
+      "rounds": 4,
+      "tool_calls": 5,
+      "tool_results": 5,
+      "compactions": 0,
+      "per_run": {
+        "run_01maefmkp589hdkrjq57tmv7s8": {
+          "run_id": "run_01maefmkp589hdkrjq57tmv7s8",
+          "status": "completed",
+          "rounds": 4,
+          "tool_calls": 5,
+          "tool_results": 5,
+          "compactions": 0,
+          "tokens": {
+            "prompt_tokens": 41430,
+            "completion_tokens": 400,
+            "total_tokens": 41830,
+            "cached_tokens": 40192,
+            "reasoning_tokens": 49
+          },
+          "cache_hit_rate": 0.9701,
+          "usage": {
+            "prompt_tokens": 41430,
+            "completion_tokens": 400,
+            "total_tokens": 41830,
+            "completion_tokens_details": {
+              "reasoning_tokens": 49
+            },
+            "prompt_tokens_details": {
+              "cached_tokens": 40192
+            }
+          },
+          "usage_source": "run",
+          "error": null,
+          "error_code": null,
+          "stop_reason": "completed",
+          "limit_exceeded": null
+        }
+      },
+      "error": null,
+      "error_code": null,
+      "stop_reason": "completed",
+      "workspace": "/tmp/eval-doc_analyze_release-gnqs7ayu"
+    },
+    {
+      "task": "long_context_needle",
+      "category": "long-context",
+      "status": "completed",
+      "success": true,
+      "verified": true,
+      "failure_reason": null,
+      "verify_output": "",
+      "duration_s": 18.6,
+      "usage": {
+        "prompt_tokens": 51513,
+        "completion_tokens": 428,
+        "total_tokens": 51941,
+        "completion_tokens_details": {
+          "reasoning_tokens": 73
+        },
+        "prompt_tokens_details": {
+          "cached_tokens": 40448
+        }
+      },
+      "tokens": {
+        "prompt_tokens": 51513,
+        "completion_tokens": 428,
+        "total_tokens": 51941,
+        "cached_tokens": 40448,
+        "reasoning_tokens": 73
+      },
+      "cache_hit_rate": 0.7852,
+      "rounds": 5,
+      "tool_calls": 4,
+      "tool_results": 4,
+      "compactions": 0,
+      "per_run": {
+        "run_01maefn1xegrs7jb0f8xmbc65j": {
+          "run_id": "run_01maefn1xegrs7jb0f8xmbc65j",
+          "status": "completed",
+          "rounds": 5,
+          "tool_calls": 4,
+          "tool_results": 4,
+          "compactions": 0,
+          "tokens": {
+            "prompt_tokens": 51513,
+            "completion_tokens": 428,
+            "total_tokens": 51941,
+            "cached_tokens": 40448,
+            "reasoning_tokens": 73
+          },
+          "cache_hit_rate": 0.7852,
+          "usage": {
+            "prompt_tokens": 51513,
+            "completion_tokens": 428,
+            "total_tokens": 51941,
+            "completion_tokens_details": {
+              "reasoning_tokens": 73
+            },
+            "prompt_tokens_details": {
+              "cached_tokens": 40448
+            }
+          },
+          "usage_source": "run",
+          "error": null,
+          "error_code": null,
+          "stop_reason": "completed",
+          "limit_exceeded": null
+        }
+      },
+      "error": null,
+      "error_code": null,
+      "stop_reason": "completed",
+      "workspace": "/tmp/eval-long_context_needle-bshvpqev"
+    },
+    {
+      "task": "long_context_logs",
+      "category": "long-context",
+      "status": "completed",
+      "success": true,
+      "verified": true,
+      "failure_reason": null,
+      "verify_output": "",
+      "duration_s": 18.7,
+      "usage": {
+        "prompt_tokens": 43683,
+        "completion_tokens": 344,
+        "total_tokens": 44027,
+        "completion_tokens_details": {
+          "reasoning_tokens": 33
+        },
+        "prompt_tokens_details": {
+          "cached_tokens": 32000
+        }
+      },
+      "tokens": {
+        "prompt_tokens": 43683,
+        "completion_tokens": 344,
+        "total_tokens": 44027,
+        "cached_tokens": 32000,
+        "reasoning_tokens": 33
+      },
+      "cache_hit_rate": 0.7326,
+      "rounds": 4,
+      "tool_calls": 3,
+      "tool_results": 3,
+      "compactions": 0,
+      "per_run": {
+        "run_01maefnmdp9yjxyna5ww9rx9w5": {
+          "run_id": "run_01maefnmdp9yjxyna5ww9rx9w5",
+          "status": "completed",
+          "rounds": 4,
+          "tool_calls": 3,
+          "tool_results": 3,
+          "compactions": 0,
+          "tokens": {
+            "prompt_tokens": 43683,
+            "completion_tokens": 344,
+            "total_tokens": 44027,
+            "cached_tokens": 32000,
+            "reasoning_tokens": 33
+          },
+          "cache_hit_rate": 0.7326,
+          "usage": {
+            "prompt_tokens": 43683,
+            "completion_tokens": 344,
+            "total_tokens": 44027,
+            "completion_tokens_details": {
+              "reasoning_tokens": 33
+            },
+            "prompt_tokens_details": {
+              "cached_tokens": 32000
+            }
+          },
+          "usage_source": "run",
+          "error": null,
+          "error_code": null,
+          "stop_reason": "completed",
+          "limit_exceeded": null
+        }
+      },
+      "error": null,
+      "error_code": null,
+      "stop_reason": "completed",
+      "workspace": "/tmp/eval-long_context_logs-zsitjwd3"
+    }
+  ]
+}

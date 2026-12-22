@@ -1,9 +1,9 @@
-"""Acceptance tests for the PRD P2 85% context-compaction contract.
+"""Acceptance tests for the 75% context-compaction contract.
 
 Auto compaction first writes a deterministic marker and may then append a
 model-refined marker; both are append-only. ``test_context.py`` and
 ``test_compaction_stress.py`` keep their explicit 0.80 thresholds; this file
-pins the shipped default (0.85), the retention window and the trace-id
+pins the shipped default (0.75), the retention window and the trace-id
 read-back loop.
 """
 
@@ -143,7 +143,7 @@ def _trajectory() -> list[dict]:
     return events
 
 
-def _triggering_limit(events: list[dict], *, threshold: float = 0.85) -> tuple[int, int]:
+def _triggering_limit(events: list[dict], *, threshold: float = 0.75) -> tuple[int, int]:
     """Smallest context limit (and measured before_tokens) that triggers."""
 
     before = compact_events(events, context_limit=10**9).before_tokens
@@ -153,14 +153,14 @@ def _triggering_limit(events: list[dict], *, threshold: float = 0.85) -> tuple[i
     return limit, before
 
 
-def test_default_threshold_is_085_and_boundary_is_exact():
+def test_default_threshold_is_075_and_boundary_is_exact():
     settings = Settings(data_dir=Path("."), provider="mock", serve_ui=False)
-    assert settings.compact_threshold == 0.85
+    assert settings.compact_threshold == 0.75
 
     events = _trajectory()
     baseline = compact_events(events, context_limit=10_000_000)
     assert baseline.triggered is False
-    assert baseline.threshold == 0.85
+    assert baseline.threshold == 0.75
     before = baseline.before_tokens
     assert before > 0
 
@@ -169,7 +169,7 @@ def test_default_threshold_is_085_and_boundary_is_exact():
     assert compact_events(events, context_limit=limit + 1).triggered is False
     # The explicit parameter still wins for callers that pass 0.80.
     limit_80, _ = _triggering_limit(events, threshold=0.80)
-    assert limit_80 > limit
+    assert limit_80 < limit
     triggered_80 = compact_events(events, context_limit=limit_80, threshold=0.80)
     assert triggered_80.triggered is True
     assert triggered_80.threshold == 0.80
@@ -191,14 +191,17 @@ def test_handoff_summary_replaces_the_old_trajectory():
     assert result.messages[-1]["content"].startswith("Y" * 100)
 
     summary = result.summary
-    # 旧用户需求逐字保留，并带 trace 可回读；最近 4 轮在 messages 中不重复。
+    # 旧用户原文不再永久注入摘要，只留 trace 可回读；最近 4 轮在 messages 中不重复。
     for text in ("第一问：读大日志", "第二问：小结果"):
-        assert text in summary, text
+        assert text not in summary, text
+    assert "[trace:evt_old_user]" in summary
+    assert "[trace:evt_mid_user]" in summary
     for text in ("第3问", "第4问", "第5问", "第六问：大结果"):
         assert text not in summary
-    # 经验区保留工具产出片段与 trace，而不是整段结果。
-    assert "[trace:evt_old_big]" in summary
-    assert "日志行" in summary
+        # 经验区保留 trace/状态，工具原文不进入持久摘要。
+        assert "[trace:evt_old_big]" in summary
+        assert "日志行" not in summary
+        assert "output archived; read_history" in summary
     assert "LONG-TOKEN-END" not in summary
     # 文件变更、运行状态照旧钉在摘要里。
     assert "[trace:evt_old_file]" in summary
@@ -332,8 +335,8 @@ async def test_runtime_auto_compaction_fires_at_85_percent(tmp_path):
     assert len(compacted) == 2
     deterministic, refined = compacted
     payload = deterministic["data"]
-    assert payload["threshold"] == 0.85
-    assert payload["before_tokens"] >= 0.85 * event_limit
+    assert payload["threshold"] == 0.75
+    assert payload["before_tokens"] >= 0.75 * event_limit
     assert payload["after_tokens"] < payload["before_tokens"]
     assert "MODEL-SUMMARY-1" in refined["data"]["summary"]
     assert refined["data"]["summary_mode"] == "model"

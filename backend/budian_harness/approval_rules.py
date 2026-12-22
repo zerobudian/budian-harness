@@ -20,7 +20,7 @@ import shlex
 from pathlib import Path
 from typing import Any
 
-from .path_policy import is_credential_path, is_pseudo_fs
+from .path_policy import is_credential_path_resolved, is_pseudo_fs_resolved
 
 # 只在完全没有 shell 语法时判定，避免 ``ls; rm -rf /`` 这类绕过。
 # 方括号也是 glob：``.[b]udian-harness`` 可绕开后面的字面密钥路径拦截。
@@ -307,7 +307,9 @@ def _credential_access_reason(argv: list[str], workspace: Any = None) -> str | N
                 candidate = Path(expanded)
                 if not candidate.is_absolute():
                     candidate = base / candidate
-                if is_pseudo_fs(candidate) or is_credential_path(candidate):
+                target = candidate.resolve()
+                blocked = is_pseudo_fs_resolved(target) or is_credential_path_resolved(target)
+                if blocked:
                     return f"敏感凭据/系统路径：{raw}"
             except (OSError, RuntimeError, ValueError):
                 return f"无法验证路径：{raw}"

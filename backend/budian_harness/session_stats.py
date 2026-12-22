@@ -14,6 +14,15 @@ Design rules:
 * Cache hits accept every shape the providers already normalise into:
   ``prompt_tokens_details.cached_tokens``, ``prompt_cache_hit_tokens`` and
   OpenCode Go's ``opencode.tokens.cache_read``.
+* ``cache_hit_rate`` is the whole-session ratio: total cached input tokens /
+  total input tokens (never the latest context size as denominator).
+* ``tokens_per_second`` uses only the measured output phase of each model
+  step: ``assistant.message.generation_ms`` from the first output token to the
+  last output token, divided into that step's output tokens
+  (``completion_tokens``, which includes reasoning/thinking tokens).  Queue/TTFT
+  before the first token and tool execution between steps are excluded; steps
+  without timing (legacy/non-streamed logs) contribute neither output tokens
+  nor time, so there is no tool-inclusive fallback.
 """
 
 from __future__ import annotations
@@ -35,6 +44,12 @@ def _as_int(value: Any) -> int:
     if isinstance(value, (int, float)):
         return int(value)
     return 0
+
+
+def _as_generation_ms(value: Any) -> int:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return 0
+    return max(0, int(value))
 
 
 def _first_int(*values: Any) -> int:
@@ -216,6 +231,7 @@ class StatsAccumulator:
                     "usage": {},
                     "has_run_usage": False,
                     "step_usage": {},
+                    "step_generation_ms": {},
                     "step_counts": {
                         "input_tokens": 0,
                         "output_tokens": 0,
@@ -241,6 +257,7 @@ class StatsAccumulator:
             elif event_type == "assistant.message":
                 usage = data.get("usage")
                 step = data.get("step")
+                generation_ms = _as_generation_ms(data.get("generation_ms"))
                 numbers = _valid_usage_numbers(usage)
                 if (
                     run is not None
@@ -253,6 +270,8 @@ class StatsAccumulator:
                     if previous is None:
                         run["step_usage"][key] = usage
                         _merge_counts(run["step_counts"], numbers)
+                        if generation_ms:
+                            run["step_generation_ms"][key] = generation_ms
                     elif (
                         _has_explicit_total(usage)
                         and not _has_explicit_total(previous)
@@ -264,6 +283,10 @@ class StatsAccumulator:
                             _sub_counts(run["step_counts"], previous_numbers)
                         run["step_usage"][key] = usage
                         _merge_counts(run["step_counts"], numbers)
+                        if generation_ms:
+                            run["step_generation_ms"][key] = generation_ms
+                        else:
+                            run["step_generation_ms"].pop(key, None)
             elif event_type == "tool.call":
                 self.tool_calls += 1
             elif event_type == "context.compacted":
@@ -279,7 +302,7 @@ class StatsAccumulator:
         self,
         *,
         model_contexts: dict[str, int] | None = None,
-        compact_threshold: float = 0.85,
+        compact_threshold: float = 0.75,
         session_model: str | None = None,
         default_model: str | None = None,
     ) -> dict[str, Any]:
@@ -329,8 +352,23 @@ class StatsAccumulator:
         cached_tokens = int(total_counts["cached_tokens"])
         reasoning_tokens = int(total_counts["reasoning_tokens"])
         cache_hit_rate = round(cached_tokens / input_tokens, 4) if input_tokens else 0.0
+        timed_output_tokens = 0
+        generation_ms_total = 0
+        for run in self.runs.values():
+            for key, generation_ms in run["step_generation_ms"].items():
+                usage = run["step_usage"].get(key)
+                numbers = _valid_usage_numbers(usage)
+                if (
+                    numbers is None
+                    or generation_ms <= 0
+                    or int(numbers["output_tokens"]) <= 0
+                ):
+                    continue
+                timed_output_tokens += int(numbers["output_tokens"])
+                generation_ms_total += int(generation_ms)
         tokens_per_second = (
-            round(output_tokens / (duration_ms / 1000), 2) if duration_ms > 0 else 0.0
+            round(timed_output_tokens / (generation_ms_total / 1000), 2)
+            if generation_ms_total > 0 else 0.0
         )
 
         model = session_model or default_model
@@ -366,6 +404,7 @@ class StatsAccumulator:
             "cache_hit_rate": cache_hit_rate,
             "reasoning_tokens": reasoning_tokens,
             "duration_ms": int(duration_ms),
+            "generation_ms": int(generation_ms_total),
             "steps": int(self.tool_calls),
             "files_changed": len(self.files),
             "files": sorted(self.files),
@@ -386,7 +425,7 @@ def collect_session_stats(
     events: Iterable[dict[str, Any]],
     *,
     model_contexts: dict[str, int] | None = None,
-    compact_threshold: float = 0.85,
+    compact_threshold: float = 0.75,
     session_model: str | None = None,
     default_model: str | None = None,
 ) -> dict[str, Any]:

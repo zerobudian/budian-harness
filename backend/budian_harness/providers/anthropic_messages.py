@@ -3,6 +3,7 @@ from __future__ import annotations
 import copy
 import json
 from typing import TYPE_CHECKING, Any, AsyncIterator
+from urllib.parse import urlsplit
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
     import httpx
@@ -11,6 +12,20 @@ from .base import ChatRequest, Chunk, ProviderError
 from .effort import is_opencode_go_base_url
 
 DEFAULT_MAX_TOKENS = 4096
+
+
+def _default_prompt_caching(base_url: str) -> bool:
+    """Enable explicit cache breakpoints only on known Anthropic-compatible hosts."""
+    try:
+        host = (urlsplit(base_url).hostname or "").lower()
+    except ValueError:
+        return False
+    return (
+        host == "api.anthropic.com"
+        or host.endswith(".anthropic.com")
+        or host == "opencode.ai"
+        or host.endswith(".opencode.ai")
+    )
 
 
 def _normalize_usage(usage: dict[str, Any]) -> dict[str, Any]:
@@ -44,6 +59,22 @@ def _normalize_usage(usage: dict[str, Any]) -> dict[str, Any]:
 
 def _error_is_retryable(error_type: Any) -> bool:
     return error_type in {"overloaded_error", "rate_limit_error", "api_error"}
+
+
+def _anthropic_tool_choice(choice: Any) -> dict[str, Any] | None:
+    """Translate a provider-neutral tool_choice onto Anthropic's object form."""
+
+    if isinstance(choice, dict):
+        return copy.deepcopy(choice) if choice else None
+    if not isinstance(choice, str) or not choice:
+        return None
+    if choice == "auto":
+        return {"type": "auto"}
+    if choice == "none":
+        return {"type": "none"}
+    if choice in {"any", "required"}:
+        return {"type": "any"}
+    return {"type": "tool", "name": choice}
 
 
 def _content_blocks(content: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -128,6 +159,7 @@ class AnthropicMessagesProvider:
         messages_path: str = "/anthropic/v1/messages",
         client: httpx.AsyncClient | None = None,
         bearer_auth: bool = False,
+        prompt_caching: bool | None = None,
     ):
         self.api_key = api_key
         self.base_url = base_url.rstrip("/")
@@ -136,6 +168,11 @@ class AnthropicMessagesProvider:
         self.messages_path = messages_path if messages_path.startswith("/") else f"/{messages_path}"
         self._client = client
         self.bearer_auth = bearer_auth
+        self.prompt_caching = (
+            _default_prompt_caching(self.base_url)
+            if prompt_caching is None
+            else bool(prompt_caching)
+        )
 
     @property
     def endpoint(self) -> str:
@@ -207,15 +244,32 @@ class AnthropicMessagesProvider:
             "stream": True,
         }
         if system_parts:
-            body["system"] = "\n\n".join(system_parts)
+            system_text = "\n\n".join(system_parts)
+            if self.prompt_caching:
+                # Anthropic prefix order is tools -> system -> messages.  A
+                # breakpoint on the system block caches the stable tool
+                # schemas and system prompt together; message history stays
+                # byte-identical and can grow without changing this prefix.
+                body["system"] = [{
+                    "type": "text",
+                    "text": system_text,
+                    "cache_control": {"type": "ephemeral"},
+                }]
+            else:
+                body["system"] = system_text
         if request.effort:
             body["output_config"] = {"effort": request.effort}
-        if request.tools:
-            if request.tool_ir:
-                from ..tool_ir import render_anthropic
-                body["tools"] = render_anthropic(request.tool_ir, request.model)
-            else:
-                body["tools"] = [{"name": tool["function"]["name"], "description": tool["function"].get("description", ""), "input_schema": tool["function"].get("parameters", {"type": "object"})} for tool in request.tools if tool.get("type") == "function"]
+        tools: list[dict[str, Any]] = []
+        if request.tool_ir:
+            from ..tool_ir import render_anthropic
+            tools = render_anthropic(request.tool_ir, request.model)
+        elif request.tools:
+            tools = [{"name": tool["function"]["name"], "description": tool["function"].get("description", ""), "input_schema": tool["function"].get("parameters", {"type": "object"})} for tool in request.tools if tool.get("type") == "function"]
+        if tools:
+            body["tools"] = tools
+            tool_choice = _anthropic_tool_choice(request.tool_choice)
+            if tool_choice is not None:
+                body["tool_choice"] = tool_choice
         if request.extra:
             body.update(request.extra)
         return body
@@ -247,7 +301,6 @@ class AnthropicMessagesProvider:
                 usage: dict[str, Any] = {}
                 stop_reason: str | None = None
                 completed = False
-                visible_emitted = False
                 blocks_by_index: dict[int, dict[str, Any]] = {}
                 tool_arguments: dict[int, str] = {}
                 async for line in response.aiter_lines():
@@ -308,7 +361,6 @@ class AnthropicMessagesProvider:
                                     blocks_by_index[index] = block
                                 if block.get("type") == "text":
                                     block["text"] = str(block.get("text") or "") + text
-                                visible_emitted = True
                                 yield Chunk(type="text", text=text)
                         elif delta_type == "thinking_delta":
                             # Hidden reasoning is never shown to the user; the
@@ -320,7 +372,6 @@ class AnthropicMessagesProvider:
                                     blocks_by_index[index] = block
                                 if block.get("type") == "thinking":
                                     block["thinking"] = str(block.get("thinking") or "") + thinking
-                                visible_emitted = True
                                 yield Chunk(type="reasoning", text=thinking)
                         elif delta_type == "signature_delta":
                             signature = delta.get("signature")
@@ -348,7 +399,6 @@ class AnthropicMessagesProvider:
                                     parsed = None
                                 if isinstance(parsed, dict):
                                     block["input"] = parsed
-                            visible_emitted = True
                             yield Chunk(type="tool_call", tool_call={"index": index, "id": block.get("id"), "type": "function", "function": {"name": block.get("name", ""), "arguments": arguments or json.dumps(block.get("input") if isinstance(block.get("input"), dict) else {}, ensure_ascii=False)}})
                     elif event_type == "message_start":
                         message = event.get("message")
@@ -365,11 +415,12 @@ class AnthropicMessagesProvider:
                         if isinstance(delta, dict) and isinstance(delta.get("stop_reason"), str):
                             stop_reason = delta["stop_reason"]
                     elif event_type == "message_stop":
-                        completed = True
-                        state = _state_chunk(blocks_by_index)
-                        if state is not None:
-                            yield state
-                        yield Chunk(type="done", finish_reason=stop_reason)
+                        if not completed:
+                            completed = True
+                            state = _state_chunk(blocks_by_index)
+                            if state is not None:
+                                yield state
+                            yield Chunk(type="done", finish_reason=stop_reason)
                     elif event_type == "error":
                         error = event.get("error")
                         if not isinstance(error, dict):
@@ -381,12 +432,22 @@ class AnthropicMessagesProvider:
                         )
 
                 if not completed:
-                    if visible_emitted:
-                        # Keep compatibility with endpoints that end a stream
-                        # without message_stop after already delivering content.
+                    if stop_reason:
+                        # Compatibility for endpoints that end a stream after
+                        # the terminal message_delta (stop_reason) without a
+                        # separate message_stop event.  The stop_reason is the
+                        # completion signal; replay state must still be emitted
+                        # so thinking signatures and tool_use blocks survive.
+                        state = _state_chunk(blocks_by_index)
+                        if state is not None:
+                            yield state
                         yield Chunk(type="done", finish_reason=stop_reason)
                     else:
-                        # EOF without any visible content is safe to retry.
+                        # EOF without message_stop, [DONE] or a stop_reason is
+                        # a truncated stream even if some text/tool deltas were
+                        # already delivered.  Never fake a clean completion:
+                        # report it honestly as retryable (callers will not
+                        # retry after visible output, but the run must fail).
                         raise ProviderError(
                             "Anthropic stream ended before completion",
                             retryable=True,

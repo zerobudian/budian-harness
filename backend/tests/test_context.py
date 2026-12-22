@@ -118,7 +118,7 @@ def test_large_tool_result_triggers_compaction_and_preserves_messages() -> None:
     ]
     assert result.kept_event_ids == [f"evt_{index:03d}" for index in range(7, 15)]
 
-    # 用户需求逐字保留在摘要里，带 trace 以便 read_history 回读。
+    # 旧用户原文不永久注入摘要，只留 trace 以便 read_history 回读。
     assert "# Session handoff" in result.summary
     for heading in (
         "## Decisions",
@@ -129,13 +129,14 @@ def test_large_tool_result_triggers_compaction_and_preserves_messages() -> None:
     ):
         assert heading in result.summary
     for text in ("第一问：读取大日志",):
-        assert text in result.summary
+        assert text not in result.summary
     for text in ("第2问", "第3问", "第4问", "第5问"):
         assert text not in result.summary
     assert "[trace:evt_001]" in result.summary
 
-    # 经验区记录工具产出，方便模型知道"已经做过什么、结果如何"。
-    assert "日志行" in result.summary
+    # 经验区只留 trace 与状态；工具原文不进入持久摘要，可用 read_history 回读。
+    assert "日志行" not in result.summary
+    assert "output archived; read_history" in result.summary
     assert "[trace:evt_004]" in result.summary
 
     assert "## Files changed" in result.summary
@@ -156,8 +157,11 @@ def test_latest_goal_and_plan_are_pinned_into_summary() -> None:
         ("plan.updated", {"text": "旧计划：不要出现"}, "evt_plan_old"),
         ("goal.updated", {"text": "交付 context.py 与测试", "status": "active"}, "evt_goal_new"),
         ("plan.updated", {
-            "status": "approved",
-            "steps": ["实现 compact_events", "补充确定性测试", "运行 pytest"],
+            "items": [
+                {"id": "p1", "text": "实现 compact_events", "status": "completed"},
+                {"id": "p2", "text": "补充确定性测试", "status": "in_progress"},
+                {"id": "p3", "text": "运行 pytest", "status": "pending"},
+            ],
         }, "evt_plan_new"),
     ])
 
@@ -170,12 +174,125 @@ def test_latest_goal_and_plan_are_pinned_into_summary() -> None:
     assert "[trace:evt_goal_new]" in result.summary
     assert "补充确定性测试" in result.summary
     assert "运行 pytest" in result.summary
+    assert "1. 实现 compact_events" in result.summary
+    assert "2. 补充确定性测试" in result.summary
+    assert "3. 运行 pytest" in result.summary
+    assert "data=" not in result.summary
     assert "旧目标：不要出现" not in result.summary
     assert "旧计划：不要出现" not in result.summary
 
     # Same input must produce byte-identical output (no model, no clock).
     assert again.summary == result.summary
     assert again.messages == result.messages
+
+
+def test_legacy_plan_steps_render_as_numbered_lines() -> None:
+    events = _large_events(extra_old=[
+        ("plan.updated", {
+            "status": "approved",
+            "steps": ["实现 compact_events", "补充确定性测试", "运行 pytest"],
+        }, "evt_plan_legacy"),
+    ])
+
+    result = compact_events(events, context_limit=1_000, threshold=0.80)
+
+    assert "status=approved" in result.summary
+    assert "1. 实现 compact_events" in result.summary
+    assert "2. 补充确定性测试" in result.summary
+    assert "3. 运行 pytest" in result.summary
+    assert "data=" not in result.summary
+
+
+def test_synthetic_only_task_survives_compaction_boundary() -> None:
+    task = "子代理任务：修复合成消息的压缩边界"
+    for flags in (
+        {"synthetic": True},
+        {"synthetic": True, "goal_continuation": True},
+        {"synthetic": True, "injection": True},
+    ):
+        events = [
+            _event("evt_syn", "user.message", {"text": task, **flags}, 1),
+            _event("evt_a1", "assistant.message", {"text": "开始处理"}, 2),
+            _event("evt_r1", "tool.result", {
+                "tool_call_id": "call_big",
+                "content": "R" * 12_000,
+            }, 3),
+            _event("evt_a2", "assistant.message", {"text": "继续"}, 4),
+        ]
+
+        result = compact_events(events, context_limit=1_000, threshold=0.80)
+
+        assert result.triggered is True
+        assert result.messages[0] == {"role": "user", "content": task}
+        assert result.kept_event_ids[0] == "evt_syn"
+
+
+def test_synthetic_active_task_after_old_history_is_replayed() -> None:
+    events = [
+        _event("evt_u_old", "user.message", {"text": "旧问题"}, 1),
+        _event("evt_a_old", "assistant.message", {"text": "旧回答"}, 2),
+        _event("evt_syn", "user.message", {
+            "text": "合成追问：继续修复边界",
+            "synthetic": True,
+            "injection": True,
+        }, 3),
+        _event("evt_a1", "assistant.message", {"text": "继续处理"}, 4),
+        _event("evt_r1", "tool.result", {
+            "tool_call_id": "call_big",
+            "content": "R" * 12_000,
+        }, 5),
+    ]
+
+    result = compact_events(events, context_limit=1_000, threshold=0.80)
+
+    assert result.triggered is True
+    assert result.messages[0] == {
+        "role": "user",
+        "content": "合成追问：继续修复边界",
+    }
+    assert "[trace:evt_u_old]" in result.summary
+    assert "旧问题" not in result.summary
+    assert "合成追问" not in result.summary
+
+
+def test_synthetic_events_are_not_permanent_user_requirements() -> None:
+    events = [
+        _event("evt_s1", "user.message", {
+            "text": "合成任务一", "synthetic": True,
+        }, 1),
+        _event("evt_a1", "assistant.message", {"text": "处理一"}, 2),
+        _event("evt_s2", "user.message", {
+            "text": "合成任务二", "injection": True,
+        }, 3),
+        _event("evt_a2", "assistant.message", {"text": "处理二"}, 4),
+    ]
+
+    result = compact_events(events, context_limit=1, threshold=0.0)
+
+    assert result.messages[0] == {"role": "user", "content": "合成任务二"}
+    assert "(synthetic/injected; not a user requirement)" in result.summary
+    assert "user.message (original text archived; read_history)" not in result.summary
+
+
+def test_summary_omits_telemetry_and_superseded_memory_snapshots() -> None:
+    events = [
+        _event("u1", "user.message", {"text": "保留小习惯"}, 1),
+        _event("ctx1", "context.updated", {"marker": "OLD-TELEMETRY"}, 2),
+        _event("d1", "session.directives", {
+            "user_instruction": "旧目标", "session_rules": "OLD-DIRECTIVE",
+        }, 3),
+        _event("e1", "session.experience", {"entries": ["OLD-EXPERIENCE"]}, 4),
+        _event("a1", "assistant.message", {"text": "旧回答"}, 5),
+    ]
+    for turn in range(2, 6):
+        events.append(_event(f"u{turn}", "user.message", {"text": f"第{turn}问"}, len(events) + 1))
+        events.append(_event(f"a{turn}", "assistant.message", {"text": f"第{turn}答"}, len(events) + 1))
+    result = compact_events(events, context_limit=1, threshold=0.0)
+    assert result.triggered is True
+    assert "OLD-TELEMETRY" not in result.summary
+    assert "OLD-DIRECTIVE" not in result.summary
+    assert "OLD-EXPERIENCE" not in result.summary
+    assert "[trace:u1]" in result.summary and "[trace:a1]" in result.summary
 
 
 def test_tool_calls_stay_paired_with_tool_results() -> None:
@@ -268,7 +385,31 @@ def test_rebuild_boundary_keeps_only_the_new_trajectory() -> None:
 
     assert result.triggered is True
     assert [m["content"] for m in result.messages] == ["新需求：改代码", "新回答：改好了"]
-    assert "旧需求：先看日志" in result.summary
-    assert "[trace:evt_u1]" in result.summary
+    assert "旧需求：先看日志" not in result.summary
+    assert "[trace:evt_u1]" not in result.summary
     assert result.kept_event_ids == ["evt_u2", "evt_a2"]
     assert "evt_u1" in result.compacted_event_ids
+
+
+def test_incremental_rebuild_keeps_latest_goal_and_plan_pinned() -> None:
+    events = [
+        _event("evt_g", "goal.updated", {
+            "goal_id": "g1", "text": "最终目标：交付修复", "status": "active",
+        }, 1),
+        _event("evt_p", "plan.updated", {
+            "items": [{"id": "p1", "text": "完成回归测试", "status": "in_progress"}],
+        }, 2),
+        _event("evt_u1", "user.message", {"text": "旧需求"}, 3),
+        _event("evt_a1", "assistant.message", {"text": "旧回答"}, 4),
+        _event("evt_u2", "user.message", {"text": "新需求"}, 5),
+        _event("evt_a2", "assistant.message", {"text": "新回答"}, 6),
+    ]
+
+    result = compact_events(
+        events, context_limit=1_000, threshold=0.0, rebuild_after_seq=2,
+    )
+
+    assert result.triggered is True
+    assert [m["content"] for m in result.messages] == ["新需求", "新回答"]
+    assert "最终目标：交付修复" in result.summary
+    assert "完成回归测试" in result.summary

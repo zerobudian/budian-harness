@@ -19,23 +19,23 @@ GOAL_DELETED = "deleted"
 class UpdatePlanTool:
     spec = ToolSpec(
         name="update_plan",
-        description="整体替换计划并推送 plan.updated；id 缺省自动生成 p1、p2……",
+        description="整体替换计划并推送 plan.updated；id 缺省生成 p1、p2……",
         allowed_in_plan=True,
         parameters={
             "type": "object",
             "properties": {
                 "items": {
                     "type": "array",
-                    "description": "按执行顺序排列的条目",
+                    "description": "按执行顺序的条目",
                     "items": {
                         "type": "object",
                         "properties": {
-                            "id": {"type": "string", "description": "条目 ID；省略时自动生成"},
+                            "id": {"type": "string", "description": "ID；省略自动生成"},
                             "text": {"type": "string", "description": "条目内容"},
                             "status": {
                                 "type": "string",
                                 "enum": list(PLAN_STATUSES),
-                                "description": "条目状态，默认 pending",
+                                "description": "状态，默认 pending",
                             },
                         },
                         "required": ["text"],
@@ -351,10 +351,10 @@ class SetGoalTool(_GoalTool):
 class EditGoalTool(_GoalTool):
     spec = ToolSpec(
         name="edit_goal",
-        description="修改当前 draft/active 目标的文本。",
+        description="修改当前 draft/active 目标文本。",
         parameters={
             "type": "object",
-            "properties": {"text": {"type": "string", "description": "修改后的目标描述"}},
+            "properties": {"text": {"type": "string", "description": "新目标描述"}},
             "required": ["text"],
         },
     )
@@ -371,7 +371,7 @@ class EditGoalTool(_GoalTool):
 class StartGoalTool(_GoalTool):
     spec = ToolSpec(
         name="start_goal",
-        description="开始当前 draft 目标：draft -> active。",
+        description="开始当前 draft 目标（→ active）。",
         parameters={"type": "object", "properties": {}},
     )
 
@@ -387,7 +387,7 @@ class StartGoalTool(_GoalTool):
 class CompleteGoalTool(_GoalTool):
     spec = ToolSpec(
         name="complete_goal",
-        description="完成 active 目标，需二次确认：同一 run 第二次调用才写入 completed。",
+        description="完成 active 目标，需二次确认：同 run 第二次调用才写入 completed。",
         parameters={"type": "object", "properties": {}},
     )
 
@@ -432,7 +432,7 @@ class BlockGoalTool(_GoalTool):
     spec = ToolSpec(
         name="block_goal",
         description=(
-            "标记 active 目标受阻，需二次确认：同一 run 第二次调用才写入 blocked。"
+            "标记 active 目标受阻，需二次确认：同 run 第二次调用才写入 blocked。"
             "仅限无法绕开的具体阻塞；不确定时先推进或换路径。"
         ),
         parameters={
@@ -484,7 +484,7 @@ class BlockGoalTool(_GoalTool):
 class PauseGoalTool(_GoalTool):
     spec = ToolSpec(
         name="pause_goal",
-        description="暂停进行中的目标：active → paused。",
+        description="暂停目标（active → paused）。",
         parameters={"type": "object", "properties": {}},
     )
 
@@ -500,7 +500,7 @@ class PauseGoalTool(_GoalTool):
 class ResumeGoalTool(_GoalTool):
     spec = ToolSpec(
         name="resume_goal",
-        description="恢复暂停目标：paused -> active。",
+        description="恢复目标（paused → active）。",
         parameters={"type": "object", "properties": {}},
     )
 

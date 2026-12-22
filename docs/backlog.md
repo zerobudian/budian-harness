@@ -1,5 +1,428 @@
 # 长期待办（更新：2026-12-15 晚间 · 最终收口 177d826）
 
+## 2026-12-22 · 第二十八轮 防过度思考提示词社区调研（PR 分支，不合并 main）
+
+- 调研 Linux.do/Reddit/X，记录 GLM 官方“Discuss Before Diverging”
+  熔断提示词、Reddit 范围约束与“只做明确要求”漏项反例、X 的
+  GOAL/APPROACH/EDGE 骨架与“别把 be concise 写过头”；见
+  `docs/research-anti-overthinking-prompts-2026-12-22.md`。
+- `prompt_guidance.py` 新增 3 条永久契约：歧义熔断/单轮询问/紧凑推理
+  骨架+完整范围；保留 Ultra 原文与既有规则，固定成本 guidance +265 token、
+  system +264 token（固定合计 9,894→10,158，+264）。
+- 新增 `tests/test_round28_anti_overthinking_prompt.py`，同步预算断言；
+  相关定向 **71 passed**。真实模型效果待 eval A/B。
+
+## 2026-12-22 · 第二十七轮 Shell 截断与外置阈值消融（PR 分支，不合并 main）
+
+- 新增 `scripts/shell_threshold_ablation.py` 与
+  `docs/shell-threshold-ablation.md`，14 条 shell 语料、6k–160k 尺寸扫描。
+- 截断维持 `SHELL_MODEL_VIEW_CHARS=4,000`；外置阈值
+  `tool_output_externalize_threshold` 由 **32,768→65,536**：模型 token
+  总量 −10.5%，32–64k 保留完整事件；>64k 仍外置，2M 最终保护不变。
+- 新增 `tests/test_round27_shell_threshold_decision.py` 锁定决策与 40k/70k
+  边界；相关定向 **21 passed**。
+
+## 2026-12-22 · 第二十六轮 系统提示约束无效思考（PR 分支，不合并 main）
+
+- 在 `AGENT_CONTRACT` 的 Reasoning Discipline 追加 5 条硬规则，原有条款与
+  Ultra 文案逐字保留：思考不是交付物；下一步明确立即行动；例行/可逆步骤
+  不延长深思；不预演工具结果、不复述输入输出、不在思考里草拟回复；无新
+  证据不重开已定决策；仅在歧义、风险、失败诊断或会改变实现的权衡上扩展。
+- 固定成本：guidance 4,349→4,515 token（17,382→18,045 字符），system
+  4,543→4,709（18,142→18,805），固定合计 9,728→9,894（+166 估算 token）。
+- 相关提示词/预算/契约/Ultra 指纹测试 114 passed；不跑全量。
+
+## 2026-12-22 · 第二十五轮 深度研究与输出诚实性修复（PR 分支，不合并 main）
+
+- 3 个并行研究子代理完成质量 / token / 可用性调研，共 93 个唯一来源 URL，
+  产出 `docs/research-agent-*.md` 三份草稿并整合为
+  `docs/agent-quality-token-usability-roadmap.md`。
+- 固定成本复测：44 工具 schema **5,185** token，system **4,543**（guidance
+  4,349），固定合计 **9,728** 估算 token。
+- 用户提供的单会话统计：思考 18.4M（输出约 65%）、工具参数 7.7M、正文
+  1.36M（约 4.8%）；shell/top5 工具结果合计 38.8M。后续优先在系统提示加
+  无效思考硬规则，并治理工具结果/参数，而不是只砍正文。
+- 修复子代理 >20k 输出：事件增加 `output_chars`/`output_truncated`，父通知
+  不再谎称完整内容可回读，改为明确只保存前 20k 并提示分段/落盘；
+  `tests/test_round25_child_output_honesty.py` 含随机长度属性测试，相关定向
+  90 passed。
+- 已按用户要求撤销 prompt guidance 的预算压缩改动并恢复原文。
+
+## 2026-12-22 · 第二十四轮 七模块并行模型能力与 token 效率（PR 分支，不合并 main）
+
+7 个读写子代理并行独立模块，全部整合并复验：
+
+- **prompt_guidance**：修复 `effort="ultra"` 缺 Ultra tuning；model/effort/
+  transport 注入值去控制字符并限长；effort 空白/大小写/零宽归一；无损去重
+  系统指南约 **2.5–2.8% token**（主模式 112 tok、persistent 143 tok），
+  AGENT_CONTRACT/Ultra 逐字保留。
+- **tool_schema/tool_ir**：修复 Moonshot object enum 输出非法 `"dict"` 类型、
+  projection 后 `$ref` 兄弟字段回潮、Gemini bool 被当数字；归一化/from_spec
+  strict/Responses flat function 保真；`for_model` 无触发时跳深拷贝投影；
+  44 工具 wire bytes 不变，Gemini 投影约快 2.2 倍。
+- **web**：畸形搜索载荷不崩溃且包 untrusted；URL 语法校验、非 JSON 异常统一
+  SearchError；MAX_BYTES 边界修正；搜索结果按完整块截断到 50k 并按 URL
+  稳定去重；26 条离线测试。
+- **summary_memory/compression**：`_clip_middle` 严格不超预算；模板解析跳过
+  code fence 并处理 CRLF/未闭合 fence；超大 preamble 不挤掉必需 section；
+  重复 `Accept-Encoding` 正确协商 gzip；17 条测试。
+- **media/image**：`read_image` 完整解码校验尺寸/帧数/像素上限，伪图片与
+  解码炸弹不再成功落盘；`encode_image_data_url` 限制读取 max_bytes+1 并拒绝
+  非普通文件；18 条测试。图片 token 仍按路径估算（runtime 侧残留）。
+- **shell**：tail 截断保留 UTF-8 边界不产生 U+FFFD；超时 dropped_bytes 真实；
+  非法参数不崩溃、不执行；`shell_read` 暴露 truncated/incomplete 与下一页
+  offset；8 条测试。
+- **agents/assignments**：工具边界拒绝 JSON null/空白/非法枚举；`kill_agent`
+  未找到标错；assignment `workspace_mode`/`worktree_id`/限额原子校验并拒绝
+  NaN/Inf/bool；并发与状态机属性测试共 75 条。
+- 整合定向（7 个新文件 + 核心回归）**529 passed in 102.20s**；只做定向验证，
+  未改 UI、未合并 main。
+
+## 2026-12-22 · 第二十三轮 六模块并行后续审计（PR 分支，不合并 main）
+
+6 个读写子代理并行独立模块，全部整合并由主代理复验：
+
+- **store**：`search_events` 对 `%`/`_`/`\` 做 LIKE 转义，查询按字面匹配；
+  `terminal_run_event` 改为四种终态类型各自走 `(session_id,type)` 索引
+  `rowid DESC` 首个命中，稀疏会话（12000 非终态事件）17.18ms→0.125ms。
+- **history 工具**：`trace:trc_*` 只解析 `data.trace_id` 精确拥有者（防引用
+  诱饵误命中）；`limit`/`offset` 非数字/越界不再崩溃并按 schema 截断；
+  `event_id` 类型校验；搜索预览折叠 `\r`/`\t`/ESC/U+2028 等控制字符防伪造行。
+- **runtime/context**：旧 `context.compacted` 标记缺 `replay_after_seq` 时
+  从标记自身 seq 回放（不再回退 0 重摘要历史），显式 0 保留；历史裁剪改用
+  硬边界 `_clip_bounded_envelope`，模型可见内容严格 <= limit 且尽量保留
+  成对 untrusted 标记与截断提示。
+- **providers**：OpenAI Chat SSE error 事件按 429/5xx/错误类型分类可重试
+  （显式 retryable 优先）；Chat/Responses/Anthropic 的 `tool_choice` 不再因
+  `tool_ir` 或旧 tools 分支丢失，Anthropic 映射 auto/none/any/tool。
+- **文件工具**：同目录临时文件 + fsync + `os.replace` 原子写，失败不截断
+  原文件并保留普通权限位（FIFO/设备等特殊节点保持原地写）；`list_dir`
+  1000 行即停并输出明确截断提示，恰好 1000 行不提示。
+- **skills**：`get_skill()` 支持按列表显示名反查实际目录，同时保留目录 slug
+  别名和 fast path；外部目录名与 frontmatter 名不同时也能取到技能。
+- 整合定向测试（6 个新文件 + 关联回归）**333 passed in 167.62s**；追加
+  FIFO 守门后文件相关 **16 passed**；只跑定向、未改 UI、未合并 main。
+
+## 2026-12-22 · 第二十二轮 五模块并行审计（PR 分支，不合并 main）
+
+5 个读写子代理并行审计独立模块，全部改动已由主代理整合并复跑定向：
+
+- **存储查询（store.py）**：`events_of_type`/`latest_events` 从
+  `ORDER BY seq DESC` 改为 `rowid DESC`。同一会话 append-only 且 seq 递增，
+  rowid 顺序与 seq 一致；SQLite 改走 `(session_id,type)` 索引，稀有/不存在
+  类型不再倒扫全会话。50k 事件会话实测 `goal.updated` 31.9ms→0.045ms
+  （查询计划无 TEMP B-TREE），相关 5 组随机/并发不变量测试通过。
+- **runtime 压缩口径（runtime.py）**：手动 `/compact` 与自动 refine 的
+  `after_tokens` 改用与发送历史一致的 bounded tool 投影（补齐
+  `include_tool_meta`）；压缩阈值估算纳入 `reasoning_content`、`tool_calls`、
+  `provider_state` 等真正重放字段，修复 200k 工具结果下误报 `no_gain`、
+  以及字段泄漏/低估问题。
+- **Provider（anthropic_messages.py）**：Anthropic 流 EOF 不再仅凭“已经输出
+  过文本”误判正常完成；无 `message_stop/[DONE]` 且无 `stop_reason` 时抛
+  可重试错误。`stop_reason` 兼容 EOF 路径补发 `provider_state`，保留 thinking
+  signature/tool_use 重放状态。
+- **文件工具（tools/files.py）**：写入/编辑先 UTF-8 预编码，失败返回错误且
+  原文件字节不变（此前 lone surrogate 会先截断文件）；修复混合换行拼接
+  吞掉换行的问题，失败批量编辑仍保持字节级原子。
+- **技能检测（skills.py）**：`skill_names()` 改为逐个走 stamp 缓存校验，
+  外部破坏或修复 `SKILL.md` 后与 `list_skills()` 一致，不再返回陈旧名称。
+- 每个修复均新增确定性 + 随机/属性回归；5 个新测试文件 + 关联回归整合
+  **237 passed in 71.62s**；只做定向验证，未改 UI，未合并 main。
+
+## 2026-12-22 · 第二十一轮 缓存端点门控与历史 seq 查询去重（PR 分支，不合并 main）
+
+- **兼容性修复**：Anthropic `cache_control` 默认只对官方 Anthropic
+  (`*.anthropic.com`) 与 OpenCode Go (`*.opencode.ai`) 启用；MiniMax 等其它
+  Anthropic 兼容端点默认保持旧字符串 system 形状，避免不认识新字段的网关
+  拒收请求；仍可用 `prompt_caching=True/False` 显式覆盖，畸形 base_url 安全
+  降级为关闭。
+- **历史查询去重**：`_history_messages` 保存缓存时复用本次调用已读的
+  `latest_seq`（压缩时更新为写入的 `context.compacted` seq），非压缩路径每次
+  历史读取少一次 `last_event_seq` SQLite 连接/查询；缓存 seq 与存储保持
+  一致，下一轮新事件仍正确失效。
+- **验证**：新增 `test_round21_prompt_cache_scope_and_history_seq.py`
+  （端点门控/显式覆盖/畸形 URL、随机 12 组历史缓存 seq 不变量、逐次 seq
+  查询计数）；连同 provider/历史/压缩定向 **64 passed in 26.22s**；未跑全量。
+
+## 2026-12-22 · 第二十轮 模型能力与 token 效率（公开调研 + 缓存/错误恢复）
+
+- 派子代理完成 **96 条**公开检索并沉淀
+  `docs/research-model-capability-token-efficiency.md`：优先保证
+  prompt/前缀缓存稳定；旧观察 masking 比 LLM 摘要更稳；工具披露/模型路由
+  需真实模型 A/B，未贸然启用。
+- **Anthropic 前缀缓存**：`AnthropicMessagesProvider` 对已知官方/OpenCode Go
+  端点默认把合并后的 system
+  作为 text 块并加单个 `cache_control: {"type":"ephemeral"}`，按官方
+  `tools → system → messages` 顺序同时缓存工具 schema 与 system（合计约
+  9.6k 估算 token；消息/工具形状不变）；无 system 不添加空块，保留
+  `prompt_caching=False` 兼容开关。
+- **工具失败恢复提示**：未知工具给出最多 3 个近似工具名；非法 JSON 参数
+  错误包含工具名、未执行说明与修正指引。
+- **验证**：新增 `test_round20_prompt_cache_and_tool_errors.py`；连同
+  provider/tool/router 契约定向 **115 passed in 27.32s**，固定成本/前缀缓存
+  回归 **8 passed in 4.35s**；未跑全量，未改 UI，未合并 main。
+
+## 2026-12-22 · 第十九轮 压缩阈值按投影内容估算（PR 分支，不合并 main）
+
+- **修复 bug**：有交接摘要时，自动压缩阈值仍用 `provider_messages_since` 的
+  工具结果原文估算（100k 字符 ≈25k token），而实际发送历史已投影为 ≤4k；
+  实测首次压缩后每追加一条小事件都会再次追加 `context.compacted`
+  （5 轮出现 5 个标记）。
+- **修复**：抽出 `_project_history_content`，`_history_messages` 与摘要阈值
+  共用同一投影（含 `trace_id`/shell 元数据/`clip_limit`）；摘要分支按模型
+  可见内容估算 token。首次无摘要的触发仍用原始事件 token 统计（保守口径，
+  不改变既有验收阈值语义）；压缩后不再因原文被重复触发。
+- **验证**：新增 `test_round19_compaction_projection.py`：100k 工具结果后
+  连续 6 次追加小事件只保留首次压缩；12 组随机大结果/上下文限制下追加
+  8 次小事件不重复压缩；连同自动压缩验收、压缩压力与历史回归共
+  **28 passed in 10.29s**。只做定向验证。
+
+## 2026-12-22 · 第十八轮 图片边界增量定位（PR 分支，不合并 main）
+
+- **优化**：`_history_messages` 此前每次缓存未命中都全量扫描历史找第一张
+  user 图片，再单独做一次身份前缀复用扫描。现合并为一次身份前缀匹配，并在
+  `_history_cache` 保存 `image_boundary`；后续仅扫描新增/分歧尾部即可确定
+  第一张图片位置。图片边界仍禁止复用，图片文件在新事件到来时重新读取。
+- **验证**：新增 `test_round18_image_boundary_cache.py`，覆盖无图片→普通尾部
+  →首次图片→图片后追加的边界变化、图片不可用提示，以及 40 步随机事件
+  （user/assistant/reminder/image/tool）下缓存边界等于独立扫描、带缓存输出
+  与清空缓存全量重建相等；相关定向 **30 passed in 13.00s**。只做定向验证。
+
+## 2026-12-22 · 第十七轮 历史缓存键补齐设置不变量（PR 分支，不合并 main）
+
+- **修复 bug**：`_history_messages` 早退缓存键此前只看 seq/model/summary/
+  context limit；`tool_output_limit` 或 `compact_threshold` 改变但事件未变时
+  会复用旧投影。现两者进入缓存键并随缓存写入。
+- **行为**：裁剪设置变化会触发重新投影（前缀复用也校验 clip_limit，重映射）；
+  阈值变化缓存必须重建判断元数据，但消息转换可安全复用前缀（转换不依赖阈值），
+  所以 `_message_from_history` 计数可为 0 属正确优化；`_latest_compaction`
+  在设置变更后的首次调用必须执行，随后相同键命中缓存。
+- **验证**：新增 `test_round17_history_cache_invariants.py`：裁剪变化无新事件
+  时长度下降且出现截断提示、阈值变化元数据更新、30 次随机设置变更后每次
+  缓存失效并再次命中、缓存字段与当前设置一致；相关定向 **28 passed in
+  11.13s**。按用户要求只做定向验证，不重跑全量。
+
+## 2026-12-22 · 第十六轮 tool_call 配对修复快路径（PR 分支，不合并 main）
+
+- **repair_tool_call_pairs**：普通消息段改为切片 `extend` 批量复制，仅含
+  tool_calls 的 assistant 段做配对与占位补齐；保留原占位文案、重复/缺失
+  call id 的处理与输入不变性。同一环境微基准：630 条纯对话消息单次修复
+  约 0.18ms → 0.13ms（仅单函数，不代表端到端）。
+- **`_provider_history`**：缓存 `has_tool_calls`；普通历史合并时若从未出现
+  assistant tool_calls，直接返回合并列表、跳过全量 repair。首次出现
+  tool_calls 后标记为真并保持 repair；旧缓存缺少标记时对合并历史重算一次。
+- **验证**：新增 `test_round16_repair_tool_pairs.py`，500 组随机消息与旧参考
+  实现逐项等价、输入不突变、占位/畸形调用边界、100 对普通历史 repair 调用
+  计数为 0 直到出现 tool_calls、40 步随机事件 `_provider_history` 与
+  `store.provider_messages` 全量一致；相关定向 **30 passed in 14.19s**。
+  按用户要求只做定向验证，不重跑全量。
+
+## 2026-12-22 · 第十五轮 历史消息前缀缓存（PR 分支，不合并 main）
+
+- **实现**：`_history_messages` 在既有缓存未命中（有新事件）时，仅当 provider
+  历史是已修复列表的身份保持前缀扩展、`tool_output_limit` 未变、且前缀不含
+  图片条目时，复用旧的 `Message` 列表前缀，只映射新增尾部；其余情况全量重建。
+  孤立 tool_call 占位被真实结果替换、clip 设置变化与图片边界都会正确失效。
+- **确定性验证**：200 条既有消息后追加 1 条事件，`_message_from_history`
+  映射调用从 200 降为 1；新增 `test_round15_history_prefix_cache.py` 覆盖缓存
+  命中、clip 变更全量重建、孤立占位替换、图片边界刷新与 30 步随机事件序列
+  与清空缓存全量重建逐条等价。相关定向 **29 passed in 13.81s**；设备墙钟受
+  频率/调度波动大，不据此宣称端到端加速倍数。
+
+## 2026-12-22 · 第十四轮 普通历史路径 4k 投影修复（PR 分支，不合并 main）
+
+- **修复 bug**：普通非压缩历史经 `_provider_history` 时丢失 trace/shell 元数据，
+  `_history_messages` 仅按 50k 截断，第十二轮的 4k 跨轮视图只在压缩/当前轮
+  生效。现通过 `include_tool_meta=True` 在 runtime 内部保留大结果元数据，
+  并复用 `_project_tool_result_content` 生成 ≤4k 视图；公开 provider 消息
+  结构保持不变，小结果与旧事件兼容，事件全文不变。
+- **属性/回归**：新增 `test_round14_history_projection.py`（非 shell/shell
+  端到端、当前轮一致、公开接口形状、小结果、25 组随机大结果不变量）；
+  相关定向 **69 passed in 20.46s**；全量补跑 **1980 passed in 981.90s
+  (0:16:21)，EXIT 0**。
+
+## 2026-12-22 · 第十三轮 历史重建快路径（PR 分支，不合并 main）
+
+- **去重**：`_provider_history` 已做 `repair_tool_call_pairs`，`_history_messages`
+  此前又全量扫描一次。现记录已修复状态并跳过第二次扫描，孤立 tool_call 仍
+  正确补 `[interrupted: no tool result was recorded]`；压缩/摘要分支保持修复。
+- **减少复制**：`_message_from_history` 支持直接传 content，历史映射循环不再对
+  每条消息 `{**item, "content": content}` 复制整字典；`tool_output_limit`
+  提到循环外只读一次。
+- **本地合成基准**（300 对 user/assistant、630 条消息、每次追加 1 条事件
+  后重建，本机单进程）：单步重建平均 **9.6ms→约 3.0ms（约 −69%）**，冷启动
+  **77.8ms→约 48ms**；仅代表此合成负载，不代表供应商/真实端到端延迟。
+- **回归**：新增 `test_round13_history_speed.py`（单次修复调用计数 + 孤立配对
+  仍补齐 + 300 组 content 覆盖等价性属性）；相关定向 **38 passed in 49.89s**；
+  全量补跑 **1976 passed in 832.66s (0:13:52)，EXIT 0**。
+
+## 2026-12-22 · 第十二轮 通用工具模型视图与属性不变量（PR 分支，不合并 main）
+
+- **实现**：非外置的通用工具结果 >4,000 字符时，当前轮与跨轮投影统一使用
+  头尾保留的 `compact_tool_model_view`（≤4,000、含 `read_history` 指针）；
+  ≤4,000 原样，>32,768 保持外置；完整事件、`content_chars`、存储截断标记
+  不变。存储截断时当前轮/历史都从持久化内容投影，避免前后不一致。
+- **属性测试**：新增 1,000 组种子随机输入不变量测试（长度上界、全文指针、
+  截断标记、shell 路径）及 8k/12k/20k 指标（−49.9%/−66.6%/−79.9% token）。
+- **验证**：相关定向 **77 passed in 27.29s**；全量补跑 **1974 passed in
+  1051.86s (0:17:31)，EXIT 0**。
+
+## 2026-12-22 · 第十一轮 `repo_map` 嵌套符号与失败报告行为规则（同一 PR 分支，不合并 main）
+
+- **`repo_map` 能力**：有界（最多 2 层）展开嵌套类/函数与被包含的局部定义，
+  保留缩进、签名、类 bases/keywords、无函数体泄漏、确定性、`max_tokens`
+  硬预算与不可读/语法错误跳过；不扩大工具 schema。新增嵌套深度测试。
+- **guidance 行为**：新增失败/修复回复须含 impact、recovery/fix、verification、
+  current status；压缩同义重复句抵消字数，维持 medium/child/persistent 的
+  字符与 token 预算。固定成本基线（44 工具 schema 22,196 B / 5,185 token；
+  guidance 17,828 字符 / 4,461 token）与 schema 方案评估写入 token 预算文档。
+- **验证**：固定成本/guidance/repo_map 定向 **72 passed in 10.96s**；
+  补跑全量 **1970 passed in 923.78s (0:15:23)，EXIT 0**；未合并 main。
+
+## 2026-12-22 · 第十轮 Shell 模型视图与 75% 压缩阈值（同一 PR 分支，不合并 main）
+
+- **Shell 模型视图**：对 >4,000 字符且未外置的 shell 结果，模型返回与跨轮
+  历史投影均使用严格有界的 4,000 字符视图；完整 `tool.result.content` 保留
+  在事件库/外置文件，`shell_meta` 只存小元数据，不复制视图。保留命令、状态、
+  退出码、耗时、截断/不完整 flags、错误尾部、后台 `shell_read` 说明和
+  `read_history` 回读指针；多行命令按真实 `output_offset` 切分，存储截断时
+  退化裁剪并显式标注。12k 输出估算 token 3,015→1,003（−66.7%），20k 输出
+  5,015→1,004（−80.0%），≤4k 不变。
+- **75% 压缩阈值**：`Settings.compact_threshold` 及 `compact_events` /
+  `session_stats` 默认 0.85→0.75；环境变量与显式参数仍可覆盖；`/context`、
+  README、交付清单和验收测试同步。提前 10% 触发是余量权衡，不宣称总 token
+  必然下降。
+- **验证**：新增 `backend/tests/test_round10_context_efficiency.py`（3 条）；
+  定向 30 passed，跨模块 101 passed；全量跑到约 62% 后按用户“先看结果”
+  要求中止（未声称全量通过）。未改 UI，未合并 main。
+  详见 `docs/token-budget.md` 第十轮与 `docs/round3-efficiency-quality-report.md`
+  第 13 节。
+
+## 2026-12-22 · 第九轮 `edit_file` 原子批量编辑能力（同一 PR 分支，不合并 main）
+
+- **能力**：`edit_file` 新增可选 `edits`（1–50 条）顺序批量替换；每条按当前
+  演化文本精确匹配（可 `replace_all`），全部在内存完成后一次写盘；任一校验或
+  匹配失败返回第几条失败原因且文件字节完全不变；保留原单次参数、错误文本、
+  返回与 `file_change` 结构（批量附加 `edits` 数量），CRLF/CR-only/混合换行
+  的未触及字节保持原样。此举回应“不要为了省而省，要有能力提升”。
+- **固定成本（如实）**：44 工具 schema **21,703→22,196 B（+493，+2.27%）**，
+  估算 token **5,072→5,185（+113，+2.23%）**；这是主动能力投入，不宣称 token
+  节省。`tests/test_round7_efficiency.py` 预算阈值据此显式更新为 22,300 B /
+  5,220 token。
+- **验证**：新增 `backend/tests/test_round9_capability.py`（5 条：schema 可选
+  扩展、顺序+replace_all+单 diff、缺失/歧义原子回滚、CRLF 字节保持、非法输入/
+  模式冲突拒绝）；定向 28 passed；全量 `python3 -m pytest tests -q -p no:cacheprovider`
+  → **1965 passed in 791.55s (0:13:11)，EXIT 0**（上轮 1960 + 5 条新增）；
+  `compileall`、`git diff --check`、无 UI 文件变化、未合并 main。
+- 详见 `docs/round3-efficiency-quality-report.md` 第 12 节与
+  `docs/token-budget.md` 第九轮。
+
+## 2026-12-22 · 第八轮固定 guidance 提示去重（同一 PR 分支，不合并 main）
+
+- **固定 guidance 压缩**：`prompt_guidance.py` 去重并紧句 6 个非逐字块与 7 档
+  调优文本；`AGENT_CONTRACT`（9,003 字符）、`ULTRA_MODE_TUNING`（SHA-256 指纹）、
+  `REPORTING` 报告格式及 persistent 全文保持不动，所有规则/测试标记保留。
+- **实测**：`build_guidance` medium **18,687→17,784 字符（−4.83%）**、
+  **4,675→4,450 估算 token（−4.81%）**；完整 system medium
+  **19,447→18,544 字符 / 4,869→4,643 token（−4.64%）**；high −4.75%、
+  子代理 high −3.61%、persistent −3.91%；工具 schema 仍 21,703 B / 5,072 token。
+- **未纳入实验**：`_write_checkpoint` 单语句 UPSERT/UPDATE RETURNING 变体因
+  纯语句 CPU 回退（5,000 次约 217→254–263 ms）已回退，不留负优化。
+- **验证**：新增 `backend/tests/test_round8_efficiency.py`（预算+保留语义/
+  唯一注入）；定向 prompt/system 相关 71 passed（修复自身新断言大小写后）。
+  全量 `python3 -m pytest tests -q -p no:cacheprovider` → **1960 passed in
+  936.98s (0:15:36)，EXIT 0**（上轮 1959 + 1 条新增）；`compileall`、
+  `git diff --check`、无 UI 文件变化、未合并 main。
+- 详见 `docs/round3-efficiency-quality-report.md` 第 11 节与
+  `docs/token-budget.md` 第八轮。
+
+## 2026-12-22 · 第七轮 token 与事件查询优化（同一 PR 分支，不合并 main）
+
+- **固定工具 schema 压缩**：17 个工具模块的 141 段描述等义收紧，参数名/
+  required/enum/min/max/功能/安全策略均不变；去 description 后 44 工具 schema
+  与 base 逐字节一致。KPI 口径 schema **23,229 → 21,703 B（−6.57%）**，
+  估算 token **5,383 → 5,072（−5.78%）**，描述字节 **10,096 → 8,585（−14.97%）**。
+- **最新事件批量查询**：`EventStore.latest_events` 单连接批量查询；`_execute`
+  每步 goal/directives/experience 由 3 次查询合并为 1 次。10 步 run 的 latest
+  DB 连接 **36 → 14**；3 类型微基准 **0.1498 → 0.0845 ms**。配对 KPI 均值
+  skills0 −5.2%、skills20 −10.0%（噪声大，仅观测）。
+- **验证**：新增 `test_round7_efficiency.py`（2 条）；定向 212 + 168 + 39 passed；
+  全量 `python3 -m pytest tests -q -p no:cacheprovider` → **1959 passed in
+  857.03s (0:14:17)，EXIT 0**（上轮 1957 + 2 条新增）；`compileall`、
+  `git diff --check` 通过；无 UI 文件变化，未合并 main。
+- 详见 `docs/round3-efficiency-quality-report.md` 第 10 节与
+  `docs/token-budget.md`。
+
+## 2026-12-22 · 第六轮效率优化（同一 PR 分支，不合并 main）
+
+- **空队列只读探测**：SQLite `pop_next` 先只读查询，无消息时不再开启
+  `BEGIN IMMEDIATE` 写事务；命中后在写锁内复核并条件更新，并发只领取一次。
+- **惰性 session 与 agent 根路径缓存**：`_deliver_queued_midrun` 空队列时不再
+  查询 session；`_agents_root` 复用首次查询；`_agents_root_id` 缓存不可变根 id
+  供 `list_agents`/`_agent_roster`/`_session_family` 使用；已解析 workspace
+  `Path` 在 `_workspace_path(resolved=True)` 直接复用。
+- **实测**：10 步脚本 `get_session` 调用 **36→5**（3 次一致）；空队列
+  `pop_next` 中位典型约 0.08ms→0.014–0.048ms；`_workspace_path(resolved=True)`
+  约 6.2µs→0.36µs。10-run KPI 均值 skills0 约 −2.1%、skills20 约 −7.3%，
+  设备噪声大仅作观测；schema 不变。
+- **验证**：定向 53 + 60 passed；新增 `test_round6_efficiency.py`（4 条）；
+  全量 `python3 -m pytest tests -q -p no:cacheprovider` → **1957 passed in
+  770.59s (0:12:50)，EXIT 0**（上轮 1953 + 4 条新增）；`compileall`、
+  `git diff --check` 通过；无 UI 文件变动，未合并 main。
+- 详见 `docs/round3-efficiency-quality-report.md` 第 9 节。
+
+## 2026-12-22 · 第五轮效率优化（同一 PR 分支，不合并 main）
+
+- **系统提示按 run 冻结复用**：同一 run 后续工具步不再重复 stat AGENTS.md / 读取
+  custom instructions / basic settings；缓存键含 model/effort/transport_effort/
+  language/agent_name，run 结束、重建或中途切换模型/档位/语言时刷新；跨 run 修改
+  AGENTS.md / 自定义指令仍在下一 run 生效，中途修改冻结至下一 run。
+- **full 模式权限快路径**：plan-mode 硬闸提前；full 且无同会话工具 deny 规则时，
+  非 read_file 工具跳过 scope 构建（新增轻量 `has_any_rule` 查询）；deny 规则仍精确
+  匹配并拒绝，read_file 保留 scope 复用预解析路径。
+- **KPI**：同机交替配对（每组 3 次）10 步 runtime skills=0 均值 295.28→238.68 ms
+  （约 −19.2%），skills=20 均值 268.09→219.47 ms（约 −18.1%）；设备噪声明显，只报
+  配对均值；工具数与 schema 不变。
+- **验证**：定向回归 133 passed；语言切换修复后 14 passed；全量
+  `python3 -m pytest tests -q -p no:cacheprovider` → **1953 passed in 776.50s
+  (0:12:56)，EXIT 0**（上轮 1949 + 4 条新增）；`compileall`、`git diff --check`
+  通过；无 UI 文件变动，未合并 main。
+- 详见 `docs/round3-efficiency-quality-report.md` 第 8 节。
+
+## 2026-12-22 · 第四轮效率/质量优化（分支 feat/efficiency-quality-round2-1221）
+
+- 新增只读 AST 符号地图 `repo_map`（44 个工具）：有界 token 输出、无函数体、
+  不跟随符号链接/依赖目录/数据目录；接入只读工具集、权限路径集与 ACP 分类。
+- `eval_suite` / `behavior_eval` 指标修正：终态 usage 权威、步级 `(run_id, step)`
+  去重、显式 0/显式 total 语义、mock 排除、缓存命中率由聚合 token 计算、`per_run`
+  与行为评估每例 token/缓存/轮次/耗时字段及 `--compare` 指标。
+- 嵌套子代理并发门控：根会话整个团队共享 `max_subagents` 并发预算（含运行中 run
+  与预占 `agent_status=running`），不同根团队互不阻塞；无 UI 修改。
+- 验证：定向合并 215 passed、补测 133 passed；最终全量 **1949 passed in 830.19s，
+  EXIT 0**；`compileall`、`git diff --check` 通过。
+- 详见 `docs/round3-efficiency-quality-report.md` 第 7 节与 `docs/eval-suite.md`。
+
+## 2026-12-21 · 第二轮效率/质量优化（分支 feat/efficiency-quality-round2-1221）
+
+- 本分支基于 main `1131bef`，只开 PR，不合并 main。
+- 已完成并附回归测试：路径/权限解析复用、`read_file` 分页与 `build_diff`
+  单次 diff、系统提示/AGENTS.md 缓存与 stat 失效、`SkillManager.skill_names`
+  轻量技能变更检测、`save_checkpoint` 单事务、后端可选 WS 批量回放协议
+  （`batch=1`；Web UI 未修改，仍走逐条协议）。
+- 最终全量：**1887 passed in 832.32s，EXIT 0**（基线 1875 passed / 930.70s）。
+- 实测：脚本化 10 步 Runtime 约 584–745ms → 271–318ms（约 2.2×）；
+  5.16MB `read_file` 分页 34–37ms → 13–25ms；20 技能枚举 8.07ms → 1.42ms；
+  2101 事件 WS 回放 5.3–6.6s / 2102 帧 → 218–304ms / 12 帧。
+- 详细口径、正确性验证与局限见 `docs/round2-efficiency-report.md`。
+- 第三轮已继续完成（同一 PR 分支，不合并 main）：子代理输出信任分层（B8）、
+  压缩摘要不再重复倾倒助手大 metadata、事件 + checkpoint/最后一条工具结果与
+  after_tool checkpoint 原子合并、版本读取指纹缓存、等长唯一行原位替换 diff 快速路径。
+  **Web UI 未修改**：此前 `dist/api-bridge.js` 的批量协议桥接已回退到 main，
+  分支相对 main 无任何 UI 文件差异；`batch=1` 仅保留为后端可选协议。
+  最终全量：**1902 passed in 888.45s (0:14:48)，EXIT 0**。
+  详细数据、安全边界与未实现项（B7/B9/schema 渐进披露）见
+  `docs/round3-efficiency-quality-report.md`。
+
 上一轮暂停点（2026-12-13 16:47）的视觉审计项已清掉一批，本文件按「已完成 / 待确认 / 未动」重排。
 每条都带证据位置或复验方式；恢复时先读本文件，再决定先做哪一批。
 

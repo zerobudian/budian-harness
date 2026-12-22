@@ -46,57 +46,109 @@ def save_checkpoint(
     plan_mode: bool | None = None,
     mode: str | None = None,
 ) -> dict[str, Any]:
-    existing = get_checkpoint(store, run_id) or {}
-    values = {
-        "phase": phase,
-        "last_event_seq": (
-            int(last_event_seq)
-            if last_event_seq is not None
-            else int(existing.get("last_event_seq") or store.last_event_seq(session_id))
-        ),
-        "open_call_ids": json.dumps(
-            list(existing.get("open_call_ids") or [])
-            if open_call_ids is None
-            else [str(item) for item in open_call_ids],
-            ensure_ascii=False,
-        ),
-        "resume_count": int(
-            existing.get("resume_count") if resume_count is None else resume_count
-        )
-        if existing
-        else int(resume_count or 0),
-        "plan_mode": int(
-            bool(existing.get("plan_mode") if plan_mode is None else plan_mode)
-        ),
-        "mode": str(mode or existing.get("mode") or "approval"),
-        "updated_at": utc_now(),
-    }
+    """Persist one checkpoint with a single connection/transaction round trip.
+
+    The previous implementation opened two extra connections (read existing,
+    write, read back). Everything now happens on one connection and the
+    returned dict is built from the exact values written.
+    """
+
     conn = connect(store.db_path)
     try:
         with conn:
-            conn.execute(
-                "INSERT INTO turn_checkpoints(run_id, session_id, phase, last_event_seq, "
-                "open_call_ids, resume_count, plan_mode, mode, updated_at) "
-                "VALUES(?,?,?,?,?,?,?,?,?) "
-                "ON CONFLICT(run_id) DO UPDATE SET phase=excluded.phase, "
-                "last_event_seq=excluded.last_event_seq, open_call_ids=excluded.open_call_ids, "
-                "resume_count=excluded.resume_count, plan_mode=excluded.plan_mode, "
-                "mode=excluded.mode, updated_at=excluded.updated_at",
-                (
-                    run_id,
-                    session_id,
-                    values["phase"],
-                    values["last_event_seq"],
-                    values["open_call_ids"],
-                    values["resume_count"],
-                    values["plan_mode"],
-                    values["mode"],
-                    values["updated_at"],
-                ),
+            return _write_checkpoint(
+                conn,
+                run_id=run_id,
+                session_id=session_id,
+                phase=phase,
+                last_event_seq=last_event_seq,
+                open_call_ids=open_call_ids,
+                resume_count=resume_count,
+                plan_mode=plan_mode,
+                mode=mode,
             )
     finally:
         conn.close()
-    return get_checkpoint(store, run_id) or {}
+
+
+def _write_checkpoint(
+    conn: Any,
+    *,
+    run_id: str,
+    session_id: str,
+    phase: str,
+    last_event_seq: int | None = None,
+    open_call_ids: list[str] | None = None,
+    resume_count: int | None = None,
+    plan_mode: bool | None = None,
+    mode: str | None = None,
+) -> dict[str, Any]:
+    """Write one checkpoint on a caller-owned connection (no commit/close).
+
+    Used both by ``save_checkpoint`` and by EventStore's atomic
+    event+checkpoint transaction. Selection/write logic and return shape are
+    identical to the sequential path so callers cannot observe a difference.
+    """
+
+    updated_at = utc_now()
+    row = conn.execute(
+        "SELECT * FROM turn_checkpoints WHERE run_id=?", (run_id,)
+    ).fetchone()
+    existing = _row(row) if row is not None else {}
+    if last_event_seq is not None:
+        seq = int(last_event_seq)
+    elif existing and existing.get("last_event_seq"):
+        seq = int(existing["last_event_seq"])
+    else:
+        seq_row = conn.execute(
+            "SELECT MAX(seq) AS seq FROM events WHERE session_id = ?",
+            (session_id,),
+        ).fetchone()
+        seq = int(seq_row[0] or 0)
+    open_ids = (
+        [str(item) for item in open_call_ids]
+        if open_call_ids is not None
+        else list(existing.get("open_call_ids") or [])
+    )
+    open_ids_json = json.dumps(open_ids, ensure_ascii=False)
+    resume_value = (
+        int(existing.get("resume_count") if resume_count is None else resume_count)
+        if existing
+        else int(resume_count or 0)
+    )
+    plan_value = bool(existing.get("plan_mode") if plan_mode is None else plan_mode)
+    mode_value = str(mode or existing.get("mode") or "approval")
+    conn.execute(
+        "INSERT INTO turn_checkpoints(run_id, session_id, phase, last_event_seq, "
+        "open_call_ids, resume_count, plan_mode, mode, updated_at) "
+        "VALUES(?,?,?,?,?,?,?,?,?) "
+        "ON CONFLICT(run_id) DO UPDATE SET phase=excluded.phase, "
+        "last_event_seq=excluded.last_event_seq, open_call_ids=excluded.open_call_ids, "
+        "resume_count=excluded.resume_count, plan_mode=excluded.plan_mode, "
+        "mode=excluded.mode, updated_at=excluded.updated_at",
+        (
+            run_id,
+            session_id,
+            phase,
+            seq,
+            open_ids_json,
+            resume_value,
+            int(plan_value),
+            mode_value,
+            updated_at,
+        ),
+    )
+    return {
+        "run_id": run_id,
+        "session_id": session_id,
+        "phase": phase,
+        "last_event_seq": seq,
+        "open_call_ids": open_ids,
+        "resume_count": resume_value,
+        "plan_mode": plan_value,
+        "mode": mode_value,
+        "updated_at": updated_at,
+    }
 
 
 def get_checkpoint(store: EventStore, run_id: str) -> dict[str, Any] | None:

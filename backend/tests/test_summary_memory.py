@@ -8,6 +8,7 @@ from pathlib import Path
 import pytest
 
 from budian_harness.config import Settings
+from budian_harness.context import compact_events, summarize_trajectory
 from budian_harness.providers.base import ChatRequest, Chunk
 from budian_harness.runtime import Runtime
 from budian_harness.store import EventStore
@@ -16,6 +17,8 @@ from budian_harness.summary_memory import (
     SummaryDraft,
     build_rewrite_messages,
     clean_summary,
+    merge_summary_fallback,
+    rewrite_drops_constraints,
 )
 
 
@@ -86,6 +89,10 @@ def test_rewrite_messages_are_english_and_replace_not_append():
     for heading in SUMMARY_SECTION_HEADINGS:
         assert f"## {heading}" in system
     assert "Recent turns after the compaction boundary are preserved verbatim" in system
+    assert "never drop a user preference" in system
+    assert "even tiny or mentioned once" in system
+    assert "If a durable user preference is not yet recorded there" in system
+    assert "evidence-backed" in system
     assert "## Previous summary\nPREVIOUS" in user
     assert "## New trajectory digest" in user and "NEW DIGEST" in user
     assert "Output the complete rewritten handoff summary in English." in user
@@ -97,6 +104,245 @@ def test_rewrite_messages_are_english_and_replace_not_append():
     assert clean_summary(
         _templated_summary("OK"), require_template=True,
     ) is not None
+
+
+def test_summary_composition_keeps_preamble_constraints_and_fallback():
+    preamble = "# Session handoff — test\n\nStable handoff note."
+    previous = (
+        preamble
+        + "\n\n## Decisions\n- " + "决定" * 120
+        + "\n\n## Files changed\n- a.py\n"
+        + "## Current task and remaining work\n- finish tests\n"
+        + "## Constraints and pitfalls\n- 用户要求：回答中文；不要删除旧偏好\n"
+        + "## Key commands\n- pytest\n"
+    )
+    clipped = clean_summary(previous, limit=420, require_template=True)
+    assert clipped is not None
+    assert preamble in clipped
+    for heading in SUMMARY_SECTION_HEADINGS:
+        assert f"## {heading}" in clipped
+    assert len(clipped) <= 420
+
+    fallback = merge_summary_fallback(previous, _templated_summary("NEW"), limit=900)
+    assert preamble in fallback
+    assert "用户要求：回答中文" in fallback
+    assert "NEW" in fallback
+    assert all(f"## {heading}" in fallback for heading in SUMMARY_SECTION_HEADINGS)
+
+    cleared = _templated_summary("NEW")
+    assert rewrite_drops_constraints(previous, cleared, "updated code and tests") is True
+    assert rewrite_drops_constraints(
+        previous, cleared, "用户说撤回之前的偏好",
+    ) is False
+    kept = previous.replace("不要删除旧偏好", "保留用户偏好")
+    assert rewrite_drops_constraints(previous, kept, "updated code") is False
+
+
+def _summary_with_constraints(*items: str) -> str:
+    return _templated_summary("OLD").replace(
+        "## Constraints and pitfalls\n- (none)",
+        "## Constraints and pitfalls\n" + "\n".join(f"- {item}" for item in items),
+    )
+
+
+def test_rewrite_guard_detects_partial_loss_and_ignores_tool_retraction_words():
+    previous = _summary_with_constraints("回答中文", "不要使用表情符号", "必须先跑测试")
+    partial = _summary_with_constraints("回答中文", "必须先跑测试")
+    assert rewrite_drops_constraints(previous, partial, "updated code") is True
+    # Digest 里的工具输出含有“取消/cancel”不能授权删约束；只看真实用户增量。
+    assert rewrite_drops_constraints(
+        previous,
+        partial,
+        "tool output: 取消按钮 cancel.py",
+        user_text="fix tests",
+    ) is True
+    assert rewrite_drops_constraints(
+        previous,
+        partial,
+        "tool output",
+        user_text="用户说撤回之前的偏好",
+    ) is False
+
+
+def test_retraction_hints_require_explicit_retraction_object():
+    previous = _summary_with_constraints("回答中文", "不要使用表情符号", "必须先跑测试")
+    cleared = _templated_summary("NEW")
+
+    for text in (
+        "不要取消这个功能",
+        "这个问题不用管，先修测试",
+        "改一下 SQL，不再兼容旧字段",
+        "不要删除旧偏好",
+        "界面上的取消按钮 cancel.py",
+    ):
+        assert rewrite_drops_constraints(
+            previous, cleared, text, user_text=text,
+        ) is True, text
+
+    for text in (
+        "用户说撤回之前的偏好",
+        "取消之前的约束",
+        "删除旧的规则",
+        "删掉那条偏好",
+        "不再要求回答中文",
+        "别再要求先跑测试",
+        "不再遵守之前的限制",
+        "不再遵循旧规则",
+        "retract the previous rule",
+        "stop requiring tests",
+    ):
+        assert rewrite_drops_constraints(
+            previous, cleared, "tool output", user_text=text,
+        ) is False, text
+
+
+def test_fallback_merges_state_dedupes_and_keeps_constraints_under_truncation():
+    previous = (
+        "## Decisions\n- 旧决定\n"
+        "## Files changed\n- a.py\n"
+        "## Current task and remaining work\n- 旧目标\n"
+        "## Constraints and pitfalls\n- 回答中文\n- 不要使用表情符号\n- 必须先跑测试\n"
+        "## Key commands\n- pytest\n"
+    )
+    deterministic = (
+        "## Decisions\n- 新决定\n"
+        "## Files changed\n- a.py\n- b.py\n"
+        "## Current task and remaining work\n- 新目标\n"
+        "## Constraints and pitfalls\n- 回答中文\n- 新约束\n"
+        "## Key commands\n- pytest\n"
+    )
+    merged = merge_summary_fallback(previous, deterministic, limit=2000)
+    assert "旧目标" not in merged and "新目标" in merged
+    assert "回答中文" in merged and "不要使用表情符号" in merged and "新约束" in merged
+    assert merged.count("- a.py") == 1
+    assert "旧决定" in merged and "新决定" in merged
+    merged_again = merge_summary_fallback(merged, deterministic, limit=2000)
+    assert merged_again.count("- 新决定") == 1
+    assert merged_again.count("- a.py") == 1
+
+    huge_previous = (
+        "## Decisions\n- " + "D" * 3000 + "\n"
+        "## Files changed\n- a.py\n"
+        "## Current task and remaining work\n- 当前任务\n"
+        "## Constraints and pitfalls\n- 用户偏好中文回答\n- 必须保留这条约束\n"
+        "## Key commands\n- pytest\n"
+    )
+    huge_deterministic = huge_previous.replace("用户偏好中文回答", "新偏好").replace(
+        "D" * 3000, "E" * 3000,
+    )
+    clipped = merge_summary_fallback(huge_previous, huge_deterministic, limit=420)
+    assert len(clipped) <= 420
+    for marker in ("当前任务", "用户偏好中文回答", "必须保留这条约束", "新偏好"):
+        assert marker in clipped, marker
+
+
+def test_multiline_goal_plan_headings_cannot_break_template_or_fallback():
+    def event(event_id: str, event_type: str, data: dict, seq: int) -> dict:
+        return {
+            "id": event_id, "session_id": "s", "seq": seq,
+            "type": event_type, "data": data,
+            "created_at": "2026-12-21T00:00:00+00:00",
+        }
+
+    events = [
+        event("evt_goal", "goal.updated", {
+            "goal_id": "g1", "status": "active",
+            "text": "目标首行\n## Extra\n目标尾行",
+        }, 1),
+        event("evt_plan", "plan.updated", {
+            "steps": [{"text": "步骤一\n## Plan-Injected", "status": "pending"}],
+        }, 2),
+        event("evt_u1", "user.message", {"text": "旧问题"}, 3),
+        event("evt_a1", "assistant.message", {"text": "旧回答"}, 4),
+        event("evt_u2", "user.message", {"text": "新问题"}, 5),
+        event("evt_a2", "assistant.message", {"text": "新回答"}, 6),
+    ]
+    result = compact_events(
+        events, context_limit=1000, threshold=0.0, rebuild_after_seq=2,
+    )
+    assert result.triggered is True
+    assert not any(
+        line.strip().startswith("## Extra")
+        or line.strip().startswith("## Plan-Injected")
+        for line in result.summary.splitlines()
+    )
+    merged = merge_summary_fallback(
+        _templated_summary("PREVIOUS"), result.summary, limit=2000,
+    )
+    assert "PREVIOUS" in merged
+    assert "目标首行" in merged and "目标尾行" in merged and "步骤一" in merged
+    assert all(f"## {heading}" in merged for heading in SUMMARY_SECTION_HEADINGS)
+
+
+def test_tool_text_is_transient_digest_only_not_persisted_handoff():
+    events = [
+        {
+            "id": "evt_u1", "seq": 1, "type": "user.message",
+            "data": {"text": "读取文件"},
+        },
+        {
+            "id": "evt_a1", "seq": 2, "type": "assistant.message",
+            "data": {"text": "我来读"},
+        },
+        {
+            "id": "evt_tool", "seq": 3, "type": "tool.result",
+            "data": {"tool_call_id": "c", "name": "read_file", "content": "SECRET-TOOL-OUTPUT"},
+        },
+        {
+            "id": "evt_u2", "seq": 4, "type": "user.message",
+            "data": {"text": "继续"},
+        },
+        {
+            "id": "evt_a2", "seq": 5, "type": "assistant.message",
+            "data": {"text": "好的"},
+        },
+    ]
+    result = compact_events(events, context_limit=10_000, threshold=0.0)
+    assert "SECRET-TOOL-OUTPUT" not in result.summary
+    assert "[trace:evt_tool]" in result.summary
+    assert "output archived; read_history" in result.summary
+    digest = summarize_trajectory(events)
+    assert "SECRET-TOOL-OUTPUT" in digest
+
+
+@pytest.mark.asyncio
+async def test_runtime_retraction_guard_uses_only_real_user_delta(tmp_path: Path):
+    provider = RewritingProvider()
+    store, runtime = _runtime(tmp_path, provider)
+    try:
+        events = [
+            {"seq": 1, "type": "user.message", "data": {"text": "修 cancel.py 的 bug"}},
+            {"seq": 2, "type": "assistant.message", "data": {"text": "好的"}},
+            {"seq": 3, "type": "tool.result", "data": {
+                "tool_call_id": "c1", "content": "界面上的取消按钮 cancel.py",
+            }},
+            {"seq": 4, "type": "user.message", "data": {"text": "继续"}},
+        ]
+        user_delta = runtime._delta_user_text(
+            events, previous_replay_after_seq=0, boundary_seq=None,
+        )
+        assert "修 cancel.py" in user_delta and "继续" in user_delta
+        assert "取消按钮" not in user_delta
+
+        previous = _templated_summary("OLD").replace(
+            "## Constraints and pitfalls\n- (none)",
+            "## Constraints and pitfalls\n- 必须回答中文",
+        )
+        # Provider 返回的候选把 Constraints 清空；tool output 中的“取消”
+        # 不能授权删除，真实用户撤回才允许。
+        rejected = await runtime._generate_summary(
+            "s", "tiny", previous_summary=previous,
+            digest="## Constraints and pitfalls\n- 取消按钮 cancel.py",
+            user_delta=user_delta,
+        )
+        assert rejected is None
+        allowed = await runtime._generate_summary(
+            "s", "tiny", previous_summary=previous,
+            digest="unrelated", user_delta="用户说撤回之前的偏好",
+        )
+        assert allowed is not None and "REWRITTEN-SUMMARY" in allowed
+    finally:
+        await runtime.shutdown()
 
 
 @pytest.mark.asyncio

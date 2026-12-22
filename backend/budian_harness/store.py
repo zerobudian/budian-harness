@@ -4,6 +4,7 @@ import inspect
 import json
 import threading
 import weakref
+from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Callable
@@ -61,21 +62,31 @@ def repair_tool_call_pairs(messages: list[dict[str, Any]]) -> list[dict[str, Any
     落库之后、tool.result 落库之前，而事件日志是 append-only，这个缺口会永久留在
     历史里——之后每次发送都会 400，会话彻底不能用。所以必须在投影层修复。
     """
-    out: list[dict[str, Any]] = []
+    # Walk only the (rare) assistant messages that actually carry tool calls.
+    # Plain user/assistant runs are copied with C-level slice/extend; the
+    # previous element-by-element Python append loop dominated long-history
+    # rebuilds even when the conversation had no tool calls at all.
+    n = len(messages)
+    out: list[dict[str, Any]] | None = None
+    copied_until = 0
     index = 0
-    while index < len(messages):
+    while index < n:
         message = messages[index]
         calls = message.get("tool_calls") if message.get("role") == "assistant" else None
         if not calls:
-            out.append(message)
             index += 1
             continue
+        if out is None:
+            out = []
+        if copied_until < index:
+            out.extend(messages[copied_until:index])
         out.append(message)
         cursor = index + 1
         answered: set[str] = set()
-        while cursor < len(messages) and messages[cursor].get("role") == "tool":
-            out.append(messages[cursor])
-            tool_call_id = messages[cursor].get("tool_call_id")
+        while cursor < n and messages[cursor].get("role") == "tool":
+            tool_message = messages[cursor]
+            out.append(tool_message)
+            tool_call_id = tool_message.get("tool_call_id")
             if isinstance(tool_call_id, str):
                 answered.add(tool_call_id)
             cursor += 1
@@ -87,12 +98,22 @@ def repair_tool_call_pairs(messages: list[dict[str, Any]]) -> list[dict[str, Any
                     "tool_call_id": call_id,
                     "content": "[interrupted: no tool result was recorded]",
                 })
+        copied_until = cursor
         index = cursor
+    if out is None:
+        return list(messages)
+    if copied_until < n:
+        out.extend(messages[copied_until:])
     return out
 
 
 
-def _map_provider_event(event_type: str, data: dict[str, Any]) -> dict[str, Any] | None:
+def _map_provider_event(
+    event_type: str,
+    data: dict[str, Any],
+    *,
+    include_tool_meta: bool = False,
+) -> dict[str, Any] | None:
     """Map one persisted event to a provider-facing message (stateless)."""
     if event_type == "context.reminder":
         text = data.get("text")
@@ -168,11 +189,23 @@ def _map_provider_event(event_type: str, data: dict[str, Any]) -> dict[str, Any]
                 )
             except Exception:
                 pass
-        return {
+        item = {
             "role": "tool",
             "tool_call_id": tool_call_id,
             "content": content if isinstance(content, (str, list)) else "",
         }
+        if include_tool_meta and isinstance(content, str):
+            from .context import SHELL_MODEL_VIEW_CHARS
+
+            if len(content) > SHELL_MODEL_VIEW_CHARS:
+                trace_id = data.get("trace_id")
+                if isinstance(trace_id, str) and trace_id:
+                    item["_trace_id"] = trace_id
+                if isinstance(data.get("shell_meta"), dict):
+                    item["_shell_meta"] = data["shell_meta"]
+                if data.get("storage_truncated"):
+                    item["_storage_truncated"] = True
+        return item
     return None
 
 
@@ -268,12 +301,22 @@ class EventStore:
         return self.get_session(session_id)  # type: ignore[return-value]
 
     def events_of_type(self, session_id: str, event_type: str, limit: int = 200) -> list[dict[str, Any]]:
-        """Newest-first events of one type (index-only, avoids loading the whole log)."""
+        """Newest-first events of one type (index-only, avoids loading the whole log).
+
+        Ordering by ``rowid DESC`` instead of ``seq DESC`` lets SQLite walk the
+        ``(session_id, type)`` index backwards and stop after ``LIMIT`` rows.
+        Events are append-only and ``seq`` is assigned as ``MAX(seq)+1`` in the
+        same insert transaction, so per-session rowid order always equals seq
+        order.  Ordering by ``seq`` forced the planner onto
+        ``idx_events_session_seq`` and scanned the entire session history
+        backwards whenever the requested type was absent or rare (the common
+        case for ``goal.updated`` / directive / experience lookups).
+        """
         conn = connect(self.db_path)
         try:
             rows = conn.execute(
                 "SELECT id, session_id, seq, type, data, created_at FROM events "
-                "WHERE session_id = ? AND type = ? ORDER BY seq DESC LIMIT ?",
+                "WHERE session_id = ? AND type = ? ORDER BY rowid DESC LIMIT ?",
                 (session_id, event_type, int(limit)),
             ).fetchall()
         finally:
@@ -353,30 +396,31 @@ class EventStore:
         return self.get_session(session_id)
 
     # -- events -----------------------------------------------------------
-    def append_event(self, session_id: str, event_type: str, data: dict[str, Any]) -> dict[str, Any]:
+    def insert_event(
+        self,
+        conn: Any,
+        session_id: str,
+        event_type: str,
+        data: dict[str, Any],
+    ) -> dict[str, Any]:
+        """Insert one event on an already-open write transaction.
+
+        The caller must hold :meth:`write_transaction`'s lock/transaction.
+        Listeners are not notified here; call :meth:`notify_event` after the
+        transaction commits.
+        """
         event_id = new_id("evt")
         created_at = utc_now()
-        with self._write_lock:
-            conn = connect(self.db_path)
-            try:
-                conn.execute("BEGIN IMMEDIATE")
-                row = conn.execute(
-                    "SELECT COALESCE(MAX(seq), 0) AS seq FROM events WHERE session_id=?",
-                    (session_id,),
-                ).fetchone()
-                seq = int(row["seq"]) + 1
-                conn.execute(
-                    "INSERT INTO events(session_id, seq, id, type, data, created_at) VALUES(?,?,?,?,?,?)",
-                    (session_id, seq, event_id, event_type, json.dumps(data, ensure_ascii=False), created_at),
-                )
-                conn.execute("UPDATE sessions SET updated_at=? WHERE id=?", (created_at, session_id))
-                conn.execute("COMMIT")
-            except Exception:
-                conn.execute("ROLLBACK")
-                raise
-            finally:
-                conn.close()
-        self._notify_event_listeners(session_id, seq)
+        row = conn.execute(
+            "SELECT COALESCE(MAX(seq), 0) AS seq FROM events WHERE session_id=?",
+            (session_id,),
+        ).fetchone()
+        seq = int(row["seq"]) + 1
+        conn.execute(
+            "INSERT INTO events(session_id, seq, id, type, data, created_at) VALUES(?,?,?,?,?,?)",
+            (session_id, seq, event_id, event_type, json.dumps(data, ensure_ascii=False), created_at),
+        )
+        conn.execute("UPDATE sessions SET updated_at=? WHERE id=?", (created_at, session_id))
         return {
             "id": event_id,
             "session_id": session_id,
@@ -385,6 +429,120 @@ class EventStore:
             "data": data,
             "created_at": created_at,
         }
+
+    @contextmanager
+    def write_transaction(self):
+        """Serialize a write transaction with event appends and other writers.
+
+        Yields a connection inside ``BEGIN IMMEDIATE`` while holding the
+        store's write lock.  Use :meth:`insert_event` on the connection so a
+        state change and its audit event commit (or roll back) atomically.
+        """
+        with self._write_lock:
+            conn = connect(self.db_path)
+            try:
+                conn.execute("BEGIN IMMEDIATE")
+                yield conn
+                conn.execute("COMMIT")
+            except BaseException:
+                try:
+                    conn.rollback()
+                except Exception:
+                    pass
+                raise
+            finally:
+                conn.close()
+
+    def notify_event(self, event: dict[str, Any]) -> None:
+        """Notify listeners for a committed event returned by ``insert_event``."""
+        session_id = event.get("session_id")
+        seq = event.get("seq")
+        if isinstance(session_id, str) and isinstance(seq, int):
+            self._notify_event_listeners(session_id, seq)
+
+    def append_event(self, session_id: str, event_type: str, data: dict[str, Any]) -> dict[str, Any]:
+        with self.write_transaction() as conn:
+            event = self.insert_event(conn, session_id, event_type, data)
+        self.notify_event(event)
+        return event
+
+    def append_event_with_checkpoint(
+        self,
+        session_id: str,
+        event_type: str,
+        data: dict[str, Any],
+        *,
+        checkpoint: dict[str, Any],
+    ) -> tuple[dict[str, Any], dict[str, Any]]:
+        """Append one event and upsert one checkpoint in the same transaction.
+
+        Both writes commit or roll back together, avoiding a crash window
+        between an adjacent event and its recovery checkpoint while keeping
+        their resulting rows identical to sequential ``append_event`` +
+        ``save_checkpoint`` calls.
+        """
+
+        events, saved_checkpoint = self.append_events_with_checkpoint(
+            session_id, [(event_type, data)], checkpoint=checkpoint,
+        )
+        return events[0], saved_checkpoint
+
+    def append_events_with_checkpoint(
+        self,
+        session_id: str,
+        events: list[tuple[str, dict[str, Any]]],
+        *,
+        checkpoint: dict[str, Any],
+    ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+        """Append ordered events and one checkpoint in a single transaction."""
+
+        if not events:
+            raise ValueError("events must not be empty")
+        if checkpoint.get("session_id") != session_id:
+            raise ValueError("checkpoint session_id must match event session_id")
+        written: list[dict[str, Any]] = []
+        with self._write_lock:
+            conn = connect(self.db_path)
+            try:
+                conn.execute("BEGIN IMMEDIATE")
+                row = conn.execute(
+                    "SELECT COALESCE(MAX(seq), 0) AS seq FROM events WHERE session_id=?",
+                    (session_id,),
+                ).fetchone()
+                seq = int(row["seq"])
+                created_at = ""
+                for event_type, data in events:
+                    seq += 1
+                    event_id = new_id("evt")
+                    created_at = utc_now()
+                    conn.execute(
+                        "INSERT INTO events(session_id, seq, id, type, data, created_at) VALUES(?,?,?,?,?,?)",
+                        (session_id, seq, event_id, event_type, json.dumps(data, ensure_ascii=False), created_at),
+                    )
+                    written.append({
+                        "id": event_id,
+                        "session_id": session_id,
+                        "seq": seq,
+                        "type": event_type,
+                        "data": data,
+                        "created_at": created_at,
+                    })
+                conn.execute("UPDATE sessions SET updated_at=? WHERE id=?", (created_at, session_id))
+                from .checkpoints import _write_checkpoint
+
+                saved_checkpoint = _write_checkpoint(conn, **checkpoint)
+                conn.execute("COMMIT")
+            except Exception:
+                try:
+                    conn.rollback()
+                except Exception:
+                    pass
+                raise
+            finally:
+                conn.close()
+        for event in written:
+            self._notify_event_listeners(session_id, event["seq"])
+        return written, saved_checkpoint
 
     def list_events(self, session_id: str, *, after_seq: int = 0, limit: int = 500) -> list[dict[str, Any]]:
         limit = max(1, min(limit, 2000))
@@ -441,29 +599,50 @@ class EventStore:
         return int(row["seq"])
 
     def terminal_run_event(self, session_id: str, run_id: str) -> dict[str, Any] | None:
-        """Already-persisted terminal event for a run (crash reconciliation helper)."""
+        """Already-persisted terminal event for a run (crash reconciliation helper).
+
+        Each terminal type is probed newest-first through the
+        ``(session_id, type)`` index using ``rowid DESC`` (the same append-only
+        invariant as :meth:`events_of_type`).  The first match of each type
+        stops that probe, then the newest match across types wins.  The old
+        ``ORDER BY seq DESC`` query walked ``idx_events_session_seq`` backwards
+        over every event of the session and fetched all terminal rows before
+        filtering ``run_id`` in Python.
+        """
+        best: dict[str, Any] | None = None
         conn = connect(self.db_path)
         try:
-            rows = conn.execute(
-                "SELECT * FROM events WHERE session_id=? AND type IN "
-                "('run.completed','run.failed','run.cancelled','run.interrupted') "
-                "ORDER BY seq DESC",
-                (session_id,),
-            ).fetchall()
+            for event_type in (
+                "run.completed",
+                "run.failed",
+                "run.cancelled",
+                "run.interrupted",
+            ):
+                rows = conn.execute(
+                    "SELECT * FROM events WHERE session_id=? AND type=? "
+                    "ORDER BY rowid DESC",
+                    (session_id, event_type),
+                )
+                try:
+                    for row in rows:
+                        data = _loads(row["data"])
+                        if data.get("run_id") != run_id:
+                            continue
+                        if best is None or int(row["seq"]) > int(best["seq"]):
+                            best = {
+                                "id": row["id"],
+                                "session_id": row["session_id"],
+                                "seq": row["seq"],
+                                "type": row["type"],
+                                "data": data,
+                                "created_at": row["created_at"],
+                            }
+                        break
+                finally:
+                    rows.close()
         finally:
             conn.close()
-        for row in rows:
-            data = _loads(row["data"])
-            if data.get("run_id") == run_id:
-                return {
-                    "id": row["id"],
-                    "session_id": row["session_id"],
-                    "seq": row["seq"],
-                    "type": row["type"],
-                    "data": data,
-                    "created_at": row["created_at"],
-                }
-        return None
+        return best
 
     # -- schedules --------------------------------------------------------
     _SCHEDULE_FIELDS = {
@@ -833,6 +1012,33 @@ class EventStore:
             conn.close()
         return int(row["count"] or 0)
 
+    def count_active_descendants(self, root_session_id: str) -> int:
+        """Count running subagents anywhere below ``root_session_id``.
+
+        ``count_active_children`` only sees direct children; nested agents
+        must share the same team concurrency budget as their root.
+        """
+
+        conn = connect(self.db_path)
+        try:
+            row = conn.execute(
+                "WITH RECURSIVE descendants(id) AS ("
+                "SELECT id FROM sessions WHERE parent_session_id=? "
+                "UNION "
+                "SELECT sessions.id FROM sessions "
+                "JOIN descendants ON sessions.parent_session_id=descendants.id"
+                ") "
+                "SELECT COUNT(DISTINCT sessions.id) AS count FROM sessions "
+                "JOIN descendants ON descendants.id=sessions.id "
+                "LEFT JOIN runs ON runs.session_id=sessions.id "
+                "AND runs.status='running' "
+                "WHERE runs.id IS NOT NULL OR sessions.agent_status='running'",
+                (root_session_id,),
+            ).fetchone()
+        finally:
+            conn.close()
+        return int(row["count"] or 0)
+
     def provider_messages(self, session_id: str) -> list[dict[str, Any]]:
         """Ordered model-visible turns, including tool calls and tool results.
 
@@ -844,7 +1050,12 @@ class EventStore:
         return repair_tool_call_pairs(items)
 
     def provider_messages_since(
-        self, session_id: str, after_seq: int, *, include_reminders: bool = False
+        self,
+        session_id: str,
+        after_seq: int,
+        *,
+        include_reminders: bool = False,
+        include_tool_meta: bool = False,
     ) -> tuple[list[dict[str, Any]], int]:
         """Model-visible turns with an event seq > ``after_seq`` (incremental).
 
@@ -871,7 +1082,11 @@ class EventStore:
         last_seq = int(after_seq)
         for row in rows:
             last_seq = max(last_seq, int(row["seq"]))
-            item = _map_provider_event(row["type"], _loads(row["data"]))
+            item = _map_provider_event(
+                row["type"],
+                _loads(row["data"]),
+                include_tool_meta=include_tool_meta,
+            )
             if item is not None:
                 items.append(item)
         return items, last_seq
@@ -1020,31 +1235,56 @@ class EventStore:
         }
 
     def latest_event(self, session_id: str, event_type: str) -> dict[str, Any] | None:
+        return self.latest_events(session_id, (event_type,))[event_type]
+
+    def latest_events(
+        self, session_id: str, event_types: tuple[str, ...] | list[str],
+    ) -> dict[str, dict[str, Any] | None]:
+        """Newest event per requested type, sharing one DB connection.
+
+        Uses the same rowid ordering as :meth:`events_of_type`: a type that
+        never appeared in a long session is resolved by one index probe
+        instead of scanning every event of the session.
+        """
+        types = list(dict.fromkeys(event_types))
+        result: dict[str, dict[str, Any] | None] = {}
+        if not types:
+            return result
         conn = connect(self.db_path)
         try:
-            row = conn.execute(
-                "SELECT * FROM events WHERE session_id=? AND type=? ORDER BY seq DESC LIMIT 1",
-                (session_id, event_type),
-            ).fetchone()
+            for event_type in types:
+                row = conn.execute(
+                    "SELECT * FROM events WHERE session_id=? AND type=? ORDER BY rowid DESC LIMIT 1",
+                    (session_id, event_type),
+                ).fetchone()
+                result[event_type] = None if not row else {
+                    "id": row["id"],
+                    "session_id": row["session_id"],
+                    "seq": row["seq"],
+                    "type": row["type"],
+                    "data": _loads(row["data"]),
+                    "created_at": row["created_at"],
+                }
         finally:
             conn.close()
-        if not row:
-            return None
-        return {
-            "id": row["id"],
-            "session_id": row["session_id"],
-            "seq": row["seq"],
-            "type": row["type"],
-            "data": _loads(row["data"]),
-            "created_at": row["created_at"],
-        }
+        return result
 
     def search_events(self, session_id: str, query: str, *, limit: int = 50) -> list[dict[str, Any]]:
-        like = f"%{query}%"
+        # The query is literal text, not a LIKE pattern: escape the escape
+        # character itself plus the two wildcards so ``100%`` / ``a_b`` match
+        # only literal occurrences.  SQLite LIKE stays case-insensitive for
+        # ASCII letters as before.
+        escaped = (
+            query.replace("\\", "\\\\")
+            .replace("%", "\\%")
+            .replace("_", "\\_")
+        )
+        like = f"%{escaped}%"
         conn = connect(self.db_path)
         try:
             rows = conn.execute(
-                "SELECT * FROM events WHERE session_id=? AND data LIKE ? ORDER BY seq ASC LIMIT ?",
+                "SELECT * FROM events WHERE session_id=? AND data LIKE ? ESCAPE '\\' "
+                "ORDER BY seq ASC LIMIT ?",
                 (session_id, like, max(1, min(limit, 200))),
             ).fetchall()
         finally:

@@ -19,10 +19,10 @@ class UpdateExperienceTool:
     spec = ToolSpec(
         name="update_experience",
         description=(
-            "全量维护本会话的经验列表（可改写、合并、删除过期条目），不写文件：\n"
+            "全量维护本会话经验（不写文件）：\n"
             f"- 最多 {EXPERIENCE_MAX_ITEMS} 条，单条 ≤{ITEM_LIMIT} 字，总计 ≤{EXPERIENCE_LIMIT} 字；\n"
-            "- 只记可复用、已验证的经验/事实/失败模式，不记进度、待办或一次性日志；\n"
-            "- 每次传完整 entries：保留仍有效条目、更新已过时条目、删除无效或重复项；传 [] 清空。"
+            "- 只记可复用、已验证的经验/事实/失败模式，保留已记录的用户偏好/小习惯；不记进度、待办、用户原话或一次性日志；\n"
+            "- 每次传完整 entries：合并重复、更新过期、删无效；只有用户明确撤回或覆盖才删偏好/小习惯；[] 清空。"
         ),
         parameters={
             "type": "object",
@@ -30,7 +30,7 @@ class UpdateExperienceTool:
                 "entries": {
                     "type": "array",
                     "items": {"type": "string"},
-                    "description": "完整经验列表（按重要性排序，不要附加编号或前缀）。",
+                    "description": "完整经验列表（按重要性排序，不加编号或前缀）。",
                 },
             },
             "required": ["entries"],

@@ -423,6 +423,21 @@ def test_harness_specific_engineering_disciplines():
         assert marker in prompt, marker
 
 
+def test_harness_specific_prefers_model_managed_memory_and_evidence():
+    from budian_harness.prompt_guidance import HARNESS_SPECIFIC, WORKING_STYLE_CONTRACT
+
+    assert HARNESS_SPECIFIC.count("Keep three memory layers separate") == 1
+    assert "states a requirement, preference, or tiny habit" in HARNESS_SPECIFIC
+    assert "resolve contradictions" in HARNESS_SPECIFIC
+    assert "never drop a minor preference as stale" in HARNESS_SPECIFIC
+    assert "never paste raw chat" in HARNESS_SPECIFIC
+    assert "Match the surrounding code's comment density, naming, and idiom" in WORKING_STYLE_CONTRACT
+    assert "do not write comments" not in WORKING_STYLE_CONTRACT
+    assert "Before editing, read the relevant code, callers, and existing tests" in HARNESS_SPECIFIC
+    assert "Report the exact command and concise observed result" in HARNESS_SPECIFIC
+    assert "Before finishing, re-read the user's request" in HARNESS_SPECIFIC
+
+
 def test_agent_contract_is_injected_in_every_mode():
     for effort in (None, "none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra", "persistent"):
         text = build_guidance(effort=effort)

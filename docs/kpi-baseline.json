@@ -1,0 +1,23 @@
+{
+  "measured_at": "2026-12-21T16:44:51+0800",
+  "platform": "linux-aarch64",
+  "runs": 3,
+  "runtime_10_steps_skills0_ms": 369.49,
+  "runtime_10_steps_skills20_ms": 288.15,
+  "read_page_5mb_ms": 10.61,
+  "read_page_bytes": 5400000,
+  "read_page_lines": 120000,
+  "build_diff_6000_lines_ms": 382.9,
+  "build_diff_chars": 37626,
+  "skills_20_skill_names_ms": 2.51,
+  "skills_20_list_skills_ms": 12.79,
+  "skills_count": 20,
+  "system_prompt_build_ms": 14.33,
+  "system_prompt_chars": 18972,
+  "tool_schema_bytes": 23713,
+  "tool_count": 43,
+  "ws_batch_replay_ms": 227.12,
+  "ws_legacy_replay_ms": 6511.71,
+  "ws_batch_frames": 11,
+  "ws_legacy_frames": 2102
+}

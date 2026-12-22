@@ -100,6 +100,17 @@ async def test_system_bytes_stable_and_reminder_changes_only_on_goal_update(tmp_
         assert "Current goal (pinned)" in reminder
         assert "交付前缀缓存改造" in reminder
         assert "Current goal" not in _system(third)
+        third_reminders = [
+            message for message in third.messages
+            if message.role == "user"
+            and "<context-reminder>" in str(message.content)
+        ]
+        # append-only：goal 更新只追加新 reminder，不删除旧提醒；
+        # 最后一条含最新状态，旧 reminder 留在已缓存前缀中。
+        assert len(third_reminders) == 2
+        assert "Current goal (pinned)" not in third_reminders[0].content
+        assert "Current goal (pinned)" in third_reminders[-1].content
+        assert third.messages[:len(provider.requests[1].messages)] == provider.requests[1].messages
         assert len([
             event for event in store.all_events(sid)
             if event["type"] == "context.reminder"
@@ -195,6 +206,35 @@ async def test_spawn_agent_changes_reminder_only(tmp_path: Path):
         assert child_requests, "子代理会话应发出 provider 请求"
         child_reminder = _reminder(child_requests[0])
         assert "main agent [target=parent]" in child_reminder
+    finally:
+        await runtime.shutdown()
+
+
+async def test_persistent_deadline_stays_stable_across_runs(tmp_path: Path):
+    store, runtime = _make_runtime(tmp_path, Capture())
+    try:
+        provider = runtime.provider
+        sid = store.create_session(
+            title="persistent-cache", workspace=str(tmp_path), mode="full",
+        )["id"]
+
+        async def drive(text: str) -> None:
+            run = await runtime.start_run(
+                sid, text=text, model="m", effort="persistent", mode="full",
+            )
+            await asyncio.wait_for(runtime._tasks[run["run"]["id"]], timeout=10)
+
+        await drive("第一轮")
+        await drive("第二轮")
+        first, second = provider.requests[0], provider.requests[1]
+        assert "Current task deadline:" in _reminder(first)
+        assert _reminder(first) == _reminder(second)
+        assert _system(first) == _system(second)
+        assert second.messages[:len(first.messages)] == first.messages
+        assert len([
+            event for event in store.all_events(sid)
+            if event["type"] == "context.reminder"
+        ]) == 1
     finally:
         await runtime.shutdown()
 

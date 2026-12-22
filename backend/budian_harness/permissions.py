@@ -10,18 +10,40 @@ from .approval_rules import (
     shell_explicit_approval_reason,
 )
 from .ids import new_id
-from .path_policy import read_access_reason
+from .path_policy import read_access_reason_resolved
 from .permission_rules import (
     RememberScope,
     add_rule,
     build_scope,
     find_matching_rule,
+    has_any_rule,
     is_denied,
     mark_rule_used,
 )
 from .store import EventStore
 
 Decision = Literal["allow", "allow_always", "deny"]
+
+
+class AuthorizationResult(tuple):
+    """Backward-compatible ``(allowed, detail)`` tuple with final scope attached.
+
+    Runtime callers can reuse ``scope.scope`` when ``scope.rememberable`` is
+    true instead of resolving the same safe file path a second time.  Plain
+    tuple unpacking, equality and truthiness remain identical to a 2-tuple.
+    """
+
+    scope: RememberScope | None
+
+    def __new__(
+        cls,
+        allowed: bool,
+        detail: str,
+        scope: RememberScope | None = None,
+    ) -> "AuthorizationResult":
+        result = super().__new__(cls, (allowed, detail))
+        result.scope = scope
+        return result
 
 # Tools that never need an approval prompt: they either ask the user a question,
 # block on a wait, or only touch the session's own plan/goal/history state.
@@ -50,6 +72,7 @@ _FILE_READ_TOOLS = frozenset({
     "glob",
     "grep",
     "read_image",
+    "repo_map",
 })
 
 # 联网外发工具：URL/查询串可能夹带刚从本地读到或用户贴入的敏感内容
@@ -62,6 +85,8 @@ def dynamic_sensitive_reason(
     arguments: Any,
     *,
     workspace: Path | str | None = None,
+    workspace_resolved: bool = False,
+    resolved_target: Path | None = None,
 ) -> str | None:
     """Return a reason when ``tool`` must get explicit human approval.
 
@@ -109,15 +134,20 @@ def dynamic_sensitive_reason(
         try:
             if workspace is None:
                 base = Path.cwd().resolve()
+            elif workspace_resolved:
+                base = Path(workspace).expanduser()
             else:
                 base = Path(workspace).expanduser().resolve()
-            candidate = Path(os.path.expanduser(str(raw)))
-            if not candidate.is_absolute():
-                candidate = base / candidate
-            target = candidate.resolve(strict=False)
+            if resolved_target is not None:
+                target = resolved_target
+            else:
+                candidate = Path(os.path.expanduser(str(raw)))
+                if not candidate.is_absolute():
+                    candidate = base / candidate
+                target = candidate.resolve(strict=False)
         except (OSError, RuntimeError, ValueError):
             return "路径无法解析，需显式审批"
-        return read_access_reason(target, workspace=base)
+        return read_access_reason_resolved(target, workspace=base)
 
     if name in {"shell", "shell_start"}:
         return shell_explicit_approval_reason(args.get("command"), workspace=workspace)
@@ -228,26 +258,52 @@ class PermissionManager:
         tool_spec: Any | None = None,
         workspace: Path | str | None = None,
         plan_mode: bool = False,
+        workspace_resolved: bool = False,
     ) -> tuple[bool, str]:
         if not isinstance(arguments, dict):
             arguments = {}
-        scope = build_scope(tool, arguments, workspace=workspace, spec=tool_spec)
-
         # 1) 计划模式硬闸：在 deny / full / 规则 / 审计之前，绝不依赖 session mode。
         if plan_mode and not _plan_mode_allows(tool, arguments, tool_spec, workspace):
-            return False, "plan_mode"
+            return AuthorizationResult(False, "plan_mode", None)
+
+        # 完全权限且没有任何同会话/工具 deny 规则时，不必解析路径或 argv。
+        # 存在 deny 规则才回退构建 scope 做精确匹配，保持 deny 对 full 的优先权。
+        # read_file 仍构建 scope，供 runtime 复用预解析路径，避免二次 resolve。
+        if (
+            mode == "full"
+            and tool != "read_file"
+            and not has_any_rule(self.store, session_id, tool, "deny")
+        ):
+            return AuthorizationResult(True, "full", None)
+
+        scope = build_scope(
+            tool, arguments, workspace=workspace, spec=tool_spec,
+            workspace_resolved=workspace_resolved,
+        )
 
         # 2) 显式 deny 规则优先于完全权限。
         denied = find_matching_rule(self.store, session_id, tool, scope, "deny")
         if denied is not None:
-            return False, f"denied_by_rule:{denied['id']}"
+            return AuthorizationResult(False, f"denied_by_rule:{denied['id']}", scope)
 
         # 3) 完全权限。
         if mode == "full":
-            return True, "full"
+            return AuthorizationResult(True, "full", scope)
 
+        reusable_target: Path | None = None
+        if (
+            tool in _FILE_READ_TOOLS
+            and scope.scope_type == "file_path"
+            and scope.rememberable
+            and not scope.reason
+        ):
+            # _file_scope verified every component is non-symlink, no ``..``
+            # and not a directory; its lexical absolute path is canonical.
+            reusable_target = Path(scope.scope)
         dynamic_reason = dynamic_sensitive_reason(
             tool, arguments, workspace=workspace,
+            workspace_resolved=workspace_resolved,
+            resolved_target=reusable_target,
         )
         outbound_explicit = dynamic_reason is not None and tool in _OUTBOUND_TOOLS
         if outbound_explicit:
@@ -266,9 +322,9 @@ class PermissionManager:
         # 否则 read_file(~/.ssh/id_rsa) 与 web_fetch 会被直接放行。
         if dynamic_reason is None:
             if sensitive is False:
-                return True, "non-sensitive"
+                return AuthorizationResult(True, "non-sensitive", scope)
             if sensitive is None and tool in NON_SENSITIVE_TOOLS:
-                return True, "non-sensitive"
+                return AuthorizationResult(True, "non-sensitive", scope)
             ruled = classify_by_rule(tool, arguments, workspace=workspace)
             if ruled is not None:
                 allowed, reason = ruled
@@ -278,7 +334,7 @@ class PermissionManager:
                     "reason": str(reason)[:200],
                     "argument_hash": scope.argument_hash,
                 })
-                return bool(allowed), "rule"
+                return AuthorizationResult(bool(allowed), "rule", scope)
 
         # 5) 窄范围 allow 规则。文件/凭据路径的精确 allow_always 仍是用户
         # 明确批准过的流程；联网外发则每次都要重新确认。
@@ -286,7 +342,7 @@ class PermissionManager:
             rule = find_matching_rule(self.store, session_id, tool, scope, "allow")
             if rule is not None:
                 mark_rule_used(self.store, rule["id"])
-                return True, f"rule:{rule['id']}"
+                return AuthorizationResult(True, f"rule:{rule['id']}", scope)
 
         # 6) 疑难情况交给一个新起的裁决模型：只看工具、参数与近期上下文，
         # 不给它工具，避免它自己产生副作用；失败就回退到人工审批。
@@ -307,7 +363,7 @@ class PermissionManager:
                     "reason": str(reason)[:500],
                     "argument_hash": scope.argument_hash,
                 })
-                return bool(allowed), "auditor"
+                return AuthorizationResult(bool(allowed), "auditor", scope)
 
         # 7) 人工审批。
         approval_id = new_id("apr")
@@ -349,7 +405,7 @@ class PermissionManager:
                 "argument_hash": scope.argument_hash,
                 "remember_error": None,
             })
-            return False, "approval timed out"
+            return AuthorizationResult(False, "approval timed out", scope)
         finally:
             self._pending.pop(approval_id, None)
             self._meta.pop(approval_id, None)
@@ -378,8 +434,8 @@ class PermissionManager:
             detail = f"{decision}:{scope.argument_hash}"
             if rule_id:
                 detail = f"{detail}:rule:{rule_id}"
-            return True, detail
-        return False, decision
+            return AuthorizationResult(True, detail, scope)
+        return AuthorizationResult(False, decision, scope)
 
     def resolve(self, approval_id: str, decision: Decision, *, remember: bool = False) -> bool:
         future = self._pending.get(approval_id)

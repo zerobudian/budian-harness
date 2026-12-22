@@ -278,16 +278,40 @@ class SQLiteSessionQueue:
     def pop_next(self) -> QueuedMessage | None:
         conn = connect(self.db_path)
         try:
-            conn.execute('BEGIN IMMEDIATE')
-            row = conn.execute("SELECT * FROM queue_messages WHERE session_id=? AND status='queued' ORDER BY ordinal LIMIT 1", (self.session_id,)).fetchone()
+            # Common case: no queued message. Probe read-only first so idle
+            # runtime steps do not take a SQLite write lock and commit.
+            row = conn.execute(
+                "SELECT * FROM queue_messages WHERE session_id=? AND status='queued' "
+                "ORDER BY ordinal LIMIT 1",
+                (self.session_id,),
+            ).fetchone()
             if row is None:
-                conn.commit()
                 return None
-            conn.execute("UPDATE queue_messages SET status='sent' WHERE id=?", (row['id'],))
+            conn.execute('BEGIN IMMEDIATE')
+            # Recheck under the write lock: another consumer may have claimed it
+            # between the probe and BEGIN IMMEDIATE.
+            row = conn.execute(
+                "SELECT * FROM queue_messages WHERE session_id=? AND status='queued' "
+                "ORDER BY ordinal LIMIT 1",
+                (self.session_id,),
+            ).fetchone()
+            if row is None:
+                conn.rollback()
+                return None
+            conn.execute(
+                "UPDATE queue_messages SET status='sent' WHERE id=? AND status='queued'",
+                (row['id'],),
+            )
             conn.commit()
             message = self._message(row)
             message.status = 'sent'
             return message
+        except Exception:
+            try:
+                conn.rollback()
+            except Exception:
+                pass
+            raise
         finally:
             conn.close()
 

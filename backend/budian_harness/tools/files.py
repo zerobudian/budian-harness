@@ -2,10 +2,12 @@ from __future__ import annotations
 
 import asyncio
 import difflib
+import errno
 import fnmatch
 import json
 import os
 import re
+import secrets
 import signal
 import stat
 import subprocess
@@ -13,7 +15,7 @@ import sys
 from pathlib import Path
 from typing import Any
 
-from ..path_policy import is_in_data_read_dir, is_pseudo_fs
+from ..path_policy import is_in_data_read_dir_resolved, is_pseudo_fs_resolved
 from .base import ToolContext, ToolResult, ToolSpec
 
 
@@ -36,7 +38,285 @@ def _read_text(path: Path, *, strict: bool = False) -> str:
     return path.read_text(encoding="utf-8", errors="replace")
 
 
-def _denied_path(ctx: ToolContext, path: Path, *, write: bool = False) -> str | None:
+def _write_bytes_atomic(path: Path, data: bytes) -> None:
+    """Atomically replace ``path`` with ``data``.
+
+    The bytes go to a unique temporary file in the same directory and are
+    swapped in with ``os.replace`` only after a full write + fsync, so an IO
+    error mid-write can never leave a truncated target.  Existing permission
+    bits are preserved (a plain temp file would otherwise reset them); best
+    effort ownership preservation keeps same-owner reads/copies working.
+    Existing targets that must keep their inode (hardlinks, other owners) or
+    that the current process could not open for writing follow the historical
+    in-place write semantics instead of being replaced by rename.
+    Callers must pass a resolved, non-symlink path so ``os.replace`` cannot
+    swap out a link entry by accident.
+    """
+
+    try:
+        existing = path.stat()
+    except OSError:
+        existing = None
+    if existing is not None and not stat.S_ISREG(existing.st_mode):
+        # FIFOs, devices and sockets are nodes, not mutable regular files.
+        # Replacing them by rename would destroy the special node; preserve
+        # the historical in-place write semantics for these targets.
+        _write_in_place(path, data)
+        return
+    if existing is not None and _must_write_in_place(path, existing):
+        _write_in_place(path, data)
+        return
+    # Keep ordinary rwx bits only: in-place writes clear setuid/setgid, and a
+    # temp file should not expose new content under a wider mode while it is
+    # being prepared.
+    mode = (
+        stat.S_IMODE(existing.st_mode) & 0o777
+        if existing is not None
+        else None
+    )
+    parent = path.parent
+    base_flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL
+    base_flags |= getattr(os, "O_BINARY", 0)
+    base_flags |= getattr(os, "O_CLOEXEC", 0)
+    fd = -1
+    tmp_path: Path | None = None
+    temp_denied = False
+    for _ in range(16):
+        # Fixed short name: embedding the target basename overflowed NAME_MAX
+        # (255 bytes) for long but valid filenames and turned writes into
+        # ENAMETOOLONG failures.
+        candidate = parent / f".dsh-{os.getpid()}-{secrets.token_hex(6)}.tmp"
+        try:
+            # Existing targets start private and get their preserved mode
+            # before the swap; brand-new targets use 0o666 masked by umask,
+            # matching normal file creation.
+            fd = os.open(candidate, base_flags, 0o600 if mode is not None else 0o666)
+        except FileExistsError:
+            continue
+        except OSError as exc:
+            if existing is not None and exc.errno in (
+                errno.EACCES,
+                errno.EPERM,
+                errno.EROFS,
+            ):
+                # The target is writable but its directory is not (or is
+                # read-only): rename cannot be done, while in-place writing
+                # the existing file historically succeeded.  Let the
+                # in-place open report the real error when the filesystem is
+                # read-only.
+                temp_denied = True
+                break
+            raise
+        tmp_path = candidate
+        break
+    if temp_denied:
+        _write_in_place(path, data)
+        return
+    if tmp_path is None or fd < 0:
+        raise OSError("无法创建临时文件")
+    try:
+        with os.fdopen(fd, "wb") as stream:
+            fd = -1
+            stream.write(data)
+            stream.flush()
+            if mode is not None and hasattr(os, "fchmod"):
+                try:
+                    os.fchmod(stream.fileno(), mode)
+                except OSError:
+                    pass
+            if (
+                existing is not None
+                and hasattr(os, "fchown")
+                and hasattr(os, "geteuid")
+                and os.geteuid() == 0
+            ):
+                try:
+                    os.fchown(
+                        stream.fileno(), existing.st_uid, existing.st_gid
+                    )
+                except OSError:
+                    pass
+            os.fsync(stream.fileno())
+        os.replace(tmp_path, path)
+        tmp_path = None
+    finally:
+        if fd != -1:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+        if tmp_path is not None:
+            try:
+                os.unlink(tmp_path)
+            except OSError:
+                pass
+
+
+def _write_in_place(path: Path, data: bytes) -> None:
+    """Write directly to an existing inode (FIFO/special/hardlinked target)."""
+
+    flags = (
+        os.O_WRONLY
+        | os.O_CREAT
+        | os.O_TRUNC
+        | getattr(os, "O_BINARY", 0)
+        | getattr(os, "O_CLOEXEC", 0)
+        | getattr(os, "O_NOFOLLOW", 0)
+    )
+    fd = os.open(path, flags, 0o666)
+    try:
+        stream = os.fdopen(fd, "wb")
+    except BaseException:
+        try:
+            os.close(fd)
+        except OSError:
+            pass
+        raise
+    with stream:
+        stream.write(data)
+
+
+def _path_is_writable(path: Path) -> bool:
+    try:
+        return os.access(path, os.W_OK)
+    except (OSError, NotImplementedError):
+        return False
+
+
+def _must_write_in_place(path: Path, existing: os.stat_result) -> bool:
+    """True when rename-replacing would bypass old in-place semantics."""
+
+    # Match the historical write_text() permission check: a non-writable
+    # target (for non-root) must fail, not be replaced via a writable parent
+    # directory.  Root can open read-only files, so os.access() keeps that
+    # behavior too.
+    if not _path_is_writable(path):
+        return True
+    try:
+        parent_writable = os.access(path.parent, os.W_OK)
+    except (OSError, NotImplementedError):
+        parent_writable = True
+    if not parent_writable:
+        # Rename needs a writable directory even when the file itself is
+        # writable; historical in-place writes only needed the file.
+        return True
+    # Renaming breaks hardlink aliases and (for non-root) changes ownership.
+    if existing.st_nlink > 1:
+        return True
+    if hasattr(os, "geteuid") and existing.st_uid != os.geteuid():
+        return True
+    return False
+
+
+def _normalized_newlines_with_index(raw: str) -> tuple[str, list[int]]:
+    """Normalize CRLF/CR/LF to LF and map LF char boundaries back to raw indexes."""
+
+    chars: list[str] = []
+    boundaries: list[int] = [0]
+    index = 0
+    length = len(raw)
+    while index < length:
+        char = raw[index]
+        if char == "\r":
+            if index + 1 < length and raw[index + 1] == "\n":
+                index += 2
+            else:
+                index += 1
+            chars.append("\n")
+        elif char == "\n":
+            index += 1
+            chars.append("\n")
+        else:
+            index += 1
+            chars.append(char)
+        boundaries.append(index)
+    return "".join(chars), boundaries
+
+
+def _preferred_newline(raw: str, start: int, end: int) -> str:
+    """Pick the local line-ending style for replacement text in mixed files."""
+
+    segment = raw[start:end]
+    match = re.search(r"\r\n|\r|\n", segment)
+    if match is not None:
+        return match.group(0)
+    match = re.search(r"\r\n|\r|\n", raw[end:])
+    if match is not None:
+        return match.group(0)
+    matches = list(re.finditer(r"\r\n|\r|\n", raw[:start]))
+    if matches:
+        return matches[-1].group(0)
+    return "\n"
+
+
+def _replace_text_once_or_all(
+    raw: str,
+    needle: str,
+    replacement: str,
+    replace_all: bool,
+) -> tuple[str | None, int, str | None]:
+    """Replace normalized ``needle`` occurrences in evolving raw text.
+
+    Returns ``(new_raw, replaced_count, error)``. Untouched bytes and local
+    line endings stay exact; replacement-only normalization is local.  The
+    helper never writes to disk, so callers can apply a batch in memory and
+    persist only after every replacement succeeds.
+    """
+
+    needle_norm, _ = _normalized_newlines_with_index(needle)
+    replacement_norm, _ = _normalized_newlines_with_index(replacement)
+    old_norm, raw_boundaries = _normalized_newlines_with_index(raw)
+    matches: list[int] = []
+    search_from = 0
+    while True:
+        found = old_norm.find(needle_norm, search_from)
+        if found < 0:
+            break
+        matches.append(found)
+        search_from = found + max(1, len(needle_norm))
+    count = len(matches)
+    if count == 0:
+        return None, 0, "没有找到 old_string"
+    if count > 1 and not replace_all:
+        return (
+            None,
+            count,
+            f"old_string 出现了 {count} 次；请提供更精确的上下文，或设置 replace_all=true",
+        )
+    selected = matches if replace_all else matches[:1]
+    raw_parts: list[str] = []
+    last_char = ""
+    raw_cursor = 0
+
+    def emit(piece: str) -> None:
+        nonlocal last_char
+        if not piece:
+            return
+        # Splicing can bring a bare CR and LF together; without a separator the
+        # pair would read back as one CRLF, silently dropping a line break.
+        if last_char == "\r" and piece[0] == "\n":
+            raw_parts.append("\r")
+        raw_parts.append(piece)
+        last_char = piece[-1]
+
+    for found in selected:
+        raw_start = raw_boundaries[found]
+        raw_end = raw_boundaries[found + len(needle_norm)]
+        emit(raw[raw_cursor:raw_start])
+        newline = _preferred_newline(raw, raw_start, raw_end)
+        emit(replacement_norm.replace("\n", newline))
+        raw_cursor = raw_end
+    emit(raw[raw_cursor:])
+    return "".join(raw_parts), len(selected), None
+
+
+def _denied_path(
+    ctx: ToolContext,
+    path: Path,
+    *,
+    write: bool = False,
+    resolved: bool = False,
+) -> str | None:
     """应用数据目录（密钥/设置/事件库）对 agent 一律不可见。
 
     审计（2026-12-14）：``/api/files`` 早就拒绝 data_dir，但 ``read_file`` 接受任意
@@ -49,23 +329,36 @@ def _denied_path(ctx: ToolContext, path: Path, *, write: bool = False) -> str | 
     正常工作区内的普通文件读取仍保持只读免审批。
     """
 
-    try:
-        target = path.resolve()
-    except OSError:
-        return None
+    if resolved:
+        target = path
+    else:
+        try:
+            target = path.resolve()
+        except OSError:
+            return None
+    text_target = str(target)
+    if text_target.startswith("//"):
+        target = Path("/" + text_target.lstrip("/"))
     # 伪文件系统：/proc/self/environ 里就有供应商 Key（环境变量注入是受支持的配置方式），
     # 只挡 data_dir 不够（审计 2026-12-14）。/sys、/dev 同理没有读取价值。
-    if is_pseudo_fs(target):
+    if is_pseudo_fs_resolved(target):
         return f"拒绝访问伪文件系统：{target}"
     data_dir = getattr(ctx, "data_dir", None)
     if not data_dir:
         return None
-    try:
-        base = Path(data_dir).resolve()
-    except OSError:
-        return None
+    base = getattr(ctx, "resolved_data_dir", None)
+    if base is None:
+        try:
+            base = Path(data_dir).resolve()
+        except OSError:
+            return None
+    else:
+        base = Path(base)
+    base_text = str(base)
+    if base_text.startswith("//"):
+        base = Path("/" + base_text.lstrip("/"))
     if target == base or base in target.parents:
-        if not write and is_in_data_read_dir(target, base):
+        if not write and is_in_data_read_dir_resolved(target, base):
             return None
         return f"拒绝访问应用数据目录：{target}（密钥与设置不属于工作区内容）"
     return None
@@ -73,7 +366,12 @@ def _denied_path(ctx: ToolContext, path: Path, *, write: bool = False) -> str | 
 
 def _safe_rel(ctx: ToolContext, path: Path) -> str:
     try:
-        return str(path.relative_to(ctx.workspace.resolve()))
+        base = (
+            ctx.workspace
+            if getattr(ctx, "workspace_resolved", False)
+            else ctx.workspace.resolve()
+        )
+        return str(path.relative_to(base))
     except ValueError:
         return str(path)
 
@@ -405,37 +703,244 @@ def _clamped_int(
     return max(low, min(high, value))
 
 
+def _format_range_unified(start: int, stop: int) -> str:
+    """Mirror ``difflib._format_range_unified`` for hunk headers."""
+
+    beginning = start + 1
+    length = stop - start
+    if length == 1:
+        return str(beginning)
+    if not length:
+        beginning -= 1
+    return f"{beginning},{length}"
+
+
+def _unified_from_opcodes(
+    old_lines: list[str],
+    new_lines: list[str],
+    opcodes: list[tuple[str, int, int, int, int]],
+    fromfile: str,
+    tofile: str,
+    *,
+    n: int = 3,
+    max_chars: int = 120_000,
+) -> list[str]:
+    """Build ``difflib.unified_diff`` lines from one SequenceMatcher pass.
+
+    ``difflib.unified_diff`` constructs its own SequenceMatcher, so calling it
+    after ``get_opcodes()`` ran the O(ND) diff twice.  Grouping and formatting
+    below mirror ``SequenceMatcher.get_grouped_opcodes``/``unified_diff`` and
+    stop appending once the caller's truncation budget is exceeded.
+    """
+
+    if not opcodes:
+        return []
+    codes = [list(code) for code in opcodes]
+    if codes[0][0] == "equal":
+        tag, i1, i2, j1, j2 = codes[0]
+        codes[0] = [tag, max(i1, i2 - n), i2, max(j1, j2 - n), j2]
+    if codes[-1][0] == "equal":
+        tag, i1, i2, j1, j2 = codes[-1]
+        codes[-1] = [tag, i1, min(i2, i1 + n), j1, min(j2, j1 + n)]
+    nn = n + n
+    groups: list[list[tuple[str, int, int, int, int]]] = []
+    group: list[tuple[str, int, int, int, int]] = []
+    for tag, i1, i2, j1, j2 in codes:
+        if tag == "equal" and i2 - i1 > nn:
+            group.append((tag, i1, min(i2, i1 + n), j1, min(j2, j1 + n)))
+            groups.append(group)
+            group = []
+            i1, j1 = max(i1, i2 - n), max(j1, j2 - n)
+        group.append((tag, i1, i2, j1, j2))
+    if group and not (len(group) == 1 and group[0][0] == "equal"):
+        groups.append(group)
+    if not groups:
+        return []
+
+    lines = [f"--- {fromfile}", f"+++ {tofile}"]
+    used = sum(len(line) + 1 for line in lines)
+    budget = max_chars + 1
+    for group in groups:
+        first, last = group[0], group[-1]
+        lines.append(
+            f"@@ -{_format_range_unified(first[1], last[2])} "
+            f"+{_format_range_unified(first[3], last[4])} @@"
+        )
+        used += len(lines[-1]) + 1
+        for tag, i1, i2, j1, j2 in group:
+            if tag == "equal":
+                for line in old_lines[i1:i2]:
+                    lines.append(" " + line)
+                    used += len(line) + 2
+                    if used > budget:
+                        return lines
+                continue
+            if tag in {"replace", "delete"}:
+                for line in old_lines[i1:i2]:
+                    lines.append("-" + line)
+                    used += len(line) + 2
+                    if used > budget:
+                        return lines
+            if tag in {"replace", "insert"}:
+                for line in new_lines[j1:j2]:
+                    lines.append("+" + line)
+                    used += len(line) + 2
+                    if used > budget:
+                        return lines
+    return lines
+
+
 def build_diff(old: str, new: str, path: str) -> tuple[int, int, str]:
+    if old == new:
+        return 0, 0, ""
     old_lines = old.splitlines()
     new_lines = new.splitlines()
-    matcher = difflib.SequenceMatcher(None, old_lines, new_lines, autojunk=False)
+    opcodes = _positional_opcodes_if_safe(old_lines, new_lines)
+    if opcodes is None:
+        matcher = difflib.SequenceMatcher(None, old_lines, new_lines, autojunk=False)
+        opcodes = matcher.get_opcodes()
     plus = minus = 0
-    for tag, i1, i2, j1, j2 in matcher.get_opcodes():
+    for tag, i1, i2, j1, j2 in opcodes:
         if tag in {"replace", "delete"}:
             minus += i2 - i1
         if tag in {"replace", "insert"}:
             plus += j2 - j1
-    diff_lines = list(difflib.unified_diff(
+    diff_lines = _unified_from_opcodes(
         old_lines,
         new_lines,
-        fromfile=f"a/{path}",
-        tofile=f"b/{path}",
-        lineterm="",
-        n=3,
-    ))
+        opcodes,
+        f"a/{path}",
+        f"b/{path}",
+    )
     return plus, minus, "\n".join(diff_lines)[:120_000]
+
+
+def _positional_opcodes_if_safe(
+    old_lines: list[str], new_lines: list[str],
+) -> list[tuple[str, int, int, int, int]] | None:
+    """Return SequenceMatcher-compatible opcodes for pure in-place edits.
+
+    Fast path only when both sides have equal length, every line is unique
+    within its own side, and every shared line occurs at the same index.
+    Under those conditions no shifted match can exist, so SequenceMatcher's
+    greedy longest-match blocks are exactly the aligned equal runs separated
+    by ``replace`` runs.  Anything outside this shape (inserts/deletes,
+    duplicates, moves) returns ``None`` and uses SequenceMatcher unchanged.
+    """
+
+    count = len(old_lines)
+    if count != len(new_lines):
+        return None
+    old_positions: dict[str, int] = {}
+    for index, line in enumerate(old_lines):
+        if line in old_positions:
+            return None
+        old_positions[line] = index
+    new_positions: dict[str, int] = {}
+    for index, line in enumerate(new_lines):
+        if line in new_positions:
+            return None
+        new_positions[line] = index
+    for line, index in old_positions.items():
+        new_index = new_positions.get(line)
+        if new_index is not None and new_index != index:
+            return None
+    opcodes: list[tuple[str, int, int, int, int]] = []
+    index = 0
+    while index < count:
+        equal = old_lines[index] == new_lines[index]
+        end = index + 1
+        while end < count and (old_lines[end] == new_lines[end]) == equal:
+            end += 1
+        opcodes.append(
+            ("equal" if equal else "replace", index, end, index, end)
+        )
+        index = end
+    return opcodes
+
+
+_FAST_LINE_BREAK_BYTES = (
+    b"\r",
+    b"\x0b",
+    b"\x0c",
+    b"\x1c",
+    b"\x1d",
+    b"\x1e",
+    # 任一多字节行分隔符（U+0085/U+2028/U+2029）的 UTF-8 首字节；
+    # 首字节命中即保守回退，避免逐条扫描多字节模式。
+    b"\xc2",
+    b"\xe2",
+)
+
+
+def _page_lines(raw: bytes, offset: int, limit: int) -> tuple[list[str], int]:
+    """Return ``(selected_lines, total_lines)`` like ``str.splitlines()``.
+
+    For the common case (LF-only UTF-8 text) only the selected lines are
+    decoded/split, avoiding a full-file string copy and list of line
+    strings on large files.  Any other Unicode line boundary falls back to
+    the exact ``decode().splitlines()`` semantics.
+    """
+
+    if not raw:
+        return [], 0
+    if not any(raw.find(marker) != -1 for marker in _FAST_LINE_BREAK_BYTES):
+        total = raw.count(b"\n")
+        if not raw.endswith(b"\n"):
+            total += 1
+        start_line = offset - 1
+        if start_line >= total:
+            return [], total
+        remaining = min(limit, total - start_line)
+        if start_line > 1000:
+            # 大 offset 时 Python 逐行 index 循环很贵，用 C 层 split(maxsplit)
+            # 一次定位（只解码选中的切片），仍显著快于整文件 decode。
+            parts = raw.split(b"\n", start_line + remaining)
+            return [
+                part.decode("utf-8", errors="replace")
+                for part in parts[start_line:start_line + remaining]
+            ], total
+        pos = 0
+        for _ in range(start_line):
+            pos = raw.index(b"\n", pos) + 1
+        selected: list[str] = []
+        for _ in range(remaining):
+            end = raw.find(b"\n", pos)
+            if end == -1:
+                end = len(raw)
+            selected.append(raw[pos:end].decode("utf-8", errors="replace"))
+            pos = end + 1
+        return selected, total
+    lines = raw.decode("utf-8", errors="replace").splitlines()
+    return lines[offset - 1:offset - 1 + limit], len(lines)
+
+
+def _opened_path(fd: int) -> Path | None:
+    """Return the actual path behind an open fd via /proc when available."""
+
+    try:
+        target = os.readlink(f"/proc/self/fd/{fd}")
+    except OSError:
+        return None
+    if not target or not os.path.isabs(target):
+        return None
+    if target.endswith(" (deleted)"):
+        target = target[: -len(" (deleted)")]
+        if not target:
+            return None
+    return Path(target)
 
 
 class ReadFileTool:
     spec = ToolSpec(
         name="read_file",
-        description="读取文本文件，带行号并支持 offset/limit 分页，可读工作区外。",
+        description="读取文本文件（带行号、offset/limit 分页），可读工作区外。",
         parameters={
             "type": "object",
             "properties": {
-                "path": {"type": "string", "description": "文件路径（相对工作区或绝对）"},
+                "path": {"type": "string", "description": "文件路径（相对或绝对）"},
                 "offset": {"type": "integer", "minimum": 1, "description": "起始行号，默认 1"},
-                "limit": {"type": "integer", "minimum": 1, "maximum": 2000, "description": "最多读取行数，默认 400"},
+                "limit": {"type": "integer", "minimum": 1, "maximum": 2000, "description": "最多行数，默认 400"},
             },
             "required": ["path"],
         },
@@ -443,22 +948,36 @@ class ReadFileTool:
     )
 
     async def run(self, args: dict[str, Any], ctx: ToolContext) -> ToolResult:
+        # Always resolve from the caller's argument at execution time.  A
+        # pre-resolved path hint can be stale if a symlink was swapped after
+        # approval/preparation, and blindly trusting it would bypass both the
+        # data_dir and pseudo-fs policy checks.
         path = _resolve(ctx, str(args["path"]))
-        denied = _denied_path(ctx, path)
+        denied = _denied_path(ctx, path, resolved=True)
         if denied:
             return ToolResult(denied, is_error=True)
         max_bytes = 10_000_000
         try:
-            initial = path.stat()
-            if stat.S_ISDIR(initial.st_mode):
-                return ToolResult(f"这是一个目录，请使用 list_dir：{path}", is_error=True)
-            if not stat.S_ISREG(initial.st_mode):
-                return ToolResult(f"只能读取普通文件：{path}", is_error=True)
             # NONBLOCK prevents opening a FIFO from waiting for a writer. Check
             # the opened descriptor rather than the path to avoid replacement races.
-            fd = os.open(path, os.O_RDONLY | getattr(os, "O_NONBLOCK", 0))
-            with os.fdopen(fd, "rb") as stream:
+            flags = os.O_RDONLY | getattr(os, "O_NONBLOCK", 0)
+            flags |= getattr(os, "O_NOFOLLOW", 0)
+            fd = os.open(path, flags)
+            try:
+                stream = os.fdopen(fd, "rb")
+            except BaseException:
+                try:
+                    os.close(fd)
+                except OSError:
+                    pass
+                raise
+            with stream:
                 info = os.fstat(stream.fileno())
+                opened = _opened_path(stream.fileno())
+                if opened is not None:
+                    opened_denied = _denied_path(ctx, opened, resolved=True)
+                    if opened_denied:
+                        return ToolResult(opened_denied, is_error=True)
                 if stat.S_ISDIR(info.st_mode):
                     return ToolResult(f"这是一个目录，请使用 list_dir：{path}", is_error=True)
                 if not stat.S_ISREG(info.st_mode):
@@ -466,35 +985,35 @@ class ReadFileTool:
                 if info.st_size > max_bytes:
                     return ToolResult(f"文件过大（上限 {max_bytes} bytes）：{path}", is_error=True)
                 raw = stream.read(max_bytes + 1)
+        except IsADirectoryError:
+            return ToolResult(f"这是一个目录，请使用 list_dir：{path}", is_error=True)
         except OSError as exc:
             return ToolResult(f"无法读取文件：{path}（{exc}）", is_error=True)
         if len(raw) > max_bytes:
             return ToolResult(f"文件过大（上限 {max_bytes} bytes）：{path}", is_error=True)
         if b"\x00" in raw[:4096]:
             return ToolResult(f"二进制文件不能按文本读取：{path}（{len(raw)} bytes）", is_error=True)
-        text = raw.decode("utf-8", errors="replace")
-        lines = text.splitlines()
         offset = max(1, int(args.get("offset", 1) or 1))
         limit = min(2000, max(1, int(args.get("limit", 400) or 400)))
-        selected = lines[offset - 1:offset - 1 + limit]
+        selected, total_lines = _page_lines(raw, offset, limit)
         numbered = "\n".join(f"{number}: {line}" for number, line in enumerate(selected, start=offset))
         if not selected:
-            return ToolResult(f"{_safe_rel(ctx, path)} 没有可显示的内容（共 {len(lines)} 行）")
+            return ToolResult(f"{_safe_rel(ctx, path)} 没有可显示的内容（共 {total_lines} 行）")
         footer = ""
-        if offset - 1 + limit < len(lines):
-            footer = f"\n\n[还有 {len(lines) - (offset - 1 + limit)} 行未显示，继续用 offset={offset + limit}]"
-        return ToolResult(f"{_safe_rel(ctx, path)}（{len(lines)} 行）\n{numbered}{footer}")
+        if offset - 1 + limit < total_lines:
+            footer = f"\n\n[还有 {total_lines - (offset - 1 + limit)} 行未显示，继续用 offset={offset + limit}]"
+        return ToolResult(f"{_safe_rel(ctx, path)}（{total_lines} 行）\n{numbered}{footer}")
 
 
 class WriteFileTool:
     spec = ToolSpec(
         name="write_file",
-        description="写入文件，已存在则整体覆盖；返回 +/− 行数并推送实时差异。",
+        description="写入文件（已存在则整体覆盖），返回 +/− 行数并推送实时差异。",
         parameters={
             "type": "object",
             "properties": {
-                "path": {"type": "string", "description": "文件路径（相对工作区或绝对）"},
-                "content": {"type": "string", "description": "完整文件内容"},
+                "path": {"type": "string", "description": "文件路径（相对或绝对）"},
+                "content": {"type": "string", "description": "完整内容"},
             },
             "required": ["path", "content"],
         },
@@ -503,13 +1022,24 @@ class WriteFileTool:
 
     async def run(self, args: dict[str, Any], ctx: ToolContext) -> ToolResult:
         path = _resolve(ctx, str(args["path"]))
-        denied = _denied_path(ctx, path, write=True)
+        denied = _denied_path(ctx, path, write=True, resolved=True)
         if denied:
             return ToolResult(denied, is_error=True)
         content = str(args["content"])
+        try:
+            encoded = content.encode("utf-8")
+        except UnicodeEncodeError as exc:
+            return ToolResult(
+                f"写入内容无法编码为 UTF-8（字符位置 {exc.start}）；"
+                f"文件未修改。",
+                is_error=True,
+            )
         path.parent.mkdir(parents=True, exist_ok=True)
         old = _read_text(path) if path.exists() and path.is_file() else ""
-        path.write_text(content, encoding="utf-8")
+        try:
+            _write_bytes_atomic(path, encoded)
+        except OSError as exc:
+            return ToolResult(f"无法写入文件：{path}（{exc}）；原文件未修改。", is_error=True)
         rel = _safe_rel(ctx, path)
         plus, minus, patch = build_diff(old, content, rel)
         return ToolResult(
@@ -530,29 +1060,49 @@ class WriteFileTool:
 class EditFileTool:
     spec = ToolSpec(
         name="edit_file",
-        description="按精确字符串替换；old_string 必须唯一。返回 +/− 行数。",
+        description=(
+            "精确字符串替换；old_string 须唯一。edits 可按顺序原子应用多条替换，"
+            "任一条失败则文件不变。返回 +/− 行数。"
+        ),
         parameters={
             "type": "object",
             "properties": {
                 "path": {"type": "string", "description": "文件路径"},
-                "old_string": {"type": "string", "description": "要替换的原始文本"},
-                "new_string": {"type": "string", "description": "替换后的文本"},
-                "replace_all": {"type": "boolean", "description": "替换所有匹配，默认 false"},
+                "old_string": {"type": "string", "description": "要替换的原文（单次模式）"},
+                "new_string": {"type": "string", "description": "替换后文本（单次模式）"},
+                "replace_all": {"type": "boolean", "description": "单次模式替换全部匹配，默认 false"},
+                "edits": {
+                    "type": "array",
+                    "minItems": 1,
+                    "maxItems": 50,
+                    "description": "批量替换（与 old_string/new_string 二选一）；顺序应用，任一失败不改文件",
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "old_string": {"type": "string"},
+                            "new_string": {"type": "string"},
+                            "replace_all": {"type": "boolean"},
+                        },
+                        "required": ["old_string", "new_string"],
+                        "additionalProperties": False,
+                    },
+                },
             },
-            "required": ["path", "old_string", "new_string"],
+            "required": ["path"],
         },
         sensitive=True,
     )
 
     async def run(self, args: dict[str, Any], ctx: ToolContext) -> ToolResult:
         path = _resolve(ctx, str(args["path"]))
-        denied = _denied_path(ctx, path, write=True)
+        denied = _denied_path(ctx, path, write=True, resolved=True)
         if denied:
             return ToolResult(denied, is_error=True)
         if not path.exists() or not path.is_file():
             return ToolResult(f"文件不存在：{path}", is_error=True)
         try:
-            old = _read_text(path, strict=True)
+            raw_bytes = path.read_bytes()
+            old = raw_bytes.decode("utf-8", errors="strict")
         except UnicodeDecodeError as exc:
             return ToolResult(
                 f"文件为非 UTF-8 文本（不是有效的 UTF-8），已拒绝编辑：{path}（字节位置 {exc.start}）；原文件字节保持不变。",
@@ -560,44 +1110,135 @@ class EditFileTool:
             )
         except OSError as exc:
             return ToolResult(f"无法读取文件：{path}（{exc}）", is_error=True)
-        needle = str(args["old_string"])
-        replacement = str(args["new_string"])
-        count = old.count(needle)
-        if count == 0:
-            return ToolResult("没有找到 old_string，文件未修改。", is_error=True)
-        replace_all = bool(args.get("replace_all"))
-        if count > 1 and not replace_all:
+        has_edits = "edits" in args
+        has_legacy = "old_string" in args or "new_string" in args
+        if has_edits and has_legacy:
             return ToolResult(
-                f"old_string 出现了 {count} 次；请提供更精确的上下文，或设置 replace_all=true。",
+                "edits 不能与 old_string/new_string 同时提供，文件未修改。",
                 is_error=True,
             )
-        new = old.replace(needle, replacement, -1 if replace_all else 1)
-        path.write_text(new, encoding="utf-8")
+        batch_edits: list[dict[str, Any]] = []
+        if has_edits:
+            raw_edits = args["edits"]
+            if not isinstance(raw_edits, list):
+                return ToolResult("edits 必须是数组，文件未修改。", is_error=True)
+            if not raw_edits or len(raw_edits) > 50:
+                return ToolResult("edits 必须包含 1 到 50 条替换，文件未修改。", is_error=True)
+            allowed = {"old_string", "new_string", "replace_all"}
+            for position, item in enumerate(raw_edits, 1):
+                if not isinstance(item, dict):
+                    return ToolResult(
+                        f"edits 第 {position} 条必须是对象，文件未修改。",
+                        is_error=True,
+                    )
+                unknown = sorted(set(item) - allowed)
+                if unknown:
+                    return ToolResult(
+                        f"edits 第 {position} 条包含未知字段：{', '.join(unknown)}，文件未修改。",
+                        is_error=True,
+                    )
+                needle = item.get("old_string")
+                replacement = item.get("new_string")
+                if not isinstance(needle, str) or not isinstance(replacement, str):
+                    return ToolResult(
+                        f"edits 第 {position} 条必须有字符串 old_string 和 new_string，文件未修改。",
+                        is_error=True,
+                    )
+                if not needle:
+                    return ToolResult(
+                        f"edits 第 {position} 条 old_string 不能为空，文件未修改。",
+                        is_error=True,
+                    )
+                replace_all = item.get("replace_all", False)
+                if not isinstance(replace_all, bool):
+                    return ToolResult(
+                        f"edits 第 {position} 条 replace_all 必须是布尔值，文件未修改。",
+                        is_error=True,
+                    )
+                batch_edits.append({
+                    "old_string": needle,
+                    "new_string": replacement,
+                    "replace_all": replace_all,
+                })
+        else:
+            if "old_string" not in args or "new_string" not in args:
+                return ToolResult("必须提供 old_string 和 new_string。", is_error=True)
+            needle = args["old_string"]
+            replacement = args["new_string"]
+            if not isinstance(needle, str) or not isinstance(replacement, str):
+                return ToolResult("old_string 和 new_string 必须是字符串。", is_error=True)
+            if not needle:
+                return ToolResult("old_string 不能为空，文件未修改。", is_error=True)
+            replace_all = args.get("replace_all", False)
+            if not isinstance(replace_all, bool):
+                return ToolResult("replace_all 必须是布尔值。", is_error=True)
+            batch_edits = [{
+                "old_string": needle,
+                "new_string": replacement,
+                "replace_all": replace_all,
+            }]
+        # Match against logical LF text for LF / CRLF / CR-only / mixed-EOL
+        # files, but splice replacements into the evolving raw string so
+        # untouched lines keep their exact bytes and line endings.  Every
+        # batch replacement happens in memory before the single disk write.
+        new_raw = old
+        for position, edit in enumerate(batch_edits, 1):
+            new_raw, _replaced, error = _replace_text_once_or_all(
+                new_raw,
+                edit["old_string"],
+                edit["new_string"],
+                edit["replace_all"],
+            )
+            if error is not None:
+                if has_edits:
+                    return ToolResult(
+                        f"第 {position} 条编辑失败：{error}；文件未修改。",
+                        is_error=True,
+                    )
+                suffix = "，文件未修改。" if error == "没有找到 old_string" else "。"
+                return ToolResult(error + suffix, is_error=True)
+        try:
+            encoded = new_raw.encode("utf-8")
+        except UnicodeEncodeError as exc:
+            return ToolResult(
+                f"编辑结果无法编码为 UTF-8（字符位置 {exc.start}）；"
+                f"文件未修改。",
+                is_error=True,
+            )
+        old_norm, _ = _normalized_newlines_with_index(old)
+        new_norm, _ = _normalized_newlines_with_index(new_raw)
+        try:
+            _write_bytes_atomic(path, encoded)
+        except OSError as exc:
+            return ToolResult(f"无法写入文件：{path}（{exc}）；原文件未修改。", is_error=True)
         rel = _safe_rel(ctx, path)
-        plus, minus, patch = build_diff(old, new, rel)
+        plus, minus, patch = build_diff(old_norm, new_norm, rel)
+        change: dict[str, Any] = {
+            "path": rel,
+            "absolute_path": str(path),
+            "operation": "edit",
+            "plus": plus,
+            "minus": minus,
+            "patch": patch,
+        }
+        if has_edits:
+            change["edits"] = len(batch_edits)
         return ToolResult(
-            f"已修改 {rel}（+{plus} −{minus}）",
-            data={
-                "file_change": {
-                    "path": rel,
-                    "absolute_path": str(path),
-                    "operation": "edit",
-                    "plus": plus,
-                    "minus": minus,
-                    "patch": patch,
-                }
-            },
+            f"已修改 {rel}（{len(batch_edits)} 条编辑，+{plus} −{minus}）"
+            if has_edits
+            else f"已修改 {rel}（+{plus} −{minus}）",
+            data={"file_change": change},
         )
 
 
 class ListDirTool:
     spec = ToolSpec(
         name="list_dir",
-        description="列出目录，默认一层；跳过 .git、node_modules、.venv 等。",
+        description="列出目录（默认一层），跳过 .git、node_modules、.venv 等。",
         parameters={
             "type": "object",
             "properties": {
-                "path": {"type": "string", "description": "目录路径，默认工作区"},
+                "path": {"type": "string", "description": "目录，默认工作区"},
                 "depth": {"type": "integer", "minimum": 1, "maximum": 3, "description": "递归深度，默认 1"},
             },
         },
@@ -605,18 +1246,30 @@ class ListDirTool:
     )
 
     _SKIP = {".git", "node_modules", ".venv", "venv", "__pycache__", ".pytest_cache", "dist/assets"}
+    _MAX_ROWS = 1000
 
     async def run(self, args: dict[str, Any], ctx: ToolContext) -> ToolResult:
         root = _resolve(ctx, str(args.get("path", ".")))
-        denied = _denied_path(ctx, root)
+        denied = _denied_path(ctx, root, resolved=True)
         if denied:
             return ToolResult(denied, is_error=True)
         if not root.exists() or not root.is_dir():
             return ToolResult(f"目录不存在：{root}", is_error=True)
         depth = min(3, max(1, int(args.get("depth", 1) or 1)))
         rows: list[str] = []
+        truncated = False
+
+        def append_row(row: str) -> bool:
+            nonlocal truncated
+            if len(rows) >= self._MAX_ROWS:
+                truncated = True
+                return False
+            rows.append(row)
+            return True
 
         def walk(path: Path, level: int, prefix: str) -> None:
+            if truncated:
+                return
             # os.scandir 复用 readdir 的 d_type，避免 pathlib 每个条目多次 stat
             # （本机 50 个文件：pathlib 60ms → scandir 23ms）。
             import os as _os
@@ -625,16 +1278,19 @@ class ListDirTool:
                 with _os.scandir(path) as iterator:
                     entries = list(iterator)
             except OSError as exc:
-                rows.append(f"{prefix}[无法读取：{exc}]")
+                append_row(f"{prefix}[无法读取：{exc}]")
                 return
             entries.sort(key=lambda item: (item.is_file(), item.name.lower()))
             for entry in entries:
+                if truncated:
+                    return
                 if entry.name in self._SKIP:
                     continue
                 if entry.is_symlink():
                     # Do not follow directory links: a workspace entry can point at
                     # the app data directory or another forbidden tree.
-                    rows.append(f"{prefix}{entry.name} (符号链接)")
+                    if not append_row(f"{prefix}{entry.name} (符号链接)"):
+                        return
                     continue
                 path = Path(entry.path)
                 if _denied_path(ctx, path):
@@ -642,39 +1298,50 @@ class ListDirTool:
                     # 其中的密钥/设置/事件库文件名与大小。
                     continue
                 if entry.is_dir(follow_symlinks=False):
-                    rows.append(f"{prefix}{entry.name}/")
+                    if not append_row(f"{prefix}{entry.name}/"):
+                        return
                     if level < depth:
                         walk(path, level + 1, prefix + "  ")
+                        if truncated:
+                            return
                 else:
                     try:
                         size = entry.stat(follow_symlinks=False).st_size
                     except OSError:
                         size = "?"
-                    rows.append(f"{prefix}{entry.name} ({size} B)")
+                    if not append_row(f"{prefix}{entry.name} ({size} B)"):
+                        return
 
         walk(root, 1, "")
         if not rows:
             return ToolResult(f"{_safe_rel(ctx, root)} 是空目录")
-        return ToolResult(f"{_safe_rel(ctx, root)}/\n" + "\n".join(rows[:1000]))
+        suffix = (
+            f"\n[仅显示前 {self._MAX_ROWS} 项，目录内容未完全列出]"
+            if truncated
+            else ""
+        )
+        return ToolResult(
+            f"{_safe_rel(ctx, root)}/\n" + "\n".join(rows) + suffix
+        )
 
 
 class GlobTool:
     spec = ToolSpec(
         name="glob",
         description=(
-            "按 glob 模式查找文件/目录（支持 **；无斜杠时匹配任意层级的文件名，"
-            "如 *.py）；跳过 .git、node_modules、.venv 等且不跟随符号链接。"
+            "按 glob 查找文件/目录（支持 **；无斜杠时匹配任意层文件名，如 *.py）；"
+            "跳过 .git、node_modules、.venv 等，不跟随符号链接。"
         ),
         parameters={
             "type": "object",
             "properties": {
-                "pattern": {"type": "string", "description": "相对 glob 模式，如 **/*.py"},
-                "path": {"type": "string", "description": "搜索根目录，默认工作区"},
+                "pattern": {"type": "string", "description": "相对模式，如 **/*.py"},
+                "path": {"type": "string", "description": "搜索根，默认工作区"},
                 "max_results": {
                     "type": "integer",
                     "minimum": 1,
                     "maximum": 1000,
-                    "description": "最多返回项数，默认 200",
+                    "description": "最多项数，默认 200",
                 },
             },
             "required": ["pattern"],
@@ -688,7 +1355,7 @@ class GlobTool:
         except ValueError as exc:
             return ToolResult(str(exc), is_error=True)
         root = _resolve(ctx, str(args.get("path", ".")))
-        denied = _denied_path(ctx, root)
+        denied = _denied_path(ctx, root, resolved=True)
         if denied:
             return ToolResult(denied, is_error=True)
         if not root.exists() or not root.is_dir():
@@ -726,33 +1393,29 @@ class GrepTool:
     spec = ToolSpec(
         name="grep",
         description=(
-            "按 Python 正则逐行搜索文本文件，返回 路径:行号:内容；可用 include "
-            "按 glob 过滤文件（如 *.py）；跳过二进制、超大文件与符号链接。"
+            "Python 正则逐行搜文本，返回 路径:行号:内容；include 按 glob 过滤；跳过二进制、超大文件与符号链接。"
         ),
         parameters={
             "type": "object",
             "properties": {
-                "pattern": {"type": "string", "description": "正则表达式"},
+                "pattern": {"type": "string", "description": "正则"},
                 "path": {"type": "string", "description": "文件或目录，默认工作区"},
                 "include": {
                     "type": "string",
-                    "description": "可选 glob 文件过滤，如 *.py 或 src/**/*.ts",
+                    "description": "glob 过滤，如 *.py 或 src/**/*.ts",
                 },
                 "ignore_case": {"type": "boolean", "description": "忽略大小写，默认 false"},
                 "max_results": {
                     "type": "integer",
                     "minimum": 1,
                     "maximum": 500,
-                    "description": "最多返回匹配行数，默认 100",
+                    "description": "最多匹配行数，默认 100",
                 },
                 "timeout_ms": {
                     "type": "integer",
                     "minimum": 100,
                     "maximum": _GREP_TIMEOUT_MAX_MS,
-                    "description": (
-                        f"搜索超时毫秒，默认 {_GREP_TIMEOUT_MS}；"
-                        "超时会终止搜索并返回错误。"
-                    ),
+                    "description": f"超时毫秒，默认 {_GREP_TIMEOUT_MS}；超时终止并报错。",
                 },
             },
             "required": ["pattern"],
@@ -764,10 +1427,14 @@ class GrepTool:
         pattern = str(args.get("pattern") or "")
         if not pattern:
             return ToolResult("搜索正则不能为空", is_error=True)
+        ignore_case_raw = args.get("ignore_case", False)
+        if not isinstance(ignore_case_raw, bool):
+            return ToolResult("ignore_case 必须是布尔值。", is_error=True)
+        ignore_case = ignore_case_raw
         try:
             re.compile(
                 pattern,
-                re.IGNORECASE if bool(args.get("ignore_case")) else 0,
+                re.IGNORECASE if ignore_case else 0,
             )
         except re.error as exc:
             return ToolResult(f"正则表达式无效：{exc}", is_error=True)
@@ -778,7 +1445,7 @@ class GrepTool:
             except ValueError as exc:
                 return ToolResult(f"include 无效：{exc}", is_error=True)
         root = _resolve(ctx, str(args.get("path", ".")))
-        denied = _denied_path(ctx, root)
+        denied = _denied_path(ctx, root, resolved=True)
         if denied:
             return ToolResult(denied, is_error=True)
         if not root.exists():
@@ -824,7 +1491,7 @@ class GrepTool:
                 result_data = await _run_grep_worker(
                     {
                         "pattern": pattern,
-                        "ignore_case": bool(args.get("ignore_case")),
+                        "ignore_case": ignore_case,
                         "files": paths,
                         "max_results": max_results,
                         "max_file_bytes": _GREP_MAX_FILE_BYTES,

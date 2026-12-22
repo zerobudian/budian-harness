@@ -17,6 +17,16 @@ DATA_READ_SUBDIRS = ("uploads", "tool-outputs")
 AnyPath = str | Path
 
 
+def _collapse_leading_slashes(path: AnyPath) -> Path:
+    """Treat ``//x`` as ``/x`` for policy checks (POSIX may preserve ``//``)."""
+
+    target = Path(path)
+    text = str(target)
+    if text.startswith("//"):
+        return Path("/" + text.lstrip("/"))
+    return target
+
+
 def _resolve(path: AnyPath) -> Path:
     try:
         return Path(path).expanduser().resolve()
@@ -24,32 +34,56 @@ def _resolve(path: AnyPath) -> Path:
         return Path(path)
 
 
+def _is_pseudo_fs_resolved(target: Path) -> bool:
+    parts = _collapse_leading_slashes(target).parts
+    return len(parts) > 1 and parts[0] == "/" and parts[1] in PSEUDO_FS_ROOTS
+
+
+def is_pseudo_fs_resolved(target: Path) -> bool:
+    """Resolved-path variant of :func:`is_pseudo_fs` (no extra syscalls)."""
+
+    return _is_pseudo_fs_resolved(target)
+
+
 def is_pseudo_fs(path: AnyPath) -> bool:
     """True for paths on /proc, /sys or /dev (including their contents)."""
 
-    target = _resolve(path)
-    parts = target.parts
-    return len(parts) > 1 and parts[0] == "/" and parts[1] in PSEUDO_FS_ROOTS
+    return _is_pseudo_fs_resolved(_resolve(path))
+
+
+def _is_under_resolved(target: Path, base: Path) -> bool:
+    target = _collapse_leading_slashes(target)
+    base = _collapse_leading_slashes(base)
+    return target == base or base in target.parents
+
+
+def _in_data_read_dir_resolved(target: Path, base: Path) -> bool:
+    for name in DATA_READ_SUBDIRS:
+        try:
+            sub = (base / name).resolve()
+        except (OSError, RuntimeError, ValueError):
+            continue
+        if _is_under_resolved(target, sub):
+            return True
+    return False
 
 
 def is_under_data_dir(path: AnyPath, data_dir: AnyPath) -> bool:
     base = _resolve(data_dir)
     target = _resolve(path)
-    return target == base or base in target.parents
+    return _is_under_resolved(target, base)
+
+
+def is_in_data_read_dir_resolved(target: Path, base: Path) -> bool:
+    """Resolved-path variant of :func:`is_in_data_read_dir`."""
+
+    return _in_data_read_dir_resolved(target, base)
 
 
 def is_in_data_read_dir(path: AnyPath, data_dir: AnyPath) -> bool:
     """True only for paths inside the explicitly readable data subdirectories."""
 
-    base = _resolve(data_dir)
-    target = _resolve(path)
-    for name in DATA_READ_SUBDIRS:
-        try:
-            target.relative_to((base / name).resolve())
-            return True
-        except (OSError, RuntimeError, ValueError):
-            continue
-    return False
+    return _in_data_read_dir_resolved(_resolve(path), _resolve(data_dir))
 
 
 # ---------------------------------------------------------------------------
@@ -94,6 +128,16 @@ _CREDENTIAL_PATH_SEQUENCES: tuple[tuple[str, ...], ...] = (
     ("library", "keychains"),
     ("library", "cookies"),
 )
+
+# System credential stores: never auto-allow via the read-only shell whitelist
+# or treat as ordinary readable files without an explicit human approval.
+SYSTEM_SENSITIVE_PATHS = frozenset({
+    "/etc/shadow",
+    "/etc/gshadow",
+    "/etc/sudoers",
+    "/etc/security/opasswd",
+})
+SYSTEM_SENSITIVE_PREFIXES = ("/etc/sudoers.d/",)
 
 _CREDENTIAL_BASENAMES = frozenset({
     ".netrc",
@@ -176,15 +220,15 @@ def _contains_sequence(parts: tuple[str, ...], sequence: tuple[str, ...]) -> boo
     return False
 
 
-def is_credential_path(path: AnyPath, *, home: AnyPath | None = None) -> bool:
-    """True for credential stores, key material and token/secret files.
+def is_credential_path_resolved(target: Path, *, home: Path | None = None) -> bool:
+    """Policy check for an already canonical target path (and resolved home)."""
 
-    判定按路径而不是“当前工作区是否可读”：即使用户把 ``.ssh`` 或 ``.env``
-    放在工作区里，读取它也需要显式审批。``home`` 可注入便于测试，默认使用
-    当前 ``HOME``。
-    """
-
-    target = _resolve(path)
+    target = _collapse_leading_slashes(target)
+    normalized = str(target)
+    if normalized in SYSTEM_SENSITIVE_PATHS or any(
+        normalized.startswith(prefix) for prefix in SYSTEM_SENSITIVE_PREFIXES
+    ):
+        return True
     parts = tuple(part.lower() for part in target.parts)
     if any(part in _CREDENTIAL_DIR_PARTS for part in parts):
         return True
@@ -211,8 +255,7 @@ def is_credential_path(path: AnyPath, *, home: AnyPath | None = None) -> bool:
     # 这里补查外部传入的自定义 home，防止测试/嵌入方使用非标准 HOME）。
     if home is not None:
         try:
-            base = _resolve(home)
-            rel = target.relative_to(base)
+            rel = target.relative_to(home)
             rel_parts = tuple(part.lower() for part in rel.parts)
             if any(part in _CREDENTIAL_DIR_PARTS for part in rel_parts):
                 return True
@@ -221,6 +264,47 @@ def is_credential_path(path: AnyPath, *, home: AnyPath | None = None) -> bool:
         except (OSError, RuntimeError, ValueError):
             pass
     return False
+
+
+def is_credential_path(path: AnyPath, *, home: AnyPath | None = None) -> bool:
+    """True for credential stores, key material and token/secret files.
+
+    判定按路径而不是“当前工作区是否可读”：即使用户把 ``.ssh`` 或 ``.env``
+    放在工作区里，读取它也需要显式审批。``home`` 可注入便于测试，默认使用
+    当前 ``HOME``。
+    """
+
+    target = _resolve(path)
+    home_resolved = _resolve(home) if home is not None else None
+    return is_credential_path_resolved(target, home=home_resolved)
+
+
+def read_access_reason_resolved(
+    target: Path,
+    *,
+    workspace: Path | None = None,
+    home: Path | None = None,
+) -> str | None:
+    """Same policy as :func:`read_access_reason` for canonical inputs.
+
+    ``target``, ``workspace`` and ``home`` must already be resolved; callers
+    that resolve the target once (tool approval checks) avoid repeating
+    ``realpath`` syscalls while keeping identical decisions.
+    """
+
+    if _is_pseudo_fs_resolved(target):
+        return f"拒绝访问伪文件系统：{target}"
+
+    outside = False
+    if workspace is not None:
+        outside = not _is_under_resolved(target, workspace)
+
+    if is_credential_path_resolved(target, home=home):
+        scope = "工作区外" if outside else "工作区内"
+        return f"敏感凭据路径（{scope}）：{target}"
+    if outside:
+        return f"读取工作区外路径：{target}"
+    return None
 
 
 def read_access_reason(
@@ -239,24 +323,8 @@ def read_access_reason(
     * 解析后落在工作区之外的任何路径（包括通过 ``..`` 或符号链接逃逸）。
     """
 
-    target = _resolve(path)
-    if is_pseudo_fs(target):
-        return f"拒绝访问伪文件系统：{target}"
-
-    outside = False
-    if workspace is not None:
-        try:
-            base = _resolve(workspace)
-        except (OSError, RuntimeError, ValueError):
-            base = Path(workspace).absolute()
-        try:
-            outside = target != base and base not in target.parents
-        except (OSError, RuntimeError, ValueError):
-            outside = True
-
-    if is_credential_path(target, home=home):
-        scope = "工作区外" if outside else "工作区内"
-        return f"敏感凭据路径（{scope}）：{target}"
-    if outside:
-        return f"读取工作区外路径：{target}"
-    return None
+    return read_access_reason_resolved(
+        _resolve(path),
+        workspace=_resolve(workspace) if workspace is not None else None,
+        home=_resolve(home) if home is not None else None,
+    )

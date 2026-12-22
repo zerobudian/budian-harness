@@ -334,7 +334,7 @@ MiniMax Code 的上下文机制重点不在"更聪明的摘要算法"，而在**
 | 全局规则 | `<dataDir>/AGENTS.md` 32 KB，超限不注入 | 无独立全局规则文件 | 我们缺一层 |
 | 会话内指令 | 无 750/500 槽；靠 session prompt + reminder | **`user_instruction` ≤750 / `session_rules` ≤500**，diff 走尾部提醒，重建时并入系统提示 | **我们更强/更明确** |
 | 记忆 | USER/agent memory + daily，共享 16 KB 预算，tail 优先 | AGENTS.md + 指令槽；无分节记忆与预算 | 我们缺 |
-| 压缩触发 | 95% × (window−outputReserve)，provider usage 锚点；**工具结果 >256 KiB 后台触发**；手动 `/compact` | **85% × 估算 token**（`BUDIAN_COMPACT_THRESHOLD`），单轴，无字节触发 | 我们阈值更保守、轴更少 |
+| 压缩触发 | 95% × (window−outputReserve)，provider usage 锚点；**工具结果 >256 KiB 后台触发**；手动 `/compact` | **75% × 估算 token**（`BUDIAN_COMPACT_THRESHOLD`），单轴，无字节触发 | 我们阈值更保守、轴更少 |
 | 压缩生成 | **模型**生成 8 段协议摘要，schema 严格校验，可配专用模型（off/cache_expired/always） | **确定性投影**，不调模型（`context.py`） | 路线不同（我们便宜、它更"懂语义"） |
 | 保留区 | 摘要 + 最近 2 条用户原话 + todo/后台/子代理状态 + 文件指针；**不保留近期轮次原文** | 最近 **4 轮**原文 + 工具结果截断 + `[trace:<event_id>]` + goal/plan pin | 各有权衡 |
 | 压缩降级 | `h0→hall→hvideo→hmid→hmin` 五级阶梯 + 二分删除 | 无阶梯（确定性投影不会"放不下"，但请求仍可能超窗） | 我们缺兜底 |
@@ -369,8 +369,8 @@ MiniMax Code 的上下文机制重点不在"更聪明的摘要算法"，而在**
 
 ### 建议 3：压缩触发加"第二轴"并保证单轮幂等（收益 中 / 风险 低）
 
-**现状**：只有 85% token 估算一个触发点（`config.py::compact_threshold`），估算滞后时会被长输出打穿。
-**做法**：(a) 增加"工具结果累计字节水位"触发（如 256 KB，仅统计投影内 tool.result 文本）；(b) 记录"本轮已压缩"标记，同一回合内不重复压缩（避免压缩后又被同轮大输出顶回阈值）；(c) 保留 85% 主阈值不变，只把新轴作为**提前量**。
+**现状**：只有 75% token 估算一个触发点（`config.py::compact_threshold`），估算滞后时会被长输出打穿。
+**做法**：(a) 增加"工具结果累计字节水位"触发（如 256 KB，仅统计投影内 tool.result 文本）；(b) 记录"本轮已压缩"标记，同一回合内不重复压缩（避免压缩后又被同轮大输出顶回阈值）；(c) 保留 75% 主阈值不变，只把新轴作为**提前量**。
 **落点**：`backend/budian_harness/config.py`（新阈值项）、`backend/budian_harness/context.py`（`build_context` 入口与 `CompactResult` 记录触发来源）、`backend/budian_harness/runtime.py`（回合级标记）。
 **验证**：新增"单轮大输出只压缩一次"的回归测试；确认既有 `test_acceptance_compaction.py` 不变。
 

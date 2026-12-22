@@ -71,4 +71,4 @@ async def test_long_tool_loop_recompacts_mid_run():
         recompacted = [e for e in events if e["type"] == "context.recompacted"]
         assert recompacted, "没有记录重压缩事件"
         assert recompacted[0]["data"]["step"] > 1
-        assert recompacted[0]["data"]["prompt_tokens"] > recompacted[0]["data"]["context_limit"] * 0.85
+        assert recompacted[0]["data"]["prompt_tokens"] > recompacted[0]["data"]["context_limit"] * 0.75

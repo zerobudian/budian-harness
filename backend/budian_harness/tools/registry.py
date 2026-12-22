@@ -28,6 +28,7 @@ from .files import (
     ReadFileTool,
     WriteFileTool,
 )
+from .repo_map import RepoMapTool
 from .history import ReadHistoryTool, SearchHistoryTool
 from .image import ReadImageTool
 from .present import PresentFilesTool
@@ -85,6 +86,7 @@ def default_registry(shells: ShellManager, mcp_manager=None) -> ToolRegistry:
         ListDirTool(),
         GlobTool(),
         GrepTool(),
+        RepoMapTool(),
         ShellTool(shells),
         ShellStartTool(shells),
         ShellReadTool(shells),

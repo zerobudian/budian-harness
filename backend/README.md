@@ -87,7 +87,7 @@ sh scripts/test.sh -k goal       # 追加参数透传给 pytest
 | `BUDIAN_APPROVAL_TIMEOUT` | `600` | 审批等待秒数 |
 | `BUDIAN_QUESTION_TIMEOUT` | `600` | 问用户等待秒数 |
 | `BUDIAN_TOOL_OUTPUT_LIMIT` | `50000` | 回传模型的工具结果上限 |
-| `BUDIAN_COMPACT_THRESHOLD` | `0.85` | 上下文压缩阈值（代码默认 85%） |
+| `BUDIAN_COMPACT_THRESHOLD` | `0.75` | 上下文压缩阈值（代码默认 75%） |
 | `BUDIAN_GOAL_AUTO_CONTINUE` | `true` | active 目标自动续跑 |
 | `BUDIAN_MAX_GOAL_CONTINUATIONS` | `100` | 续跑上限，防止失控 |
 | `BUDIAN_OPENCODE_EFFORT_FIELD` | 无 | 确认 Go 协议字段后再填；不猜 |
@@ -114,7 +114,7 @@ sh scripts/test.sh -k goal       # 追加参数透传给 pytest
 | `read_file` / `list_dir` | 读取文本（带行号、分页）、列目录 |
 | `grep` / `glob` | 只读正则逐行搜索（可加 `include` glob 过滤）与 glob 模式查找文件/目录；支持 `**`，跳过 `.git`/`node_modules`/`.venv` 等，不跟随符号链接，不泄漏数据目录 |
 | `read_image` | 读取本地图片（PNG/JPEG/GIF/WebP，≤10 MB）并附加到下一轮模型上下文 |
-| `write_file` / `edit_file` | 写入/精确替换；返回 `+N −M` 与 unified diff，推送 `file.changed` |
+| `write_file` / `edit_file` | 写入/精确替换；`edit_file` 支持 `edits` 顺序原子批量替换（任一校验/匹配失败不改文件，兼容原单次参数）；返回 `+N −M` 与 unified diff，推送 `file.changed` |
 | `shell` | 前台命令，超时/退出码/输出，最长 900s |
 | `shell_start` / `shell_read` / `shell_stop` | 后台 Shell、增量读取、停止 |
 | `wait` | 最长 15 分钟 |
@@ -142,7 +142,7 @@ sh scripts/test.sh -k goal       # 追加参数透传给 pytest
 
 ### 上下文
 
-- 默认 85% 阈值（`BUDIAN_COMPACT_THRESHOLD` 可覆盖；`config.py` / `session_stats.py` 默认 `0.85`）。
+- 默认 75% 阈值（`BUDIAN_COMPACT_THRESHOLD` 可覆盖；`config.py` / `session_stats.py` 默认 `0.75`）。
 - 确定性轨迹压缩：用户消息与模型回答原文保留；旧工具结果截断并附 `[trace:<id>]`；文件变更保留 path/±行数；最新 Goal/Plan 固定进摘要。
 - 模型摘要重写：压缩时把旧摘要与新轨迹摘要交给模型合并、去重、更新结论，失败时回退确定性摘要；当前活跃用户原话始终保留。手动与自动压缩期间通过瞬态 `context.compacting` / `context.compaction_finished` 通知前端，完成后写入持久 `context.compacted`。
 - 原始事件永不删除；`read_history` 可按 trace ID 回读。

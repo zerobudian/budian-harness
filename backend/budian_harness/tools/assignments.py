@@ -13,8 +13,8 @@ class ListAssignmentsTool:
     spec = ToolSpec(
         name="list_assignments",
         description=(
-            "列出本会话派发的子代理 assignment 及状态（queued/running/reported/accepted/"
-            "needs_rework/failed/cancelled）。验收前先用它确认哪些报告等待 gate。"
+            "列出本会话 assignment 及状态（queued/running/reported/accepted/"
+            "needs_rework/failed/cancelled）；验收前先确认等待 gate 的报告。"
         ),
         parameters={
             "type": "object",
@@ -25,7 +25,7 @@ class ListAssignmentsTool:
                         "queued", "running", "reported", "accepted",
                         "needs_rework", "failed", "cancelled",
                     ],
-                    "description": "可选：只列某个状态",
+                    "description": "只列某状态",
                 },
             },
         },
@@ -58,14 +58,14 @@ class AcceptAssignmentTool:
     spec = ToolSpec(
         name="accept_assignment",
         description=(
-            "验收子代理提交的 assignment 报告：只有状态 reported 才能验收。"
-            "验收前必须核对报告、diff、交付物和证据；验收不等于合并，工作树合并需父会话空闲后走 merge API。"
+            "验收 assignment 报告：须 reported。验收前核对报告、diff、交付物与证据；"
+            "验收不等于合并，工作树需父会话空闲后走 merge API。"
         ),
         parameters={
             "type": "object",
             "properties": {
                 "assignment_id": {"type": "string", "description": "assignment ID"},
-                "review": {"type": "string", "description": "验收意见与核验过的证据"},
+                "review": {"type": "string", "description": "验收意见与核验证据"},
             },
             "required": ["assignment_id"],
         },
@@ -98,8 +98,8 @@ class ReworkAssignmentTool:
     spec = ToolSpec(
         name="rework_assignment",
         description=(
-            "打回子代理报告并带回具体反馈，唤醒原 assignment 子代理修正后重新提交。"
-            "只有 reported 状态可打回；超过返工上限会被拒绝。"
+            "打回报告并附具体反馈，唤醒原 assignment 子代理修正后重提；"
+            "仅 reported 可打回，超返工上限拒绝。"
         ),
         parameters={
             "type": "object",
@@ -107,7 +107,7 @@ class ReworkAssignmentTool:
                 "assignment_id": {"type": "string", "description": "assignment ID"},
                 "feedback": {
                     "type": "string",
-                    "description": "逐项返工要求：缺什么、如何验证、重新提交什么证据",
+                    "description": "逐项返工要求：缺什么、如何验证、重提什么证据",
                 },
             },
             "required": ["assignment_id", "feedback"],
@@ -135,7 +135,7 @@ class ReworkAssignmentTool:
 class CancelAssignmentTool:
     spec = ToolSpec(
         name="cancel_assignment",
-        description="取消一个 assignment；若子代理仍在运行会同时停止它。",
+        description="取消 assignment；子代理运行中会一并停止。",
         parameters={
             "type": "object",
             "properties": {

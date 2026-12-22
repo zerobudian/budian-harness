@@ -58,6 +58,9 @@ jobs:
             tests/test_eval_suite_contract.py \
             tests/test_prompt_guidance.py \
             tests/test_child_summary.py \
+            tests/test_pr4_runtime_fixes.py \
+            tests/test_session_stats.py \
+            tests/test_session_stats_api.py \
             tests/test_permission_rules.py \
             tests/test_workspaces.py \
             tests/test_worktrees.py \
