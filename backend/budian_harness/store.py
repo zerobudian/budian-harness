@@ -61,21 +61,31 @@ def repair_tool_call_pairs(messages: list[dict[str, Any]]) -> list[dict[str, Any
     落库之后、tool.result 落库之前，而事件日志是 append-only，这个缺口会永久留在
     历史里——之后每次发送都会 400，会话彻底不能用。所以必须在投影层修复。
     """
-    out: list[dict[str, Any]] = []
+    # Walk only the (rare) assistant messages that actually carry tool calls.
+    # Plain user/assistant runs are copied with C-level slice/extend; the
+    # previous element-by-element Python append loop dominated long-history
+    # rebuilds even when the conversation had no tool calls at all.
+    n = len(messages)
+    out: list[dict[str, Any]] | None = None
+    copied_until = 0
     index = 0
-    while index < len(messages):
+    while index < n:
         message = messages[index]
         calls = message.get("tool_calls") if message.get("role") == "assistant" else None
         if not calls:
-            out.append(message)
             index += 1
             continue
+        if out is None:
+            out = []
+        if copied_until < index:
+            out.extend(messages[copied_until:index])
         out.append(message)
         cursor = index + 1
         answered: set[str] = set()
-        while cursor < len(messages) and messages[cursor].get("role") == "tool":
-            out.append(messages[cursor])
-            tool_call_id = messages[cursor].get("tool_call_id")
+        while cursor < n and messages[cursor].get("role") == "tool":
+            tool_message = messages[cursor]
+            out.append(tool_message)
+            tool_call_id = tool_message.get("tool_call_id")
             if isinstance(tool_call_id, str):
                 answered.add(tool_call_id)
             cursor += 1
@@ -87,7 +97,12 @@ def repair_tool_call_pairs(messages: list[dict[str, Any]]) -> list[dict[str, Any
                     "tool_call_id": call_id,
                     "content": "[interrupted: no tool result was recorded]",
                 })
+        copied_until = cursor
         index = cursor
+    if out is None:
+        return list(messages)
+    if copied_until < n:
+        out.extend(messages[copied_until:])
     return out
 
 

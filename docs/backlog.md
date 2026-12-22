@@ -1,5 +1,20 @@
 # 长期待办（更新：2026-12-15 晚间 · 最终收口 177d826）
 
+## 2026-12-22 · 第十六轮 tool_call 配对修复快路径（PR 分支，不合并 main）
+
+- **repair_tool_call_pairs**：普通消息段改为切片 `extend` 批量复制，仅含
+  tool_calls 的 assistant 段做配对与占位补齐；保留原占位文案、重复/缺失
+  call id 的处理与输入不变性。同一环境微基准：630 条纯对话消息单次修复
+  约 0.18ms → 0.13ms（仅单函数，不代表端到端）。
+- **`_provider_history`**：缓存 `has_tool_calls`；普通历史合并时若从未出现
+  assistant tool_calls，直接返回合并列表、跳过全量 repair。首次出现
+  tool_calls 后标记为真并保持 repair；旧缓存缺少标记时对合并历史重算一次。
+- **验证**：新增 `test_round16_repair_tool_pairs.py`，500 组随机消息与旧参考
+  实现逐项等价、输入不突变、占位/畸形调用边界、100 对普通历史 repair 调用
+  计数为 0 直到出现 tool_calls、40 步随机事件 `_provider_history` 与
+  `store.provider_messages` 全量一致；相关定向 **30 passed in 14.19s**。
+  按用户要求只做定向验证，不重跑全量。
+
 ## 2026-12-22 · 第十五轮 历史消息前缀缓存（PR 分支，不合并 main）
 
 - **实现**：`_history_messages` 在既有缓存未命中（有新事件）时，仅当 provider

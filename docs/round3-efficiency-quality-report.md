@@ -458,3 +458,17 @@ python3 scripts/kpi_gate.py ../docs/kpi-baseline.json /tmp/kpi-round3.json --tol
   `test_round15_history_prefix_cache.py`（5 项），相关定向 **29 passed in
   13.81s**；不引用波动大的墙钟时间。按用户要求本轮不做全量重跑，仅定向
   验证；未改 UI，未合并 main。
+
+## 19. 第十六轮：tool_call 配对修复快路径（2026-12-22）
+
+- **切片复制 + 稀疏处理**：`repair_tool_call_pairs` 批量复制非 tool_calls
+  段，只遍历含 tool_calls 的 assistant 段；保持旧语义（contiguous tool 消息
+  归属、去重 answered、按 calls 顺序补 interrupted 占位、重复 call id 不去重）。
+- **跳过无用扫描**：`_provider_history` 在 `_provider_cache` 记录
+  `has_tool_calls`；无 assistant tool_calls 的长历史合并后直接返回，不再每次
+  全量 repair。出现 tool_calls 后保持原有修复；缺标记的旧缓存对合并历史
+  重算一次。
+- **验证**：500 组随机修复等价 + 40 步随机会话与 store 全量视图一致 +
+  repair 计数、占位与畸形调用边界；相关定向 **30 passed in 14.19s**。
+  单函数微基准 630 条 0.18ms→0.13ms（不宣称端到端）；只做定向测试；
+  未改 UI，未合并 main。

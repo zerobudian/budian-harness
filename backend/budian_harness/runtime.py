@@ -1114,11 +1114,34 @@ class Runtime:
             include_reminders=True,
             include_tool_meta=True,
         )
-        if cache is None or last_seq < after:
+        reset = cache is None or last_seq < after
+        if reset:
             combined = list(items)
+            has_tool_calls = any(
+                item.get("role") == "assistant" and bool(item.get("tool_calls"))
+                for item in combined
+            )
         else:
             combined = [*cache["items"], *items]
-        self._provider_cache[session_id] = {"seq": last_seq, "items": combined}
+            if "has_tool_calls" in cache:
+                has_tool_calls = bool(cache["has_tool_calls"]) or any(
+                    item.get("role") == "assistant" and bool(item.get("tool_calls"))
+                    for item in items
+                )
+            else:
+                # Older/foreign cache entries without the flag: recompute once
+                # over the full history instead of assuming no tool calls.
+                has_tool_calls = any(
+                    item.get("role") == "assistant" and bool(item.get("tool_calls"))
+                    for item in combined
+                )
+        self._provider_cache[session_id] = {
+            "seq": last_seq,
+            "items": combined,
+            "has_tool_calls": has_tool_calls,
+        }
+        if not has_tool_calls:
+            return combined
         return repair_tool_call_pairs(combined)
 
     COMPACTION_SUMMARY_CHARS = SUMMARY_MAX_CHARS
