@@ -18,6 +18,7 @@ from .config import Settings
 from .context import (
     PINNED_IN_SUMMARY_TYPES,
     SHELL_MODEL_VIEW_CHARS,
+    _project_tool_result_content,
     compact_events,
     compact_shell_model_view,
     compact_tool_model_view,
@@ -1108,7 +1109,10 @@ class Runtime:
         cache = self._provider_cache.get(session_id)
         after = int(cache["seq"]) if cache else 0
         items, last_seq = self.store.provider_messages_since(
-            session_id, after, include_reminders=True,
+            session_id,
+            after,
+            include_reminders=True,
+            include_tool_meta=True,
         )
         if cache is None or last_seq < after:
             combined = list(items)
@@ -1731,7 +1735,10 @@ class Runtime:
                     # after the compaction marker replay; the active user turn
                     # is reinserted verbatim until a newer user turn arrives.
                     history, _ = self.store.provider_messages_since(
-                        session_id, replay_after_seq, include_reminders=True,
+                        session_id,
+                        replay_after_seq,
+                        include_reminders=True,
+                        include_tool_meta=True,
                     )
                     has_newer_user = any(
                         item.get("role") == "user"
@@ -1750,7 +1757,10 @@ class Runtime:
                             history = [active_item, *history]
                 else:
                     history, _ = self.store.provider_messages_since(
-                        session_id, replay_after_seq, include_reminders=True,
+                        session_id,
+                        replay_after_seq,
+                        include_reminders=True,
+                        include_tool_meta=True,
                     )
             else:
                 history = self._provider_history(session_id)
@@ -1782,6 +1792,26 @@ class Runtime:
             # 重复带上（≈250k tokens），直接把上下文顶爆；这里按 tool_output_limit
             # 截断并保留可回读事件的提示（用户消息原文不动，符合 PRD 永久保留要求）。
             if role == "tool" and isinstance(content, str):
+                if len(content) > SHELL_MODEL_VIEW_CHARS:
+                    trace_id = item.get("_trace_id")
+                    if isinstance(trace_id, str) and trace_id:
+                        content = _project_tool_result_content(
+                            {
+                                "content": content,
+                                "trace_id": trace_id,
+                                "shell_meta": item.get("_shell_meta"),
+                                "storage_truncated": bool(
+                                    item.get("_storage_truncated")
+                                ),
+                            },
+                            trace_id,
+                        )
+                    else:
+                        content = clip_preserving_envelope(
+                            content,
+                            SHELL_MODEL_VIEW_CHARS,
+                            "[tool result limited; full record is in the event log]",
+                        )
                 # 注意：这里不能再叫 limit —— 上面那个 limit 是模型上下文窗口，
                 # 会被写进缓存键。早期写成了同名变量，导致缓存键恒等于
                 # tool_output_limit（默认 50000），上下文窗口改动根本进不了键。

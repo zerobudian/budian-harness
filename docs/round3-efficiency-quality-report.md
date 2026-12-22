@@ -429,3 +429,17 @@ python3 scripts/kpi_gate.py ../docs/kpi-baseline.json /tmp/kpi-round3.json --tol
 - **验证**：新增 `test_round13_history_speed.py`（单次修复计数、孤立配对
   占位、缓存不重复、300 组属性等价）；相关定向 **38 passed in 49.89s**；
   全量补跑 **1976 passed in 832.66s (0:13:52)，EXIT 0**。未改 UI，未合并 main。
+
+## 17. 第十四轮：普通历史路径 4k 投影修复（2026-12-22）
+
+- **发现的 bug**：`_provider_history` 映射的 tool.result 只保留 role /
+  tool_call_id / content；`_history_messages` 对工具消息只做 50k 截断，
+  所以 shell/通用 4k 模型视图在**未触发压缩的普通后续轮次**没有生效。
+- **修复**：`provider_messages_since` 新增可选 `include_tool_meta`（默认
+  False，公开 provider 视图不变）；runtime 内部读取时仅对 >4,000 字符
+  tool.result 保留私有 trace/shell/截断元数据；历史映射复用
+  `_project_tool_result_content` 生成 ≤4k 视图并保留回读指针。旧事件无
+  trace_id 时不伪造 ID，做有水印的有界裁剪。
+- **验证**：新增 `test_round14_history_projection.py`（普通历史非 shell/
+  shell、当前轮一致、公开接口形状、小结果不变、25 组随机属性）；
+  相关定向 **69 passed in 20.46s**；全量待补跑。未改 UI，未合并 main。

@@ -92,7 +92,12 @@ def repair_tool_call_pairs(messages: list[dict[str, Any]]) -> list[dict[str, Any
 
 
 
-def _map_provider_event(event_type: str, data: dict[str, Any]) -> dict[str, Any] | None:
+def _map_provider_event(
+    event_type: str,
+    data: dict[str, Any],
+    *,
+    include_tool_meta: bool = False,
+) -> dict[str, Any] | None:
     """Map one persisted event to a provider-facing message (stateless)."""
     if event_type == "context.reminder":
         text = data.get("text")
@@ -168,11 +173,23 @@ def _map_provider_event(event_type: str, data: dict[str, Any]) -> dict[str, Any]
                 )
             except Exception:
                 pass
-        return {
+        item = {
             "role": "tool",
             "tool_call_id": tool_call_id,
             "content": content if isinstance(content, (str, list)) else "",
         }
+        if include_tool_meta and isinstance(content, str):
+            from .context import SHELL_MODEL_VIEW_CHARS
+
+            if len(content) > SHELL_MODEL_VIEW_CHARS:
+                trace_id = data.get("trace_id")
+                if isinstance(trace_id, str) and trace_id:
+                    item["_trace_id"] = trace_id
+                if isinstance(data.get("shell_meta"), dict):
+                    item["_shell_meta"] = data["shell_meta"]
+                if data.get("storage_truncated"):
+                    item["_storage_truncated"] = True
+        return item
     return None
 
 
@@ -952,7 +969,12 @@ class EventStore:
         return repair_tool_call_pairs(items)
 
     def provider_messages_since(
-        self, session_id: str, after_seq: int, *, include_reminders: bool = False
+        self,
+        session_id: str,
+        after_seq: int,
+        *,
+        include_reminders: bool = False,
+        include_tool_meta: bool = False,
     ) -> tuple[list[dict[str, Any]], int]:
         """Model-visible turns with an event seq > ``after_seq`` (incremental).
 
@@ -979,7 +1001,11 @@ class EventStore:
         last_seq = int(after_seq)
         for row in rows:
             last_seq = max(last_seq, int(row["seq"]))
-            item = _map_provider_event(row["type"], _loads(row["data"]))
+            item = _map_provider_event(
+                row["type"],
+                _loads(row["data"]),
+                include_tool_meta=include_tool_meta,
+            )
             if item is not None:
                 items.append(item)
         return items, last_seq

@@ -6,6 +6,23 @@
 
 ## 2026-12-22 当前实测（44 工具，含 `repo_map`）
 
+### 第十四轮（2026-12-22）普通历史路径补齐 4k 视图（bugfix）
+
+- **缺口**：第十二轮 4k 视图已在当前轮与压缩投影生效，但普通非压缩历史走
+  `_provider_history → provider_messages_since`，映射结果只有
+  role/tool_call_id/content，丢失 `trace_id`/`shell_meta`/存储截断标记；
+  `_history_messages` 只按 50k 截断，导致大型工具结果在后续普通轮次仍以原文
+  进入模型上下文。
+- **修复**：`provider_messages_since(include_tool_meta=True)` 仅在 runtime
+  内部历史读取时，对 >4,000 字符的 tool.result 附加私有 `_trace_id`/
+  `_shell_meta`/`_storage_truncated`；`_history_messages` 用与 `compact_events`
+  相同的 `_project_tool_result_content` 投影为 ≤4,000 字符并保留
+  `read_history` 指针。公开 `store.provider_messages` 结构不变；小结果不变；
+  无 trace_id 的旧事件退化为无回读指针的有界裁剪，不伪造事件 ID。
+- **回归**：新增 `test_round14_history_projection.py`：非 shell/shell 端到端
+  普通历史视图、当前轮一致、公开 provider 结构不变、小结果不变与 25 组随机
+  大结果属性测试；相关定向 **69 passed in 20.46s**；全量待补跑。
+
 ### 第十二轮（2026-12-22）通用工具模型视图
 
 - **范围**：把第十轮 shell 的有界模型视图推广到所有“非外置、>4,000 字符”的

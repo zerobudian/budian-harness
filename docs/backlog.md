@@ -1,5 +1,16 @@
 # 长期待办（更新：2026-12-15 晚间 · 最终收口 177d826）
 
+## 2026-12-22 · 第十四轮 普通历史路径 4k 投影修复（PR 分支，不合并 main）
+
+- **修复 bug**：普通非压缩历史经 `_provider_history` 时丢失 trace/shell 元数据，
+  `_history_messages` 仅按 50k 截断，第十二轮的 4k 跨轮视图只在压缩/当前轮
+  生效。现通过 `include_tool_meta=True` 在 runtime 内部保留大结果元数据，
+  并复用 `_project_tool_result_content` 生成 ≤4k 视图；公开 provider 消息
+  结构保持不变，小结果与旧事件兼容，事件全文不变。
+- **属性/回归**：新增 `test_round14_history_projection.py`（非 shell/shell
+  端到端、当前轮一致、公开接口形状、小结果、25 组随机大结果不变量）；
+  相关定向 **69 passed in 20.46s**；全量待补跑。
+
 ## 2026-12-22 · 第十三轮 历史重建快路径（PR 分支，不合并 main）
 
 - **去重**：`_provider_history` 已做 `repair_tool_call_pairs`，`_history_messages`
