@@ -564,29 +564,50 @@ class EventStore:
         return int(row["seq"])
 
     def terminal_run_event(self, session_id: str, run_id: str) -> dict[str, Any] | None:
-        """Already-persisted terminal event for a run (crash reconciliation helper)."""
+        """Already-persisted terminal event for a run (crash reconciliation helper).
+
+        Each terminal type is probed newest-first through the
+        ``(session_id, type)`` index using ``rowid DESC`` (the same append-only
+        invariant as :meth:`events_of_type`).  The first match of each type
+        stops that probe, then the newest match across types wins.  The old
+        ``ORDER BY seq DESC`` query walked ``idx_events_session_seq`` backwards
+        over every event of the session and fetched all terminal rows before
+        filtering ``run_id`` in Python.
+        """
+        best: dict[str, Any] | None = None
         conn = connect(self.db_path)
         try:
-            rows = conn.execute(
-                "SELECT * FROM events WHERE session_id=? AND type IN "
-                "('run.completed','run.failed','run.cancelled','run.interrupted') "
-                "ORDER BY seq DESC",
-                (session_id,),
-            ).fetchall()
+            for event_type in (
+                "run.completed",
+                "run.failed",
+                "run.cancelled",
+                "run.interrupted",
+            ):
+                rows = conn.execute(
+                    "SELECT * FROM events WHERE session_id=? AND type=? "
+                    "ORDER BY rowid DESC",
+                    (session_id, event_type),
+                )
+                try:
+                    for row in rows:
+                        data = _loads(row["data"])
+                        if data.get("run_id") != run_id:
+                            continue
+                        if best is None or int(row["seq"]) > int(best["seq"]):
+                            best = {
+                                "id": row["id"],
+                                "session_id": row["session_id"],
+                                "seq": row["seq"],
+                                "type": row["type"],
+                                "data": data,
+                                "created_at": row["created_at"],
+                            }
+                        break
+                finally:
+                    rows.close()
         finally:
             conn.close()
-        for row in rows:
-            data = _loads(row["data"])
-            if data.get("run_id") == run_id:
-                return {
-                    "id": row["id"],
-                    "session_id": row["session_id"],
-                    "seq": row["seq"],
-                    "type": row["type"],
-                    "data": data,
-                    "created_at": row["created_at"],
-                }
-        return None
+        return best
 
     # -- schedules --------------------------------------------------------
     _SCHEDULE_FIELDS = {
@@ -1214,11 +1235,21 @@ class EventStore:
         return result
 
     def search_events(self, session_id: str, query: str, *, limit: int = 50) -> list[dict[str, Any]]:
-        like = f"%{query}%"
+        # The query is literal text, not a LIKE pattern: escape the escape
+        # character itself plus the two wildcards so ``100%`` / ``a_b`` match
+        # only literal occurrences.  SQLite LIKE stays case-insensitive for
+        # ASCII letters as before.
+        escaped = (
+            query.replace("\\", "\\\\")
+            .replace("%", "\\%")
+            .replace("_", "\\_")
+        )
+        like = f"%{escaped}%"
         conn = connect(self.db_path)
         try:
             rows = conn.execute(
-                "SELECT * FROM events WHERE session_id=? AND data LIKE ? ORDER BY seq ASC LIMIT ?",
+                "SELECT * FROM events WHERE session_id=? AND data LIKE ? ESCAPE '\\' "
+                "ORDER BY seq ASC LIMIT ?",
                 (session_id, like, max(1, min(limit, 200))),
             ).fetchall()
         finally:

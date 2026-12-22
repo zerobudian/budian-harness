@@ -15,6 +15,14 @@
 - EventStore 稀有事件按 `(session_id, type)` 索引 + `rowid DESC` 查询，
   避免倒扫会话全部历史；不改变存储 schema 或事件内容。
 
+### 第二十三轮（2026-12-22）历史裁剪硬预算与历史工具输出
+
+- 历史投影的 `_clip_bounded_envelope` 将工具内容严格限制在
+  `tool_output_limit` / 4000 字符以内，截断提示占用预算并尽量保留成对
+  untrusted 标记，避免提示追加导致超限与 token 低估。
+- `read_history`/`search_history` 的参数解析 clamp、单行预览与控制字符
+  折叠限制输出膨胀/伪造；事件查询继续使用索引与有界 limit。
+
 ### 第二十轮（2026-12-22）Anthropic 固定前缀缓存
 
 - `AnthropicMessagesProvider` 对已知官方/OpenCode Go 端点默认将合并 system

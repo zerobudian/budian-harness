@@ -76,6 +76,7 @@ from .tools import ToolContext, ToolRegistry, ToolResult, default_registry, open
 from .tools.base import (
     TOOL_OUTPUTS_DIRNAME,
     UNTRUSTED_PREFIX,
+    UNTRUSTED_SUFFIX,
     clip_preserving_envelope,
     externalize_tool_output,
     wrap_untrusted,
@@ -727,6 +728,71 @@ def _message_from_history(
         reasoning_content=reasoning if isinstance(reasoning, str) and reasoning else None,
         provider_state=provider_state if isinstance(provider_state, (dict, list)) else None,
     )
+
+
+def _marker_replay_after_seq(marker: dict[str, Any] | None) -> int:
+    """Resolve a compaction marker's replay point without losing explicit 0.
+
+    Legacy ``context.compacted`` markers predate ``replay_after_seq``; their
+    contract is that replay starts at the marker itself, so the marker's own
+    ``seq`` is the correct fallback.  Falling back to 0 would replay and
+    re-summarize the entire already-compacted session.  An explicit
+    ``replay_after_seq: 0`` means "replay from the first event" and must be
+    preserved instead of treated as missing by an ``or`` shortcut.
+    """
+
+    if not isinstance(marker, dict):
+        return 0
+    data = marker.get("data") if isinstance(marker.get("data"), dict) else {}
+    raw = data.get("replay_after_seq")
+    if isinstance(raw, bool):
+        raw = None
+    if isinstance(raw, int):
+        return max(0, raw)
+    if isinstance(raw, float) and raw.is_integer():
+        return max(0, int(raw))
+    if isinstance(raw, str):
+        try:
+            return max(0, int(raw))
+        except ValueError:
+            pass
+    seq = marker.get("seq")
+    if isinstance(seq, int) and not isinstance(seq, bool):
+        return max(0, seq)
+    return 0
+
+
+def _clip_bounded_envelope(text: str, limit: int, note: str) -> str:
+    """Clip history text to at most ``limit`` chars without breaking pairs.
+
+    ``tools.base.clip_preserving_envelope`` appends its note after the slice,
+    so the result can exceed the caller's hard budget (which then inflates
+    both the advertised limit and the token estimate).  This variant spends
+    the budget on the note first and, when needed, truncates the note itself;
+    untrusted envelopes keep both markers whenever the budget can fit them.
+    """
+
+    if limit <= 0 or len(text) <= limit:
+        return text
+    if text.startswith(UNTRUSTED_PREFIX) and text.endswith(UNTRUSTED_SUFFIX):
+        body = text[len(UNTRUSTED_PREFIX):-len(UNTRUSTED_SUFFIX)]
+        available = limit - len(UNTRUSTED_PREFIX) - len(UNTRUSTED_SUFFIX) - 2
+        if available < 0:
+            # Not even the envelope markers fit; never exceed the hard limit.
+            return text[:limit]
+        clipped_note = note[:available]
+        room = available - len(clipped_note)
+        return (
+            UNTRUSTED_PREFIX
+            + body[:room]
+            + "\n\n"
+            + clipped_note
+            + UNTRUSTED_SUFFIX
+        )
+    suffix = f"\n\n{note}" if note else ""
+    if len(suffix) >= limit:
+        return text[:limit]
+    return text[: limit - len(suffix)] + suffix
 
 
 class Runtime:
@@ -1475,11 +1541,16 @@ class Runtime:
         ]
         active_event = self._latest_visible_user_event(session_id)
         replay_after_seq = data.get("replay_after_seq")
-        if isinstance(replay_after_seq, int):
+        raw_replay = replay_after_seq
+        if isinstance(raw_replay, int) and not isinstance(raw_replay, bool):
             boundary_seq = replay_after_seq + 1
         else:
-            boundary_seq = None
-            replay_after_seq = self.store.last_event_seq(session_id)
+            replay_after_seq = _marker_replay_after_seq(event)
+            boundary_seq = (
+                replay_after_seq + 1
+                if isinstance(event.get("seq"), int)
+                else None
+            )
         kept_items, _ = self.store.provider_messages_since(
             session_id,
             replay_after_seq,
@@ -1497,7 +1568,7 @@ class Runtime:
             if str(item_data.get("summary") or ""):
                 previous_id = str(item.get("id") or "") or None
                 previous_summary = str(item_data.get("summary") or "")
-                previous_replay_after_seq = int(item_data.get("replay_after_seq") or 0)
+                previous_replay_after_seq = _marker_replay_after_seq(item)
                 break
         digest = self._rewrite_digest(
             events,
@@ -1695,13 +1766,13 @@ class Runtime:
                     trace_id,
                 )
             else:
-                content = clip_preserving_envelope(
+                content = _clip_bounded_envelope(
                     content,
                     SHELL_MODEL_VIEW_CHARS,
                     "[tool result limited; full record is in the event log]",
                 )
         if clip_limit > 0 and len(content) > clip_limit:
-            content = clip_preserving_envelope(
+            content = _clip_bounded_envelope(
                 content,
                 clip_limit,
                 "[truncated in history; the full record is in the event log]",
@@ -1732,7 +1803,7 @@ class Runtime:
         latest_compaction = self._latest_compaction(session_id) or {}
         compaction_data = latest_compaction.get("data") or {}
         compaction_seq = int(latest_compaction.get("seq") or 0)
-        replay_after_seq = int(compaction_data.get("replay_after_seq") or compaction_seq)
+        replay_after_seq = _marker_replay_after_seq(latest_compaction)
         compaction_summary = str(compaction_data.get("summary") or "")
         if compaction_summary:
             self._last_compaction_summaries[session_id] = compaction_summary
@@ -1779,7 +1850,7 @@ class Runtime:
             events = [event for event in raw_events if event.get("type") != "context.compacted"]
             # 首次重建：原轨迹全部折进交接摘要；再次重建：只重放上次重建点之后的新轨迹。
             previous_replay_after_seq = (
-                int(compaction_data.get("replay_after_seq") or 0)
+                _marker_replay_after_seq(latest_compaction)
                 if compaction_summary and compaction_seq
                 else None
             )
@@ -1977,7 +2048,7 @@ class Runtime:
         )
         previous_summary = str(latest_data.get("summary") or "")
         previous_replay_after_seq = (
-            int(latest_data.get("replay_after_seq") or 0)
+            _marker_replay_after_seq(latest_compaction)
             if latest_compaction
             else None
         )
@@ -2130,7 +2201,7 @@ class Runtime:
         latest_data = latest.get("data") if isinstance(latest.get("data"), dict) else {}
         previous_summary = str(latest_data.get("summary") or "")
         previous_replay_after_seq = (
-            int(latest_data.get("replay_after_seq") or 0)
+            _marker_replay_after_seq(latest)
             if latest
             else None
         )

@@ -6,6 +6,7 @@ import fnmatch
 import json
 import os
 import re
+import secrets
 import signal
 import stat
 import subprocess
@@ -34,6 +35,96 @@ def _read_text(path: Path, *, strict: bool = False) -> str:
     if strict:
         return path.read_text(encoding="utf-8", errors="strict")
     return path.read_text(encoding="utf-8", errors="replace")
+
+
+def _write_bytes_atomic(path: Path, data: bytes) -> None:
+    """Atomically replace ``path`` with ``data``.
+
+    The bytes go to a unique temporary file in the same directory and are
+    swapped in with ``os.replace`` only after a full write + fsync, so an IO
+    error mid-write can never leave a truncated target.  Existing permission
+    bits are preserved (a plain temp file would otherwise reset them); best
+    effort ownership preservation keeps same-owner reads/copies working.
+    Callers must pass a resolved, non-symlink path so ``os.replace`` cannot
+    swap out a link entry by accident.
+    """
+
+    try:
+        existing = path.stat()
+    except OSError:
+        existing = None
+    if existing is not None and not stat.S_ISREG(existing.st_mode):
+        # FIFOs, devices and sockets are nodes, not mutable regular files.
+        # Replacing them by rename would destroy the special node; preserve
+        # the historical in-place write semantics for these targets.
+        with path.open("wb") as stream:
+            stream.write(data)
+        return
+    # Keep ordinary rwx bits only: in-place writes clear setuid/setgid, and a
+    # temp file should not expose new content under a wider mode while it is
+    # being prepared.
+    mode = (
+        stat.S_IMODE(existing.st_mode) & 0o777
+        if existing is not None
+        else None
+    )
+    parent = path.parent
+    base_flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL
+    base_flags |= getattr(os, "O_BINARY", 0)
+    base_flags |= getattr(os, "O_CLOEXEC", 0)
+    fd = -1
+    tmp_path: Path | None = None
+    for _ in range(16):
+        candidate = parent / (
+            f".{path.name}.{os.getpid()}.{secrets.token_hex(6)}.tmp"
+        )
+        try:
+            # Existing targets start private and get their preserved mode
+            # before the swap; brand-new targets use 0o666 masked by umask,
+            # matching normal file creation.
+            fd = os.open(candidate, base_flags, 0o600 if mode is not None else 0o666)
+        except FileExistsError:
+            continue
+        tmp_path = candidate
+        break
+    if tmp_path is None or fd < 0:
+        raise OSError("无法创建临时文件")
+    try:
+        with os.fdopen(fd, "wb") as stream:
+            fd = -1
+            stream.write(data)
+            stream.flush()
+            if mode is not None and hasattr(os, "fchmod"):
+                try:
+                    os.fchmod(stream.fileno(), mode)
+                except OSError:
+                    pass
+            if (
+                existing is not None
+                and hasattr(os, "fchown")
+                and hasattr(os, "geteuid")
+                and os.geteuid() == 0
+            ):
+                try:
+                    os.fchown(
+                        stream.fileno(), existing.st_uid, existing.st_gid
+                    )
+                except OSError:
+                    pass
+            os.fsync(stream.fileno())
+        os.replace(tmp_path, path)
+        tmp_path = None
+    finally:
+        if fd != -1:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+        if tmp_path is not None:
+            try:
+                os.unlink(tmp_path)
+            except OSError:
+                pass
 
 
 def _normalized_newlines_with_index(raw: str) -> tuple[str, list[int]]:
@@ -837,7 +928,10 @@ class WriteFileTool:
             )
         path.parent.mkdir(parents=True, exist_ok=True)
         old = _read_text(path) if path.exists() and path.is_file() else ""
-        path.write_bytes(encoded)
+        try:
+            _write_bytes_atomic(path, encoded)
+        except OSError as exc:
+            return ToolResult(f"无法写入文件：{path}（{exc}）；原文件未修改。", is_error=True)
         rel = _safe_rel(ctx, path)
         plus, minus, patch = build_diff(old, content, rel)
         return ToolResult(
@@ -1005,7 +1099,10 @@ class EditFileTool:
             )
         old_norm, _ = _normalized_newlines_with_index(old)
         new_norm, _ = _normalized_newlines_with_index(new_raw)
-        path.write_bytes(encoded)
+        try:
+            _write_bytes_atomic(path, encoded)
+        except OSError as exc:
+            return ToolResult(f"无法写入文件：{path}（{exc}）；原文件未修改。", is_error=True)
         rel = _safe_rel(ctx, path)
         plus, minus, patch = build_diff(old_norm, new_norm, rel)
         change: dict[str, Any] = {
@@ -1041,6 +1138,7 @@ class ListDirTool:
     )
 
     _SKIP = {".git", "node_modules", ".venv", "venv", "__pycache__", ".pytest_cache", "dist/assets"}
+    _MAX_ROWS = 1000
 
     async def run(self, args: dict[str, Any], ctx: ToolContext) -> ToolResult:
         root = _resolve(ctx, str(args.get("path", ".")))
@@ -1051,8 +1149,19 @@ class ListDirTool:
             return ToolResult(f"目录不存在：{root}", is_error=True)
         depth = min(3, max(1, int(args.get("depth", 1) or 1)))
         rows: list[str] = []
+        truncated = False
+
+        def append_row(row: str) -> bool:
+            nonlocal truncated
+            if len(rows) >= self._MAX_ROWS:
+                truncated = True
+                return False
+            rows.append(row)
+            return True
 
         def walk(path: Path, level: int, prefix: str) -> None:
+            if truncated:
+                return
             # os.scandir 复用 readdir 的 d_type，避免 pathlib 每个条目多次 stat
             # （本机 50 个文件：pathlib 60ms → scandir 23ms）。
             import os as _os
@@ -1061,16 +1170,19 @@ class ListDirTool:
                 with _os.scandir(path) as iterator:
                     entries = list(iterator)
             except OSError as exc:
-                rows.append(f"{prefix}[无法读取：{exc}]")
+                append_row(f"{prefix}[无法读取：{exc}]")
                 return
             entries.sort(key=lambda item: (item.is_file(), item.name.lower()))
             for entry in entries:
+                if truncated:
+                    return
                 if entry.name in self._SKIP:
                     continue
                 if entry.is_symlink():
                     # Do not follow directory links: a workspace entry can point at
                     # the app data directory or another forbidden tree.
-                    rows.append(f"{prefix}{entry.name} (符号链接)")
+                    if not append_row(f"{prefix}{entry.name} (符号链接)"):
+                        return
                     continue
                 path = Path(entry.path)
                 if _denied_path(ctx, path):
@@ -1078,20 +1190,31 @@ class ListDirTool:
                     # 其中的密钥/设置/事件库文件名与大小。
                     continue
                 if entry.is_dir(follow_symlinks=False):
-                    rows.append(f"{prefix}{entry.name}/")
+                    if not append_row(f"{prefix}{entry.name}/"):
+                        return
                     if level < depth:
                         walk(path, level + 1, prefix + "  ")
+                        if truncated:
+                            return
                 else:
                     try:
                         size = entry.stat(follow_symlinks=False).st_size
                     except OSError:
                         size = "?"
-                    rows.append(f"{prefix}{entry.name} ({size} B)")
+                    if not append_row(f"{prefix}{entry.name} ({size} B)"):
+                        return
 
         walk(root, 1, "")
         if not rows:
             return ToolResult(f"{_safe_rel(ctx, root)} 是空目录")
-        return ToolResult(f"{_safe_rel(ctx, root)}/\n" + "\n".join(rows[:1000]))
+        suffix = (
+            f"\n[仅显示前 {self._MAX_ROWS} 项，目录内容未完全列出]"
+            if truncated
+            else ""
+        )
+        return ToolResult(
+            f"{_safe_rel(ctx, root)}/\n" + "\n".join(rows) + suffix
+        )
 
 
 class GlobTool:

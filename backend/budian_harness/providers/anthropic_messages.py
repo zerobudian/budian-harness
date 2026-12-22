@@ -61,6 +61,22 @@ def _error_is_retryable(error_type: Any) -> bool:
     return error_type in {"overloaded_error", "rate_limit_error", "api_error"}
 
 
+def _anthropic_tool_choice(choice: Any) -> dict[str, Any] | None:
+    """Translate a provider-neutral tool_choice onto Anthropic's object form."""
+
+    if isinstance(choice, dict):
+        return copy.deepcopy(choice) if choice else None
+    if not isinstance(choice, str) or not choice:
+        return None
+    if choice == "auto":
+        return {"type": "auto"}
+    if choice == "none":
+        return {"type": "none"}
+    if choice in {"any", "required"}:
+        return {"type": "any"}
+    return {"type": "tool", "name": choice}
+
+
 def _content_blocks(content: list[dict[str, Any]]) -> list[dict[str, Any]]:
     blocks = []
     for part in content:
@@ -243,12 +259,17 @@ class AnthropicMessagesProvider:
                 body["system"] = system_text
         if request.effort:
             body["output_config"] = {"effort": request.effort}
-        if request.tools:
-            if request.tool_ir:
-                from ..tool_ir import render_anthropic
-                body["tools"] = render_anthropic(request.tool_ir, request.model)
-            else:
-                body["tools"] = [{"name": tool["function"]["name"], "description": tool["function"].get("description", ""), "input_schema": tool["function"].get("parameters", {"type": "object"})} for tool in request.tools if tool.get("type") == "function"]
+        tools: list[dict[str, Any]] = []
+        if request.tool_ir:
+            from ..tool_ir import render_anthropic
+            tools = render_anthropic(request.tool_ir, request.model)
+        elif request.tools:
+            tools = [{"name": tool["function"]["name"], "description": tool["function"].get("description", ""), "input_schema": tool["function"].get("parameters", {"type": "object"})} for tool in request.tools if tool.get("type") == "function"]
+        if tools:
+            body["tools"] = tools
+            tool_choice = _anthropic_tool_choice(request.tool_choice)
+            if tool_choice is not None:
+                body["tool_choice"] = tool_choice
         if request.extra:
             body.update(request.extra)
         return body

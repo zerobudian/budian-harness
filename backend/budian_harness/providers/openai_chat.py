@@ -45,6 +45,52 @@ def _image_parts(value: Any) -> list[dict[str, Any]]:
     return images
 
 
+_RETRYABLE_CHAT_ERROR_MARKERS = (
+    "rate_limit",
+    "overloaded",
+    "server_error",
+    "internal_error",
+    "api_error",
+    "timeout",
+    "temporar",
+    "unavailable",
+)
+
+
+def _chat_error_is_retryable(error: Any, event: dict[str, Any]) -> bool:
+    """Classify a Chat Completions SSE error payload like Responses does.
+
+    HTTP 429/5xx responses are already retryable; error *events* delivered
+    inside a 200 SSE stream must follow the same policy.  An explicit
+    ``retryable`` flag always wins so gateways can override the heuristic.
+    """
+
+    nested = error if isinstance(error, dict) else {}
+    explicit = nested.get("retryable")
+    if explicit is None:
+        explicit = event.get("retryable")
+    if isinstance(explicit, bool):
+        return explicit
+    status = nested.get("status")
+    if status is None:
+        status = event.get("status")
+    if (
+        isinstance(status, int)
+        and not isinstance(status, bool)
+        and (status == 429 or status >= 500)
+    ):
+        return True
+    code = nested.get("code")
+    if code is None:
+        code = event.get("code")
+    error_type = nested.get("type")
+    if error_type is None:
+        error_type = event.get("error_type")
+    error_text = error.strip() if isinstance(error, str) else ""
+    marker_text = f"{code or ''} {error_type or ''} {error_text}".lower()
+    return any(marker in marker_text for marker in _RETRYABLE_CHAT_ERROR_MARKERS)
+
+
 class OpenAIChatProvider:
     """OpenAI Chat Completions adapter.
 
@@ -155,6 +201,7 @@ class OpenAIChatProvider:
             body["tools"] = render_openai(request.tool_ir, request.model) + list(request.server_tools or [])
         elif request.tools or request.server_tools:
             body["tools"] = list(request.tools or []) + list(request.server_tools or [])
+        if body.get("tools"):
             body["tool_choice"] = request.tool_choice or "auto"
         if self.extra_body:
             body.update(self.extra_body)
@@ -210,7 +257,10 @@ class OpenAIChatProvider:
                     if isinstance(event, dict) and event.get("error"):
                         error = event["error"]
                         message = error.get("message") if isinstance(error, dict) else str(error)
-                        raise ProviderError(f"provider error: {message}", retryable=False)
+                        raise ProviderError(
+                            f"provider error: {message}",
+                            retryable=_chat_error_is_retryable(error, event),
+                        )
 
                     usage = event.get("usage") if isinstance(event, dict) else None
                     if isinstance(usage, dict):

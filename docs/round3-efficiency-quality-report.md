@@ -587,3 +587,43 @@ python3 scripts/kpi_gate.py ../docs/kpi-baseline.json /tmp/kpi-round3.json --tol
 所有变更未提交 main、未改 UI；每个修复均带确定性 + 随机/属性测试。已知残余：
 skills 文件系统时间戳粒度可能造成同 tick 同尺寸改写缓存陈旧（既有设计），
 `build_diff` 对纯换行差异不显示、list_dir 截断无提示等既有局限本轮未扩大。
+
+## 26. 第二十三轮：六模块并行后续审计（2026-12-22）
+
+6 个读写子代理并行处理互不重叠模块，主代理整合复验 **333 passed in 167.62s**：
+
+1. **store 查询与搜索语义**：`terminal_run_event` 原 `ORDER BY seq DESC` 扫
+   全会话并解析所有终态 payload；现每种终态走 `(session_id,type)` 索引 +
+   `rowid DESC` 找该类型首个匹配，再取四类中 seq 最新者。12000 非终态 + 1
+   终态会话实测命中 17.18ms→0.125ms、未命中 11.31ms→0.060ms（子代理同机）。
+   `search_events` 对 `%`/`_`/`\` 加 `ESCAPE '\'` 转义，修复 `100%` 匹配
+   `100 percent`、`a_b` 匹配 `axb` 的通配符 bug，保留 ASCII 不区分大小写、
+   seq 升序、会话隔离与 limit 截断。
+2. **history 工具安全/边界**：`read_history("trc_*")` 曾把首个 JSON 子串
+   命中当 trace 拥有者，引用该 trace 字符串的旧消息会误命中；现只接受
+   `data.trace_id == identifier`，候选窗口饱和时再做全会话精确回退。
+   `limit="abc"` 不再抛 `ValueError`；缺失/非字符串 `event_id` 明确报错；
+   搜索预览与错误回显压成单行，替换 `\r`、`\t`、ESC、控制区、U+2028/29，
+   防止伪造工具输出行。
+3. **runtime 压缩回放与硬裁剪**：旧标记缺 `replay_after_seq` 时从标记 seq
+   回放而非 0，避免重摘要已压缩历史；显式 0 不再被 `or` 吞掉；
+   `_clip_bounded_envelope` 让历史文本严格不超过 limit，并保留成对
+   untrusted 标记与截断提示，token 估算与发送视图继续一致。
+4. **provider 契约**：OpenAI Chat SSE `error` 事件改按 429/5xx、错误
+   code/type 标记判定可重试，显式 `retryable` 优先；三种适配器在最终有
+   tools（无论来自 `tool_ir` 还是旧 tools）时统一发送 `tool_choice`，
+   Anthropic 映射到标准对象，默认 None 仍不发以保持兼容。
+5. **文件原子写与目录界限**：`write_file`/`edit_file` 改为同目录 O_EXCL 临时
+   文件 + 写/flush/fsync + `os.replace`，失败保留原文件字节、保留普通
+   权限位，特殊节点（FIFO/设备）原地写；`list_dir` 到 1001 行即停止遍历并
+   加截断提示，恰好 1000 行不提示。
+6. **skills 名称反查**：`get_skill(name)` 支持 `list_skills()` 暴露的
+   metadata/frontmatter 名称反查目录（精确列表名优先于同名 slug，保留 slug
+   别名、深拷贝、缓存、隐藏/符号链接排除），修复目录名与技能名不同时
+   `get_skill(listed_name)` 为 None。
+
+每个修复均带确定性 + 随机/属性回归；未跑全量（子代理 provider 全导入测试
+1044 passed 仅作局部证据），未改 UI、未合并 main。残余：`reconcile_sent_queue`
+仍加载全会话 user.message；`search_events` 仍是 O(会话) LIKE 扫描；旧缓存
+时间戳粒度；`build_diff` 纯换行差异不显示；Responses 的 `server_tools`
+静默丢弃；FIFO 原子写回退为原地写属有意取舍。

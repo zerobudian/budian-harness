@@ -1,5 +1,30 @@
 # 长期待办（更新：2026-12-15 晚间 · 最终收口 177d826）
 
+## 2026-12-22 · 第二十三轮 六模块并行后续审计（PR 分支，不合并 main）
+
+6 个读写子代理并行独立模块，全部整合并由主代理复验：
+
+- **store**：`search_events` 对 `%`/`_`/`\` 做 LIKE 转义，查询按字面匹配；
+  `terminal_run_event` 改为四种终态类型各自走 `(session_id,type)` 索引
+  `rowid DESC` 首个命中，稀疏会话（12000 非终态事件）17.18ms→0.125ms。
+- **history 工具**：`trace:trc_*` 只解析 `data.trace_id` 精确拥有者（防引用
+  诱饵误命中）；`limit`/`offset` 非数字/越界不再崩溃并按 schema 截断；
+  `event_id` 类型校验；搜索预览折叠 `\r`/`\t`/ESC/U+2028 等控制字符防伪造行。
+- **runtime/context**：旧 `context.compacted` 标记缺 `replay_after_seq` 时
+  从标记自身 seq 回放（不再回退 0 重摘要历史），显式 0 保留；历史裁剪改用
+  硬边界 `_clip_bounded_envelope`，模型可见内容严格 <= limit 且尽量保留
+  成对 untrusted 标记与截断提示。
+- **providers**：OpenAI Chat SSE error 事件按 429/5xx/错误类型分类可重试
+  （显式 retryable 优先）；Chat/Responses/Anthropic 的 `tool_choice` 不再因
+  `tool_ir` 或旧 tools 分支丢失，Anthropic 映射 auto/none/any/tool。
+- **文件工具**：同目录临时文件 + fsync + `os.replace` 原子写，失败不截断
+  原文件并保留普通权限位（FIFO/设备等特殊节点保持原地写）；`list_dir`
+  1000 行即停并输出明确截断提示，恰好 1000 行不提示。
+- **skills**：`get_skill()` 支持按列表显示名反查实际目录，同时保留目录 slug
+  别名和 fast path；外部目录名与 frontmatter 名不同时也能取到技能。
+- 整合定向测试（6 个新文件 + 关联回归）**333 passed in 167.62s**；追加
+  FIFO 守门后文件相关 **16 passed**；只跑定向、未改 UI、未合并 main。
+
 ## 2026-12-22 · 第二十二轮 五模块并行审计（PR 分支，不合并 main）
 
 5 个读写子代理并行审计独立模块，全部改动已由主代理整合并复跑定向：

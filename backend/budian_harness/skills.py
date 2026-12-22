@@ -682,17 +682,45 @@ class SkillManager:
         return self._load_skill(name, self.skills_dir / name)
 
     def get_skill(self, name: str) -> dict[str, Any] | None:
+        """Fetch by listed name, keeping the directory slug as an alias.
+
+        ``list_skills()`` and ``skill_names()`` expose the metadata/frontmatter
+        name, which can differ from the directory slug for externally managed
+        skills or after a directory rename. Resolve any such listed name back
+        to its actual directory so every listed skill is fetchable, while still
+        accepting a directory slug when it does not shadow a listed name.
+        """
         with self._lock:
             if not isinstance(name, str) or not SLUG_PATTERN.fullmatch(name):
                 return None
+
+            # Fast path: an installed skill normally has slug == listed name.
             directory = self.skills_dir / name
+            direct: dict[str, Any] | None = None
             try:
                 info = os.lstat(directory)
             except OSError:
-                return None
-            if stat.S_ISLNK(info.st_mode) or not stat.S_ISDIR(info.st_mode):
-                return None
-            return self._load_skill(name, directory)
+                info = None
+            if (
+                info is not None
+                and not stat.S_ISLNK(info.st_mode)
+                and stat.S_ISDIR(info.st_mode)
+            ):
+                direct = self._load_skill(name, directory)
+                if direct is not None and direct["name"] == name:
+                    return direct
+
+            # A listed name takes precedence over a directory-slug collision;
+            # otherwise fall back to the direct directory alias below.
+            for directory_name in self._skill_names():
+                if directory_name == name:
+                    continue
+                skill = self._load_skill(
+                    directory_name, self.skills_dir / directory_name
+                )
+                if skill is not None and skill["name"] == name:
+                    return skill
+            return direct
 
     def _load_skill(self, name: str, directory: Path) -> dict[str, Any] | None:
         """Parse one skill, reusing the cached copy while its stamps are unchanged.
