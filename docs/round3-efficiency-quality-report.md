@@ -228,3 +228,37 @@ python3 scripts/kpi_gate.py ../docs/kpi-baseline.json /tmp/kpi-round3.json --tol
 - **全量复验**：`cd backend && python3 -m pytest tests -q -p no:cacheprovider` →
   **1953 passed in 776.50s (0:12:56)，EXIT 0**（上轮 1949 + 4 条新增回归）；
   `compileall`、`git diff --check` 通过；相对 main 无 UI 文件变化，未合并 main。
+
+## 9. 第六轮：空队列只读探测、惰性 session 查询与根代理路径缓存（2026-12-22）
+
+- **SQLite 空队列不再写锁**：`SQLiteSessionQueue.pop_next` 先只读 `SELECT`；
+  无 queued 消息直接返回（运行中每步轮询的常见路径），命中后在
+  `BEGIN IMMEDIATE` 内重新查询并条件更新，保持并发消费者只成功领取一次。
+- **中途队列投递惰性读取 session**：`_deliver_queued_midrun` 先出队；
+  队列为空直接返回 `(model, effort, mode)`，不再每步 `get_session` 与构造
+  workspace；有消息才读取并按既有命令/语言/模式逻辑处理。
+- **agent 根路径去重与只读缓存**：`_agents_root` 复用第一次 `get_session`
+  结果；新增 `_agents_root_id` 缓存仅依赖不可变 parent 链的根 id（已存在会话
+  才缓存，4096 上限），`list_agents`、`_agent_roster`、`_session_family` 等
+  不需要 session 行的调用方不再每步查询 session；需要完整 session 的发送/
+  广播/状态接口仍读取最新行。
+- **已解析工作区 Path 复用**：`_workspace_path(workspace, resolved=True)` 对
+  已解析 `Path` 直接返回，避免每次工具授权重复构造/expanduser；字符串输入
+  与未解析路径保持原语义。
+- **回归**：新增 `backend/tests/test_round6_efficiency.py`（4 条：空队列并发
+  pop 仅一次、空队列投递零 session 查询、agent 根查询/缓存命中次数、resolved
+  workspace Path 复用）。定向验证：队列/队列持久化/运行时代理/审计/模式传播
+  **53 passed in 25.01s**；权限/scopes/安全质量/round2 效率 **60 passed in
+  49.54s**。
+- **确定性实测（HEAD 干净 worktree vs 当前，同脚本交错采样）**：
+  - 10 步脚本运行中 `EventStore.get_session` 调用次数 **36 → 5**（各 3 次采样
+    一致，减少 31 次/run）；
+  - 空队列 `pop_next` 中位耗时：基线 0.0847 / 0.0777 ms，当前
+    0.0139 / 0.0164 ms（另一采样 0.048 ms；proot 存储噪声明显，典型约 5× 少）；
+  - `_workspace_path(ws, resolved=True)` 单次约 **6.2µs → 0.36µs**；
+  - 10-run KPI 均值（3 组交错）skills0 233.03→228.20 ms（约 −2.1%）、
+    skills20 232.51→215.63 ms（约 −7.3%），设备噪声大，仅作观测不作保证；
+    工具 schema 仍为 44 个 / 23,229 B / 5,383 估算 token。
+- **全量复验**：`cd backend && python3 -m pytest tests -q -p no:cacheprovider` →
+  **1957 passed in 770.59s (0:12:50)，EXIT 0**（上轮 1953 + 4 条新增回归）；
+  `compileall`、`git diff --check` 通过；相对 main 无 UI 文件变化，未合并 main。

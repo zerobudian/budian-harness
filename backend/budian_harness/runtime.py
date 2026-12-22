@@ -834,6 +834,9 @@ class Runtime:
         # AGENTS.md 内容快照：按会话工作区缓存，用文件 lstat 指纹（不存在时
         # 用工作区根目录指纹）验证，命中时不重复 resolve/扫描多个大小写变体。
         self._agents_md_cache: dict[str, dict[str, Any]] = {}
+        # Session parent links are immutable after creation; cache only the
+        # derived root id for paths that do not need the session row.
+        self._agent_root_ids: dict[str, str] = {}
         # 子代理本轮是否消费过带 UNTRUSTED 信封的工具输出；用于给回传父代理
         # 的内容做信任分层。不写入事件库，通知父代理后清除。
         self._untrusted_output_sessions: set[str] = set()
@@ -5206,12 +5209,6 @@ class Runtime:
         following steps of this run, not just as event metadata (audit L3).
         """
         queue = self.queues.get(session_id)
-        session = self.store.get_session(session_id)
-        workspace = (
-            Path(str(session.get("workspace"))).expanduser()
-            if session is not None and session.get("workspace")
-            else Path.cwd()
-        )
 
         def publish_status(queue_id: str, status: str, error: str | None = None) -> None:
             data: dict[str, Any] = {"queue_id": queue_id, "status": status}
@@ -5237,6 +5234,12 @@ class Runtime:
                 break
             except MediaError as exc:
                 fail_item(queued, exc)
+        session = self.store.get_session(session_id)
+        workspace = (
+            Path(str(session.get("workspace"))).expanduser()
+            if session is not None and session.get("workspace")
+            else Path.cwd()
+        )
         effective_model = queued.model or model
         effective_effort = queued.effort if queued.effort is not None else effort
         effective_mode = queued.mode or mode
@@ -6121,7 +6124,7 @@ class Runtime:
             family.add(parent)
             current = parent
         try:
-            root, _ = self._agents_root(session_id)
+            root = self._agents_root_id(session_id)
         except Exception:
             root = None
         base = root or session_id
@@ -6154,10 +6157,12 @@ class Runtime:
             return session_id, None
         root_id = session_id
         current_id = session_id
+        current: dict[str, Any] | None = session
         seen: set[str] = set()
         while current_id and current_id not in seen:
             seen.add(current_id)
-            current = self.store.get_session(current_id)
+            if current is None:
+                current = self.store.get_session(current_id)
             if current is None:
                 break
             parent = current.get("parent_session_id")
@@ -6166,14 +6171,26 @@ class Runtime:
                 break
             root_id = parent
             current_id = parent
+            current = None
         return root_id, session
+
+    def _agents_root_id(self, session_id: str) -> str:
+        cached = self._agent_root_ids.get(session_id)
+        if cached is not None:
+            return cached
+        root_id, session = self._agents_root(session_id)
+        if session is not None:
+            if len(self._agent_root_ids) >= 4096:
+                self._agent_root_ids.clear()
+            self._agent_root_ids[session_id] = root_id
+        return root_id
 
     def _agent_roster(self, session_id: str, descriptions: dict[str, str]) -> list[dict[str, Any]]:
         """Use the same live membership as list_agents and the original spawn descriptions."""
         agents = self.list_agents(session_id)
         missing = {agent["agent_id"] for agent in agents if agent["agent_id"] not in descriptions}
         if missing:
-            root_id, _ = self._agents_root(session_id)
+            root_id = self._agents_root_id(session_id)
             # Session titles are not descriptions. Cache immutable spawn metadata for this run.
             descriptions.update(dict.fromkeys(missing, ""))
             for event in reversed(self.store.events_of_type(root_id, "agent.spawned")):
@@ -6380,7 +6397,7 @@ class Runtime:
         return None
 
     def list_agents(self, session_id: str) -> list[dict[str, Any]]:
-        root_id, _ = self._agents_root(session_id)
+        root_id = self._agents_root_id(session_id)
         agents = []
         for child in self.store.list_children(root_id):
             if child.get("agent_status") not in {"running", "idle"}:

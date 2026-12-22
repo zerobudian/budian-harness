@@ -100,6 +100,10 @@ def _exact_args_scope(tool: str, arguments: Any, arg_hash: str) -> RememberScope
 def _workspace_path(workspace: Any, resolved: bool = False) -> Path:
     if workspace is None or (isinstance(workspace, str) and not workspace.strip()):
         return Path.cwd().resolve()
+    if resolved and isinstance(workspace, Path):
+        # Runtime already validated/resolved the workspace; avoid rebuilding and
+        # expanduser() on the same Path at every tool authorization.
+        return workspace
     try:
         raw = Path(workspace).expanduser()
         return raw if resolved else raw.resolve()

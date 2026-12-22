@@ -1,5 +1,23 @@
 # 长期待办（更新：2026-12-15 晚间 · 最终收口 177d826）
 
+## 2026-12-22 · 第六轮效率优化（同一 PR 分支，不合并 main）
+
+- **空队列只读探测**：SQLite `pop_next` 先只读查询，无消息时不再开启
+  `BEGIN IMMEDIATE` 写事务；命中后在写锁内复核并条件更新，并发只领取一次。
+- **惰性 session 与 agent 根路径缓存**：`_deliver_queued_midrun` 空队列时不再
+  查询 session；`_agents_root` 复用首次查询；`_agents_root_id` 缓存不可变根 id
+  供 `list_agents`/`_agent_roster`/`_session_family` 使用；已解析 workspace
+  `Path` 在 `_workspace_path(resolved=True)` 直接复用。
+- **实测**：10 步脚本 `get_session` 调用 **36→5**（3 次一致）；空队列
+  `pop_next` 中位典型约 0.08ms→0.014–0.048ms；`_workspace_path(resolved=True)`
+  约 6.2µs→0.36µs。10-run KPI 均值 skills0 约 −2.1%、skills20 约 −7.3%，
+  设备噪声大仅作观测；schema 不变。
+- **验证**：定向 53 + 60 passed；新增 `test_round6_efficiency.py`（4 条）；
+  全量 `python3 -m pytest tests -q -p no:cacheprovider` → **1957 passed in
+  770.59s (0:12:50)，EXIT 0**（上轮 1953 + 4 条新增）；`compileall`、
+  `git diff --check` 通过；无 UI 文件变动，未合并 main。
+- 详见 `docs/round3-efficiency-quality-report.md` 第 9 节。
+
 ## 2026-12-22 · 第五轮效率优化（同一 PR 分支，不合并 main）
 
 - **系统提示按 run 冻结复用**：同一 run 后续工具步不再重复 stat AGENTS.md / 读取
