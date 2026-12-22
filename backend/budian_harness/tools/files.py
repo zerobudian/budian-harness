@@ -77,6 +77,54 @@ def _preferred_newline(raw: str, start: int, end: int) -> str:
     return "\n"
 
 
+def _replace_text_once_or_all(
+    raw: str,
+    needle: str,
+    replacement: str,
+    replace_all: bool,
+) -> tuple[str | None, int, str | None]:
+    """Replace normalized ``needle`` occurrences in evolving raw text.
+
+    Returns ``(new_raw, replaced_count, error)``. Untouched bytes and local
+    line endings stay exact; replacement-only normalization is local.  The
+    helper never writes to disk, so callers can apply a batch in memory and
+    persist only after every replacement succeeds.
+    """
+
+    needle_norm, _ = _normalized_newlines_with_index(needle)
+    replacement_norm, _ = _normalized_newlines_with_index(replacement)
+    old_norm, raw_boundaries = _normalized_newlines_with_index(raw)
+    matches: list[int] = []
+    search_from = 0
+    while True:
+        found = old_norm.find(needle_norm, search_from)
+        if found < 0:
+            break
+        matches.append(found)
+        search_from = found + max(1, len(needle_norm))
+    count = len(matches)
+    if count == 0:
+        return None, 0, "没有找到 old_string"
+    if count > 1 and not replace_all:
+        return (
+            None,
+            count,
+            f"old_string 出现了 {count} 次；请提供更精确的上下文，或设置 replace_all=true",
+        )
+    selected = matches if replace_all else matches[:1]
+    raw_parts: list[str] = []
+    raw_cursor = 0
+    for found in selected:
+        raw_start = raw_boundaries[found]
+        raw_end = raw_boundaries[found + len(needle_norm)]
+        raw_parts.append(raw[raw_cursor:raw_start])
+        newline = _preferred_newline(raw, raw_start, raw_end)
+        raw_parts.append(replacement_norm.replace("\n", newline))
+        raw_cursor = raw_end
+    raw_parts.append(raw[raw_cursor:])
+    return "".join(raw_parts), len(selected), None
+
+
 def _denied_path(
     ctx: ToolContext,
     path: Path,
@@ -789,16 +837,35 @@ class WriteFileTool:
 class EditFileTool:
     spec = ToolSpec(
         name="edit_file",
-        description="精确字符串替换；old_string 须唯一。返回 +/− 行数。",
+        description=(
+            "精确字符串替换；old_string 须唯一。edits 可按顺序原子应用多条替换，"
+            "任一条失败则文件不变。返回 +/− 行数。"
+        ),
         parameters={
             "type": "object",
             "properties": {
                 "path": {"type": "string", "description": "文件路径"},
-                "old_string": {"type": "string", "description": "要替换的原文"},
-                "new_string": {"type": "string", "description": "替换后文本"},
-                "replace_all": {"type": "boolean", "description": "替换全部匹配，默认 false"},
+                "old_string": {"type": "string", "description": "要替换的原文（单次模式）"},
+                "new_string": {"type": "string", "description": "替换后文本（单次模式）"},
+                "replace_all": {"type": "boolean", "description": "单次模式替换全部匹配，默认 false"},
+                "edits": {
+                    "type": "array",
+                    "minItems": 1,
+                    "maxItems": 50,
+                    "description": "批量替换（与 old_string/new_string 二选一）；顺序应用，任一失败不改文件",
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "old_string": {"type": "string"},
+                            "new_string": {"type": "string"},
+                            "replace_all": {"type": "boolean"},
+                        },
+                        "required": ["old_string", "new_string"],
+                        "additionalProperties": False,
+                    },
+                },
             },
-            "required": ["path", "old_string", "new_string"],
+            "required": ["path"],
         },
         sensitive=True,
     )
@@ -820,73 +887,113 @@ class EditFileTool:
             )
         except OSError as exc:
             return ToolResult(f"无法读取文件：{path}（{exc}）", is_error=True)
-        if "old_string" not in args or "new_string" not in args:
-            return ToolResult("必须提供 old_string 和 new_string。", is_error=True)
-        needle = args["old_string"]
-        replacement = args["new_string"]
-        if not isinstance(needle, str) or not isinstance(replacement, str):
-            return ToolResult("old_string 和 new_string 必须是字符串。", is_error=True)
-        if not needle:
-            return ToolResult("old_string 不能为空，文件未修改。", is_error=True)
-        replace_all = args.get("replace_all", False)
-        if not isinstance(replace_all, bool):
-            return ToolResult("replace_all 必须是布尔值。", is_error=True)
-        # Match against logical LF text for LF / CRLF / CR-only / mixed-EOL
-        # files, but splice replacements into the original raw string so
-        # untouched lines keep their exact bytes and line endings.
-        needle_norm, _ = _normalized_newlines_with_index(needle)
-        replacement_norm, _ = _normalized_newlines_with_index(replacement)
-        old_norm, raw_boundaries = _normalized_newlines_with_index(old)
-        matches: list[int] = []
-        search_from = 0
-        while True:
-            found = old_norm.find(needle_norm, search_from)
-            if found < 0:
-                break
-            matches.append(found)
-            search_from = found + max(1, len(needle_norm))
-        count = len(matches)
-        if count == 0:
-            return ToolResult("没有找到 old_string，文件未修改。", is_error=True)
-        if count > 1 and not replace_all:
+        has_edits = "edits" in args
+        has_legacy = "old_string" in args or "new_string" in args
+        if has_edits and has_legacy:
             return ToolResult(
-                f"old_string 出现了 {count} 次；请提供更精确的上下文，或设置 replace_all=true。",
+                "edits 不能与 old_string/new_string 同时提供，文件未修改。",
                 is_error=True,
             )
-        selected = matches if replace_all else matches[:1]
-        raw_parts: list[str] = []
-        normalized_parts: list[str] = []
-        raw_cursor = 0
-        norm_cursor = 0
-        for found in selected:
-            raw_start = raw_boundaries[found]
-            raw_end = raw_boundaries[found + len(needle_norm)]
-            raw_parts.append(old[raw_cursor:raw_start])
-            normalized_parts.append(old_norm[norm_cursor:found])
-            newline = _preferred_newline(old, raw_start, raw_end)
-            raw_parts.append(replacement_norm.replace("\n", newline))
-            normalized_parts.append(replacement_norm)
-            raw_cursor = raw_end
-            norm_cursor = found + len(needle_norm)
-        raw_parts.append(old[raw_cursor:])
-        normalized_parts.append(old_norm[norm_cursor:])
-        new_raw = "".join(raw_parts)
-        new_norm = "".join(normalized_parts)
+        batch_edits: list[dict[str, Any]] = []
+        if has_edits:
+            raw_edits = args["edits"]
+            if not isinstance(raw_edits, list):
+                return ToolResult("edits 必须是数组，文件未修改。", is_error=True)
+            if not raw_edits or len(raw_edits) > 50:
+                return ToolResult("edits 必须包含 1 到 50 条替换，文件未修改。", is_error=True)
+            allowed = {"old_string", "new_string", "replace_all"}
+            for position, item in enumerate(raw_edits, 1):
+                if not isinstance(item, dict):
+                    return ToolResult(
+                        f"edits 第 {position} 条必须是对象，文件未修改。",
+                        is_error=True,
+                    )
+                unknown = sorted(set(item) - allowed)
+                if unknown:
+                    return ToolResult(
+                        f"edits 第 {position} 条包含未知字段：{', '.join(unknown)}，文件未修改。",
+                        is_error=True,
+                    )
+                needle = item.get("old_string")
+                replacement = item.get("new_string")
+                if not isinstance(needle, str) or not isinstance(replacement, str):
+                    return ToolResult(
+                        f"edits 第 {position} 条必须有字符串 old_string 和 new_string，文件未修改。",
+                        is_error=True,
+                    )
+                if not needle:
+                    return ToolResult(
+                        f"edits 第 {position} 条 old_string 不能为空，文件未修改。",
+                        is_error=True,
+                    )
+                replace_all = item.get("replace_all", False)
+                if not isinstance(replace_all, bool):
+                    return ToolResult(
+                        f"edits 第 {position} 条 replace_all 必须是布尔值，文件未修改。",
+                        is_error=True,
+                    )
+                batch_edits.append({
+                    "old_string": needle,
+                    "new_string": replacement,
+                    "replace_all": replace_all,
+                })
+        else:
+            if "old_string" not in args or "new_string" not in args:
+                return ToolResult("必须提供 old_string 和 new_string。", is_error=True)
+            needle = args["old_string"]
+            replacement = args["new_string"]
+            if not isinstance(needle, str) or not isinstance(replacement, str):
+                return ToolResult("old_string 和 new_string 必须是字符串。", is_error=True)
+            if not needle:
+                return ToolResult("old_string 不能为空，文件未修改。", is_error=True)
+            replace_all = args.get("replace_all", False)
+            if not isinstance(replace_all, bool):
+                return ToolResult("replace_all 必须是布尔值。", is_error=True)
+            batch_edits = [{
+                "old_string": needle,
+                "new_string": replacement,
+                "replace_all": replace_all,
+            }]
+        # Match against logical LF text for LF / CRLF / CR-only / mixed-EOL
+        # files, but splice replacements into the evolving raw string so
+        # untouched lines keep their exact bytes and line endings.  Every
+        # batch replacement happens in memory before the single disk write.
+        new_raw = old
+        for position, edit in enumerate(batch_edits, 1):
+            new_raw, _replaced, error = _replace_text_once_or_all(
+                new_raw,
+                edit["old_string"],
+                edit["new_string"],
+                edit["replace_all"],
+            )
+            if error is not None:
+                if has_edits:
+                    return ToolResult(
+                        f"第 {position} 条编辑失败：{error}；文件未修改。",
+                        is_error=True,
+                    )
+                suffix = "，文件未修改。" if error == "没有找到 old_string" else "。"
+                return ToolResult(error + suffix, is_error=True)
+        old_norm, _ = _normalized_newlines_with_index(old)
+        new_norm, _ = _normalized_newlines_with_index(new_raw)
         path.write_bytes(new_raw.encode("utf-8"))
         rel = _safe_rel(ctx, path)
         plus, minus, patch = build_diff(old_norm, new_norm, rel)
+        change: dict[str, Any] = {
+            "path": rel,
+            "absolute_path": str(path),
+            "operation": "edit",
+            "plus": plus,
+            "minus": minus,
+            "patch": patch,
+        }
+        if has_edits:
+            change["edits"] = len(batch_edits)
         return ToolResult(
-            f"已修改 {rel}（+{plus} −{minus}）",
-            data={
-                "file_change": {
-                    "path": rel,
-                    "absolute_path": str(path),
-                    "operation": "edit",
-                    "plus": plus,
-                    "minus": minus,
-                    "patch": patch,
-                }
-            },
+            f"已修改 {rel}（{len(batch_edits)} 条编辑，+{plus} −{minus}）"
+            if has_edits
+            else f"已修改 {rel}（+{plus} −{minus}）",
+            data={"file_change": change},
         )
 
 

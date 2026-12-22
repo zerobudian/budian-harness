@@ -114,7 +114,7 @@ sh scripts/test.sh -k goal       # 追加参数透传给 pytest
 | `read_file` / `list_dir` | 读取文本（带行号、分页）、列目录 |
 | `grep` / `glob` | 只读正则逐行搜索（可加 `include` glob 过滤）与 glob 模式查找文件/目录；支持 `**`，跳过 `.git`/`node_modules`/`.venv` 等，不跟随符号链接，不泄漏数据目录 |
 | `read_image` | 读取本地图片（PNG/JPEG/GIF/WebP，≤10 MB）并附加到下一轮模型上下文 |
-| `write_file` / `edit_file` | 写入/精确替换；返回 `+N −M` 与 unified diff，推送 `file.changed` |
+| `write_file` / `edit_file` | 写入/精确替换；`edit_file` 支持 `edits` 顺序原子批量替换（任一校验/匹配失败不改文件，兼容原单次参数）；返回 `+N −M` 与 unified diff，推送 `file.changed` |
 | `shell` | 前台命令，超时/退出码/输出，最长 900s |
 | `shell_start` / `shell_read` / `shell_stop` | 后台 Shell、增量读取、停止 |
 | `wait` | 最长 15 分钟 |

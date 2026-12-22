@@ -17,8 +17,10 @@ def test_tool_schema_budget_and_descriptions():
         assert function["name"]
         assert str(function.get("description") or "").strip()
     encoded = json.dumps(specs, ensure_ascii=False)
-    assert len(encoded.encode("utf-8")) <= 21_800
-    assert estimate_tokens(encoded) <= 5_100
+    # Round 9 adds the optional atomic batch-edit schema (+493 B / +113 tokens)
+    # as a deliberate capability investment; keep the budget tight to the new size.
+    assert len(encoded.encode("utf-8")) <= 22_300
+    assert estimate_tokens(encoded) <= 5_220
 
 
 def test_latest_events_matches_individual_queries(tmp_path: Path):

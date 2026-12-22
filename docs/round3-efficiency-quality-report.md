@@ -332,3 +332,33 @@ python3 scripts/kpi_gate.py ../docs/kpi-baseline.json /tmp/kpi-round3.json --tol
   变化均通过。
 - **全量复验**：`cd backend && python3 -m pytest tests -q -p no:cacheprovider` →
   **1960 passed in 936.98s (0:15:36)，EXIT 0**（上轮 1959 + 1 条新增回归）。
+
+## 12. 第九轮：`edit_file` 原子批量编辑能力（2026-12-22）
+
+- **方向修正**：用户明确要求“不要为了省而省，要有能力提升”。本轮不再以压缩
+  固定文案为目标，而是增强工程编辑能力：多位置修改可在一次工具调用内完成，
+  避免多次读写/模型往返与中途留下半成品。
+- **能力设计**：`edit_file` 保留原 `old_string`/`new_string`/`replace_all`
+  单次模式完全兼容；新增可选 `edits` 数组（1–50 条对象，每条含
+  `old_string`/`new_string`/可选 `replace_all`，禁止未知字段），与单次字段
+  互斥。批量替换按顺序作用于演化中的文本（前一条结果参与后一条匹配），全部
+  在内存完成后才 `write_bytes` 一次；任一类型/空串/未知字段/模式冲突/找不到/
+  歧义匹配失败都在写盘前返回“第 N 条编辑失败…文件未修改”，原字节不变。
+  沿用 LF 归一匹配、原始字节切片与局部换行恢复，未触及字节保持 LF/CRLF/
+  CR-only/混合换行原样；统一返回一次总 `+N −M`、unified diff 与 `file_change`
+  （批量附加 `edits` 数量）。边界：不承诺磁盘 I/O 故障下的原子 rename，
+  本轮保证的是校验/匹配失败的全有或全无与单次落盘。
+- **工具 schema（固定成本如实增加）**：44 工具仍 44 个，schema
+  **21,703→22,196 UTF-8 B（+493，+2.27%）**，估算 token
+  **5,072→5,185（+113，+2.23%）**；这是主动能力投入，不宣称节省 token。
+  `test_round7_efficiency.py` 阈值显式更新为 22,300 B / 5,220 token 并注释
+  增长来源。
+- **回归**：新增 `backend/tests/test_round9_capability.py`（5 条）：schema
+  可选扩展与旧字段兼容；顺序 + `replace_all` 批量结果/单 diff/`edits=3`；
+  首条成功后缺失/歧义第二条失败仍字节不变；CRLF 批量替换保持换行与统计；
+  非法形状/类型/长度/未知字段/双模式冲突全部拒绝不写盘。定向（新测试 +
+  `test_tools.py` + `test_round3_security_quality.py` + `test_phase2b_files.py` +
+  `test_round7_efficiency.py`）**28 passed in 7.30s**。
+- **全量复验**：`cd backend && python3 -m pytest tests -q -p no:cacheprovider` →
+  **1965 passed in 791.55s (0:13:11)，EXIT 0**（上轮 1960 + 5 条新增回归）；
+  `compileall`、`git diff --check`、相对 main 无 UI 文件变化均通过。

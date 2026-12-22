@@ -1,5 +1,24 @@
 # 长期待办（更新：2026-12-15 晚间 · 最终收口 177d826）
 
+## 2026-12-22 · 第九轮 `edit_file` 原子批量编辑能力（同一 PR 分支，不合并 main）
+
+- **能力**：`edit_file` 新增可选 `edits`（1–50 条）顺序批量替换；每条按当前
+  演化文本精确匹配（可 `replace_all`），全部在内存完成后一次写盘；任一校验或
+  匹配失败返回第几条失败原因且文件字节完全不变；保留原单次参数、错误文本、
+  返回与 `file_change` 结构（批量附加 `edits` 数量），CRLF/CR-only/混合换行
+  的未触及字节保持原样。此举回应“不要为了省而省，要有能力提升”。
+- **固定成本（如实）**：44 工具 schema **21,703→22,196 B（+493，+2.27%）**，
+  估算 token **5,072→5,185（+113，+2.23%）**；这是主动能力投入，不宣称 token
+  节省。`tests/test_round7_efficiency.py` 预算阈值据此显式更新为 22,300 B /
+  5,220 token。
+- **验证**：新增 `backend/tests/test_round9_capability.py`（5 条：schema 可选
+  扩展、顺序+replace_all+单 diff、缺失/歧义原子回滚、CRLF 字节保持、非法输入/
+  模式冲突拒绝）；定向 28 passed；全量 `python3 -m pytest tests -q -p no:cacheprovider`
+  → **1965 passed in 791.55s (0:13:11)，EXIT 0**（上轮 1960 + 5 条新增）；
+  `compileall`、`git diff --check`、无 UI 文件变化、未合并 main。
+- 详见 `docs/round3-efficiency-quality-report.md` 第 12 节与
+  `docs/token-budget.md` 第九轮。
+
 ## 2026-12-22 · 第八轮固定 guidance 提示去重（同一 PR 分支，不合并 main）
 
 - **固定 guidance 压缩**：`prompt_guidance.py` 去重并紧句 6 个非逐字块与 7 档
