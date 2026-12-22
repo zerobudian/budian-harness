@@ -413,3 +413,19 @@ python3 scripts/kpi_gate.py ../docs/kpi-baseline.json /tmp/kpi-round3.json --tol
   输入不变量（长度上界、回读指针、截断标记、shell 行为）与当前轮/历史
   一致性；相关定向 **77 passed in 27.29s**；全量补跑 **1974 passed in
   1051.86s (0:17:31)，EXIT 0**。
+
+## 16. 第十三轮：历史重建快路径（2026-12-22）
+
+- **重复修复消除**：`_provider_history` 返回前已调用
+  `repair_tool_call_pairs`；`_history_messages` 二次调用的全量扫描删去，
+  仅在压缩/摘要直读 `provider_messages_since` 的分支保留修复。孤立的
+  tool_call 仍得到固定占位结果，不破坏缺口修复契约。
+- **映射复制消除**：`_message_from_history` 增加 content 参数，直接以当前
+  投影内容构造 `Message`，避免每条历史 `{**item, "content": content}` 的
+  字典复制；`tool_output_limit` 从循环内提到循环外。
+- **本地合成基准**（630 条消息、30 次追加事件，单机同脚本对比）：单步历史
+  重建均值 **9.6ms→约 3.0ms（约 −69%）**，冷启动 **77.8ms→约 48ms**；
+  不含模型网络耗时，不宣称端到端 100 倍。
+- **验证**：新增 `test_round13_history_speed.py`（单次修复计数、孤立配对
+  占位、缓存不重复、300 组属性等价）；相关定向 **38 passed in 49.89s**；
+  全量待补跑。未改 UI，未合并 main。

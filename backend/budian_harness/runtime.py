@@ -707,7 +707,10 @@ def build_context_reminder(
     )
 
 
-def _message_from_history(item: dict[str, Any]) -> Message | None:
+def _message_from_history(
+    item: dict[str, Any],
+    content: str | list[dict[str, Any]] | None = None,
+) -> Message | None:
     role = item.get("role")
     if role not in {"user", "assistant", "tool"}:
         return None
@@ -715,7 +718,7 @@ def _message_from_history(item: dict[str, Any]) -> Message | None:
     provider_state = item.get("provider_state")
     return Message(
         role=role,
-        content=item.get("content") or "",
+        content=(item.get("content") or "") if content is None else content,
         tool_calls=item.get("tool_calls"),
         tool_call_id=item.get("tool_call_id"),
         # DeepSeek 工具循环要求：历史 assistant 轮完整回传 reasoning_content。
@@ -1667,6 +1670,7 @@ class Runtime:
             else:
                 triggered = before_tokens >= self.settings.compact_threshold * limit
         history: list[dict[str, Any]] | None = None
+        history_already_repaired = False
         if triggered:
             raw_events = self.store.all_events(session_id)
             events = [event for event in raw_events if event.get("type") != "context.compacted"]
@@ -1750,17 +1754,23 @@ class Runtime:
                     )
             else:
                 history = self._provider_history(session_id)
+                history_already_repaired = True
         # 压缩投影是直接从事件重建的，会绕过 provider_messages 的配对修复；
         # 这里统一再补一次，确保任何历史都满足 tool_calls→tool 结果的约束。
+        # `_provider_history` 已内部修复，跳过二次全量扫描（长会话每次
+        # 新增事件都重建历史，重复扫描是纯开销）。
         # 历史 reminder 保持 append-only：旧提醒不删除，最后一条为权威；
         # 压缩/重建时由 provider 历史重建自然清理旧提醒，避免每次状态更新
         # 都从旧提醒位置截断前缀缓存。
-        history = repair_tool_call_pairs(history)
+        if not history_already_repaired:
+            history = repair_tool_call_pairs(history)
         messages: list[Message] = []
+        clip_limit = int(self.settings.tool_output_limit)
         for item in history:
+            role = item.get("role")
             content: str | list[dict[str, Any]] = item.get("content") or ""
             images = item.get("images")
-            if item.get("role") == "user" and isinstance(images, list) and images:
+            if role == "user" and isinstance(images, list) and images:
                 parts: list[dict[str, Any]] = [{"type": "text", "text": str(content)}]
                 for path in images:
                     try:
@@ -1771,17 +1781,16 @@ class Runtime:
             # 历史回放也要守输出上限：审计实测一个 1MB 工具结果会在之后每次请求里
             # 重复带上（≈250k tokens），直接把上下文顶爆；这里按 tool_output_limit
             # 截断并保留可回读事件的提示（用户消息原文不动，符合 PRD 永久保留要求）。
-            if item.get("role") == "tool" and isinstance(content, str):
+            if role == "tool" and isinstance(content, str):
                 # 注意：这里不能再叫 limit —— 上面那个 limit 是模型上下文窗口，
                 # 会被写进缓存键。早期写成了同名变量，导致缓存键恒等于
                 # tool_output_limit（默认 50000），上下文窗口改动根本进不了键。
-                clip_limit = int(self.settings.tool_output_limit)
                 if clip_limit > 0 and len(content) > clip_limit:
                     content = clip_preserving_envelope(
                         content, clip_limit,
                         "[truncated in history; the full record is in the event log]",
                     )
-            message = _message_from_history({**item, "content": content})
+            message = _message_from_history(item, content)
             if message is not None:
                 messages.append(message)
         self._history_cache[session_id] = {

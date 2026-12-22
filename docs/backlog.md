@@ -1,5 +1,20 @@
 # 长期待办（更新：2026-12-15 晚间 · 最终收口 177d826）
 
+## 2026-12-22 · 第十三轮 历史重建快路径（PR 分支，不合并 main）
+
+- **去重**：`_provider_history` 已做 `repair_tool_call_pairs`，`_history_messages`
+  此前又全量扫描一次。现记录已修复状态并跳过第二次扫描，孤立 tool_call 仍
+  正确补 `[interrupted: no tool result was recorded]`；压缩/摘要分支保持修复。
+- **减少复制**：`_message_from_history` 支持直接传 content，历史映射循环不再对
+  每条消息 `{**item, "content": content}` 复制整字典；`tool_output_limit`
+  提到循环外只读一次。
+- **本地合成基准**（300 对 user/assistant、630 条消息、每次追加 1 条事件
+  后重建，本机单进程）：单步重建平均 **9.6ms→约 3.0ms（约 −69%）**，冷启动
+  **77.8ms→约 48ms**；仅代表此合成负载，不代表供应商/真实端到端延迟。
+- **回归**：新增 `test_round13_history_speed.py`（单次修复调用计数 + 孤立配对
+  仍补齐 + 300 组 content 覆盖等价性属性）；相关定向 **38 passed in 49.89s**；
+  全量待补跑。
+
 ## 2026-12-22 · 第十二轮 通用工具模型视图与属性不变量（PR 分支，不合并 main）
 
 - **实现**：非外置的通用工具结果 >4,000 字符时，当前轮与跨轮投影统一使用
