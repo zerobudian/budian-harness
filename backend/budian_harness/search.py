@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any
+from urllib.parse import urlsplit
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
     import httpx
@@ -57,7 +58,10 @@ class SearchClient:
                     f"search API returned HTTP {response.status_code}: "
                     f"{response.text[:500]}"
                 )
-            payload = response.json()
+            try:
+                payload = response.json()
+            except (ValueError, UnicodeError) as exc:
+                raise SearchError("search API returned invalid JSON") from exc
             if not isinstance(payload, dict):
                 raise SearchError("search API returned a non-object payload")
             return payload
@@ -87,9 +91,24 @@ class SearchClient:
         })
 
     async def fetch(self, url: str) -> dict[str, Any]:
+        if not isinstance(url, str):
+            raise SearchError("url must be a string")
         url = url.strip()
-        if not url.startswith(("http://", "https://")):
+        if not url:
             raise SearchError("url must be http(s)")
         if len(url) > 8192:
             raise SearchError("url must be at most 8192 characters")
+        if any(char.isspace() or ord(char) < 0x20 or ord(char) == 0x7F for char in url):
+            raise SearchError("url contains invalid characters")
+        try:
+            parsed = urlsplit(url)
+            _ = parsed.port  # validates malformed/out-of-range ports eagerly
+        except ValueError as exc:
+            raise SearchError("url is invalid") from exc
+        if parsed.scheme.lower() not in {"http", "https"}:
+            raise SearchError("url must be http(s)")
+        if not parsed.hostname:
+            raise SearchError("url must include a host")
+        if parsed.username is not None or parsed.password is not None:
+            raise SearchError("url must not include credentials")
         return await self._post("/v1/tools/fetch", {"url": url})

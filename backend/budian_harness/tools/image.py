@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from ..media import MediaError, guess_mime
+from ..media import DEFAULT_MAX_IMAGE_BYTES, MediaError, inspect_image_file
 from .base import ToolContext, ToolResult, ToolSpec
 from .files import _denied_path, _resolve
 
@@ -27,17 +27,14 @@ class ReadImageTool:
         if not path.is_file():
             return ToolResult(f"图片不存在：{path}", is_error=True)
         try:
-            mime = guess_mime(path)
+            info = inspect_image_file(path, max_bytes=DEFAULT_MAX_IMAGE_BYTES)
         except MediaError as exc:
             return ToolResult(f"不是受支持的图片：{exc}", is_error=True)
-        size = path.stat().st_size
-        if size > 10_000_000:
-            return ToolResult("图片超过 10MB 上限。", is_error=True)
         try:
             rel = str(path.relative_to(ctx.workspace.resolve()))
         except ValueError:
             rel = str(path)
         return ToolResult(
-            f"图片 {rel}（{mime}，{size} bytes）已附加到下一轮上下文。",
-            data={"image_path": str(path), "mime": mime, "bytes": size},
+            f"图片 {rel}（{info.mime}，{info.size} bytes）已附加到下一轮上下文。",
+            data={"image_path": str(path), "mime": info.mime, "bytes": info.size},
         )

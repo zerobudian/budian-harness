@@ -21,7 +21,7 @@ import json
 from dataclasses import dataclass, field
 from typing import Any, Iterable
 
-from .tool_schema import for_model
+from .tool_schema import for_model, object_root, projection_family
 
 # ``xml.sax.saxutils`` pulls in ``urllib.request`` (~300 ms cold) just for
 # escape(); this table is byte-identical to its default (only ``&``, ``<`` and
@@ -53,19 +53,7 @@ def normalize_schema(schema: Any) -> dict[str, Any]:
     ``properties`` map (OpenCode calls this "object root"). Normalizing once in
     the IR keeps every renderer and every provider happy.
     """
-    if not isinstance(schema, dict):
-        return {"type": "object", "properties": {}}
-    normal = dict(schema)
-    if "type" not in normal:
-        normal = {"type": "object", **normal}
-    elif normal.get("type") != "object":
-        # A non-object root cannot be a tool argument object; force it.
-        normal["type"] = "object"
-    if "properties" not in normal:
-        normal["properties"] = {}
-    if not isinstance(normal["properties"], dict):
-        normal["properties"] = {}
-    return normal
+    return object_root(schema)
 
 
 @dataclass(slots=True)
@@ -85,10 +73,33 @@ class ToolIR:
         """Return a copy whose schema is projected for ``model`` (Gemini/Moonshot)."""
         if not model and sanitizer is None:
             return self
+        family = projection_family(model, sanitizer)
+        if family is None:
+            return ToolIR(
+                name=self.name,
+                description=self.description,
+                parameters=self.parameters,
+                read_only=self.read_only,
+                sensitive=self.sensitive,
+                strict=self.strict,
+            )
+        parameters = for_model(self.parameters, model, sanitizer=sanitizer)
+        if family == "moonshot":
+            # Moonshot requires ``$ref`` to carry no siblings. Re-running
+            # normalize_schema on the projected schema would add
+            # ``type``/``properties`` back next to a root ``$ref``.
+            projected = object.__new__(ToolIR)
+            projected.name = self.name
+            projected.description = self.description
+            projected.parameters = parameters
+            projected.read_only = self.read_only
+            projected.sensitive = self.sensitive
+            projected.strict = self.strict
+            return projected
         return ToolIR(
             name=self.name,
             description=self.description,
-            parameters=for_model(self.parameters, model, sanitizer=sanitizer),
+            parameters=parameters,
             read_only=self.read_only,
             sensitive=self.sensitive,
             strict=self.strict,
@@ -135,11 +146,16 @@ class ToolIR:
 def from_spec(spec: Any) -> ToolIR:
     """Build IR from a tool spec object (``ToolSpec``) or an OpenAI dict."""
     if isinstance(spec, dict):
-        function = spec.get("function") or {}
+        function = spec.get("function")
+        if not isinstance(function, dict):
+            # Accept both Chat Completions (``{"function": {...}}``) and
+            # Responses flat function objects.
+            function = spec
         return ToolIR(
             name=str(function.get("name") or ""),
             description=str(function.get("description") or ""),
             parameters=function.get("parameters") or {"type": "object", "properties": {}},
+            strict=bool(function.get("strict", False)),
         )
     return ToolIR(
         name=str(spec.name),
@@ -147,20 +163,45 @@ def from_spec(spec: Any) -> ToolIR:
         parameters=dict(spec.parameters or {"type": "object", "properties": {}}),
         read_only=bool(getattr(spec, "read_only", False)),
         sensitive=bool(getattr(spec, "sensitive", False)),
+        strict=bool(getattr(spec, "strict", False)),
     )
 
 
-def render_openai(tools: Iterable[ToolIR], model: str | None = None) -> list[dict[str, Any]]:
-    return [tool.projected(model).as_openai() for tool in tools]
+def render_openai(
+    tools: Iterable[ToolIR],
+    model: str | None = None,
+    *,
+    sanitizer: str | None = None,
+) -> list[dict[str, Any]]:
+    return [tool.projected(model, sanitizer=sanitizer).as_openai() for tool in tools]
 
 
-def render_responses(tools: Iterable[ToolIR], model: str | None = None) -> list[dict[str, Any]]:
-    return [tool.projected(model).as_responses() for tool in tools]
+def render_responses(
+    tools: Iterable[ToolIR],
+    model: str | None = None,
+    *,
+    sanitizer: str | None = None,
+) -> list[dict[str, Any]]:
+    return [tool.projected(model, sanitizer=sanitizer).as_responses() for tool in tools]
 
 
-def render_anthropic(tools: Iterable[ToolIR], model: str | None = None) -> list[dict[str, Any]]:
-    return [tool.projected(model).as_anthropic() for tool in tools]
+def render_anthropic(
+    tools: Iterable[ToolIR],
+    model: str | None = None,
+    *,
+    sanitizer: str | None = None,
+) -> list[dict[str, Any]]:
+    return [tool.projected(model, sanitizer=sanitizer).as_anthropic() for tool in tools]
 
 
-def render_xml(tools: Iterable[ToolIR], model: str | None = None) -> str:
-    return "<tools>\n" + "\n".join(tool.projected(model).as_xml() for tool in tools) + "\n</tools>"
+def render_xml(
+    tools: Iterable[ToolIR],
+    model: str | None = None,
+    *,
+    sanitizer: str | None = None,
+) -> str:
+    return (
+        "<tools>\n"
+        + "\n".join(tool.projected(model, sanitizer=sanitizer).as_xml() for tool in tools)
+        + "\n</tools>"
+    )

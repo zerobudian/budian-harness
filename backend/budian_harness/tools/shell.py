@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import fnmatch
+import math
 import os
 import posixpath
 import re
@@ -25,6 +26,112 @@ def _clip(text: str, limit: int = 2_000_000) -> tuple[str, bool]:
     if len(text) <= limit:
         return text, False
     return text[:limit] + f"\n\n[truncated: {len(text) - limit} chars omitted]", True
+
+
+def _arg_preview(value: Any, limit: int = 60) -> str:
+    text = repr(value)
+    return text if len(text) <= limit else text[:limit] + "…"
+
+
+def _clamped_int_arg(
+    args: dict[str, Any],
+    name: str,
+    default: int,
+    low: int,
+    high: int | None = None,
+) -> tuple[int | None, str | None]:
+    """Parse an optional integer argument without crashing on model noise.
+
+    Missing/empty values use ``default``; numeric out-of-range values clamp to
+    the schema bounds. Non-numeric values return a deterministic
+    ``(None, error)`` so callers can refuse the call before any side effect.
+    """
+    raw = args.get(name, default)
+    if raw is None or raw == "":
+        return default, None
+    expected = f"{low} 以上的整数" if high is None else f"{low}–{high} 的整数"
+    if isinstance(raw, bool):
+        return None, (
+            f"参数 {name} 必须是 {expected}，收到布尔值 {_arg_preview(raw)}；"
+            "未执行任何操作，请修正后重试。"
+        )
+    try:
+        value = int(raw)
+    except (TypeError, ValueError, OverflowError):
+        return None, (
+            f"参数 {name} 必须是 {expected}，收到 {_arg_preview(raw)}；"
+            "未执行任何操作，请修正后重试。"
+        )
+    value = max(value, low)
+    if high is not None and value > high:
+        value = high
+    return value, None
+
+
+def _clamped_number_arg(
+    args: dict[str, Any],
+    name: str,
+    default: float,
+    low: float,
+    high: float,
+) -> tuple[float | None, str | None]:
+    raw = args.get(name, default)
+    if raw is None or raw == "":
+        return default, None
+    expected = f"{low:g}–{high:g} 的数字"
+    error = (
+        f"参数 {name} 必须是 {expected}，收到 {_arg_preview(raw)}；"
+        "未执行任何操作，请修正后重试。"
+    )
+    if isinstance(raw, bool):
+        return None, error
+    try:
+        value = float(raw)
+    except (TypeError, ValueError, OverflowError):
+        return None, error
+    if not math.isfinite(value):
+        return None, error
+    return max(low, min(high, value)), None
+
+
+def _required_command(args: dict[str, Any]) -> tuple[str | None, str | None]:
+    raw = args.get("command")
+    if not isinstance(raw, str) or not raw.strip():
+        return None, (
+            "参数 command 必须是非空字符串；未执行任何命令。"
+            "请检查 command 后重试。"
+        )
+    return raw, None
+
+
+def _required_shell_id(args: dict[str, Any]) -> tuple[str | None, str | None]:
+    raw = args.get("shell_id")
+    if not isinstance(raw, str) or not raw.strip():
+        return None, (
+            "参数 shell_id 必须是非空字符串（shell_start 返回的任务 ID）；"
+            "未执行任何操作。"
+        )
+    return raw.strip(), None
+
+
+def _trim_tail_buffer(buffer: bytearray, cap: int) -> int:
+    """Keep at most the last ``cap`` bytes of ``buffer``, on a UTF-8 boundary.
+
+    Returns the number of bytes removed. A buffer already within the cap is
+    left byte-for-byte untouched so ordinary output (including intentionally
+    non-UTF-8 bytes) is unchanged. When trimming splits a multi-byte UTF-8
+    character, the orphaned leading continuation bytes are dropped too so
+    decoding does not prepend a spurious U+FFFD to the retained tail.
+    """
+    cap = max(0, cap)
+    if len(buffer) <= cap:
+        return 0
+    dropped = len(buffer) - cap
+    del buffer[:dropped]
+    while buffer and (buffer[0] & 0xC0) == 0x80:
+        del buffer[:1]
+        dropped += 1
+    return dropped
 
 
 @dataclass
@@ -81,10 +188,9 @@ async def _drain_capped(
         if not chunk:
             return dropped
         sink.extend(chunk)
-        if len(sink) > cap:
-            extra = len(sink) - cap
-            del sink[:extra]
-            dropped += extra
+        removed = _trim_tail_buffer(sink, cap)
+        if removed:
+            dropped += removed
             if stats is not None:
                 stats["dropped"] = dropped
 
@@ -302,10 +408,7 @@ class ShellManager:
             except Exception:
                 dropped = int(reader_stats.get("dropped", 0) or 0)
             job.dropped_bytes = int(dropped or 0)
-            if len(job.output) > self.MAX_BUFFER:
-                excess = len(job.output) - self.MAX_BUFFER
-                del job.output[:excess]
-                job.dropped_bytes += excess
+            job.dropped_bytes += _trim_tail_buffer(job.output, self.MAX_BUFFER)
             if job.status == "running":
                 job.status = "completed" if exit_code == 0 else "failed"
             job.exit_code = exit_code
@@ -369,7 +472,14 @@ class ShellManager:
                 "command": command,
                 "status": "failed",
                 "exit_code": None,
-                "output": f"无法启动 Shell：{exc}",
+                "output": (
+                    f"无法启动 Shell：{exc}\n"
+                    "请检查工作目录是否存在以及命令写法；命令未执行。"
+                ),
+                "truncated": False,
+                "dropped_bytes": 0,
+                "incomplete": False,
+                "reader_timed_out": False,
                 "duration_ms": 0,
                 "started_at": started_at,
                 "ended_at": _now(),
@@ -467,6 +577,11 @@ class ShellManager:
                 reader_task.cancel()
                 await asyncio.gather(reader_task, return_exceptions=True)
                 raise
+            # reader 超时/取消时 wait_for 不会返回 dropped 数；流式阶段已经
+            # 丢弃的字节数仍要如实报告，不能因为超时就归零。
+            dropped_bytes = max(
+                dropped_bytes, int(reader_stats.get("dropped", 0) or 0)
+            )
             raw = bytes(buffer)
             output = raw.decode("utf-8", errors="replace")
             output, truncated = _clip(output, max_output)
@@ -738,10 +853,9 @@ class ShellManager:
             if not chunk:
                 return
             job.output.extend(chunk)
-            if len(job.output) > self.MAX_BUFFER:
-                excess = len(job.output) - self.MAX_BUFFER
-                del job.output[:excess]
-                job.dropped_bytes += excess
+            removed = _trim_tail_buffer(job.output, self.MAX_BUFFER)
+            if removed:
+                job.dropped_bytes += removed
 
     async def _drain(self, job: BackgroundJob) -> None:
         # 审计（2026-12-14）：旧实现先等 stdout EOF 再等进程退出。`npm run dev &`
@@ -770,10 +884,7 @@ class ShellManager:
             await asyncio.gather(reader, return_exceptions=True)
             if job.ended_at is None:
                 job.ended_at = _now()
-            if len(job.output) > self.MAX_BUFFER:
-                excess = len(job.output) - self.MAX_BUFFER
-                del job.output[:excess]
-                job.dropped_bytes += excess
+            job.dropped_bytes += _trim_tail_buffer(job.output, self.MAX_BUFFER)
             self._emit("shell.background.completed", {
                 "shell_id": job.id,
                 "session_id": job.session_id,
@@ -826,8 +937,8 @@ class ShellManager:
         if job is None or not self._owns(job, session_id):
             return None
         text = job.output.decode("utf-8", errors="replace")
-        offset = max(0, offset)
-        limit = min(2_000_000, max(1, limit))
+        offset = min(max(0, offset), len(text))
+        limit = min(2_000_000, max(0, limit))
         sliced = text[offset:offset + limit]
         return {
             "shell_id": job.id,
@@ -1489,12 +1600,22 @@ class ShellTool:
         self.manager = manager
 
     async def run(self, args: dict[str, Any], ctx: ToolContext) -> ToolResult:
-        blocked = _secret_command(str(args["command"]), getattr(ctx, "data_dir", None))
+        command, error = _required_command(args)
+        if error:
+            return ToolResult(error, is_error=True)
+        assert command is not None
+        blocked = _secret_command(command, getattr(ctx, "data_dir", None))
         if blocked:
             return ToolResult(blocked, is_error=True)
-        timeout = min(900, max(1, int(args.get("timeout_seconds", 120) or 120)))
+        timeout_value, error = _clamped_int_arg(
+            args, "timeout_seconds", 120, 1, 900,
+        )
+        if error:
+            return ToolResult(error, is_error=True)
+        assert timeout_value is not None
+        timeout = timeout_value
         result = await self.manager.run_foreground(
-            str(args["command"]), cwd=ctx.workspace, timeout=timeout,
+            command, cwd=ctx.workspace, timeout=timeout,
             session_id=ctx.session_id, run_id=ctx.run_id, tool_call_id=ctx.tool_call_id,
         )
         result["run_id"] = ctx.run_id
@@ -1548,15 +1669,28 @@ class ShellStartTool:
         self.manager = manager
 
     async def run(self, args: dict[str, Any], ctx: ToolContext) -> ToolResult:
-        blocked = _secret_command(str(args["command"]), getattr(ctx, "data_dir", None))
+        command, error = _required_command(args)
+        if error:
+            return ToolResult(error, is_error=True)
+        assert command is not None
+        blocked = _secret_command(command, getattr(ctx, "data_dir", None))
         if blocked:
             return ToolResult(blocked, is_error=True)
-        job = await self.manager.start_background(
-            str(args["command"]),
-            cwd=ctx.workspace,
-            label=str(args.get("label", "")),
-            session_id=ctx.session_id,
-        )
+        raw_label = args.get("label", "")
+        label = "" if raw_label is None else str(raw_label)
+        try:
+            job = await self.manager.start_background(
+                command,
+                cwd=ctx.workspace,
+                label=label,
+                session_id=ctx.session_id,
+            )
+        except OSError as exc:
+            return ToolResult(
+                f"无法启动后台 Shell：{exc}\n"
+                "请检查工作目录是否存在以及命令写法；任务未启动。",
+                is_error=True,
+            )
         info = {
             "shell_id": job.id,
             "command": job.command,
@@ -1591,17 +1725,52 @@ class ShellReadTool:
         self.manager = manager
 
     async def run(self, args: dict[str, Any], ctx: ToolContext) -> ToolResult:
+        shell_id, error = _required_shell_id(args)
+        if error:
+            return ToolResult(error, is_error=True)
+        offset, error = _clamped_int_arg(args, "offset", 0, 0)
+        if error:
+            return ToolResult(error, is_error=True)
+        limit, error = _clamped_int_arg(args, "limit", 20_000, 1, 2_000_000)
+        if error:
+            return ToolResult(error, is_error=True)
+        assert shell_id is not None and offset is not None and limit is not None
         info = self.manager.read(
-            str(args["shell_id"]),
-            offset=int(args.get("offset", 0) or 0),
-            limit=int(args.get("limit", 20_000) or 20_000),
+            shell_id,
+            offset=offset,
+            limit=limit,
             session_id=ctx.session_id,
         )
         if info is None:
-            return ToolResult(f"后台任务不存在：{args['shell_id']}", is_error=True)
+            return ToolResult(f"后台任务不存在：{shell_id}", is_error=True)
+        flags: list[str] = []
+        if info.get("truncated"):
+            flags.append(
+                f"capture truncated (dropped_bytes={info.get('dropped_bytes', 0)})"
+            )
+        if info.get("incomplete") or info.get("reader_timed_out"):
+            flags.append(
+                "output incomplete (reader timed out; trailing output may be missing)"
+            )
+        lines = [
+            f"$ {info['command']}",
+            (
+                f"status: {info['status']} · exit {info['exit_code']} · "
+                f"chars {info['offset']}-{info['next_offset']}/{info['total_chars']}"
+            ),
+        ]
+        if flags:
+            lines.append("flags: " + "; ".join(flags))
+        remaining = info["total_chars"] - info["next_offset"]
+        if remaining > 0 and info["next_offset"] > info["offset"]:
+            lines.append(
+                f"next: 还有 {remaining} 字符未读，可用 "
+                f"shell_read(shell_id={info['shell_id']}, "
+                f"offset={info['next_offset']}) 继续"
+            )
+        lines.append(info["output"])
         return ToolResult(
-            f"$ {info['command']}\nstatus: {info['status']} · exit {info['exit_code']} · "
-            f"chars {info['offset']}-{info['next_offset']}/{info['total_chars']}\n{info['output']}",
+            "\n".join(lines),
             data={"shell": info},
         )
 
@@ -1621,9 +1790,13 @@ class ShellStopTool:
         self.manager = manager
 
     async def run(self, args: dict[str, Any], ctx: ToolContext) -> ToolResult:
-        info = await self.manager.stop(str(args["shell_id"]), session_id=ctx.session_id)
+        shell_id, error = _required_shell_id(args)
+        if error:
+            return ToolResult(error, is_error=True)
+        assert shell_id is not None
+        info = await self.manager.stop(shell_id, session_id=ctx.session_id)
         if info is None:
-            return ToolResult(f"后台任务不存在：{args['shell_id']}", is_error=True)
+            return ToolResult(f"后台任务不存在：{shell_id}", is_error=True)
         outcome = str(info.get("stop_outcome") or "")
         if outcome != "stop_failed" and info.get("group_gone") is False:
             # Defensive: never claim a successful stop while the group still
@@ -1676,7 +1849,17 @@ class WaitTool:
     )
 
     async def run(self, args: dict[str, Any], ctx: ToolContext) -> ToolResult:
-        seconds = min(900.0, max(0.0, float(args.get("seconds", 0) or 0)))
+        raw_seconds = args.get("seconds")
+        if raw_seconds is None or raw_seconds == "":
+            return ToolResult(
+                "缺少必填参数 seconds（0–900 秒的数字）；请提供等待秒数后重试。",
+                is_error=True,
+            )
+        seconds, error = _clamped_number_arg(args, "seconds", 0.0, 0.0, 900.0)
+        if error:
+            return ToolResult(error, is_error=True)
+        assert seconds is not None
         await asyncio.sleep(seconds)
-        reason = str(args.get("reason", "")).strip()
+        raw_reason = args.get("reason", "")
+        reason = "" if raw_reason is None else str(raw_reason).strip()
         return ToolResult(f"已等待 {seconds:g} 秒" + (f"（{reason}）" if reason else ""))

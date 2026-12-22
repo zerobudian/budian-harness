@@ -23,6 +23,19 @@
 - `read_history`/`search_history` 的参数解析 clamp、单行预览与控制字符
   折叠限制输出膨胀/伪造；事件查询继续使用索引与有界 limit。
 
+### 第二十四轮（2026-12-22）固定 prompt 与 schema 投影
+
+- prompt_guidance 无损去重后固定系统指南下降约 2.5–2.8%：
+  主模式 4,461→4,349 估算 token（chars 17,828→17,382），child
+  4,071→3,957，persistent 5,304→5,161；完整 Agent Contract/Ultra 逐字保留。
+- tool_ir 预扫描在无 Gemini/Moonshot 投影触发时跳过深拷贝；44 工具
+  wire bytes 不变（OpenAI 20,956B、Anthropic 19,680B、Responses 20,384B、
+  XML 24,203B），schema token 未下降；下一步空间主要在工具描述与渐进披露，
+  但需保持工具能力/契约不变。
+- 搜索输出按完整结果块截断并稳定 URL 去重，减少半块/重复来源 token；
+  历史/图片/shell 输出上限继续受限。图片 token 当前仍按路径文本估算，
+  待 runtime 接入真实 payload/尺寸口径。
+
 ### 第二十轮（2026-12-22）Anthropic 固定前缀缓存
 
 - `AnthropicMessagesProvider` 对已知官方/OpenCode Go 端点默认将合并 system

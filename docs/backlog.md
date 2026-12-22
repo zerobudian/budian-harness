@@ -1,5 +1,35 @@
 # 长期待办（更新：2026-12-15 晚间 · 最终收口 177d826）
 
+## 2026-12-22 · 第二十四轮 七模块并行模型能力与 token 效率（PR 分支，不合并 main）
+
+7 个读写子代理并行独立模块，全部整合并复验：
+
+- **prompt_guidance**：修复 `effort="ultra"` 缺 Ultra tuning；model/effort/
+  transport 注入值去控制字符并限长；effort 空白/大小写/零宽归一；无损去重
+  系统指南约 **2.5–2.8% token**（主模式 112 tok、persistent 143 tok），
+  AGENT_CONTRACT/Ultra 逐字保留。
+- **tool_schema/tool_ir**：修复 Moonshot object enum 输出非法 `"dict"` 类型、
+  projection 后 `$ref` 兄弟字段回潮、Gemini bool 被当数字；归一化/from_spec
+  strict/Responses flat function 保真；`for_model` 无触发时跳深拷贝投影；
+  44 工具 wire bytes 不变，Gemini 投影约快 2.2 倍。
+- **web**：畸形搜索载荷不崩溃且包 untrusted；URL 语法校验、非 JSON 异常统一
+  SearchError；MAX_BYTES 边界修正；搜索结果按完整块截断到 50k 并按 URL
+  稳定去重；26 条离线测试。
+- **summary_memory/compression**：`_clip_middle` 严格不超预算；模板解析跳过
+  code fence 并处理 CRLF/未闭合 fence；超大 preamble 不挤掉必需 section；
+  重复 `Accept-Encoding` 正确协商 gzip；17 条测试。
+- **media/image**：`read_image` 完整解码校验尺寸/帧数/像素上限，伪图片与
+  解码炸弹不再成功落盘；`encode_image_data_url` 限制读取 max_bytes+1 并拒绝
+  非普通文件；18 条测试。图片 token 仍按路径估算（runtime 侧残留）。
+- **shell**：tail 截断保留 UTF-8 边界不产生 U+FFFD；超时 dropped_bytes 真实；
+  非法参数不崩溃、不执行；`shell_read` 暴露 truncated/incomplete 与下一页
+  offset；8 条测试。
+- **agents/assignments**：工具边界拒绝 JSON null/空白/非法枚举；`kill_agent`
+  未找到标错；assignment `workspace_mode`/`worktree_id`/限额原子校验并拒绝
+  NaN/Inf/bool；并发与状态机属性测试共 75 条。
+- 整合定向（7 个新文件 + 核心回归）**529 passed in 102.20s**；只做定向验证，
+  未改 UI、未合并 main。
+
 ## 2026-12-22 · 第二十三轮 六模块并行后续审计（PR 分支，不合并 main）
 
 6 个读写子代理并行独立模块，全部整合并由主代理复验：

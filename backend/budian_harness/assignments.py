@@ -89,6 +89,7 @@ _IGNORED_SCHEMA_ANNOTATIONS = frozenset(
     {"$schema", "$id", "title", "description", "default", "examples"}
 )
 _DELIVERABLE_FIELDS = ("id", "path", "name", "title", "description", "size", "mime")
+_WORKSPACE_MODES = frozenset({"shared", "worktree", "root"})
 _MERGE_LOCK = threading.Lock()
 
 
@@ -429,6 +430,19 @@ def _make_review(
     return data
 
 
+def _coerce_limit(value: Any) -> int:
+    """Normalize a numeric limit to int, rejecting bool/NaN/inf/fractions."""
+    if isinstance(value, bool):
+        raise ValueError("assignment limits must be integers")
+    try:
+        if isinstance(value, float):
+            if not math.isfinite(value) or not value.is_integer():
+                raise ValueError("assignment limits must be integers")
+        return int(value)
+    except (TypeError, ValueError, OverflowError) as exc:
+        raise ValueError("assignment limits must be integers") from exc
+
+
 class AssignmentService:
     """Create, transition, review and merge delegated assignments."""
 
@@ -442,11 +456,8 @@ class AssignmentService:
         max_rework_rounds: int = 3,
         max_assignment_depth: int = 3,
     ) -> None:
-        try:
-            max_rework_rounds = int(max_rework_rounds)
-            max_assignment_depth = int(max_assignment_depth)
-        except (TypeError, ValueError) as exc:
-            raise ValueError("assignment limits must be integers") from exc
+        max_rework_rounds = _coerce_limit(max_rework_rounds)
+        max_assignment_depth = _coerce_limit(max_assignment_depth)
         if max_rework_rounds < 0:
             raise ValueError("max_rework_rounds must be >= 0")
         if max_assignment_depth < 1:
@@ -676,6 +687,23 @@ class AssignmentService:
             workspace_mode = "worktree" if worktree_id else "shared"
         if not isinstance(workspace_mode, str) or not workspace_mode.strip():
             raise AssignmentError("invalid_workspace_mode", "workspace_mode 不能为空", 400)
+        if workspace_mode not in _WORKSPACE_MODES:
+            raise AssignmentError(
+                "invalid_workspace_mode",
+                "workspace_mode 必须是 shared、worktree 或 root",
+                400,
+                details={"workspace_mode": workspace_mode},
+            )
+        if worktree_id is not None and workspace_mode != "worktree":
+            raise AssignmentError(
+                "invalid_workspace_mode",
+                "worktree_id 只能与 workspace_mode=worktree 一起使用",
+                400,
+                details={
+                    "workspace_mode": workspace_mode,
+                    "worktree_id": worktree_id,
+                },
+            )
 
         depth = self._depth_for_child(parent_session_id)
 

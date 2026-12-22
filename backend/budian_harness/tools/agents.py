@@ -4,12 +4,51 @@ from typing import Any
 
 from .base import ToolContext, ToolResult, ToolSpec
 
+_PERMISSIONS = frozenset({"read-only", "full"})
+_WORKSPACE_MODES = frozenset({"shared", "worktree", "root"})
+_MESSAGE_KINDS = frozenset({"message", "question", "reply"})
+
 
 def _runtime(ctx: ToolContext):
     runtime = getattr(ctx, "runtime", None)
     if runtime is None:
         return None
     return runtime
+
+
+def _required_text(args: dict[str, Any], key: str) -> str:
+    """Required tool arguments must be non-blank strings.
+
+    The model occasionally sends ``null`` for required string fields.  Coercing
+    those with ``str()`` silently turns them into the literal ``"None"`` and
+    spawns a child or sends a message that makes no sense, so reject instead.
+    """
+    value = args.get(key)
+    if not isinstance(value, str) or not value.strip():
+        raise ValueError(f"参数 {key} 必须是非空字符串")
+    return value
+
+
+def _optional_text(args: dict[str, Any], key: str, default: str = "") -> str:
+    value = args.get(key)
+    if value is None:
+        return default
+    if not isinstance(value, str):
+        raise ValueError(f"参数 {key} 必须是字符串")
+    return value
+
+
+def _enum_text(
+    args: dict[str, Any], key: str, allowed: frozenset[str], default: str
+) -> str:
+    value = args.get(key)
+    if value is None or value == "":
+        return default
+    if not isinstance(value, str) or value not in allowed:
+        raise ValueError(
+            f"参数 {key} 必须是 {'、'.join(sorted(allowed))} 之一"
+        )
+    return value
 
 
 class SpawnAgentTool:
@@ -60,22 +99,48 @@ class SpawnAgentTool:
         if runtime is None:
             return ToolResult("当前运行时不支持子代理。", is_error=True)
         try:
+            name = _required_text(args, "name")
+            prompt = _required_text(args, "prompt")
+            description = _optional_text(args, "description")
+            background = _optional_text(args, "background")
+            role = _optional_text(args, "role")
+            context = _optional_text(args, "context")
+            delivery_conditions = _optional_text(args, "delivery_conditions")
+            permission = _enum_text(args, "permission", _PERMISSIONS, "read-only")
+            workspace_mode = _enum_text(
+                args, "workspace_mode", _WORKSPACE_MODES, "shared"
+            )
+            raw_root = args.get("root_id")
+            if raw_root is None or raw_root == "":
+                root_id = None
+            elif isinstance(raw_root, str):
+                root_id = raw_root
+            else:
+                raise ValueError("参数 root_id 必须是字符串")
+            raw_done_when = args.get("done_when")
+            if raw_done_when is None:
+                done_when = None
+            elif isinstance(raw_done_when, list) and all(
+                isinstance(item, str) and item.strip()
+                for item in raw_done_when
+            ):
+                done_when = list(raw_done_when)
+            else:
+                raise ValueError("参数 done_when 必须是非空字符串列表")
             record = await runtime.spawn_agent(
                 ctx.session_id,
-                name=str(args["name"]),
-                description=str(args.get("description", "")),
-                prompt=str(args["prompt"]),
-                permission=str(args.get("permission") or "read-only"),
+                name=name,
+                description=description,
+                prompt=prompt,
+                permission=permission,
                 mode=ctx.mode,
-                background=str(args.get("background") or ""),
-                role=str(args.get("role") or ""),
-                context=str(args.get("context") or ""),
-                delivery_conditions=str(args.get("delivery_conditions") or ""),
-                workspace_mode=str(args.get("workspace_mode") or "shared"),
-                root_id=(
-                    str(args["root_id"]) if args.get("root_id") else None
-                ),
-                done_when=args.get("done_when") if isinstance(args.get("done_when"), list) else None,
+                background=background,
+                role=role,
+                context=context,
+                delivery_conditions=delivery_conditions,
+                workspace_mode=workspace_mode,
+                root_id=root_id,
+                done_when=done_when,
             )
         except Exception as exc:  # noqa: BLE001 - tool boundary
             return ToolResult(f"启动子代理失败：{exc}", is_error=True)
@@ -109,11 +174,14 @@ class SendAgentMessageTool:
         if runtime is None:
             return ToolResult("当前运行时不支持代理消息。", is_error=True)
         try:
+            target = _required_text(args, "target")
+            message = _required_text(args, "message")
+            kind = _enum_text(args, "kind", _MESSAGE_KINDS, "message")
             result = await runtime.send_agent_message(
                 ctx.session_id,
-                target=str(args["target"]),
-                message=str(args["message"]),
-                kind=str(args.get("kind") or "message"),
+                target=target,
+                message=message,
+                kind=kind,
             )
         except Exception as exc:  # noqa: BLE001
             return ToolResult(f"发送失败：{exc}", is_error=True)
@@ -135,7 +203,11 @@ class BroadcastAgentMessageTool:
         runtime = _runtime(ctx)
         if runtime is None:
             return ToolResult("当前运行时不支持代理消息。", is_error=True)
-        count = await runtime.broadcast_agent_message(ctx.session_id, str(args["message"]))
+        try:
+            message = _required_text(args, "message")
+            count = await runtime.broadcast_agent_message(ctx.session_id, message)
+        except Exception as exc:  # noqa: BLE001 - tool boundary
+            return ToolResult(f"广播失败：{exc}", is_error=True)
         return ToolResult(f"已广播给 {count} 个运行中的子代理。")
 
 
@@ -177,7 +249,10 @@ class KillAgentTool:
         if runtime is None:
             return ToolResult("当前运行时不支持子代理。", is_error=True)
         try:
-            killed = await runtime.kill_agent(ctx.session_id, str(args["target"]))
+            target = _required_text(args, "target")
+            killed = await runtime.kill_agent(ctx.session_id, target)
         except Exception as exc:  # noqa: BLE001
             return ToolResult(f"停止失败：{exc}", is_error=True)
-        return ToolResult(f"子代理已停止：{killed['name']}" if killed else "没有找到该子代理。")
+        if killed is None:
+            return ToolResult("没有找到该子代理。", is_error=True)
+        return ToolResult(f"子代理已停止：{killed['name']}")

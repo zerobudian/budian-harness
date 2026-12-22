@@ -627,3 +627,63 @@ skills 文件系统时间戳粒度可能造成同 tick 同尺寸改写缓存陈�
 仍加载全会话 user.message；`search_events` 仍是 O(会话) LIKE 扫描；旧缓存
 时间戳粒度；`build_diff` 纯换行差异不显示；Responses 的 `server_tools`
 静默丢弃；FIFO 原子写回退为原地写属有意取舍。
+
+## 27. 第二十四轮：七模块并行模型能力与 token 效率（2026-12-22）
+
+7 个读写子代理并行处理独立模块，主代理整合复验 **529 passed in 102.20s**：
+
+1. **prompt_guidance（固定成本 token 优化 + 注入防护）**：
+   - `build_guidance(effort="ultra")` 曾漏掉 `ULTRA_MODE_TUNING`；现按
+     normalized effort 判定，Ultra 只注入一次。
+   - model/effort/transport 曾原样插进 system prompt，换行/控制字符可伪造
+     指令行且无限长；现折叠空白/控制/格式字符，model ≤200、effort/transport
+     ≤80 字符。
+   - effort 查找补 strip/折叠/已知 tier 归一，`" HIGH "`/零宽变体生效。
+   - 非逐字区块无损去重：主模式 17,828→17,382 chars（4,461→4,349 估算 tok，
+     -2.51%），child -2.80%，persistent -2.70%；AGENT_CONTRACT 与 Ultra
+     逐字未改。
+2. **tool_schema / tool_ir（schema 保真 + 投影提速）**：
+   - Moonshot enum 对象值曾经 Python `type().__name__` 输出非法
+     `{"type":"dict"}`；现输出 `object` 并跳过非 JSON 值。
+   - ToolIR projection 后重建会再次 `normalize_schema`，把 Moonshot 已剥掉的
+     根 `$ref` 兄弟字段加回；现投影 schema 原样保留。
+   - Gemini `bool` 是 `int` 子类，曾把布尔 min/max 写成 bool 数值；新增
+     `_is_number` 排除 bool。
+   - `normalize_schema`/`object_root` 统一实现，补 OpenCode Effect 空 struct；
+     `from_spec` 保留 `strict` 并接受 Responses flat function；render_* 支持
+     sanitizer 覆盖；`for_model` 预扫描证明无需投影时跳过深拷贝。
+   - 44 个已注册工具 wire bytes 不变（OpenAI 20,956B / Anthropic 19,680B /
+     Responses 20,384B / XML 24,203B）；无触发模型 OpenAI 渲染 0.185→0.168ms，
+     Gemini `for_model` 1.534→0.678ms（子代理同机 CPU 中位数）。schema 无
+     重复 description，token 压缩空间在 tools 描述侧，本轮未改。
+3. **web_search/web_fetch/search**：畸形 `results`/`summary`/非 dict 载荷不再
+   抛未捕获异常且保持 UNTRUSTED 信封；200 非 JSON 统一 SearchError；URL 校验
+   scheme/主机/控制字符/凭据/端口；响应体恰为 MAX_BYTES 不再误报 truncated；
+   搜索按完整结果块截断到 50k、按 URL 首次出现稳定去重；本地参数校验避免
+   无效远端调用。26 条 mock 属性测试。
+4. **summary_memory / compression**：`_clip_middle` limit≤0 及小于 marker
+   时严格不超预算；模板解析跳过代码 fence、支持未闭合 fence 与 CRLF；
+   超大 preamble 在预算不足时丢弃而不清空必需 section；重复
+   `Accept-Encoding` 按 RFC 合并后协商 gzip，保留 q=0 拒绝。17 条测试。
+5. **media / image**：`read_image` 仅查魔数的问题修复为完整解码 + 尺寸/
+   帧数/累计像素/单边限制，垃圾 PNG 与 100000×100000 炸弹被拒且不写
+   image_path；`encode_image_data_url` 先拒绝非普通文件并最多读取
+   max_bytes+1，避免 stat 后增长导致无界读。18 条测试。残余：runtime 事件
+   投影仍按 images 路径字符估算 token，建议后续在 runtime 接入真实图片估算。
+6. **shell**：影响尾部截断会切在多字节 UTF-8 中间并产生 U+FFFD；现丢掉
+   孤立的续字节，保留合法字节后缀；超时/后台/失败路径 dropped_bytes 与
+   truncated/incomplete 真实；参数非数字/缺失不再崩溃且不执行命令；
+   `shell_read` 内容显示截断/incomplete 标志与 next offset，offset 超界
+   收敛到 total。8 条确定性+随机测试。
+7. **agents / assignments**：工具边界校验必填文本非空字符串（`None` 不再
+   变成子代理名 "None"）、枚举/root_id/done_when 类型；空白广播不唤醒子
+   代理；runtime 异常收口为 ToolResult；`kill_agent` 未找到返回 error；
+   AssignmentService 原子拒绝非法 workspace_mode/worktree_id 组合与
+   bool/NaN/Inf 限额；状态机 5 seeds × 35 ops 与 6 线程并发属性测试，
+   共 75 条。
+
+各组均跑相关定向测试，主代理合并后跑 **529 passed**；未跑全量。残余（未改范围）：
+runtime 图片估算与 broadcast/send_agent_message 底层校验、嵌套子代理查找
+不一致、AssignmentService 状态更新与事件非同一事务、`_MERGE_LOCK` 仅进程内、
+prompt guidance 之外 raw effort 的 synthetic 映射、schema token 仍主要在
+tools 描述侧。

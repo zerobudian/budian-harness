@@ -63,11 +63,22 @@ class SummaryDraft:
 def _clip_middle(text: str, limit: int) -> str:
     """Keep head and tail so both old requirements and newest results survive."""
 
-    if limit <= 0 or len(text) <= limit:
+    if limit <= 0:
+        return ""
+    if len(text) <= limit:
         return text
     marker = "\n\n...[middle of trajectory omitted]...\n\n"
-    budget = max(0, limit - len(marker))
-    head = int(budget * 0.6)
+    if limit <= len(marker):
+        # The full marker would exceed the budget.  Keep a single-character
+        # omission mark and split the rest between head and tail.
+        if limit == 1:
+            return "…"
+        budget = limit - 1
+        head = budget // 2
+        tail = budget - head
+        return text[:head] + "…" + (text[-tail:] if tail else "")
+    budget = limit - len(marker)
+    head = budget * 3 // 5
     tail = budget - head
     return text[:head] + marker + (text[-tail:] if tail else "")
 
@@ -111,13 +122,72 @@ def build_rewrite_messages(
     ]
 
 
-_HEADING_RE = re.compile(r"^##\s+(.+?)\s*$", re.MULTILINE)
+_HEADING_RE = re.compile(r"^##[ \t]+(.+?)[ \t]*$")
+_FENCE_RE = re.compile(r"^ {0,3}(`{3,}|~{3,})")
+
+
+def _scan_headings(value: str) -> list[tuple[int, int, str]]:
+    """Return ``(line_start, line_end, heading)`` for template-level headings.
+
+    Headings inside fenced code blocks are content, not template structure.
+    A fence left unclosed by an earlier truncation is closed implicitly when
+    the next expected template heading appears, so persisted history remains
+    parseable.
+    """
+
+    lines = value.split("\n")
+    contents = [line[:-1] if line.endswith("\r") else line for line in lines]
+    expected = [heading.casefold() for heading in SUMMARY_SECTION_HEADINGS]
+    expected_index = 0
+    fence_char = ""
+    fence_len = 0
+    headings: list[tuple[int, int, str]] = []
+    offset = 0
+    for index, content in enumerate(contents):
+        match = _HEADING_RE.match(content)
+        if fence_char:
+            closing = _FENCE_RE.match(content)
+            if (
+                closing is not None
+                and closing.group(1)[0] == fence_char
+                and len(closing.group(1)) >= fence_len
+                and not content[closing.end():].strip()
+            ):
+                fence_char = ""
+                fence_len = 0
+            elif (
+                match is not None
+                and expected_index < len(expected)
+                and match.group(1).strip().casefold() == expected[expected_index]
+            ):
+                fence_char = ""
+                fence_len = 0
+                headings.append(
+                    (offset, offset + len(content), match.group(1).strip())
+                )
+                expected_index += 1
+        else:
+            opening = _FENCE_RE.match(content)
+            if opening is not None:
+                marker = opening.group(1)
+                fence_char, fence_len = marker[0], len(marker)
+            elif match is not None:
+                headings.append(
+                    (offset, offset + len(content), match.group(1).strip())
+                )
+                if (
+                    expected_index < len(expected)
+                    and match.group(1).strip().casefold() == expected[expected_index]
+                ):
+                    expected_index += 1
+        offset += len(lines[index]) + 1
+    return headings
 
 
 def _has_fixed_template(value: str) -> bool:
     """True when all required headings appear once, in the fixed order."""
 
-    headings = [match.group(1).strip().casefold() for match in _HEADING_RE.finditer(value)]
+    headings = [heading.casefold() for _, _, heading in _scan_headings(value)]
     expected = [heading.casefold() for heading in SUMMARY_SECTION_HEADINGS]
     return headings == expected
 
@@ -127,14 +197,14 @@ def _parse_document(value: str) -> tuple[str, dict[str, str]] | None:
 
     if not _has_fixed_template(value):
         return None
-    matches = list(_HEADING_RE.finditer(value))
-    preamble = value[: matches[0].start()].strip()
+    matches = _scan_headings(value)
+    preamble = value[: matches[0][0]].strip()
     canonical = {heading.casefold(): heading for heading in SUMMARY_SECTION_HEADINGS}
     sections: dict[str, str] = {}
-    for index, match in enumerate(matches):
-        heading = canonical[match.group(1).strip().casefold()]
-        end = matches[index + 1].start() if index + 1 < len(matches) else len(value)
-        sections[heading] = value[match.end():end].strip()
+    for index, (_, line_end, heading_text) in enumerate(matches):
+        heading = canonical[heading_text.casefold()]
+        end = matches[index + 1][0] if index + 1 < len(matches) else len(value)
+        sections[heading] = value[line_end:end].strip()
     return preamble, sections
 
 
@@ -161,15 +231,24 @@ def _compose_sections(
     headings = list(SUMMARY_SECTION_HEADINGS)
     bodies = [sections.get(heading, "").strip() or "(none)" for heading in headings]
     header = str(preamble or "").strip()
-    parts_count = len(headings) + (1 if header else 0)
     headings_len = sum(len(heading) + 4 for heading in headings)  # "## " + "\n"
-    overhead = (
-        len(header)
-        + headings_len
-        + max(0, parts_count - 1) * 2
-        + 1  # trailing newline
-    )
-    budget = limit - overhead
+
+    def _budget(header_value: str) -> int:
+        parts_count = len(headings) + (1 if header_value else 0)
+        overhead = (
+            (len(header_value) if header_value else 0)
+            + headings_len
+            + max(0, parts_count - 1) * 2
+            + 1  # trailing newline
+        )
+        return limit - overhead
+
+    budget = _budget(header)
+    if header and budget < len(headings):
+        # The preamble is optional decoration.  Drop it rather than letting a
+        # huge or over-limit preamble erase the required sections entirely.
+        header = ""
+        budget = _budget("")
     if budget < 0:
         return None
     total = sum(len(body) for body in bodies)
@@ -232,6 +311,8 @@ def merge_summary_fallback(
     previous = previous_doc[1] if previous_doc is not None else None
     deterministic = deterministic_doc[1] if deterministic_doc is not None else None
     if previous is None and deterministic is None:
+        if limit <= 0:
+            return ""
         return str(deterministic_summary or previous_summary or "").strip()[:limit]
     preamble = ""
     if previous_doc is not None and previous_doc[0]:
@@ -394,6 +475,8 @@ def clean_summary(
     """
 
     value = str(text or "").strip()
+    if limit <= 0:
+        return None
     if value.startswith("```"):
         lines = value.splitlines()
         if len(lines) >= 2 and lines[-1].strip() == "```":

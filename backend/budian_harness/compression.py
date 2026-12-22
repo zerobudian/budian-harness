@@ -115,7 +115,11 @@ class TextGZipMiddleware:
             await self.app(scope, receive, send)
             return
         headers = Headers(scope=scope)
-        if not _accepts_gzip(headers.get("accept-encoding", "")):
+        # Repeated Accept-Encoding field lines are equivalent to one
+        # comma-joined list (RFC 9110 §5.3); ``Headers.get`` would only expose
+        # the first line and silently miss gzip in later ones.
+        accept_encoding = ", ".join(headers.getlist("accept-encoding"))
+        if not _accepts_gzip(accept_encoding):
             await self.app(scope, receive, send)
             return
         responder = _GZipResponder(self, scope, send)

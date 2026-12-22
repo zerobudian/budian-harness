@@ -30,6 +30,11 @@ def _is_record(value: Any) -> bool:
     return isinstance(value, dict)
 
 
+def _is_number(value: Any) -> bool:
+    # JSON numbers exclude booleans (``bool`` is a subclass of ``int``).
+    return isinstance(value, (int, float)) and not isinstance(value, bool)
+
+
 def _map_values(record: dict[str, Any], fn) -> dict[str, Any]:
     return {key: fn(value, key) for key, value in record.items()}
 
@@ -52,10 +57,10 @@ def _gemini_node(schema: Any) -> Any:
         elif key == "required" and properties is not None and isinstance(value, list):
             out[key] = [name for name in value if isinstance(name, str) and name in properties]
         elif key == "exclusiveMinimum" and isinstance(value, bool):
-            if value and isinstance(schema.get("minimum"), (int, float)):
+            if value and _is_number(schema.get("minimum")):
                 out[key] = schema["minimum"]
         elif key == "exclusiveMaximum" and isinstance(value, bool):
-            if value and isinstance(schema.get("maximum"), (int, float)):
+            if value and _is_number(schema.get("maximum")):
                 out[key] = schema["maximum"]
         elif key == "minimum" and schema.get("exclusiveMinimum") is True:
             continue
@@ -107,6 +112,69 @@ def gemini(schema: dict[str, Any]) -> dict[str, Any]:
     return result if _is_record(result) else {}
 
 
+# Conservative pre-scans: return False only when the projection is guaranteed to
+# leave the schema structurally unchanged. They let :func:`for_model` skip the
+# full deep copy/normalize passes for the common case (all built-in tool
+# schemas), while a True result always takes the full projection path.
+def _gemini_may_change(schema: Any) -> bool:
+    if isinstance(schema, list):
+        for item in schema:
+            if isinstance(item, (dict, list)) and _gemini_may_change(item):
+                return True
+        return False
+    if not isinstance(schema, dict):
+        return False
+    properties = schema.get("properties")
+    if isinstance(properties, dict):
+        required = schema.get("required")
+        if isinstance(required, list):
+            for name in required:
+                if not isinstance(name, str) or name not in properties:
+                    return True
+    if isinstance(schema.get("exclusiveMinimum"), bool) or isinstance(
+        schema.get("exclusiveMaximum"), bool
+    ):
+        return True
+    if isinstance(schema.get("items"), list):
+        return True
+    if "$ref" in schema:
+        return True
+    for key, value in schema.items():
+        if key in VALUES or not isinstance(value, (dict, list)):
+            continue
+        if _gemini_may_change(value):
+            return True
+    return False
+
+
+def _moonshot_may_change(schema: Any) -> bool:
+    if isinstance(schema, list):
+        for item in schema:
+            if isinstance(item, (dict, list)) and _moonshot_may_change(item):
+                return True
+        return False
+    if not isinstance(schema, dict):
+        return False
+    if isinstance(schema.get("$ref"), str):
+        return True
+    if "type" in schema and schema["type"] is None:
+        return True
+    if isinstance(schema.get("enum"), list) and schema.get("type") is None:
+        return True
+    if (
+        isinstance(schema.get("items"), list)
+        or "prefixItems" in schema
+        or "unevaluatedItems" in schema
+    ):
+        return True
+    for key, value in schema.items():
+        if key in VALUES or not isinstance(value, (dict, list)):
+            continue
+        if _moonshot_may_change(value):
+            return True
+    return False
+
+
 # -- Moonshot / Kimi ------------------------------------------------------
 
 
@@ -115,8 +183,6 @@ def _enum_type(values: list[Any]) -> Any:
     for value in values:
         if value is None:
             kind = "null"
-        elif isinstance(value, list):
-            kind = "array"
         elif isinstance(value, bool):
             kind = "boolean"
         elif isinstance(value, str):
@@ -124,8 +190,14 @@ def _enum_type(values: list[Any]) -> Any:
         elif isinstance(value, (int, float)):
             # JSON numbers are one type (mirrors JS typeof in OpenCode).
             kind = "number"
+        elif isinstance(value, list):
+            kind = "array"
+        elif isinstance(value, dict):
+            # ``typeof {}`` is "object" in JS; Python must not leak "dict".
+            kind = "object"
         else:
-            kind = type(value).__name__
+            # Non-JSON values cannot name a valid JSON Schema type.
+            continue
         if kind not in types:
             types.append(kind)
     if len(types) == 1:
@@ -204,6 +276,14 @@ def object_root(schema: Any) -> dict[str, Any]:
     if not isinstance(schema, dict):
         return {"type": "object", "properties": {}}
     result = dict(schema)
+    # OpenCode's objectRoot drops Effect-style empty-struct markers:
+    # ``not: {type: "null"}`` and ``anyOf`` over a bare object schema.
+    has_type = "type" in result
+    if (not has_type or result.get("type") == "object") and result.get("not") == {"type": "null"}:
+        result.pop("not")
+    elif not has_type and isinstance(result.get("anyOf"), list):
+        if any(_is_record(branch) and branch == {"type": "object"} for branch in result["anyOf"]):
+            result.pop("anyOf")
     if "type" not in result:
         result = {"type": "object", **result}
     elif result.get("type") != "object":
@@ -213,7 +293,23 @@ def object_root(schema: Any) -> dict[str, Any]:
     return result
 
 
-_FAMILY_PATTERNS = ((re.compile(r"gemini", re.I), gemini), (re.compile(r"kimi|moonshot", re.I), moonshot))
+_FAMILY_PATTERNS = (
+    (re.compile(r"gemini", re.I), "gemini"),
+    (re.compile(r"kimi|moonshot", re.I), "moonshot"),
+)
+
+
+def projection_family(model: str | None, sanitizer: str | None = None) -> str | None:
+    """Resolve which projection family applies (``"gemini"``/``"moonshot"``/None)."""
+    if sanitizer == "none":
+        return None
+    if sanitizer in {"gemini", "moonshot"}:
+        return sanitizer
+    if model:
+        for pattern, family in _FAMILY_PATTERNS:
+            if pattern.search(model):
+                return family
+    return None
 
 
 def for_model(schema: Any, model: str | None, *, sanitizer: str | None = None) -> dict[str, Any]:
@@ -222,12 +318,9 @@ def for_model(schema: Any, model: str | None, *, sanitizer: str | None = None) -
     ``sanitizer`` overrides detection (``"gemini"`` / ``"moonshot"`` / ``"none"``).
     """
     root = object_root(schema)
-    if sanitizer == "none":
-        return root
-    if sanitizer in {"gemini", "moonshot"}:
-        return gemini(root) if sanitizer == "gemini" else moonshot(root)
-    if model:
-        for pattern, fn in _FAMILY_PATTERNS:
-            if pattern.search(model):
-                return fn(root)
+    family = projection_family(model, sanitizer)
+    if family == "gemini":
+        return gemini(root) if _gemini_may_change(root) else root
+    if family == "moonshot":
+        return moonshot(root) if _moonshot_may_change(root) else root
     return root

@@ -23,6 +23,9 @@ DOH_TIMEOUT = 3.0
 MAX_REDIRECTS = 3
 MAX_URL_CHARS = 8192
 USER_AGENT = "budian-harness/1.0"
+SEARCH_OUTPUT_CHARS = 50_000
+SEARCH_SUMMARY_CHARS = 800
+SEARCH_CONTENT_CHARS = 1500
 
 # HTML 解析边界（审计 2026-12-16 H14）：输入、标签数量都有硬上限；解析本身是
 # 单遍线性扫描，并且由线程+硬超时兜底，避免畸形页面阻塞事件循环。
@@ -515,12 +518,17 @@ async def _direct_fetch_inner(url: str, *, transport: httpx.AsyncBaseTransport |
                 total = 0
                 truncated = False
                 async for chunk in response.aiter_bytes():
-                    total += len(chunk)
-                    if total >= MAX_BYTES:
-                        chunks.append(chunk[: MAX_BYTES - (total - len(chunk))])
+                    if not chunk:
+                        continue
+                    remaining = MAX_BYTES - total
+                    if len(chunk) > remaining:
+                        if remaining > 0:
+                            chunks.append(chunk[:remaining])
+                            total = MAX_BYTES
                         truncated = True
                         break
                     chunks.append(chunk)
+                    total += len(chunk)
                 raw = b"".join(chunks)
                 content_type = (response.headers.get("content-type") or "").split(";")[0].strip().lower()
                 decoded = raw.decode("utf-8", "replace")
@@ -546,6 +554,61 @@ async def _direct_fetch_inner(url: str, *, transport: httpx.AsyncBaseTransport |
 def _client(ctx: ToolContext):
     runtime = getattr(ctx, "runtime", None)
     return getattr(runtime, "search_client", None) if runtime else None
+
+
+def _search_text(value: Any) -> str:
+    """Coerce third-party scalar fields to text without crashing the tool."""
+    if isinstance(value, str):
+        return value
+    if isinstance(value, (int, float, bool)):
+        return str(value)
+    return ""
+
+
+def _format_search_results(results: list[dict[str, Any]]) -> str:
+    """Render search results deterministically within the output budget.
+
+    Duplicate URLs are merged in first-seen order, and truncation happens at
+    whole-result boundaries so the final source is never cut mid-URL.
+    """
+    blocks: list[str] = []
+    seen_urls: set[str] = set()
+    duplicates = 0
+    for item in results:
+        title = _search_text(item.get("title")).strip() or "(no title)"
+        url = _search_text(item.get("url")).strip()
+        if url:
+            if url in seen_urls:
+                duplicates += 1
+                continue
+            seen_urls.add(url)
+        summary = _search_text(item.get("summary")) or _search_text(item.get("snippet"))
+        content = _search_text(item.get("content"))
+        lines = [
+            f"{len(blocks) + 1}. {title}",
+            f"   {url}",
+            f"   {summary[:SEARCH_SUMMARY_CHARS]}",
+        ]
+        if content:
+            lines.append(f"   正文：{content[:SEARCH_CONTENT_CHARS]}")
+        blocks.append("\n".join(lines))
+    header = f"搜索到 {len(blocks)} 条结果"
+    if duplicates:
+        header += f"（已合并 {duplicates} 条重复链接）"
+    text = header + "："
+    truncated = False
+    for index, block in enumerate(blocks):
+        addition = "\n" + block
+        if len(text) + len(addition) > SEARCH_OUTPUT_CHARS:
+            room = SEARCH_OUTPUT_CHARS - len(text)
+            if index == 0 and room > 0:
+                text += addition[:room]
+            truncated = True
+            break
+        text += addition
+    if truncated:
+        text += "\n\n[truncated]"
+    return text
 
 
 class WebSearchTool:
@@ -574,9 +637,14 @@ class WebSearchTool:
         need_content_raw = args.get("need_content", False)
         if not isinstance(need_content_raw, bool):
             return ToolResult("need_content 必须是布尔值。", is_error=True)
+        query = args.get("query")
+        if not isinstance(query, str) or not query.strip():
+            return ToolResult("缺少 query 参数或 query 为空。", is_error=True)
+        if len(query.strip()) > 128:
+            return ToolResult("query 不能超过 128 字符。", is_error=True)
         try:
             payload = await client.search(
-                str(args["query"]),
+                query,
                 count=int(args.get("count", 10) or 10),
                 need_content=need_content_raw,
             )
@@ -584,21 +652,25 @@ class WebSearchTool:
             # The search API is a third party: its error text may quote remote
             # content, so it is marked as data too.
             return ToolResult(wrap_untrusted(f"搜索失败：{exc}"), is_error=True)
-        results = payload.get("results") or []
+        if not isinstance(payload, dict):
+            return ToolResult(
+                wrap_untrusted("搜索失败：搜索 API 返回了无效响应。"), is_error=True
+            )
+        results = payload.get("results")
+        if results is None:
+            results = []
+        if not isinstance(results, list):
+            return ToolResult(
+                wrap_untrusted("搜索失败：搜索 API 返回的结果格式无效。"), is_error=True
+            )
         if not results:
             return ToolResult("没有搜索到结果。")
-        lines = [f"搜索到 {len(results)} 条结果："]
-        for index, item in enumerate(results, start=1):
-            title = item.get("title") or "(no title)"
-            url = item.get("url") or ""
-            summary = item.get("summary") or item.get("snippet") or ""
-            lines.append(f"{index}. {title}\n   {url}\n   {summary[:800]}")
-            content = item.get("content")
-            if content:
-                lines.append(f"   正文：{str(content)[:1500]}")
-        text = "\n".join(lines)
-        if len(text) > 50_000:
-            text = text[:50_000] + "\n\n[truncated]"
+        entries = [item for item in results if isinstance(item, dict)]
+        if not entries:
+            return ToolResult(
+                wrap_untrusted("搜索失败：搜索 API 返回的结果条目无效。"), is_error=True
+            )
+        text = _format_search_results(entries)
         return ToolResult(wrap_untrusted(text), data={"results": results})
 
 
