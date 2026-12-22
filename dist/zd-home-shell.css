@@ -821,6 +821,7 @@ body.resizing-panel * {
 @media (max-width: 650px) {
   #app > .sidebar {
     width: min(264px, 84vw);
+    z-index: 6;
   }
   #app > .sidebar .brand-row {
     display: flex;
