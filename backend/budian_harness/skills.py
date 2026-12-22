@@ -649,18 +649,19 @@ class SkillManager:
     def skill_names(self) -> list[str]:
         """Sorted valid skill names for cheap change detection.
 
-        Scans the skill directory once and reuses already-cached skill
-        validity instead of stat-ing every ``SKILL.md``. First-time entries
-        are loaded normally; install/uninstall invalidates the cache.
+        Scans the skill directory once and validates every entry through the
+        stamp-keyed cache (one ``stat`` of ``SKILL.md`` per skill, no file
+        reads while unchanged). External in-place edits that invalidate or
+        repair a skill are therefore reflected exactly like ``list_skills()``,
+        including the parsed name rather than the directory name.
         """
         with self._lock:
             names: list[str] = []
             for name in self._skill_names():
-                cached = self._skill_cache.get(name)
-                skill = cached[1] if cached is not None else self._cached_skill(name)
+                skill = self._cached_skill(name)
                 if skill is not None:
-                    names.append(name)
-            return names
+                    names.append(skill["name"])
+            return sorted(names)
 
     def _cached_skill(self, name: str) -> dict[str, Any] | None:
         """Cache-hit fast path: one ``stat`` and no path building or file I/O."""

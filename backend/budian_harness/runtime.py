@@ -1481,7 +1481,10 @@ class Runtime:
             boundary_seq = None
             replay_after_seq = self.store.last_event_seq(session_id)
         kept_items, _ = self.store.provider_messages_since(
-            session_id, replay_after_seq, include_reminders=True,
+            session_id,
+            replay_after_seq,
+            include_reminders=True,
+            include_tool_meta=True,
         )
         active_data = (active_event or {}).get("data") if isinstance((active_event or {}).get("data"), dict) else {}
         previous_id = None
@@ -1592,20 +1595,49 @@ class Runtime:
             raise
         return True
 
-    @staticmethod
     def _compaction_after_tokens(
-        messages: list[dict[str, Any]], summary: str,
+        self, messages: list[dict[str, Any]], summary: str,
     ) -> int:
-        """Estimate tokens for the *persisted* projection (summary is capped).
+        """Estimate tokens for the *persisted* model-visible projection.
 
         ``compact_events`` measures the untruncated summary; runtime only keeps
         the first 6000 chars, so long sessions could look like ``no_gain`` even
         though the stored projection is small (audit M5).
+
+        The estimate must use the same bounded tool view that
+        ``_history_messages`` sends to the provider, including trace/shell
+        metadata, and count every field that reaches the model (tool calls,
+        reasoning, opaque provider state).  Raw tool results in kept turns
+        otherwise make manual compaction report a false ``no_gain`` and persist
+        inflated ``after_tokens`` on model-maintained markers.
         """
-        parts = [
-            json.dumps(message, ensure_ascii=False, sort_keys=True, default=str)
-            for message in messages
-        ]
+        clip_limit = int(self.settings.tool_output_limit)
+        parts: list[str] = []
+        for message in messages:
+            content = message.get("content")
+            if content is None:
+                content = ""
+            if isinstance(content, str):
+                content = self._project_history_content(
+                    message, content, clip_limit
+                )
+            payload: dict[str, Any] = {
+                "role": message.get("role"),
+                "content": content,
+            }
+            for key in (
+                "tool_calls",
+                "tool_call_id",
+                "reasoning_content",
+                "provider_state",
+                "images",
+            ):
+                value = message.get(key)
+                if value:
+                    payload[key] = value
+            parts.append(
+                json.dumps(payload, ensure_ascii=False, sort_keys=True, default=str)
+            )
         if summary:
             parts.append(summary)
         return estimate_tokens("\n".join(parts))
@@ -1734,16 +1766,8 @@ class Runtime:
                     include_reminders=True,
                     include_tool_meta=True,
                 )
-                visible_contents = []
-                for item in items:
-                    content = item.get("content") or ""
-                    if isinstance(content, str):
-                        content = self._project_history_content(
-                            item, content, clip_limit
-                        )
-                    visible_contents.append(str(content))
-                projected = estimate_tokens(
-                    compaction_summary + "\n" + "\n".join(visible_contents)
+                projected = self._compaction_after_tokens(
+                    items, compaction_summary
                 )
                 triggered = projected >= self.settings.compact_threshold * limit
             else:
@@ -2029,7 +2053,10 @@ class Runtime:
             result.boundary_seq,
         )
         kept_items, _ = self.store.provider_messages_since(
-            session_id, replay_after_seq, include_reminders=True,
+            session_id,
+            replay_after_seq,
+            include_reminders=True,
+            include_tool_meta=True,
         )
         after_tokens = self._compaction_after_tokens(kept_items, summary)
         # 压缩不能反而变大：若投影后 token 更多（大结果、CJK 低估、摘要过长），
@@ -5748,7 +5775,7 @@ class Runtime:
             return []
 
     def _skill_names(self) -> list[str]:
-        """可用的技能名；普通步骤只做目录扫描，不逐技能 stat/重载。"""
+        """可用的技能名；逐个走 stamp 缓存校验，文件未变时不重载正文。"""
         if self.skill_manager is None:
             return []
         try:

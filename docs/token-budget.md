@@ -6,6 +6,15 @@
 
 ## 2026-12-22 当前实测（44 工具，含 `repo_map`）
 
+### 第二十二轮（2026-12-22）压缩估算与查询开销
+
+- `_compaction_after_tokens` 现在与 `_history_messages` 共用 4k bounded
+  tool 投影，并计入 `tool_calls`/`reasoning_content`/`provider_state`/
+  `images` 等真正重放的字段；手动 `/compact` 与自动阈值不再被原始大结果
+  或遗漏字段误导。
+- EventStore 稀有事件按 `(session_id, type)` 索引 + `rowid DESC` 查询，
+  避免倒扫会话全部历史；不改变存储 schema 或事件内容。
+
 ### 第二十轮（2026-12-22）Anthropic 固定前缀缓存
 
 - `AnthropicMessagesProvider` 对已知官方/OpenCode Go 端点默认将合并 system

@@ -548,3 +548,42 @@ python3 scripts/kpi_gate.py ../docs/kpi-baseline.json /tmp/kpi-round3.json --tol
   官方/第三方/强制开关/畸形 URL、不同事件序列下每次仅查询一次 seq、12 组
   随机事件后缓存 seq 等于存储 seq；连同第 20 轮、provider 契约、历史与压缩
   回归共 **64 passed in 26.22s**；只做定向验证，未改 UI，未合并 main。
+
+## 25. 第二十二轮：五模块并行审计与修复（2026-12-22）
+
+5 个读写子代理并行处理互不重叠的模块，主代理整合复审后定向复验
+**237 passed in 71.62s**：
+
+1. **EventStore 稀有事件查询 O(会话事件数) → 索引单点查找**：
+   `events_of_type` / `latest_events` 原按 `seq DESC`，规划器走
+   `(session_id, seq)` 倒扫全历史寻找稀有/不存在类型；现按 `rowid DESC`，
+   规划器改走 `(session_id, type)` 索引并在 LIMIT 命中即停。单会话 append-only
+   且 seq 递增插入，rowid 顺序与 seq 恒一致；5 万事件会话中不存在类型
+   `goal.updated` 查询实测 31.9ms→0.045ms（查询本身），`latest_events` 三类型
+   由约 95ms 降至 0.21ms（含连接开销；子代理同机测量）。新增查询计划守卫、
+   随机事件流与 4 线程并发写入不变量测试。
+2. **压缩 token 口径与发送投影统一**：`_compaction_after_tokens` 改为实例方法，
+   对保留的 provider items 用 `_project_history_content` 的 4k bounded 视图，
+   并序列化 `tool_calls`/`reasoning_content`/`provider_state`/`images` 等真正
+   重放字段；`compact_session`、`_refine_auto_compaction` 读取保留项时补
+   `include_tool_meta=True`。修复 200k 工具结果保留下手动 `/compact` 误报
+   `no_gain`（实测修复后 `after_tokens 1268 < before_tokens 50145` 并写标记），
+   以及仅大 reasoning/tool_calls 字段不触发压缩阈值的问题。随机测试覆盖
+   8 组会话的手工压缩不变性与投影字段 token 估算。
+3. **Anthropic 截断流诚实失败**：流 EOF 仅在看到 `message_stop/[DONE]` 或有
+   `stop_reason` 时算完成；否则即使已输出 partial text/tool 也抛
+   `ProviderError(retryable=True)`，避免把截断响应当正常完成。兼容无
+   `message_stop` 但带 `stop_reason` 的端点在 EOF 前先补发
+   `provider_state`，保留 thinking signature/tool_use。随机截断前缀与
+   `RetryingProvider` 测试通过；provider 相关定向 138+24 passed。
+4. **文件写/编辑原子性与换行**：`write_file`/`edit_file` 先 UTF-8 预编码，
+   lone surrogate 等编码失败返回 `is_error=True` 且原文件字节不变（此前会先
+   截断原文件）；混合 CR/LF 拼接处插入防护 `\r`，避免 `\r`+`\n` 合并吞掉
+   换行；批量编辑失败仍保证字节级原子。随机编辑/分页属性测试通过。
+5. **技能列表陈旧缓存**：`skill_names()` 不再直接信 `_skill_cache[name][1]`，
+   逐项用 `_cached_skill` 的 stat stamp 校验并返回 frontmatter 解析后的
+   name；外部破坏/修复 `SKILL.md` 后与 `list_skills()` 保持一致。
+
+所有变更未提交 main、未改 UI；每个修复均带确定性 + 随机/属性测试。已知残余：
+skills 文件系统时间戳粒度可能造成同 tick 同尺寸改写缓存陈旧（既有设计），
+`build_diff` 对纯换行差异不显示、list_dir 截断无提示等既有局限本轮未扩大。

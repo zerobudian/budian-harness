@@ -1,5 +1,31 @@
 # 长期待办（更新：2026-12-15 晚间 · 最终收口 177d826）
 
+## 2026-12-22 · 第二十二轮 五模块并行审计（PR 分支，不合并 main）
+
+5 个读写子代理并行审计独立模块，全部改动已由主代理整合并复跑定向：
+
+- **存储查询（store.py）**：`events_of_type`/`latest_events` 从
+  `ORDER BY seq DESC` 改为 `rowid DESC`。同一会话 append-only 且 seq 递增，
+  rowid 顺序与 seq 一致；SQLite 改走 `(session_id,type)` 索引，稀有/不存在
+  类型不再倒扫全会话。50k 事件会话实测 `goal.updated` 31.9ms→0.045ms
+  （查询计划无 TEMP B-TREE），相关 5 组随机/并发不变量测试通过。
+- **runtime 压缩口径（runtime.py）**：手动 `/compact` 与自动 refine 的
+  `after_tokens` 改用与发送历史一致的 bounded tool 投影（补齐
+  `include_tool_meta`）；压缩阈值估算纳入 `reasoning_content`、`tool_calls`、
+  `provider_state` 等真正重放字段，修复 200k 工具结果下误报 `no_gain`、
+  以及字段泄漏/低估问题。
+- **Provider（anthropic_messages.py）**：Anthropic 流 EOF 不再仅凭“已经输出
+  过文本”误判正常完成；无 `message_stop/[DONE]` 且无 `stop_reason` 时抛
+  可重试错误。`stop_reason` 兼容 EOF 路径补发 `provider_state`，保留 thinking
+  signature/tool_use 重放状态。
+- **文件工具（tools/files.py）**：写入/编辑先 UTF-8 预编码，失败返回错误且
+  原文件字节不变（此前 lone surrogate 会先截断文件）；修复混合换行拼接
+  吞掉换行的问题，失败批量编辑仍保持字节级原子。
+- **技能检测（skills.py）**：`skill_names()` 改为逐个走 stamp 缓存校验，
+  外部破坏或修复 `SKILL.md` 后与 `list_skills()` 一致，不再返回陈旧名称。
+- 每个修复均新增确定性 + 随机/属性回归；5 个新测试文件 + 关联回归整合
+  **237 passed in 71.62s**；只做定向验证，未改 UI，未合并 main。
+
 ## 2026-12-22 · 第二十一轮 缓存端点门控与历史 seq 查询去重（PR 分支，不合并 main）
 
 - **兼容性修复**：Anthropic `cache_control` 默认只对官方 Anthropic

@@ -300,12 +300,22 @@ class EventStore:
         return self.get_session(session_id)  # type: ignore[return-value]
 
     def events_of_type(self, session_id: str, event_type: str, limit: int = 200) -> list[dict[str, Any]]:
-        """Newest-first events of one type (index-only, avoids loading the whole log)."""
+        """Newest-first events of one type (index-only, avoids loading the whole log).
+
+        Ordering by ``rowid DESC`` instead of ``seq DESC`` lets SQLite walk the
+        ``(session_id, type)`` index backwards and stop after ``LIMIT`` rows.
+        Events are append-only and ``seq`` is assigned as ``MAX(seq)+1`` in the
+        same insert transaction, so per-session rowid order always equals seq
+        order.  Ordering by ``seq`` forced the planner onto
+        ``idx_events_session_seq`` and scanned the entire session history
+        backwards whenever the requested type was absent or rare (the common
+        case for ``goal.updated`` / directive / experience lookups).
+        """
         conn = connect(self.db_path)
         try:
             rows = conn.execute(
                 "SELECT id, session_id, seq, type, data, created_at FROM events "
-                "WHERE session_id = ? AND type = ? ORDER BY seq DESC LIMIT ?",
+                "WHERE session_id = ? AND type = ? ORDER BY rowid DESC LIMIT ?",
                 (session_id, event_type, int(limit)),
             ).fetchall()
         finally:
@@ -1174,7 +1184,12 @@ class EventStore:
     def latest_events(
         self, session_id: str, event_types: tuple[str, ...] | list[str],
     ) -> dict[str, dict[str, Any] | None]:
-        """Newest event per requested type, sharing one DB connection."""
+        """Newest event per requested type, sharing one DB connection.
+
+        Uses the same rowid ordering as :meth:`events_of_type`: a type that
+        never appeared in a long session is resolved by one index probe
+        instead of scanning every event of the session.
+        """
         types = list(dict.fromkeys(event_types))
         result: dict[str, dict[str, Any] | None] = {}
         if not types:
@@ -1183,7 +1198,7 @@ class EventStore:
         try:
             for event_type in types:
                 row = conn.execute(
-                    "SELECT * FROM events WHERE session_id=? AND type=? ORDER BY seq DESC LIMIT 1",
+                    "SELECT * FROM events WHERE session_id=? AND type=? ORDER BY rowid DESC LIMIT 1",
                     (session_id, event_type),
                 ).fetchone()
                 result[event_type] = None if not row else {

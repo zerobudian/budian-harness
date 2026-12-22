@@ -113,15 +113,28 @@ def _replace_text_once_or_all(
         )
     selected = matches if replace_all else matches[:1]
     raw_parts: list[str] = []
+    last_char = ""
     raw_cursor = 0
+
+    def emit(piece: str) -> None:
+        nonlocal last_char
+        if not piece:
+            return
+        # Splicing can bring a bare CR and LF together; without a separator the
+        # pair would read back as one CRLF, silently dropping a line break.
+        if last_char == "\r" and piece[0] == "\n":
+            raw_parts.append("\r")
+        raw_parts.append(piece)
+        last_char = piece[-1]
+
     for found in selected:
         raw_start = raw_boundaries[found]
         raw_end = raw_boundaries[found + len(needle_norm)]
-        raw_parts.append(raw[raw_cursor:raw_start])
+        emit(raw[raw_cursor:raw_start])
         newline = _preferred_newline(raw, raw_start, raw_end)
-        raw_parts.append(replacement_norm.replace("\n", newline))
+        emit(replacement_norm.replace("\n", newline))
         raw_cursor = raw_end
-    raw_parts.append(raw[raw_cursor:])
+    emit(raw[raw_cursor:])
     return "".join(raw_parts), len(selected), None
 
 
@@ -814,9 +827,17 @@ class WriteFileTool:
         if denied:
             return ToolResult(denied, is_error=True)
         content = str(args["content"])
+        try:
+            encoded = content.encode("utf-8")
+        except UnicodeEncodeError as exc:
+            return ToolResult(
+                f"写入内容无法编码为 UTF-8（字符位置 {exc.start}）；"
+                f"文件未修改。",
+                is_error=True,
+            )
         path.parent.mkdir(parents=True, exist_ok=True)
         old = _read_text(path) if path.exists() and path.is_file() else ""
-        path.write_text(content, encoding="utf-8")
+        path.write_bytes(encoded)
         rel = _safe_rel(ctx, path)
         plus, minus, patch = build_diff(old, content, rel)
         return ToolResult(
@@ -974,9 +995,17 @@ class EditFileTool:
                     )
                 suffix = "，文件未修改。" if error == "没有找到 old_string" else "。"
                 return ToolResult(error + suffix, is_error=True)
+        try:
+            encoded = new_raw.encode("utf-8")
+        except UnicodeEncodeError as exc:
+            return ToolResult(
+                f"编辑结果无法编码为 UTF-8（字符位置 {exc.start}）；"
+                f"文件未修改。",
+                is_error=True,
+            )
         old_norm, _ = _normalized_newlines_with_index(old)
         new_norm, _ = _normalized_newlines_with_index(new_raw)
-        path.write_bytes(new_raw.encode("utf-8"))
+        path.write_bytes(encoded)
         rel = _safe_rel(ctx, path)
         plus, minus, patch = build_diff(old_norm, new_norm, rel)
         change: dict[str, Any] = {

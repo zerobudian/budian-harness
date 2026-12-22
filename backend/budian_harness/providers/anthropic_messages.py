@@ -280,7 +280,6 @@ class AnthropicMessagesProvider:
                 usage: dict[str, Any] = {}
                 stop_reason: str | None = None
                 completed = False
-                visible_emitted = False
                 blocks_by_index: dict[int, dict[str, Any]] = {}
                 tool_arguments: dict[int, str] = {}
                 async for line in response.aiter_lines():
@@ -341,7 +340,6 @@ class AnthropicMessagesProvider:
                                     blocks_by_index[index] = block
                                 if block.get("type") == "text":
                                     block["text"] = str(block.get("text") or "") + text
-                                visible_emitted = True
                                 yield Chunk(type="text", text=text)
                         elif delta_type == "thinking_delta":
                             # Hidden reasoning is never shown to the user; the
@@ -353,7 +351,6 @@ class AnthropicMessagesProvider:
                                     blocks_by_index[index] = block
                                 if block.get("type") == "thinking":
                                     block["thinking"] = str(block.get("thinking") or "") + thinking
-                                visible_emitted = True
                                 yield Chunk(type="reasoning", text=thinking)
                         elif delta_type == "signature_delta":
                             signature = delta.get("signature")
@@ -381,7 +378,6 @@ class AnthropicMessagesProvider:
                                     parsed = None
                                 if isinstance(parsed, dict):
                                     block["input"] = parsed
-                            visible_emitted = True
                             yield Chunk(type="tool_call", tool_call={"index": index, "id": block.get("id"), "type": "function", "function": {"name": block.get("name", ""), "arguments": arguments or json.dumps(block.get("input") if isinstance(block.get("input"), dict) else {}, ensure_ascii=False)}})
                     elif event_type == "message_start":
                         message = event.get("message")
@@ -414,12 +410,22 @@ class AnthropicMessagesProvider:
                         )
 
                 if not completed:
-                    if visible_emitted:
-                        # Keep compatibility with endpoints that end a stream
-                        # without message_stop after already delivering content.
+                    if stop_reason:
+                        # Compatibility for endpoints that end a stream after
+                        # the terminal message_delta (stop_reason) without a
+                        # separate message_stop event.  The stop_reason is the
+                        # completion signal; replay state must still be emitted
+                        # so thinking signatures and tool_use blocks survive.
+                        state = _state_chunk(blocks_by_index)
+                        if state is not None:
+                            yield state
                         yield Chunk(type="done", finish_reason=stop_reason)
                     else:
-                        # EOF without any visible content is safe to retry.
+                        # EOF without message_stop, [DONE] or a stop_reason is
+                        # a truncated stream even if some text/tool deltas were
+                        # already delivered.  Never fake a clean completion:
+                        # report it honestly as retryable (callers will not
+                        # retry after visible output, but the run must fail).
                         raise ProviderError(
                             "Anthropic stream ended before completion",
                             retryable=True,
