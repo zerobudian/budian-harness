@@ -10,7 +10,7 @@
   字符与 token 预算。固定成本基线（44 工具 schema 22,196 B / 5,185 token；
   guidance 17,828 字符 / 4,461 token）与 schema 方案评估写入 token 预算文档。
 - **验证**：固定成本/guidance/repo_map 定向 **72 passed in 10.96s**；
-  全量仍未在本轮重跑（上一轮跑到 62% 后按用户要求中止）。
+  补跑全量 **1970 passed in 923.78s (0:15:23)，EXIT 0**；未合并 main。
 
 ## 2026-12-22 · 第十轮 Shell 模型视图与 75% 压缩阈值（同一 PR 分支，不合并 main）
 

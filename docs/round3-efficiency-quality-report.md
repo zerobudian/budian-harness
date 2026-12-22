@@ -382,8 +382,8 @@ python3 scripts/kpi_gate.py ../docs/kpi-baseline.json /tmp/kpi-round3.json --tol
   `/context` 与压缩事件口径同步。早期触发增加窗口余量，但不宣称总 token
   必然下降（可能更早支付摘要请求）。
 - **回归**：新增 `test_round10_context_efficiency.py`（3 条）；定向 30 passed，
-  跨模块 101 passed；全量本轮跑到约 62% 后按用户“短暂离开、先看结果”
-  要求中止，未声称全量通过，后续在 PR 中补跑。
+  跨模块 101 passed；首次全量跑到约 62% 后按用户“短暂离开、先看结果”
+  要求中止；补跑全量 **1970 passed in 923.78s (0:15:23)，EXIT 0**。
 
 ## 14. 第十一轮：`repo_map` 嵌套覆盖、guidance 与固定成本审计（2026-12-22）
 
@@ -397,4 +397,6 @@ python3 scripts/kpi_gate.py ../docs/kpi-baseline.json /tmp/kpi-round3.json --tol
 - **固定成本审计**：44 工具 schema 仍 22,196 B / 5,185 token；
   schema+guidance 固定成本 9,646 token；评估结论为暂不裁 schema/不引入
   动态披露，优先保护稳定性与能力。
-- **验证**：相关定向 72 passed in 10.96s；全量在本轮未重跑，需后续补跑。
+- **验证**：相关定向 72 passed in 10.96s；初次定向后全量尚未重跑，随后补跑如下。
+- **补跑**：全量 **1970 passed in 923.78s (0:15:23)，EXIT 0**；`compileall`、
+  `git diff --check`、无 UI 文件变化；分支已推送 PR #4，未合并 main。

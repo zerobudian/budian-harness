@@ -52,8 +52,8 @@
 - **回归**：新增 `backend/tests/test_round10_context_efficiency.py`（3 条：
   默认 75% 与环境覆盖；shell 视图边界/多行命令/后台/截断不变量；真实失败
   shell 的跨轮投影与 `read_history` 全文回读）。定向 30 passed，跨模块
-  101 passed；全量本轮跑到 62% 后按用户“短暂离开、先看结果”要求中止，
-  未声称全量通过，后续在 PR 中补跑。
+  101 passed；首次全量按要求中止于约 62%，随后补跑 **1970 passed in
+  923.78s (0:15:23)，EXIT 0**（含第十一轮 `repo_map`/guidance 与新增审计回归）。
 
 ### 第九轮（2026-12-22）`edit_file` 原子批量编辑能力（有意的 schema 增长）
 
