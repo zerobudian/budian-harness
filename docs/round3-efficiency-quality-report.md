@@ -730,3 +730,16 @@ tools 描述侧。
 - 边界测试 `tests/test_round27_shell_threshold_decision.py`：40k 不外置且
   事件保留全文，70k 外置；相关定向 **21 passed**。仅离线消融，真实任务
   成功仍需 `eval_suite` A/B。
+
+## 31. 第二十八轮：防过度思考提示词社区调研
+
+- 调研 Linux.do、Reddit、X：Linux.do 的 GLM 官方“Discuss Before Diverging”
+  熔断提示词（分支只写取舍、提问前最多 1 轮 scouting、单轮 check-in、
+  零额外范围）；Reddit 的范围约束实践及“只实现明确要求导致漏项”反例；
+  X 的 GOAL/APPROACH/EDGE 结构化骨架和“be concise 可能压过头”提醒。
+- 在永久 `AGENT_CONTRACT` 增加 3 条：歧义熔断、单轮 `ask_user` 询问、
+  紧凑推理骨架+完整请求范围；Ultra 原文与既有规则不动。固定成本
+  guidance medium +1,059 字符/+265 token，system 同步 +265 token。
+- 新增 `tests/test_round28_anti_overthinking_prompt.py` 锁定三规则；
+  同步预算阈值；提示词相关定向 **71 passed**。仅离线/契约验证，真实
+  效果待模型 A/B。

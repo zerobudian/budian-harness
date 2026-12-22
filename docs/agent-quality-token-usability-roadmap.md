@@ -86,3 +86,4 @@
 - 已撤销：为固定 prompt 预算压缩“无效思考”规则的尝试；按用户要求恢复原 `prompt_guidance.py`。后续若要改系统提示，直接按上表 P0-1 加硬规则，不为旧预算削短。
 - 第 26 轮已按 P0-1 落地 5 条无效思考硬规则（保留原契约与 Ultra 原文，不压缩新规则）；固定成本增加 166 估算 token，定向 114 passed。
 - 第 27 轮完成 shell 截断/外置消融：截断保持 4,000，外置阈值 32,768→65,536；14 条语料模型 token 总量 −10.5%，见 `docs/shell-threshold-ablation.md`。
+- 第 28 轮调研 Linux.do/Reddit/X 防过度思考提示词，落地歧义熔断/单轮询问/紧凑推理骨架/完整范围三条永久契约；固定成本 +265 token，相关定向 71 passed，见 `docs/research-anti-overthinking-prompts-2026-12-22.md`。

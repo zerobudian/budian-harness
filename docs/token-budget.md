@@ -6,6 +6,18 @@
 
 ## 2026-12-22 当前实测（44 工具，含 `repo_map`）
 
+### 第二十八轮（2026-12-22）防过度思考提示词：社区调研落地
+
+- 调研 Linux.do/Reddit/X，来源与反例见
+  `docs/research-anti-overthinking-prompts-2026-12-22.md`。
+- 在永久 `AGENT_CONTRACT` Reasoning Discipline 新增 3 条：歧义熔断（仅列
+  分叉取舍、scouting 最多 1 轮）、单轮 check-in（有限选项/开放问题、
+  `ask_user`）、紧凑推理骨架与范围（goal/approach/risk、不发明需求但
+  完成完整请求、简短只针对最终回复）。
+- 固定成本：guidance medium 18,045→19,104 字符，4,515→4,780 token；
+  system 18,805→19,864 字符，4,709→4,973 token（均 +265 token）。
+  保留 Ultra 原文与既有规则，不压缩；相关定向 **71 passed**。
+
 ### 第二十七轮（2026-12-22）Shell 截断与外置阈值消融
 
 - 新增离线消融脚本 `backend/scripts/shell_threshold_ablation.py`（14 条

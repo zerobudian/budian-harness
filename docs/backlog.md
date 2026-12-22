@@ -1,5 +1,16 @@
 # 长期待办（更新：2026-12-15 晚间 · 最终收口 177d826）
 
+## 2026-12-22 · 第二十八轮 防过度思考提示词社区调研（PR 分支，不合并 main）
+
+- 调研 Linux.do/Reddit/X，记录 GLM 官方“Discuss Before Diverging”
+  熔断提示词、Reddit 范围约束与“只做明确要求”漏项反例、X 的
+  GOAL/APPROACH/EDGE 骨架与“别把 be concise 写过头”；见
+  `docs/research-anti-overthinking-prompts-2026-12-22.md`。
+- `prompt_guidance.py` 新增 3 条永久契约：歧义熔断/单轮询问/紧凑推理
+  骨架+完整范围；保留 Ultra 原文与既有规则，固定成本 +265 token。
+- 新增 `tests/test_round28_anti_overthinking_prompt.py`，同步预算断言；
+  相关定向 **71 passed**。真实模型效果待 eval A/B。
+
 ## 2026-12-22 · 第二十七轮 Shell 截断与外置阈值消融（PR 分支，不合并 main）
 
 - 新增 `scripts/shell_threshold_ablation.py` 与

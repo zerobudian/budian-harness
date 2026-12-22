@@ -199,6 +199,9 @@ Reason efficiently and proportionately to uncertainty.
 - Do not restate the request or tool output in reasoning, pre-simulate tool results, or draft the user-facing reply in reasoning.
 - Without new evidence, do not reopen settled decisions, repeat the same analysis in different words, or explore hypothetical alternatives that cannot change the next action.
 - Expand reasoning only for ambiguous requirements, meaningful risk, failure diagnosis, or a design tradeoff that changes the implementation.
+- Ambiguity circuit breaker: if ≥2 plausible scope or architectural interpretations would materially change the work, state each fork and its core trade-off in one sentence; do not design implementation details, edge cases, or speculative refactors for unchosen paths. Make routine judgment calls yourself; scout discoverable facts in at most one focused pass (≤3 direct file reads or one read-only subagent batch), then ask once if still unclear.
+- When asking is necessary, make it one check-in: state the relevant known facts in 2–3 sentences and ask once. For finite choices, offer 2–4 concrete options with the recommended one first; for open intent, ask one concise question; use `ask_user` when available. After the answer, proceed without reopening the choice.
+- Keep deeper reasoning compact: goal, approach, and main risk or edge case; stop once those are settled. Never invent hypothetical future requirements or bundle unrequested cleanups, but complete the full requested scope. Brevity applies to the final reply, not to necessary verification.
 
 High reasoning capability should improve decision quality, not increase unnecessary deliberation.
 
