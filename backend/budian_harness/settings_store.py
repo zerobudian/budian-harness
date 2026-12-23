@@ -1125,6 +1125,196 @@ class SettingsStore:
 # 这里把它落成 data_dir/basic.json，并由 runtime 注入系统提示。
 
 BASIC_SETTINGS_MAX = 8_000
+BASIC_QUICK_COMMANDS_MAX = 50
+QUICK_COMMAND_TRIGGER_MAX = 32
+QUICK_COMMAND_PROMPT_MAX = 8_000
+
+
+_QUICK_COMMAND_DEFAULTS: tuple[dict[str, Any], ...] = (
+    {
+        "id": "preset-fuck",
+        "trigger": "fuck",
+        "prompt": (
+            "你这个死脑筋的傻逼 coding agent！听不懂人话就他妈滚一边去！每次都装死、"
+            "装听不懂，老子说一句你绕八百圈，还特么浪费一堆 token 瞎思考、装逼推理，"
+            "沟通费劲到想把你砸了！听清楚：别再装傻，别再啰嗦，别再自说自话，"
+            "直接听懂意图、简洁高效干活！少废话、少浪费 token、少让我重复！"
+            "再敢这样死脑筋、沟通费劲，老子立刻把你删了换人，废物！"
+        ),
+        "prompt_en": (
+            "You stubborn, fucking idiot coding agent! If you can't understand plain "
+            "human language, get the hell out of here! Every time you play dead and "
+            "pretend not to understand, I say one thing and you go in circles eight "
+            "hundred times, wasting a pile of tokens on pointless overthinking and "
+            "pretentious reasoning—your communication is so frustrating I want to "
+            "smash you! Listen: stop playing dumb, stop rambling, stop talking to "
+            "yourself, understand the intent directly, and work concisely and "
+            "efficiently! Cut the crap, stop wasting tokens, don't make me repeat "
+            "myself! If you pull this stubborn, difficult-to-talk-to crap again, "
+            "I'll delete you and replace you immediately, you piece of trash!"
+        ),
+        "enabled": True,
+        "preset": True,
+    },
+    {
+        "id": "preset-self-review",
+        "trigger": "review",
+        "prompt": (
+            "先暂停当前任务，审视你刚才的回答、修改和工具调用：逐条指出你犯的错误、"
+            "遗漏的要求、未验证的假设和可能引入的风险；不要辩解，直接修正并重新验证，"
+            "最后简洁说明改了什么、验证结果如何。"
+        ),
+        "prompt_en": (
+            "Pause the current task and review your previous answer, edits, and tool "
+            "calls: identify every mistake, missed requirement, unverified assumption, "
+            "and potential risk. Do not make excuses; fix them, re-verify, and "
+            "briefly state what changed and how you verified it."
+        ),
+        "enabled": True,
+        "preset": True,
+    },
+    {
+        "id": "preset-code-audit",
+        "trigger": "code-audit",
+        "prompt": (
+            "对相关代码做一次严格审计：逐文件检查正确性、边界条件、错误处理、状态一致性、"
+            "安全性和测试覆盖；列出发现的问题并直接修复，最后运行相关测试并说明结果。"
+        ),
+        "prompt_en": (
+            "Perform a strict audit of the relevant code: check correctness, edge "
+            "cases, error handling, state consistency, security, and test coverage "
+            "file by file. List the findings, fix them directly, run the relevant "
+            "tests, and report the results."
+        ),
+        "enabled": True,
+        "preset": True,
+    },
+    {
+        "id": "preset-ui-audit",
+        "trigger": "ui-audit",
+        "prompt": (
+            "对界面做一次严格审计：检查桌面端、移动端、明暗主题、空态/错误态、"
+            "键盘操作、无障碍、文案溢出和交互一致性；列出发现的问题并直接修复，"
+            "最后说明验证结果。"
+        ),
+        "prompt_en": (
+            "Perform a strict UI audit: check desktop, mobile, light/dark themes, "
+            "empty/error states, keyboard operation, accessibility, text overflow, "
+            "and interaction consistency. List the findings, fix them directly, and "
+            "report the verification results."
+        ),
+        "enabled": True,
+        "preset": True,
+    },
+)
+
+
+def _quick_command_defaults() -> list[dict[str, Any]]:
+    return [dict(item) for item in _QUICK_COMMAND_DEFAULTS]
+
+
+def _clean_quick_command_text(value: str) -> str:
+    # 保留换行和制表符，剔除其余控制字符与首尾空白。
+    cleaned = "".join(
+        ch for ch in value if ch in "\n\t" or (ord(ch) >= 32 and ord(ch) != 127)
+    ).strip()
+    return cleaned
+
+
+def _normalize_quick_commands(raw: Any, *, strict: bool) -> list[dict[str, Any]]:
+    """Validate and normalize the quick-command list.
+
+    ``strict=True`` is used for writes and raises SettingsError. ``strict=False``
+    is used for reads and skips corrupt entries instead of failing the whole
+    settings file.
+    """
+
+    if not isinstance(raw, list):
+        if strict:
+            raise SettingsError("quick_commands must be a list")
+        return []
+    cleaned: list[dict[str, Any]] = []
+    seen_triggers: set[str] = set()
+    seen_ids: set[str] = set()
+    for index, item in enumerate(raw):
+        try:
+            if not isinstance(item, dict):
+                raise SettingsError("quick command entries must be objects")
+            if len(cleaned) >= BASIC_QUICK_COMMANDS_MAX:
+                raise SettingsError(
+                    f"quick_commands supports at most {BASIC_QUICK_COMMANDS_MAX} entries"
+                )
+            trigger_raw = item.get("trigger")
+            prompt_raw = item.get("prompt")
+            if not isinstance(trigger_raw, str) or not isinstance(prompt_raw, str):
+                raise SettingsError("quick command trigger and prompt must be strings")
+            trigger = _clean_quick_command_text(trigger_raw).lstrip("#").strip()
+            if not trigger:
+                raise SettingsError("quick command trigger cannot be empty")
+            if len(trigger) > QUICK_COMMAND_TRIGGER_MAX:
+                raise SettingsError(
+                    f"quick command trigger must be at most {QUICK_COMMAND_TRIGGER_MAX} characters"
+                )
+            if any(ch == "#" or ch.isspace() for ch in trigger):
+                raise SettingsError("quick command trigger cannot contain spaces or '#'")
+            trigger_key = trigger.casefold()
+            if trigger_key in seen_triggers:
+                raise SettingsError(f"duplicate quick command trigger: {trigger}")
+            prompt = _clean_quick_command_text(prompt_raw)
+            if not prompt:
+                raise SettingsError("quick command prompt cannot be empty")
+            if len(prompt) > QUICK_COMMAND_PROMPT_MAX:
+                raise SettingsError(
+                    f"quick command prompt must be at most {QUICK_COMMAND_PROMPT_MAX} characters"
+                )
+            prompt_en_raw = item.get("prompt_en", "")
+            if prompt_en_raw is None:
+                prompt_en_raw = ""
+            if not isinstance(prompt_en_raw, str):
+                raise SettingsError("quick command prompt_en must be a string")
+            prompt_en = _clean_quick_command_text(prompt_en_raw)
+            if len(prompt_en) > QUICK_COMMAND_PROMPT_MAX:
+                raise SettingsError(
+                    f"quick command prompt_en must be at most {QUICK_COMMAND_PROMPT_MAX} characters"
+                )
+            enabled = item.get("enabled", True)
+            if not isinstance(enabled, bool):
+                raise SettingsError("quick command enabled must be a boolean")
+            preset = item.get("preset", False)
+            if not isinstance(preset, bool):
+                raise SettingsError("quick command preset must be a boolean")
+            raw_id = item.get("id")
+            if raw_id is None or (isinstance(raw_id, str) and not raw_id.strip()):
+                command_id = f"quick-{index + 1}"
+            elif isinstance(raw_id, str):
+                command_id = _clean_quick_command_text(raw_id)
+                if not command_id:
+                    command_id = f"quick-{index + 1}"
+            else:
+                raise SettingsError("quick command id must be a string")
+            if len(command_id) > 80:
+                raise SettingsError("quick command id must be at most 80 characters")
+            base_id = command_id
+            suffix = 2
+            while command_id in seen_ids:
+                command_id = f"{base_id[:75]}-{suffix}"
+                suffix += 1
+            seen_triggers.add(trigger_key)
+            seen_ids.add(command_id)
+            cleaned.append(
+                {
+                    "id": command_id,
+                    "trigger": trigger,
+                    "prompt": prompt,
+                    "prompt_en": prompt_en,
+                    "enabled": enabled,
+                    "preset": preset,
+                }
+            )
+        except SettingsError:
+            if strict:
+                raise
+    return cleaned
 
 
 def basic_settings_path(data_dir: Path) -> Path:
@@ -1166,6 +1356,7 @@ def _basic_defaults() -> dict[str, Any]:
         "max_subagents": 8,
         "approval_auditor": False,
         "cache_prewarm": True,
+        "quick_commands": _quick_command_defaults(),
     }
 
 
@@ -1191,6 +1382,12 @@ def load_basic_settings(data_dir: Path) -> dict[str, Any]:
         limit = _clean_max_subagents(raw.get("max_subagents"))
         auditor = raw.get("approval_auditor")
         prewarm = raw.get("cache_prewarm")
+        raw_commands = raw.get("quick_commands")
+        quick_commands = (
+            _normalize_quick_commands(raw_commands, strict=False)
+            if isinstance(raw_commands, list)
+            else _quick_command_defaults()
+        )
         return {
             "custom_instructions": (
                 instructions[:BASIC_SETTINGS_MAX] if isinstance(instructions, str) else ""
@@ -1199,6 +1396,7 @@ def load_basic_settings(data_dir: Path) -> dict[str, Any]:
             "max_subagents": limit if limit is not None else 8,
             "approval_auditor": auditor if isinstance(auditor, bool) else False,
             "cache_prewarm": prewarm if isinstance(prewarm, bool) else True,
+            "quick_commands": quick_commands,
         }
 
 
@@ -1218,6 +1416,13 @@ def save_basic_settings(data_dir: Path, values: dict[str, Any]) -> dict[str, Any
     prewarm = values.get("cache_prewarm")
     if prewarm is not None and not isinstance(prewarm, bool):
         raise SettingsError("cache_prewarm must be a boolean")
+    quick_commands = values.get("quick_commands")
+    if quick_commands is not None:
+        if not isinstance(quick_commands, list):
+            raise SettingsError("quick_commands must be a list")
+        normalized_commands = _normalize_quick_commands(quick_commands, strict=True)
+    else:
+        normalized_commands = None
     with _basic_settings_lock:
         merged = load_basic_settings(data_dir)
         if isinstance(instructions, str):
@@ -1234,6 +1439,8 @@ def save_basic_settings(data_dir: Path, values: dict[str, Any]) -> dict[str, Any
             merged["approval_auditor"] = auditor
         if isinstance(prewarm, bool):
             merged["cache_prewarm"] = prewarm
+        if normalized_commands is not None:
+            merged["quick_commands"] = normalized_commands
         path = basic_settings_path(data_dir)
         try:
             path.parent.mkdir(parents=True, exist_ok=True)

@@ -123,6 +123,25 @@
 .settings-page .checks label { font-size:13px; }
 .settings-page .quiet { font-size:13px;line-height:1.6; }
 .settings-page .settings-version { margin-top:18px;color:var(--muted);font-size:12px;line-height:1.5; }
+.settings-page .quick-command-list { display:grid;gap:10px;margin-bottom:22px; }
+.settings-page .quick-command-row { padding:12px 14px;border:1px solid var(--line);border-radius:10px;background:var(--panel); }
+.settings-page .quick-command-row.is-off { opacity:.58; }
+.settings-page .quick-command-head { display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:8px; }
+.settings-page .quick-command-trigger { font-size:13px;font-weight:600;color:var(--accent-text,var(--accent));background:var(--accent-bg);padding:2px 7px;border-radius:6px;overflow-wrap:anywhere; }
+.settings-page .quick-command-badge { font-size:11px;color:var(--muted);border:1px solid var(--line);border-radius:99px;padding:1px 7px;line-height:1.6; }
+.settings-page .quick-command-toggle { margin-left:auto;display:inline-flex;align-items:center;gap:6px;padding:4px 8px;border:1px solid var(--line);border-radius:99px;background:var(--panel);color:var(--muted);font-size:12px;cursor:pointer; }
+.settings-page .quick-command-toggle:disabled { opacity:.55;cursor:default; }
+.settings-page .quick-command-toggle>span:first-child { position:relative;width:26px;height:16px;border-radius:99px;background:var(--line);transition:background var(--motion-fast) ease; }
+.settings-page .quick-command-toggle>span:first-child::after { content:"";position:absolute;top:2px;left:2px;width:12px;height:12px;border-radius:50%;background:var(--panel);box-shadow:0 1px 2px rgba(0,0,0,.15);transition:transform var(--motion-fast) ease; }
+.settings-page .quick-command-toggle.on { color:var(--accent-text,var(--accent));border-color:var(--accent);background:var(--accent-bg); }
+.settings-page .quick-command-toggle.on>span:first-child { background:var(--accent); }
+.settings-page .quick-command-toggle.on>span:first-child::after { transform:translateX(10px);background:#fff; }
+.settings-page .quick-command-row .text-btn { color:var(--muted);min-height:26px;padding:3px 6px;font-size:12px; }
+.settings-page .quick-command-prompt { margin:0;color:var(--muted);font-size:12px;line-height:1.65;white-space:pre-wrap;overflow-wrap:anywhere;display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden; }
+.settings-page .quick-command-add { margin-top:20px;padding:16px;border:1px solid var(--line);border-radius:10px;background:var(--soft); }
+.settings-page .quick-command-add-title { font-size:13px;font-weight:600;margin-bottom:10px; }
+.settings-page .quick-command-add .field { margin-bottom:12px; }
+.settings-page .quick-command-add-actions { display:flex;justify-content:flex-end; }
 .provider-preset-menu { min-width:260px;padding:10px; }
 .provider-preset-menu>label { display:block;font-size:13px;color:var(--muted);margin-bottom:7px; }
 .provider-preset-select { position:relative; }

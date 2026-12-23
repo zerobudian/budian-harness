@@ -33,6 +33,7 @@ if command -v node >/dev/null 2>&1; then
   node scripts/test-desktop-shell.mjs
   node scripts/test-desktop-ux.mjs
   node scripts/test-provider-key-guard.mjs
+  node scripts/test-quick-commands.mjs
   node scripts/test-send-control.mjs
   node scripts/test-scroll-follow.mjs
   node scripts/test-website-routing.mjs

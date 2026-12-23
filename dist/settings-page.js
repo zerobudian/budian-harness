@@ -28,6 +28,18 @@ if (typeof i18nRegister === 'function') i18nRegister({
   '自定义指令':'Custom instructions','记录你的工作偏好…':'Capture your work preferences…',
   '离开输入框后自动保存到本机，并注入系统提示。':'Saved to this device when you leave the field, then injected into the system prompt.',
   '自定义指令已保存':'Custom instructions saved','自定义指令保存失败':'Failed to save custom instructions',
+  '快捷指令':'Quick commands','触发词':'Trigger','提示词':'Prompt','例如 review':'e.g. review',
+  '在输入框输入 # 弹出快捷指令列表，选择后把整段提示词加入输入框。预设可单独启用或关闭。':'Type # in the input to open quick commands; choosing one inserts its full prompt. Presets can be enabled or disabled individually.',
+  '删除':'Delete','添加快捷指令':'Add quick command','选择后加入输入框的完整提示词':'Full prompt inserted when selected',
+  '还没有快捷指令，添加一个吧。':'No quick commands yet. Add one below.',
+  '启用快捷指令 {trigger}':'Enable quick command {trigger}','关闭快捷指令 {trigger}':'Disable quick command {trigger}',
+  '删除快捷指令 {trigger}':'Delete quick command {trigger}',
+  '请填写触发词和提示词':'Enter both a trigger and a prompt',
+  '触发词只能包含不含空格和 # 的连续字符':'Trigger must be a single word without spaces or #',
+  '此触发词已存在':'That trigger already exists','提示词不能超过 8000 字':'Prompt must be at most 8000 characters',
+  '快捷指令已保存':'Quick commands saved','快捷指令保存失败':'Failed to save quick commands',
+  '快捷指令已启用':'Quick command enabled','快捷指令已关闭':'Quick command disabled',
+  '快捷指令已添加':'Quick command added','快捷指令已删除':'Quick command deleted',
   '重新查看首次引导':'Replay first-run guide',
   // 小蓝桌宠
   '外观':'Appearance','小蓝桌宠':'Xiaolan desktop pet','小蓝桌宠设置':'Xiaolan desktop pet settings',
@@ -171,6 +183,7 @@ let basicSettingsSavedInstruction=null;
 let basicSettingsDirty=false;
 let basicSettingsLoadPromise=null;
 let basicSettingsLoadStarted=false;
+let quickCommandsBusy=false;
 let setupProviderEditing=false;
 let modelEditLevels=[];
 let draggedSettingLevel=null;
@@ -486,7 +499,7 @@ function providerFormMarkup(p){
 function renderSettings() {
   if(onboardingStep==='provider'&&setupProviderEditing){renderSetupProvider();return;}
   stashProviderForm();
-  const renderers={基础:renderBasicSettings,模型:renderModelSettings,Agents:renderAgentSettings,关于:renderAboutSettings};
+  const renderers={基础:renderBasicSettings,快捷指令:renderQuickCommandSettings,模型:renderModelSettings,Agents:renderAgentSettings,关于:renderAboutSettings};
   if(settingsTab==='模型'&&!$('settingsTokenUsage'))refreshTokenUsage();
   mountSettingsPage('<div class="settings-layout"><nav class="settings-nav" aria-label="'+t('设置分类')+'">'+Object.keys(renderers).map(tab=>button('settings-tab',t(tab),tab,tab===settingsTab?'selected':'')).join('')+'</nav><div class="settings-content">'+renderers[settingsTab]()+'</div></div>');
   if(settingsTab==='关于')refreshUpdateStateLine();
@@ -680,6 +693,109 @@ function openXiaolanSettingsDialog(){
 function renderBasicSettings(){
   const chosen=selectedThemePreference();
   return '<h3>'+t('基础设置')+'</h3><div class="basic-section"><div class="basic-label">'+t('界面语言')+'</div>'+button('language-menu','<span>'+escapeHTML(basicSettings.language)+'</span>'+icon('down'),undefined,'language-trigger')+'<small class="settings-note">'+t('切换语言后会刷新页面，全部界面文案随之切换。')+'</small></div><div class="basic-section"><div class="basic-label">'+t('主题')+'</div><div class="theme-choices" role="group" aria-label="'+t('选择主题')+'">'+[['system',t('跟随系统')],['light',t('浅色')],['dark',t('深色')]].map(([value,label])=>themePreview(value,label,value===chosen)).join('')+'</div></div>'+xiaolanAppearanceMarkup()+'<label class="field">'+t('自定义指令')+'<textarea id="instruction" rows="4" aria-describedby="instructionNote" placeholder="'+t('记录你的工作偏好…')+'">'+escapeHTML(basicSettings.instruction)+'</textarea><small id="instructionNote" class="settings-note">'+t('离开输入框后自动保存到本机，并注入系统提示。')+'</small></label>'+button('onboarding',t('重新查看首次引导'),undefined,'secondary')+'<p class="quiet settings-version">'+releaseVersionText()+'</p>';
+}
+function quickCommandListForSettings(){
+  return Array.isArray(basicSettings.quick_commands)?basicSettings.quick_commands:[];
+}
+function quickCommandPromptForDisplay(command){
+  if(typeof quickCommandPromptText==='function')return quickCommandPromptText(command);
+  const prompt=command&&typeof command.prompt==='string'?command.prompt:'';
+  const promptEn=command&&typeof command.prompt_en==='string'?command.prompt_en:'';
+  const useEnglish=typeof budianLang==='function'&&budianLang()==='en';
+  return useEnglish&&promptEn.trim()?promptEn:prompt;
+}
+function renderQuickCommandSettings(){
+  const commands=quickCommandListForSettings();
+  const disabled=quickCommandsBusy?' disabled':'';
+  const rows=commands.map((command,index)=>{
+    const id=String(command.id||index);
+    const trigger=String(command.trigger||'');
+    const enabled=command.enabled!==false;
+    const label=t(enabled?'关闭快捷指令 {trigger}':'启用快捷指令 {trigger}',{trigger});
+    return '<div class="quick-command-row'+(enabled?'':' is-off')+'" data-quick-command="'+escapeHTML(id)+'">'+
+      '<div class="quick-command-head"><code class="quick-command-trigger">#'+escapeHTML(trigger)+'</code>'+
+      (command.preset?'<span class="quick-command-badge">'+t('预设')+'</span>':'')+
+      '<button type="button" class="quick-command-toggle'+(enabled?' on':'')+'" role="switch" aria-checked="'+(enabled?'true':'false')+'" aria-label="'+escapeHTML(label)+'" data-do="toggle-quick-command" data-value="'+escapeHTML(id)+'"'+disabled+'><span aria-hidden="true"></span><span class="quick-command-state">'+t(enabled?'已启用':'已关闭')+'</span></button>'+
+      button('delete-quick-command',t('删除'),id,'text-btn',t('删除快捷指令 {trigger}',{trigger}))+
+      '</div>'+
+      '<p class="quick-command-prompt">'+escapeHTML(quickCommandPromptForDisplay(command))+'</p>'+
+      '</div>';
+  }).join('');
+  return '<h3>'+t('快捷指令')+'</h3>'+
+    '<p class="quiet settings-intro">'+t('在输入框输入 # 弹出快捷指令列表，选择后把整段提示词加入输入框。预设可单独启用或关闭。')+'</p>'+
+    '<div class="quick-command-list">'+(rows||'<p class="quiet quick-command-empty">'+t('还没有快捷指令，添加一个吧。')+'</p>')+'</div>'+
+    '<form id="quickCommandForm" class="quick-command-add" autocomplete="off">'+
+      '<div class="quick-command-add-title">'+t('添加快捷指令')+'</div>'+
+      '<label class="field">'+t('触发词')+'<input id="quickCommandTrigger" name="trigger" required maxlength="32" placeholder="'+t('例如 review')+'" autocomplete="off" spellcheck="false"></label>'+
+      '<label class="field">'+t('提示词')+'<textarea id="quickCommandPrompt" name="prompt" rows="3" required maxlength="8000" placeholder="'+t('选择后加入输入框的完整提示词')+'"></textarea></label>'+
+      '<div class="quick-command-add-actions"><button type="submit" class="secondary"'+disabled+'>'+t('添加快捷指令')+'</button></div>'+
+    '</form>';
+}
+function validateNewQuickCommand(trigger,prompt){
+  const cleanTrigger=String(trigger||'').trim().replace(/^#+/,'').trim();
+  const cleanPrompt=String(prompt||'').trim();
+  if(!cleanTrigger||!cleanPrompt)return {error:'请填写触发词和提示词'};
+  if(cleanTrigger.length>32||/[\s#]/.test(cleanTrigger))return {error:'触发词只能包含不含空格和 # 的连续字符'};
+  if(cleanPrompt.length>8000)return {error:'提示词不能超过 8000 字'};
+  const duplicated=quickCommandListForSettings().some(command=>String(command.trigger||'').toLowerCase()===cleanTrigger.toLowerCase());
+  if(duplicated)return {error:'此触发词已存在'};
+  return {trigger:cleanTrigger,prompt:cleanPrompt};
+}
+async function saveQuickCommands(next,successMessage,options){
+  if(quickCommandsBusy)return false;
+  const previous=quickCommandListForSettings();
+  const clearForm=Boolean(options&&options.clearForm);
+  const draftTrigger=$('quickCommandTrigger')?.value||'';
+  const draftPrompt=$('quickCommandPrompt')?.value||'';
+  let saved=false;
+  quickCommandsBusy=true;
+  basicSettings.quick_commands=next;
+  try{
+    const result=await providerApi('/api/settings/basic',{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify({quick_commands:next})});
+    if(!result.ok)throw new Error('HTTP '+(result.status||'?'));
+    basicSettings.quick_commands=Array.isArray(result.data&&result.data.quick_commands)?result.data.quick_commands:next;
+    if(clearForm){
+      const triggerField=$('quickCommandTrigger');if(triggerField)triggerField.value='';
+      const promptField=$('quickCommandPrompt');if(promptField)promptField.value='';
+    }
+    saved=true;
+    toast(t(successMessage||'快捷指令已保存'));
+    return true;
+  }catch(_){
+    basicSettings.quick_commands=previous;
+    toast(t('快捷指令保存失败'));
+    return false;
+  }finally{
+    quickCommandsBusy=false;
+    if(!$('settingsPage').hidden&&settingsTab==='快捷指令')renderSettings();
+    if(!(saved&&clearForm)&&(draftTrigger||draftPrompt)){
+      const triggerField=$('quickCommandTrigger');if(triggerField)triggerField.value=draftTrigger;
+      const promptField=$('quickCommandPrompt');if(promptField)promptField.value=draftPrompt;
+    }
+  }
+}
+function addQuickCommandFromInputs(trigger,prompt){
+  if(quickCommandsBusy)return Promise.resolve(false);
+  const checked=validateNewQuickCommand(trigger,prompt);
+  if(checked.error){toast(t(checked.error));return Promise.resolve(false);}
+  const id='quick-'+Date.now().toString(36)+'-'+Math.random().toString(36).slice(2,8);
+  const next=[...quickCommandListForSettings(),{id,trigger:checked.trigger,prompt:checked.prompt,prompt_en:'',enabled:true,preset:false}];
+  return saveQuickCommands(next,'快捷指令已添加',{clearForm:true});
+}
+function toggleQuickCommand(id){
+  if(quickCommandsBusy)return Promise.resolve(false);
+  const current=quickCommandListForSettings();
+  const index=current.findIndex(command=>String(command.id)===String(id));
+  if(index<0)return Promise.resolve(false);
+  const next=current.map((command,i)=>i===index?{...command,enabled:command.enabled===false}:command);
+  return saveQuickCommands(next,next[index].enabled?'快捷指令已启用':'快捷指令已关闭');
+}
+function deleteQuickCommand(id){
+  if(quickCommandsBusy)return Promise.resolve(false);
+  const current=quickCommandListForSettings();
+  const index=current.findIndex(command=>String(command.id)===String(id));
+  if(index<0)return Promise.resolve(false);
+  return saveQuickCommands(current.filter((_,i)=>i!==index),'快捷指令已删除');
 }
 async function uploadSkillFile(input){
   const file=input.files&&input.files[0];
@@ -1222,6 +1338,8 @@ function handleSettingsPageAction(action,value,element) {
     return true;
   }
   if($('settingsPage').hidden&&!(onboardingStep==='provider'&&setupProviderEditing))return false;
+  if(action==='toggle-quick-command'){toggleQuickCommand(value);return true;}
+  if(action==='delete-quick-command'){deleteQuickCommand(value);return true;}
   if(action==='settings-tab')stashProviderForm();
   if(action==='delete-model'){
     if(!settingsBusy&&settingsDraft){stashProviderForm();settingsDraft.models.splice(Number(value),1);renderSettings();}
@@ -1241,6 +1359,12 @@ function handleSettingsPageAction(action,value,element) {
   return false;
 }
 function handleSettingsPageSubmit(form,data) {
+  if(form.id==='quickCommandForm'){
+    const trigger=data&&typeof data.get==='function'?data.get('trigger'):$('quickCommandTrigger')?.value;
+    const prompt=data&&typeof data.get==='function'?data.get('prompt'):$('quickCommandPrompt')?.value;
+    addQuickCommandFromInputs(trigger||'',prompt||'');
+    return true;
+  }
   if(form.id==='modelForm'){
     if(!settingsDraft||settingsBusy)return true;
     const index=Number(form.dataset.index),id=String(data.get('name')||'').trim(),context=Number(data.get('context'));
@@ -1385,12 +1509,18 @@ function finishApiSetup(skipped){
 async function loadBasicSettingsFromBackend() {
   try {
     const result = await providerApi("/api/settings/basic");
-    if (result.ok && result.data && typeof result.data.custom_instructions === "string") {
-      basicSettings.instruction = result.data.custom_instructions;
-      basicSettingsSavedInstruction = result.data.custom_instructions;
-      const field = $("instruction");
-      if (field && !field.value && !basicSettingsDirty) field.value = basicSettings.instruction;
-      if (field && field.value !== basicSettingsSavedInstruction) basicSettingsDirty = true;
+    if (result.ok && result.data) {
+      if (typeof result.data.custom_instructions === "string") {
+        basicSettings.instruction = result.data.custom_instructions;
+        basicSettingsSavedInstruction = result.data.custom_instructions;
+        const field = $("instruction");
+        if (field && !field.value && !basicSettingsDirty) field.value = basicSettings.instruction;
+        if (field && field.value !== basicSettingsSavedInstruction) basicSettingsDirty = true;
+      }
+      if (Array.isArray(result.data.quick_commands)) {
+        basicSettings.quick_commands = result.data.quick_commands;
+        if (!$("settingsPage").hidden && settingsTab === '快捷指令') renderSettings();
+      }
     }
   } catch (_) { /* 后端不可用时保留本地草稿 */ }
 }

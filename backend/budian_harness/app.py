@@ -300,6 +300,17 @@ class ModelConfigBody(BaseModel):
     enabled: bool = True
 
 
+class QuickCommandBody(BaseModel):
+    """A trigger word mapped to a full prompt inserted from the # picker."""
+
+    id: str | None = Field(default=None, max_length=80)
+    trigger: str = Field(max_length=32)
+    prompt: str = Field(max_length=8000)
+    prompt_en: str | None = Field(default=None, max_length=8000)
+    enabled: bool = True
+    preset: bool = False
+
+
 class BasicSettingsBody(BaseModel):
     """设置页「基础」写入体：自定义指令 + Agents 团队设置。"""
 
@@ -309,6 +320,7 @@ class BasicSettingsBody(BaseModel):
     max_subagents: int | None = Field(default=None, ge=1, le=8)
     approval_auditor: bool | None = None
     cache_prewarm: bool | None = None
+    quick_commands: list[QuickCommandBody] | None = Field(default=None, max_length=50)
 
 
 class UpdateCheckBody(BaseModel):
@@ -2830,7 +2842,10 @@ def create_app(
         # 只持久化显式传入字段：未传的 custom_instructions 等保持原值，
         # 显式传 "" 仍按清空处理。
         payload = body.model_dump(exclude_unset=True)
-        result = save_basic_settings(settings.data_dir, payload)
+        try:
+            result = save_basic_settings(settings.data_dir, payload)
+        except SettingsError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from None
         # 开关即时生效：不需要重启后端。
         prewarmer = getattr(app.state, "cache_prewarm", None)
         if prewarmer is not None and isinstance(payload.get("cache_prewarm"), bool):

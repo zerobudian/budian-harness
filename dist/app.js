@@ -116,6 +116,7 @@ if (typeof i18nRegister === 'function') i18nRegister({
   '无法创建会话以设定目标':'Could not create a session to set the goal','请按这个新目标继续：\n{goal}':'Continue with this new goal:\n{goal}',
   '消息已排队，子代理下一轮收到':'Message queued; the sub-agent gets it next turn','子代理已被唤醒':'Sub-agent woken up','发送失败：{message}':'Send failed: {message}',
   '添加本地文件':'Add local file','代理':'Agents','没有找到匹配项':'No matches','快捷命令':'Commands','没有找到匹配命令':'No matching command',
+  '快捷指令':'Quick commands','没有找到匹配的快捷指令':'No matching quick commands','没有启用的快捷指令':'No quick commands enabled',
   '先整理任务与实施步骤，确认后再开始执行':'Outline tasks and steps first; execute after confirmation','设定持续目标，让代理围绕目标推进任务':'Set a persistent goal for the agent to work toward','整理当前上下文，保留可回查的历史记录':'Compact the current context, keeping history for review',
   '切换本会话模型，可写 id 或序号':'Switch this session\'s model by id or index','查看当前上下文用量':'Show current context usage',
   '暂时只能查看真实会话的统计':'Stats are available for real sessions only','发送消息后，这里会显示用时、上下文和 token 用量。':'Send a message to see duration, context and token usage here.',
@@ -181,9 +182,55 @@ const FALLBACK_SLASH_COMMANDS=[
   {name:'/model',hint:'切换本会话模型，可写 id 或序号'},
   {name:'/context',hint:'查看当前上下文用量'}
 ];
+const FALLBACK_QUICK_COMMANDS=[
+  {id:'preset-fuck',trigger:'fuck',prompt:'你这个死脑筋的傻逼 coding agent！听不懂人话就他妈滚一边去！每次都装死、装听不懂，老子说一句你绕八百圈，还特么浪费一堆 token 瞎思考、装逼推理，沟通费劲到想把你砸了！听清楚：别再装傻，别再啰嗦，别再自说自话，直接听懂意图、简洁高效干活！少废话、少浪费 token、少让我重复！再敢这样死脑筋、沟通费劲，老子立刻把你删了换人，废物！',prompt_en:"You stubborn, fucking idiot coding agent! If you can't understand plain human language, get the hell out of here! Every time you play dead and pretend not to understand, I say one thing and you go in circles eight hundred times, wasting a pile of tokens on pointless overthinking and pretentious reasoning—your communication is so frustrating I want to smash you! Listen: stop playing dumb, stop rambling, stop talking to yourself, understand the intent directly, and work concisely and efficiently! Cut the crap, stop wasting tokens, don't make me repeat myself! If you pull this stubborn, difficult-to-talk-to crap again, I'll delete you and replace you immediately, you piece of trash!",enabled:true,preset:true},
+  {id:'preset-self-review',trigger:'review',prompt:'先暂停当前任务，审视你刚才的回答、修改和工具调用：逐条指出你犯的错误、遗漏的要求、未验证的假设和可能引入的风险；不要辩解，直接修正并重新验证，最后简洁说明改了什么、验证结果如何。',prompt_en:"Pause the current task and review your previous answer, edits, and tool calls: identify every mistake, missed requirement, unverified assumption, and potential risk. Do not make excuses; fix them, re-verify, and briefly state what changed and how you verified it.",enabled:true,preset:true},
+  {id:'preset-code-audit',trigger:'code-audit',prompt:'对相关代码做一次严格审计：逐文件检查正确性、边界条件、错误处理、状态一致性、安全性和测试覆盖；列出发现的问题并直接修复，最后运行相关测试并说明结果。',prompt_en:"Perform a strict audit of the relevant code: check correctness, edge cases, error handling, state consistency, security, and test coverage file by file. List the findings, fix them directly, run the relevant tests, and report the results.",enabled:true,preset:true},
+  {id:'preset-ui-audit',trigger:'ui-audit',prompt:'对界面做一次严格审计：检查桌面端、移动端、明暗主题、空态/错误态、键盘操作、无障碍、文案溢出和交互一致性；列出发现的问题并直接修复，最后说明验证结果。',prompt_en:"Perform a strict UI audit: check desktop, mobile, light/dark themes, empty/error states, keyboard operation, accessibility, text overflow, and interaction consistency. List the findings, fix them directly, and report the verification results.",enabled:true,preset:true}
+];
 function slashCommandEntries(){
   const catalog=Array.isArray(window.BudianSlashCommands)&&window.BudianSlashCommands.length?window.BudianSlashCommands:FALLBACK_SLASH_COMMANDS;
   return catalog.filter(item=>item&&item.name).map(item=>[String(item.name),t(String(item.hint||item.hintEn||''))]);
+}
+function quickCommandList(){return Array.isArray(basicSettings.quick_commands)?basicSettings.quick_commands:[];}
+function quickCommandIsEnabled(command){return Boolean(command&&command.enabled!==false);}
+function quickCommandUsesEnglish(){
+  try{return typeof budianLang==='function'?budianLang()==='en':document.documentElement.lang==='en';}catch(_){return false;}
+}
+function quickCommandPromptText(command){
+  if(!command)return '';
+  const prompt=typeof command.prompt==='string'?command.prompt:'';
+  const promptEn=typeof command.prompt_en==='string'?command.prompt_en:'';
+  return quickCommandUsesEnglish()&&promptEn.trim()?promptEn:prompt;
+}
+function quickCommandPreview(command){
+  const text=quickCommandPromptText(command);
+  return text.length>90?text.slice(0,90)+'…':text;
+}
+function quickCommandById(id){
+  return quickCommandList().find(command=>command&&String(command.id)===String(id))||null;
+}
+function renderQuickCommandSuggestions(term){
+  const enabled=quickCommandList().filter(quickCommandIsEnabled);
+  const query=String(term||'').toLowerCase();
+  const commands=enabled.filter(command=>String(command.trigger||'').toLowerCase().includes(query));
+  $('suggestions').classList.add('reference-suggestions');
+  $('suggestions').dataset.mode='quick';
+  $('suggestions').innerHTML='<div class="reference-group-label">'+t('快捷指令')+'</div>'+(commands.length?commands.map(command=>button('quick-command','<span class="command-copy"><span class="reference-command">#'+escapeHTML(String(command.trigger||''))+'</span><span class="reference-description">'+escapeHTML(quickCommandPreview(command))+'</span></span>',String(command.id||''),'reference-option command-option')).join(''):'<div class="reference-empty">'+t(enabled.length?'没有找到匹配的快捷指令':'没有启用的快捷指令')+'</div>');
+}
+function insertQuickCommand(command){
+  if(!command)return false;
+  const text=quickCommandPromptText(command);
+  if(!text)return false;
+  const field=$('prompt'),value=field.value;
+  const hashAt=value.search(/#[^\s#]*$/);
+  field.value=hashAt>=0?value.slice(0,hashAt)+text:value+text;
+  $('suggestions').hidden=true;
+  document.querySelector('[data-do=attach]')?.setAttribute('aria-expanded','false');
+  resizePrompt();
+  if(typeof updateSendControl==='function')updateSendControl();
+  field.focus();
+  return true;
 }
 runStartedAt=null;activeRunMessage=null;let runClock=null,thinkingTimer=null,toolTimer=null,streamTimer=null,runToken=0;
 // 自动开合只由运行状态推导；这里只保存用户显式选择。
@@ -241,7 +288,7 @@ let questionIndex=0;
 let selectedAgent=null;
 let onboardingStep='';
 let pendingRun=null;
-let basicSettings={language:'简体中文',instruction:''};
+let basicSettings={language:'简体中文',instruction:'',quick_commands:FALLBACK_QUICK_COMMANDS.map(command=>({...command}))};
 function selectedAgentRecord() {
   const session=current();
   if(!session)return null;
@@ -4232,6 +4279,7 @@ document.addEventListener('click', event=>{
     case 'approve-tool': $('interaction').innerHTML='';if(pendingRun){const finish=pendingRun;pendingRun=null;finish();}toast(t('工具已获准'));break;
     case 'reject-tool': $('interaction').innerHTML='';stopMockRun();renderFeed();toast(t('工具请求已拒绝'));break;
     case 'answer': {const answer=document.querySelector('input[name="answer"]:checked');if(answer?.value==='1')document.documentElement.dataset.theme='dark';$('interaction').innerHTML='';toast(t('已提交选择，代理继续工作'));break;}
+    case 'quick-command': {const command=quickCommandById(value);if(command)insertQuickCommand(command);break;}
     case 'slash': {const text=$('prompt').value;const remainder=text.startsWith('/')?text.replace(/^\/[^\s]*(?:\s+|$)/,''):text;$('prompt').value=value+' '+remainder;resizePrompt();$('suggestions').hidden=true;document.querySelector('[data-do=attach]').setAttribute('aria-expanded','false');$('prompt').focus();if(value==='/goal')goalDialog();break;}
     case 'reference': refs.push(value);renderReferences();if($('suggestions').dataset.mode==='mention'){$('prompt').value=$('prompt').value.replace(/@[^\s]*$/,'');resizePrompt();}$('suggestions').hidden=true;document.querySelector('[data-do=attach]').setAttribute('aria-expanded','false');$('prompt').focus();break;
     case 'onboarding': closeDialog();startOnboarding();break;
@@ -4574,13 +4622,15 @@ $('prompt').addEventListener('input',()=>{
   const text=$('prompt').value;
   const slashMatch=text.match(/^\/([^\s]*)$/);
   const mentionMatch=text.match(/@([^\s]*)$/);
-  $('suggestions').hidden=!(slashMatch||mentionMatch);
+  const quickMatch=text.match(/#([^\s#]*)$/);
+  $('suggestions').hidden=!(slashMatch||mentionMatch||quickMatch);
   if(slashMatch){
     const term=slashMatch[1].toLowerCase();
     const commands=slashCommandEntries().filter(([command])=>command.slice(1).toLowerCase().includes(term));
     $('suggestions').classList.add('reference-suggestions');$('suggestions').dataset.mode='slash';
     $('suggestions').innerHTML='<div class="reference-group-label">'+t('快捷命令')+'</div>'+(commands.length?commands.map(([command,description])=>button('slash','<span class="command-copy"><span class="reference-command">'+command+'</span><span class="reference-description">'+description+'</span></span>',command,'reference-option command-option')).join(''):'<div class="reference-empty">'+t('没有找到匹配命令')+'</div>');
   } else if(mentionMatch){ $('suggestions').dataset.mode='mention';renderReferenceSuggestions(mentionMatch[1],true); }
+  else if(quickMatch){renderQuickCommandSuggestions(quickMatch[1]);}
   document.querySelector('[data-do=attach]').setAttribute('aria-expanded','false');
   updateSendControl();
   resizePrompt();

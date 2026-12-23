@@ -50,6 +50,7 @@ The Tauri 2 desktop app is built and checksum-verified by `.github/workflows/des
 - Improved token efficiency.
 - Reduced overly defensive behavior.
 - Fixed some known issues.
+- Added Quick commands in Settings: type `#` in the input to open presets, with Chinese/English prompts and custom add/delete/enable/disable.
 - Added a few little Easter eggs — Merry Christmas in advance.
 
 ### 1.3.0-1222
