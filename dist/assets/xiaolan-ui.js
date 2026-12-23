@@ -2,7 +2,8 @@
 
 (() => {
   const version = "1.2";
-  const svgMarkup = '<svg xmlns="http://www.w3.org/2000/svg" width="190" height="190" viewBox="0 0 190 190" aria-hidden="true" focusable="false"><rect width="190" height="190" rx="45.6" fill="#3479E3"/><g class="xiaolan-eyes" fill="#fff"><rect x="64" y="47.5" width="23" height="54" rx="11.5"/><rect x="103" y="47.5" width="23" height="54" rx="11.5"/></g></svg>';
+  const santaHatMarkup = '<g class="xiaolan-santa-hat" aria-hidden="true" transform="rotate(-5 106 36)" style="display:none"><path d="M71 32 C76 13 92 5 111 7 C130 9 142 22 151 36 L137 33 Z" fill="#D9434F"/><path d="M85 29 C88 17 98 10 111 10" fill="none" stroke="#FF8B92" stroke-width="4.5" stroke-linecap="round" opacity=".55"/><rect x="62" y="29" width="85" height="13" rx="6.5" fill="#FFF7EA" stroke="#E8DAC1" stroke-width="1.5"/><circle cx="153" cy="38" r="9" fill="#FFF7EA" stroke="#E8DAC1" stroke-width="1.5"/></g>';
+  const svgMarkup = '<svg xmlns="http://www.w3.org/2000/svg" width="190" height="190" viewBox="0 0 190 190" aria-hidden="true" focusable="false"><rect width="190" height="190" rx="45.6" fill="#3479E3"/><g class="xiaolan-eyes" fill="#fff"><rect x="64" y="47.5" width="23" height="54" rx="11.5"/><rect x="103" y="47.5" width="23" height="54" rx="11.5"/></g>' + santaHatMarkup + '</svg>';
   const instances = new Map();
   const reduced = matchMedia("(prefers-reduced-motion: reduce)");
   const points = [
@@ -12,11 +13,21 @@
   const randomBetween = (minimum, maximum) => minimum + Math.random() * (maximum - minimum);
   let frameId = null;
 
+  function holidayActive() {
+    return document.documentElement.getAttribute("data-budian-holiday") === "christmas";
+  }
+
+  function syncHolidayHats(root = document) {
+    const display = holidayActive() ? "" : "none";
+    for (const hat of root.querySelectorAll(".xiaolan-santa-hat")) hat.style.display = display;
+  }
+
   function mount(host) {
     host.dataset.xiaolanVersion = version;
     host.classList.add("xiaolan-ready");
     host.innerHTML = svgMarkup;
     const svg = host.firstElementChild;
+    syncHolidayHats(host);
     const eyes = svg.querySelector(".xiaolan-eyes");
     const origin = performance.now();
     const motion = {
@@ -99,5 +110,6 @@
   }
 
   sync();
+  document.addEventListener("budian:holiday", () => syncHolidayHats());
   new MutationObserver(sync).observe(document.body, { childList: true, subtree: true });
 })();

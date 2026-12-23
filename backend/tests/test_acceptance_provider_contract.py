@@ -308,7 +308,7 @@ async def test_runtime_ultra_transports_high_with_session_headers(tmp_path):
     assert body["reasoning_effort"] == "high"
     system = next(message for message in request.messages if message.role == "system")
     assert "Ultra" in system.content
-    assert "wire value: high" in system.content
+    assert "推理档位：ultra（传输值：high）" in system.content
 
     events = store.all_events(session["id"])
     assert [e["data"].get("effort") for e in events if e["type"] == "user.message"] == ["ultra"]
@@ -362,13 +362,13 @@ async def test_runtime_persistent_transports_max_and_injects_budget(tmp_path):
     assert captured["body"]["reasoning_effort"] == "max"
     system = next(message for message in request.messages if message.role == "system")
     assert "Persistent Mode" in system.content
-    assert "wire value: max" in system.content
+    assert "推理档位：persistent（传输值：max）" in system.content
     assert "requires you to create the goal yourself" in system.content
     assert "call set_goal and then start_goal before doing the work" in system.content
     assert "update pending/in_progress/completed" in system.content
     assert any(
         isinstance(message.content, str)
-        and "Persistent mode time budget" in message.content
+        and "持久模式时间预算" in message.content
         for message in request.messages
     )
     events = store.all_events(session["id"])

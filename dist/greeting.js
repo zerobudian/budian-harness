@@ -21,15 +21,39 @@ const GREETING_EN = {
   go:      "Let's Go!",
 };
 
+// 2026 圣诞限时欢迎词：仅 12/24、12/25 两个本地自然日显示（见 holiday.js）。
+const GREETING_CHRISTMAS = {
+  zh: {
+    24: '平安夜快乐 ٩(ˊᗜˋ*)و🎄🎁',
+    25: '圣诞快乐呀 (｡･ω･)ﾉ🔔',
+  },
+  en: {
+    24: 'Christmas Eve ٩(ˊᗜˋ*)و🎄🎁',
+    25: 'Merry Christmas (｡･ω･)ﾉ🔔',
+  },
+};
+
 function greetingLanguage() {
   try {
     return (document.documentElement.lang || 'zh').toLowerCase().startsWith('en') ? 'en' : 'zh';
   } catch (_) { return 'zh'; }
 }
 
+function christmasGreeting(date,english){
+  if(!date||typeof date.getDate!=='function')return '';
+  const day=date.getDate();
+  const on=window.budianHoliday&&typeof window.budianHoliday.isChristmas==='function'
+    ?window.budianHoliday.isChristmas(date)
+    :date.getFullYear()===2026&&date.getMonth()===11&&(day===24||day===25);
+  if(!on)return '';
+  return GREETING_CHRISTMAS[english?'en':'zh'][day]||'';
+}
+
 function greetingForTime(date=new Date(),chance=Math.random()) {
   const hour=date.getHours();
   const english=greetingLanguage()==='en';
+  const christmas=christmasGreeting(date,english);
+  if(christmas)return christmas;
   if(english){
     if(hour<6)return chance<0.1?GREETING_EN.early:GREETING_EN.lateNight;
     if(hour<8)return GREETING_EN.dawn;
@@ -53,7 +77,9 @@ function greetingForTime(date=new Date(),chance=Math.random()) {
 function refreshGreeting() {
   const heading=document.getElementById('greeting');
   if(!heading)return;
-  const text=greetingForTime();
+  const now=new Date();
+  if(window.budianHoliday&&typeof window.budianHoliday.sync==='function')window.budianHoliday.sync(now);
+  const text=greetingForTime(now);
   const measure=heading.querySelector('.greeting-measure');
   const visible=heading.querySelector('.greeting-visible');
   if(measure&&visible){
@@ -65,6 +91,7 @@ function refreshGreeting() {
   const slogan=greetingLanguage()==='en'?GREETING_EN.slogan:'今天要构建些什么呢？';
   heading.classList.toggle('greeting-egg',text!==slogan);
   heading.classList.toggle('greeting-long',text.length>18);
+  heading.classList.toggle('greeting-christmas',!!christmasGreeting(now,greetingLanguage()==='en'));
   fitHomeGreeting();
 }
 // 首页问候在 20–30px 之间自适应：用隐藏的 30px 单行量测 span 取自然宽度，

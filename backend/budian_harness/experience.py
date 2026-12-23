@@ -158,23 +158,21 @@ def reminder_section(experience: Experience, previous: Experience | None) -> str
         if not experience.removed:
             return ""
         return (
-            "## Session experience (just updated — this tail notice supersedes "
-            "earlier experience and any frozen system-prompt snapshot)\n"
-            "- (all entries cleared — supersedes earlier)"
+            "## 会话经验（刚刚更新——本提醒覆盖更早的经验和系统提示快照）\n"
+            "- （全部条目已清除——覆盖更早内容）"
         )
     changed = previous is None or previous.entries != experience.entries
-    header = "## Session experience (dynamically maintained by the model; rewrite, merge, and delete stale entries)"
+    header = "## 会话经验（由模型动态维护；重写、合并并删除过期条目）"
     if previous is not None and changed:
-        header += " (just updated)"
+        header += "（刚刚更新）"
     lines = [header]
     if experience.removed or (previous is not None and changed):
         lines.append(
-            "This tail notice supersedes earlier experience, including any snapshot "
-            "merged into the system prompt."
+            "本尾提醒覆盖更早的经验，包括已并入系统提示的快照。"
         )
     lines.extend(f"- {item}" for item in experience.entries)
     if experience.removed:
-        lines.append("Removed (no longer applies):")
+        lines.append("已移除（不再适用）：")
         lines.extend(f"- {item}" for item in experience.removed)
     return "\n".join(lines)
 
@@ -183,7 +181,7 @@ def system_prompt_section(experience: Experience) -> str:
     """Full block merged into the system prompt when the context is rebuilt."""
     if experience.is_empty():
         return ""
-    lines = ["## Session experience (merged into the system prompt; later updates arrive as tail notices)"]
+    lines = ["## 会话经验（已并入系统提示；后续更新会以追加提醒到达）"]
     lines.extend(f"- {item}" for item in experience.entries)
     return "\n".join(lines)
 

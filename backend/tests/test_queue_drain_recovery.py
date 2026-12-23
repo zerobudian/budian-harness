@@ -321,11 +321,11 @@ async def test_manual_compact_summary_is_injected_into_next_request(tmp_path):
         m for m in run_request.messages
         if m.role == "user" and "<context-reminder>" in str(m.content)
     )
-    assert "Compaction handoff summary" in reminder.content
+    assert "[压缩交接摘要]" in reminder.content
     assert "COMPACTED-SUMMARY" in reminder.content
     # 压缩摘要属于动态内容：system（前缀缓存静态段）不得再携带它。
     system = next(m for m in run_request.messages if m.role == "system")
-    assert "Compaction handoff summary" not in system.content
+    assert "[压缩交接摘要]" not in system.content
     assert "COMPACTED-SUMMARY" not in system.content
     await runtime.shutdown()
 

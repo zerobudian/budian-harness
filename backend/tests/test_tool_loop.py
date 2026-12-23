@@ -221,7 +221,7 @@ def test_ultra_mode_maps_to_high_and_injects_prompt(tmp_path):
         assert "# Ultra Mode" in system.content
         assert "Proactive multi-agent collaboration" in system.content
         assert "Do not trust subagent completion reports blindly" in system.content
-        assert "wire value: high" in system.content
+        assert "推理档位：ultra（传输值：high）" in system.content
         user = next(
             event for event in _events(client, session["id"])
             if event["type"] == "user.message"

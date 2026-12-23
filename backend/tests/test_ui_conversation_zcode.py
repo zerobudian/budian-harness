@@ -371,8 +371,9 @@ def test_streaming_cursor_orb_and_legacy_state_are_gone():
         assert "streaming-answer" not in source
         assert "thinking-orb" not in source
         assert "justFinished" not in source
-    # ZCode 运行态只用一段文案扫光，不再有旋转光标/球；降级时强制静止。
-    assert css.count("@keyframes") == 1
+    # ZCode 运行态只用文案扫光与新内容入场，不再有旋转光标/球；降级时强制静止。
+    assert css.count("@keyframes") == 2
+    assert "@keyframes zd-conversation-enter" in css
     assert "@keyframes zd-conversation-shimmer" in css
     assert "animation: zd-conversation-shimmer" in css
     assert "@media (prefers-reduced-motion: reduce)" in css
@@ -486,3 +487,38 @@ def test_segmented_flow_sync_keeps_answer_identity_and_trace_overrides():
     assert "child.dataset.flowKey" in order
     assert "insertBefore" in order
     assert "traceOpenChoice.set(trace.dataset.traceKey,{open:!trace.open,runId:trace.dataset.runId||''});" in app
+
+
+def test_new_model_and_tool_content_enters_once_and_respects_reduced_motion():
+    app = _read("app.js")
+    css = _read("zd-conversation.css")
+
+    enter = css.split("@keyframes zd-conversation-enter {", 1)[1].split("\n}\n", 1)[0]
+    assert "opacity: 0;" in enter
+    assert "transform: translateY(4px);" in enter
+    assert "scale(" not in enter
+    assert "animation: zd-conversation-enter 190ms cubic-bezier(0.22, 1, 0.36, 1) both;" in css
+    assert "#conversation .run-tool.is-enter," in css
+    assert "#conversation .thinking-step.is-enter" in css
+    reduced = css.split("@media (prefers-reduced-motion: reduce) {", 1)[1].split("}", 1)[0]
+    assert "#conversation .is-enter" in reduced and "animation: none" in reduced
+
+    allowed = _function_body(app, "enterMotionAllowed")
+    assert "replaying" in allowed and "prefers-reduced-motion: reduce" in allowed
+    entering = _function_body(app, "markEntering")
+    assert "ENTER_ANIMATION_CLASS" in entering and "ENTER_ANIMATION_CLEANUP_MS" in entering
+    update = _function_body(app, "updateAnswerElement")
+    assert "const freshNodes=[];" in update
+    assert "if(!old)freshNodes.push(next);" in update
+    assert "for(const node of freshNodes)markEntering(node);" in update
+    trace = _function_body(app, "syncTraceSlot")
+    assert "previousIds" in trace
+    assert "markTraceEntering(wrapper,previousIds)" in trace
+    answers = _function_body(app, "syncAnswersSlot")
+    assert "markAnswerEntering(block.querySelector('.answer'));" in answers
+    patch = _function_body(app, "patchConversation")
+    assert "if(segment.kind==='assistant')markAssistantEntering(fresh);" in patch
+    earlier = _function_body(app, "loadEarlierFeed")
+    assert "enterMotionSuppressed=true;" in earlier
+    assert "enterMotionSuppressed=false;" in earlier
+    assert "data-enter-id" in _function_body(app, "renderRunTrace")

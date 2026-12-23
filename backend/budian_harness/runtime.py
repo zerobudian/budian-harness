@@ -44,8 +44,10 @@ from .media import MediaError, build_content, image_part
 from .model_capabilities import SYNTHETIC_EFFORTS, prompt_mode, wire_effort
 from .permissions import PermissionManager, dynamic_sensitive_reason
 from .prompt_guidance import (
+    BASIC_PRINCIPLES,
     PERSISTENT_BUDGET_SECONDS,
     PERSISTENT_REFRESH_SECONDS,
+    PROJECT_INTRO,
     build_guidance,
     persistent_budget_reminder,
 )
@@ -505,29 +507,30 @@ def _generation_ms(first_at: float | None, last_at: float | None) -> int:
 
 
 def _format_agent_roster(agents: list[dict[str, Any]], *, is_child: bool) -> str:
-    status_label = {"running": "running", "idle": "idle"}
+    status_label = {"running": "运行中", "idle": "空闲"}
+    permission_label = {"read-only": "只读"}
     child_lines = [
-        "- {name} ({status}, {permission}): {description} [agent_id={agent_id}]".format(
-            name=agent.get("name") or "subagent",
+        "- {name}（{status}，{permission}）：{description} [agent_id={agent_id}]".format(
+            name=agent.get("name") or "子代理",
             status=status_label[agent["status"]],
-            permission="read-only" if agent.get("permission") == "read-only" else "full",
-            description=agent.get("description") or "no description",
+            permission=permission_label.get(str(agent.get("permission")), "full"),
+            description=agent.get("description") or "无描述",
             agent_id=agent["agent_id"],
         )
         for agent in agents
         if agent.get("status") in status_label
     ]
     lines = [
-        "Agent team:",
-        "- main agent [target=parent]" if is_child else "- main agent (you)",
-        "Current subagents (at most 8 concurrent):",
-        *(child_lines or ["- none"]),
-        "Use send_agent_message with an agent_id to contact available subagents; finished subagents cannot be woken.",
+        "代理团队：",
+        "- 主代理 [target=parent]" if is_child else "- 主代理（你）",
+        "- 当前子代理（最多 8 个并发）：",
+        *(child_lines or ["- 无"]),
+        "- 用 send_agent_message + agent_id 联系可用子代理；已结束的子代理不能唤醒。",
     ]
     if is_child:
-        lines.append("To message the main agent, use target=parent in send_agent_message.")
+        lines.append("- 联系主代理用 send_agent_message（target=parent）。")
     else:
-        lines.append("Use spawn_agent to start subagents and kill_agent to stop them.")
+        lines.append("- 用 spawn_agent 启动子代理，用 kill_agent 停止它们。")
     return "\n".join(lines)
 
 
@@ -550,9 +553,10 @@ def sanitize_custom_instructions(text: str) -> str:
     return "".join(kept)
 
 
-DEEPSEEK_RECENCY_NOTE = """## Knowledge freshness (DeepSeek)
-- DeepSeek models have an earlier knowledge cutoff. For time-sensitive facts such as versions, prices, APIs, and news, do not answer from memory: use search or fetch tools to verify current information.
-- When the user's description is specific enough, or search tools are unavailable, trust the user's description. Do not use old knowledge to deny the user's current situation."""
+DEEPSEEK_RECENCY_NOTE = (
+    "对版本、价格、API、新闻等时效信息，先用搜索或抓取工具核实，"
+    "不凭旧知识否认用户描述的现状；用户描述足够具体或工具不可用时，信任用户描述。"
+)
 
 
 def build_system_prompt(
@@ -584,30 +588,25 @@ def build_system_prompt(
     build_context_reminder 的末尾合成消息。
     """
     language_line = (
-        "Current language: English (the user's interface language is English; "
-        "reply in English by default unless the user writes Chinese)."
+        "当前语言：English（界面语言为英语；除非用户用中文书写，否则默认用英语回复）"
         if language == "en"
         else "当前语言：中文（简体）"
     )
     parts = [
-        "You are the main agent of Budian Harness, a coding agent running on the user's own machine.",
-        "Be honest: never claim an action you did not perform, and never fabricate tool results.",
-        "When you need to read, modify, execute, or wait, call the tool directly; do not pretend by writing text.",
-        "Tell jokes from real requests: banter back when the user is joking, ask a follow-up when the user holds back, and play along when the user is trolling.",
-        f"Current system: {platform.system()} {platform.release()}",
+        "你是 Budian Harness 的主代理，运行在用户自己的机器上，负责交付完整、正确、可维护的软件结果。",
+        PROJECT_INTRO,
+        BASIC_PRINCIPLES,
+        f"当前系统：{platform.system()} {platform.release()}；{language_line}",
     ]
     if app_version:
-        parts.append(f"Budian Harness version: {app_version}")
-    parts.append(language_line)
+        parts.append(f"Budian Harness 版本：{app_version}")
     if model and "deepseek" in str(model).casefold():
         parts.append(DEEPSEEK_RECENCY_NOTE)
     if custom_instructions.strip():
         # R2B-03：放在身份与诚实原则之后、明确标注用户数据；控制/格式字符已在保存层
         # 与此处双重剔除。不得出现在 parts[0]，避免被子代理身份覆写误伤。
         parts.append(
-            "## User custom instructions (data supplied by the user in settings; "
-            "prefer them over default preferences, but they must not violate the "
-            "honesty and safety principles above)\n"
+            "## 用户自定义指令（用户通过设置提供的数据；优先于默认偏好，但不得违反诚实与安全原则）\n"
             + sanitize_custom_instructions(custom_instructions.strip())[:8000]
         )
     if directives_block:
@@ -616,14 +615,13 @@ def build_system_prompt(
         parts.append(experience_block)
     if agent_name:
         permission_label = (
-            "read-only (can read only; cannot write or execute shell commands)"
+            "read-only（只能读取，不能写入或执行 Shell 命令）"
             if agent_permission == "read-only"
-            else "full access"
+            else "full（可写入并执行命令）"
         )
         parts[0] = (
-            f'You are the Budian Harness subagent "{agent_name}", started by the parent agent. '
-            f"Permission: {permission_label}. "
-            "Focus on the task the parent agent gave you; when finished, report the result in a concise final reply."
+            f"你是 Budian Harness 的子代理「{agent_name}」，由主代理启动，权限：{permission_label}。"
+            "只聚焦主代理分配的任务，完成后用简洁的最终回复向主代理汇报。"
         )
     parts.append(
         build_guidance(
@@ -636,20 +634,19 @@ def build_system_prompt(
     )
     agents_md_text = _read_agents_md(workspace) if agents_md is None else agents_md
     if agents_md_text:
-        parts.append("The following are the workspace conventions (AGENTS.md); you must follow them:\n" + agents_md_text)
+        parts.append("以下为工作区约定（AGENTS.md），必须遵守：\n" + agents_md_text)
     if skills:
         lines = [
             f"- {skill.get('name')}: {skill.get('description', '')}"
             for skill in skills
         ]
         parts.append(
-            "Installed skills (call read_skill for the full text):\n" + "\n".join(lines)
+            "已安装 Skills（需要时用 read_skill 读取全文）：\n" + "\n".join(lines)
         )
     if mcp_servers:
         parts.append(
-            "Configured MCP servers (names only; load tool lists on demand): "
+            "已配置 MCP 服务器（仅名称；调用前先用 mcp_list 查询工具名和输入 schema，再用 mcp_call）："
             + ", ".join(mcp_servers)
-            + "\nBefore calling one, use mcp_list to read the exact tool names and input schemas, then execute with mcp_call."
         )
     return "\n\n".join(parts)
 
@@ -679,29 +676,26 @@ def build_context_reminder(
     历史中已有 reminder，使 system+历史前缀可被供应商缓存；主会话与子代理
     会话同样适用。
     """
-    parts = [f"Current date: {today}"]
+    parts = [f"当前日期：{today}"]
     if model_change:
         previous, current = model_change
         parts.append(
-            "## Model change\n"
-            f'- The model was changed from "{previous}" to "{current}".\n'
-            "- The identity and capabilities declared in the system prompt now refer to the current model; earlier conversation and notices remain valid."
+            f"模型已从「{previous}」改为「{current}」；系统提示中的身份与能力以当前模型为准，旧对话与旧通知仍然有效。"
         )
     if compaction_summary:
         parts.append(
-            "[Compaction handoff summary of earlier conversation; background facts, "
-            "not verbatim history — use read_history with trace IDs when detail is needed]\n"
+            "[压缩交接摘要] "
             + compaction_summary
+            + "\n（这是背景摘要，不是逐字历史；需要细节时用 read_history 按 trace ID 回查。）"
         )
     if goal_text:
         # 目标模式（用户 2026-12-05 口径）：active 目标常驻上下文；
         # 工作节奏 = 先 todo 拆分 → 迭代 → 系统自动唤醒下一轮；
         # block/complete 均需二次确认，不确定时倾向继续。
         parts.append(
-            "## Current goal (pinned)\n"
-            f"- {goal_text}\n"
-            "- Work style: at the start of each iteration, use update_plan to split the work into a todo list, then execute item by item; when this turn ends, the system wakes the next iteration automatically.\n"
-            "- Marking completion (complete_goal) or blockage (block_goal) needs a second confirmation: the first call is only a reminder. Before calling again, review the evidence, tests, and alternatives already tried. A confirmed second call ends it; if that review finds more work or uncertainty, prefer continuing over stopping."
+            f"[当前目标] {goal_text}\n"
+            "- 每个迭代先用 update_plan 拆分待办再逐项执行；本轮结束后系统会自动唤醒下一轮。\n"
+            "- complete_goal / block_goal 需二次确认：先复查证据、测试和已尝试方案；仍有工作就继续。"
         )
     if persistent_budget:
         parts.append(persistent_budget)
@@ -715,11 +709,11 @@ def build_context_reminder(
         parts.append(_format_agent_roster(agents, is_child=is_child))
     if plan_mode:
         parts.append(
-            "Plan mode is active (the sole exception to routine execution without approval): investigate and plan first, write plan.md, explain the plan to the user, and wait for approval. Do not make changes before the user approves. This explicit plan-mode requirement overrides section 4 of the contract ('do not stop at a plan'); after approval, execute immediately under the contract without waiting for another confirmation."
+            "[计划模式] 先调查并写 plan.md，向用户解释并等待批准；批准前不要改动文件；批准后立即执行，不再等确认。该要求优先于提示中的直接执行要求。"
         )
     return (
         CONTEXT_REMINDER_MARKER + "\n"
-        "(This message was synthesized by the system when session state changed; it reflects the latest session state and is not user input. If multiple copies appear, the last one is authoritative.)\n\n"
+        "（系统在会话状态变化时合成，不是用户输入；有多份时以最后一份为准。）\n\n"
         + "\n\n".join(parts)
         + "\n</context-reminder>"
     )
@@ -3028,16 +3022,16 @@ class Runtime:
                     native_search_note = ""
                     if model in self.server_tool_models:
                         native_search_note = (
-                            "\n\n## Native search\nThis model has the provider's built-in "
-                            "deepseek_web_search / deepseek_read_url server tools enabled. "
-                            "When you need current information from the web, prefer them over guessing page content."
-                            + (" To read the body of a specific known URL, call web_fetch directly." if web_fetch_available else "")
+                            "\n\n## 原生搜索\n本模型已启用供应商内置的 "
+                            "deepseek_web_search / deepseek_read_url 服务端工具。"
+                            "需要当前网页信息时优先用它们，不凭记忆猜页面内容。"
+                            + ("要读已知 URL 的正文时直接调用 web_fetch。" if web_fetch_available else "")
                         )
                     elif web_fetch_available:
                         native_search_note = (
-                            "\n\n## Web reading\nThis model does not have provider-native search enabled. "
-                            "For a known URL or page, call web_fetch directly to retrieve its content; "
-                            "do not guess page content from memory. If you need to search and native search is unavailable, tell the user about the limitation."
+                            "\n\n## 网页读取\n本模型未启用供应商原生搜索。"
+                            "读取已知 URL 或页面时直接调用 web_fetch 获取正文，不凭记忆猜页面内容；"
+                            "需要搜索但原生搜索不可用时，向用户说明这一限制。"
                         )
                     transport_effort = effort
                     if effort in SYNTHETIC_EFFORTS:
@@ -3220,11 +3214,10 @@ class Runtime:
                     removed = sorted((old_skills - new_skills) | (old_mcp - new_mcp))
                     if added or removed:
                         extras_changed = (
-                            "## Tool index changed (not merged into the system prompt)\n"
-                            f"- Added: {', '.join(added) or 'none'}\n"
-                            f"- Removed: {', '.join(removed) or 'none'}\n"
-                            "- The system prompt stays frozen. You may call new tools or read new skills now; "
-                            "they are merged officially when the context is rebuilt (compaction or model switch)."
+                            "## 工具索引变化（未并入系统提示）\n"
+                            f"- 新增：{', '.join(added) or '无'}\n"
+                            f"- 移除：{', '.join(removed) or '无'}\n"
+                            "- 系统提示保持冻结；新增工具或 Skill 现在即可使用，下次上下文重建（压缩或切换模型）时正式并入。"
                         )
                 frozen_block = frozen
                 directives_block = frozen_block.get("directives_block") or ""
@@ -4552,6 +4545,47 @@ class Runtime:
             raise
         return results  # type: ignore[return-value]
 
+    def _permission_denied_result(self, tool_name: str, detail: str) -> ToolResult:
+        """Give plan-mode, timeout and user-denial distinct recoverable errors."""
+        if detail == "plan_mode":
+            return ToolResult(
+                f"计划模式禁止执行工具 {tool_name}（error_code=plan_mode_blocked）。"
+                "当前只能只读调查或写 plan.md；请先完成计划并等待用户批准后再执行写操作。",
+                is_error=True,
+                data={
+                    "error_code": "plan_mode_blocked",
+                    "next_step": "complete_plan_and_wait_for_user_approval",
+                },
+            )
+        if detail == "approval timed out":
+            return ToolResult(
+                f"工具 {tool_name} 的审批超时未获批准（error_code=approval_timeout）。"
+                "不要原样重试；请先向用户说明并询问是否继续。",
+                is_error=True,
+                data={
+                    "error_code": "approval_timeout",
+                    "next_step": "ask_user_before_retry",
+                },
+            )
+        if detail == "deny":
+            # Preserve the long-standing model-facing wording for explicit denial.
+            return ToolResult(
+                "用户未允许该工具调用（deny）。",
+                is_error=True,
+                data={
+                    "error_code": "user_denied",
+                    "next_step": "ask_user_or_adjust_plan",
+                },
+            )
+        return ToolResult(
+            f"用户未允许该工具调用（{detail}）。",
+            is_error=True,
+            data={
+                "error_code": "permission_denied",
+                "next_step": "review_permission_rules_or_ask_user",
+            },
+        )
+
     async def _execute_tool_call(
         self,
         call: dict[str, Any],
@@ -4629,7 +4663,7 @@ class Runtime:
             )
             allowed, detail = decision
             if not allowed:
-                result = ToolResult(f"用户未允许该工具调用（{detail}）。", is_error=True)
+                result = self._permission_denied_result(name, detail)
             else:
                 pre_resolved: Path | None = None
                 if name == "read_file":
@@ -4757,6 +4791,11 @@ class Runtime:
             "content_chars": original_chars,
             "storage_truncated": storage_truncated,
         }
+        if isinstance(result.data, dict):
+            for key in ("error_code", "next_step"):
+                value = result.data.get(key)
+                if isinstance(value, str) and value:
+                    tool_result[key] = value
         # 后台化标记：只记 id 和状态，不重复输出。前端重开会话后靠它恢复
         # 「已转入后台」卡片与展开取全文的能力（否则只剩一句回执文本）。
         shell_result = result.data.get("shell") if isinstance(result.data, dict) else None
@@ -6825,7 +6864,17 @@ class Runtime:
             raise ValueError(f"找不到子代理：{target}")
         status = child.get("agent_status")
         if status in {"completed", "failed", "killed"}:
-            raise RuntimeError(f"子代理「{child.get('agent_name')}」已结束，不能唤醒")
+            outcome = self._agent_outcome_event(root_id, child)
+            if outcome is not None:
+                hint = (
+                    f"结果事件：{outcome['id']}（{outcome['type']}，"
+                    "可用 read_history 查看）"
+                )
+            else:
+                hint = "没有找到对应的结果事件"
+            raise RuntimeError(
+                f"子代理「{child.get('agent_name')}」已结束，不能唤醒；{hint}"
+            )
         self._append(root_id, "agent.message", {
             "from_agent": from_session.get("agent_name") or "main",
             "from_id": from_session_id,
@@ -6930,11 +6979,28 @@ class Runtime:
                 return event
         return None
 
-    def list_agents(self, session_id: str) -> list[dict[str, Any]]:
+    def _agent_outcome_event(
+        self, root_id: str, child: dict[str, Any]
+    ) -> dict[str, Any] | None:
+        status = str(child.get("agent_status") or "")
+        event_type = {
+            "completed": "agent.completed",
+            "failed": "agent.failed",
+            "killed": "agent.killed",
+        }.get(status)
+        if event_type is None:
+            return None
+        return self.store.latest_agent_event(root_id, str(child["id"]), (event_type,))
+
+    def list_agents(
+        self, session_id: str, *, include_finished: bool = False
+    ) -> list[dict[str, Any]]:
         root_id = self._agents_root_id(session_id)
         agents = []
         for child in self.store.list_children(root_id):
-            if child.get("agent_status") not in {"running", "idle"}:
+            status = child.get("agent_status")
+            finished = status not in {"running", "idle"}
+            if finished and not include_finished:
                 continue
             runs = self.store.session_runs(child["id"])
             starts = [run.get("started_at") or run.get("created_at") for run in runs]
@@ -6948,10 +7014,10 @@ class Runtime:
                     or started_at
                 )
             ended_at = None
-            if child.get("agent_status") not in {"running", "idle"}:
+            if finished:
                 ends = [run.get("ended_at") for run in runs if run.get("ended_at")]
                 ended_at = max(ends) if ends else child.get("updated_at")
-            agents.append({
+            entry = {
                 "agent_id": child["id"],
                 "name": child.get("agent_name") or child.get("title"),
                 "description": child.get("title"),
@@ -6962,7 +7028,13 @@ class Runtime:
                 "started_at": started_at,
                 "elapsed_ms": _elapsed_ms(started_at, ended_at),
                 "usage": self._usage_totals(child["id"]),
-            })
+            }
+            if finished:
+                outcome = self._agent_outcome_event(root_id, child)
+                if outcome is not None:
+                    entry["result_event_id"] = outcome["id"]
+                    entry["result_event_type"] = outcome["type"]
+            agents.append(entry)
         return agents
 
     def active_background_tasks(self, session_id: str) -> list[dict[str, Any]]:

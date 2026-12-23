@@ -218,13 +218,13 @@ def test_active_goal_is_resident_in_context_reminder(tmp_path):
             m for m in provider.requests[0].messages
             if m.role == "user" and "<context-reminder>" in str(m.content)
         )
-        assert "Current goal (pinned)" in reminder.content
+        assert "[当前目标]" in reminder.content
         assert "交付可视化总结" in reminder.content
-        assert "second confirmation" in reminder.content
-        assert "prefer continuing" in reminder.content
+        assert "需二次确认" in reminder.content
+        assert "仍有工作就继续" in reminder.content
         # goal 属于动态内容：system（前缀缓存静态段）不得再携带它。
         system = next(m for m in provider.requests[0].messages if m.role == "system")
-        assert "Current goal" not in system.content
+        assert "[当前目标]" not in system.content
         assert "交付可视化总结" not in system.content
 
     asyncio.run(run_check())

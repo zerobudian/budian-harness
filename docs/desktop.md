@@ -149,7 +149,7 @@ cd backend
 2. 手动场景：Actions → desktop-build → Run workflow → 选分支 → 运行。
 3. 约 10–20 分钟后（首次无缓存偏慢），在该 run 页底部 Artifacts 区下载
    `budian-harness-{linux,windows,macos-arm64,macos-x64}`。
-4. 发版场景：`git tag v1.3.0-1222 && git push origin v1.3.0-1222`，跑完后在 Releases 页
+4. 发版场景：`git tag v1.3.1-1223 && git push origin v1.3.1-1223`，跑完后在 Releases 页
    把 draft 改成 publish。
 
 ## 构建路径 B：桌面机本地一条命令

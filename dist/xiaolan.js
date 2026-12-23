@@ -17,7 +17,7 @@
   let snapshotRequest = 0;
   const WEB_PET_ID = 'xiaolanWebPet';
   const WEB_PET_MARGIN = 24;
-  const WEB_PET_PAGE = '/xiaolan/index.html?web=1&v=20261217b';
+  const WEB_PET_PAGE = '/xiaolan/index.html?web=1&v=20261224a';
   let webPetWrap = null;
   let webPetFrame = null;
   let webPetPos = null;

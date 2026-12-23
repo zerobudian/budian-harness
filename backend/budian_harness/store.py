@@ -1269,6 +1269,46 @@ class EventStore:
             conn.close()
         return result
 
+    def latest_agent_event(
+        self,
+        session_id: str,
+        agent_id: str,
+        event_types: tuple[str, ...] | list[str] = (
+            "agent.completed",
+            "agent.failed",
+            "agent.killed",
+        ),
+    ) -> dict[str, Any] | None:
+        """Newest agent event of the requested types for one child session.
+
+        ``json_valid`` guards corrupt legacy rows so one bad payload cannot
+        abort roster or message-error lookups.
+        """
+        types = list(dict.fromkeys(event_types))
+        if not types:
+            return None
+        conn = connect(self.db_path)
+        try:
+            for event_type in types:
+                row = conn.execute(
+                    "SELECT * FROM events WHERE session_id=? AND type=? "
+                    "AND CASE WHEN json_valid(data) THEN json_extract(data, '$.agent_id') END = ? "
+                    "ORDER BY rowid DESC LIMIT 1",
+                    (session_id, event_type, agent_id),
+                ).fetchone()
+                if row is not None:
+                    return {
+                        "id": row["id"],
+                        "session_id": row["session_id"],
+                        "seq": row["seq"],
+                        "type": row["type"],
+                        "data": _loads(row["data"]),
+                        "created_at": row["created_at"],
+                    }
+        finally:
+            conn.close()
+        return None
+
     def search_events(self, session_id: str, query: str, *, limit: int = 50) -> list[dict[str, Any]]:
         # The query is literal text, not a LIKE pattern: escape the escape
         # character itself plus the two wildcards so ``100%`` / ``a_b`` match

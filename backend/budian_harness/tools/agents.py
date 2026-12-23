@@ -85,10 +85,9 @@ class SpawnAgentTool:
                     "description": "可逐项核验的完成条件",
                 },
             },
-            "required": [
-                "name", "description", "prompt",
-                "background", "role", "context", "delivery_conditions",
-            ],
+            # Only name/prompt are enforced by the handler; the remaining
+            # fields carry optional planning context and default to "".
+            "required": ["name", "prompt"],
         },
         # 子代理可带 full 权限执行工具，属于敏感操作：自动审批模式下需要裁决。
         sensitive=True,
@@ -214,8 +213,16 @@ class BroadcastAgentMessageTool:
 class ListAgentsTool:
     spec = ToolSpec(
         name="list_agents",
-        description="列出运行中子代理与状态；已完成不可唤醒。",
-        parameters={"type": "object", "properties": {}},
+        description="列出子代理；include_finished=true 可查已完成与结果事件；已完成不可唤醒。",
+        parameters={
+            "type": "object",
+            "properties": {
+                "include_finished": {
+                    "type": "boolean",
+                    "description": "包含已完成子代理（默认 false）",
+                },
+            },
+        },
         read_only=True,
     )
 
@@ -223,13 +230,26 @@ class ListAgentsTool:
         runtime = _runtime(ctx)
         if runtime is None:
             return ToolResult("当前运行时不支持子代理。", is_error=True)
-        agents = runtime.list_agents(ctx.session_id)
+        include_finished = args.get("include_finished", False)
+        if include_finished is None:
+            include_finished = False
+        if not isinstance(include_finished, bool):
+            return ToolResult("参数 include_finished 必须是布尔值", is_error=True)
+        if include_finished:
+            agents = runtime.list_agents(ctx.session_id, include_finished=True)
+        else:
+            agents = runtime.list_agents(ctx.session_id)
         if not agents:
             return ToolResult("当前没有子代理。")
-        lines = [
-            f"{agent['name']} · {agent['agent_id']} · {agent['status']} · {agent['permission']}"
-            for agent in agents
-        ]
+        lines = []
+        for agent in agents:
+            line = (
+                f"{agent['name']} · {agent['agent_id']} · "
+                f"{agent['status']} · {agent['permission']}"
+            )
+            if agent.get("result_event_id"):
+                line += f" · result_event={agent['result_event_id']}"
+            lines.append(line)
         return ToolResult("子代理：\n" + "\n".join(lines), data={"agents": agents})
 
 

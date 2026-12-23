@@ -298,7 +298,7 @@ def test_slash_commands_plan_goal_compact(tmp_path):
             message for message in provider.requests[0].messages
             if message.role == "user" and "<context-reminder>" in str(message.content)
         )
-        assert "Plan mode is active" in reminder.content
+        assert "[计划模式]" in reminder.content
         user_message = next(
             message for message in provider.requests[0].messages
             if message.role == "user"

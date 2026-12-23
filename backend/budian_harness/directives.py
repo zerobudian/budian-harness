@@ -187,42 +187,40 @@ def reminder_section(directives: Directives, previous: Directives | None) -> str
         if not directives.cleared:
             return ""
         lines = [
-            "## Session directives (just updated — this tail notice supersedes "
-            "earlier directives and any frozen system-prompt snapshot)"
+            "## 会话指令（刚刚更新——本提醒覆盖更早的指令和系统提示快照）"
         ]
         if "user_instruction" in directives.cleared:
-            lines.append("User instruction (cleared — supersedes earlier): (none)")
+            lines.append("用户指令（已清除——覆盖更早内容）：（无）")
         if "session_rules" in directives.cleared:
-            lines.append("Session rules (cleared — supersedes earlier): (none)")
+            lines.append("会话规则（已清除——覆盖更早内容）：（无）")
         return "\n".join(lines)
     changed_instruction = previous is None or previous.user_instruction != directives.user_instruction
     changed_rules = previous is None or previous.session_rules != directives.session_rules
     if previous is not None and not changed_instruction and not changed_rules:
         # Nothing changed: keep the block byte-identical for cache stability.
         pass
-    lines = ["## Session directives (dynamically maintained by the user/model; they take precedence over default preferences but must not violate the honesty and safety principles)"]
+    lines = ["## 会话指令（动态维护；优先于默认偏好，但不得违反诚实与安全原则）"]
     if directives.user_instruction:
-        marker = " (just updated)" if changed_instruction and previous is not None else ""
-        lines.append(f"User instruction{marker}:\n{directives.user_instruction}")
+        marker = "（刚刚更新）" if changed_instruction and previous is not None else ""
+        lines.append(f"用户指令{marker}：\n{directives.user_instruction}")
     elif "user_instruction" in directives.cleared or (
         previous is not None and previous.user_instruction
     ):
-        lines.append("User instruction (just updated): (cleared — supersedes earlier)")
+        lines.append("用户指令（刚刚更新）：（已清除——覆盖更早内容）")
     if directives.session_rules:
-        marker = " (just updated)" if changed_rules and previous is not None else ""
-        lines.append(f"Session rules{marker}:\n{directives.session_rules}")
+        marker = "（刚刚更新）" if changed_rules and previous is not None else ""
+        lines.append(f"会话规则{marker}：\n{directives.session_rules}")
     elif "session_rules" in directives.cleared or (
         previous is not None and previous.session_rules
     ):
-        lines.append("Session rules (just updated): (cleared — supersedes earlier)")
+        lines.append("会话规则（刚刚更新）：（已清除——覆盖更早内容）")
     if directives.cleared or (
         previous is not None and (changed_instruction or changed_rules)
     ):
         lines.append(
-            "This tail notice supersedes earlier directives, including any snapshot merged "
-            "into the system prompt. Only changed fields are marked above; all current "
-            "fields are repeated in full. "
-            "Promote long-lived rules to AGENTS.md; they are merged automatically when the context is rebuilt."
+            "本尾提醒覆盖更早的指令，包括已并入系统提示的快照；"
+            "上面只标出改动项，但会完整列出全部当前字段。"
+            "长期规则请晋升到 AGENTS.md；上下文重建时会自动并入。"
         )
     return "\n".join(lines)
 
@@ -231,11 +229,11 @@ def system_prompt_section(directives: Directives) -> str:
     """Full block merged into the system prompt when the context is rebuilt."""
     if directives.is_empty():
         return ""
-    parts = ["## Session directives (merged into the system prompt; later updates arrive as tail notices)"]
+    parts = ["## 会话指令（已并入系统提示；后续更新会以追加提醒到达）"]
     if directives.user_instruction:
-        parts.append("User instruction:\n" + directives.user_instruction)
+        parts.append("用户指令：\n" + directives.user_instruction)
     if directives.session_rules:
-        parts.append("Session rules:\n" + directives.session_rules)
+        parts.append("会话规则：\n" + directives.session_rules)
     return "\n\n".join(parts)
 
 

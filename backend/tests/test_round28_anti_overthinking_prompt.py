@@ -4,24 +4,23 @@ from pathlib import Path
 
 import pytest
 
-from budian_harness.prompt_guidance import AGENT_CONTRACT, build_guidance
+from budian_harness.prompt_guidance import PLAN_AND_COMMUNICATION, build_guidance
 from budian_harness.runtime import build_system_prompt
 
-
 REQUIRED_RULES = [
-    "- Ambiguity circuit breaker: if ≥2 plausible scope or architectural interpretations would materially change the work, state each fork and its core trade-off in one sentence; do not design implementation details, edge cases, or speculative refactors for unchosen paths. Make routine judgment calls yourself; scout discoverable facts in at most one focused pass (≤3 direct file reads or one read-only subagent batch), then ask once if still unclear.",
-    "- When asking is necessary, make it one check-in: state the relevant known facts in 2–3 sentences and ask once. For finite choices, offer 2–4 concrete options with the recommended one first; for open intent, ask one concise question; use `ask_user` when available. After the answer, proceed without reopening the choice.",
-    "- Keep deeper reasoning compact: goal, approach, and main risk or edge case; stop once those are settled. Never invent hypothetical future requirements or bundle unrequested cleanups, but complete the full requested scope. Brevity applies to the final reply, not to necessary verification.",
+    "- 推理服务于决策，按不确定性投入：信息足够就行动，没有新证据不重开已定结论或重复分析；只有需求含糊、真实风险、失败诊断或关键设计取舍才深入。",
+    "- 如果存在 ≥2 种会实质改变工作的合理解释，用一句话说明分叉及取舍，并做一轮聚焦调查（最多 3 次直接读文件或一批只读子代理）；仍不清楚时先交代已知事实，再用 `ask_user` 问一次，有限选项给出 2–4 个具体方案并把推荐项放前面。得到回答后继续，不再重开该选择。",
 ]
 ASK_RULE_INDEX = 1
-CHILD_ASK_REPLACEMENT = (
-    "ask the main agent with `send_agent_message` (target=parent)."
+CHILD_ASK_RULE = REQUIRED_RULES[1].replace(
+    "再用 `ask_user` 问一次",
+    "再用 `send_agent_message`（target=parent）联系主代理问一次",
 )
 
 
 def test_anti_overthinking_rules_are_in_permanent_contract() -> None:
     for rule in REQUIRED_RULES:
-        assert AGENT_CONTRACT.count(rule) == 1
+        assert PLAN_AND_COMMUNICATION.count(rule) == 1
 
 
 @pytest.mark.parametrize(
@@ -36,10 +35,7 @@ def test_anti_overthinking_rules_in_all_guidance_variants(
     if is_child:
         for index, rule in enumerate(REQUIRED_RULES):
             if index == ASK_RULE_INDEX:
-                child_rule = rule.replace(
-                    "use `ask_user` when available.", CHILD_ASK_REPLACEMENT,
-                )
-                assert text.count(child_rule) == 1
+                assert text.count(CHILD_ASK_RULE) == 1
             else:
                 assert text.count(rule) == 1
         assert "ask_user" not in text

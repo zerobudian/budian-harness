@@ -96,7 +96,7 @@ def test_overlay_markup_and_stylesheet_in_index():
     assert re.search(r'<link rel="stylesheet" href="file-drop\.css\?v=\d{8}[a-z]?">', html)
     assert 'href="file-drop.css?v=20261220d"' in html
     assert html.index("file-drop.css") < html.index("</head>"), "stylesheet link must be in <head>"
-    assert "app.js?v=20261222a" in html, "app.js cache-bust query should be bumped"
+    assert "app.js?v=20261223a" in html, "app.js cache-bust query should be bumped"
     assert css.startswith("/* Full-window file drop overlay"), "unexpected file-drop.css content"
     # Overlay sits at the end of <body> after the app + dialog so it is an overlay,
     # not part of the layout (no layout shift).

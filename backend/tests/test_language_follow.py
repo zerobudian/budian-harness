@@ -36,16 +36,16 @@ def test_system_prompt_language_lines():
 
     zh = build_system_prompt(None)
     assert "当前语言：中文（简体）" in zh
-    assert "Current language" not in zh
+    assert "当前语言：English" not in zh
 
     en = build_system_prompt(None, language="en")
-    assert "Current language: English" in en
+    assert "当前语言：English" in en
     assert "当前语言：中文（简体）" not in en
     # 语言行不改变其余基础纪律。
     import re
 
     zh_norm = re.sub(r"当前语言：中文（简体）", "<LANG>", zh)
-    en_norm = re.sub(r"Current language: English[^\n]*", "<LANG>", en)
+    en_norm = re.sub(r"当前语言：English[^\n]*", "<LANG>", en)
     assert zh_norm == en_norm
 
 
@@ -60,7 +60,7 @@ async def test_message_language_reaches_system_prompt():
         await asyncio.wait_for(runtime._tasks[result["run"]["id"]], 5)
         await runtime.shutdown()
         system = provider.requests[0].messages[0].content
-        assert "Current language: English" in system
+        assert "当前语言：English" in system
         assert "当前语言：中文（简体）" not in system
 
 
@@ -86,7 +86,7 @@ async def test_language_persists_for_synthetic_continuation():
         await runtime.shutdown()
         assert len(provider.requests) >= 2, f"continuation not started: {len(provider.requests)}"
         cont = provider.requests[-1].messages[0].content
-        assert "Current language: English" in cont, "续跑轮语言回退了"
+        assert "当前语言：English" in cont, "续跑轮语言回退了"
 
 
 @pytest.mark.asyncio
@@ -113,7 +113,7 @@ async def test_child_agent_inherits_parent_language():
         child_requests = [r for r in provider.requests if r.session_id == child_id]
         assert child_requests, "child run did not start"
         child_system = child_requests[0].messages[0].content
-        assert "Current language: English" in child_system
+        assert "当前语言：English" in child_system
         assert "只读" in child_system or "read-only" in child_system.lower()
 
 
@@ -158,7 +158,7 @@ async def test_fifo_midrun_language_and_restart(tmp_path):
     await asyncio.wait_for(task, 2)
     prompts = [request.messages[0].content for request in provider.requests]
     assert "当前语言：中文（简体）" in prompts[0]
-    assert "Current language: English" in prompts[1]
+    assert "当前语言：English" in prompts[1]
     assert "当前语言：中文（简体）" in prompts[2]
     assert runtime._session_language(sid) == "zh"
     await runtime.shutdown()
@@ -230,13 +230,13 @@ async def test_end_of_run_queue_delivery_and_restart(tmp_path):
     assert await runtime._drain_queue(session_id=sid, model="m", effort=None, mode="full")
     tasks = list(runtime._tasks.values())
     await asyncio.wait_for(asyncio.gather(*tasks), 2)
-    assert "Current language: English" in provider.requests[0].messages[0].content
+    assert "当前语言：English" in provider.requests[0].messages[0].content
     await runtime.shutdown()
     restarted_provider = Scripted()
     restarted = _runtime(tmp_path, restarted_provider)
     result = await restarted.start_run(sid, text="continue", synthetic=True, goal_continuation=True)
     await asyncio.wait_for(restarted._tasks[result["run"]["id"]], 2)
-    assert "Current language: English" in restarted_provider.requests[0].messages[0].content
+    assert "当前语言：English" in restarted_provider.requests[0].messages[0].content
     await restarted.shutdown()
 
 
@@ -251,7 +251,7 @@ async def test_child_inherits_language_after_restart(tmp_path):
     child = await restarted.spawn_agent(sid, name="worker", description="x", prompt="work", permission="read-only")
     tasks = list(restarted._tasks.values())
     await asyncio.wait_for(asyncio.gather(*tasks), 2)
-    assert "Current language: English" in provider.requests[0].messages[0].content
+    assert "当前语言：English" in provider.requests[0].messages[0].content
     await restarted.shutdown()
     again = _runtime(tmp_path, Scripted())
     assert again._session_language(child["agent_id"]) == "en"
@@ -273,4 +273,4 @@ def test_zh_default_unchanged_without_language():
 
         system = asyncio.run(main())
         assert "当前语言：中文（简体）" in system
-        assert "Current language: English" not in system
+        assert "当前语言：English" not in system

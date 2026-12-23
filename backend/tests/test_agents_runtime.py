@@ -266,14 +266,14 @@ async def test_live_roster_refreshes_in_parent_and_child_tool_rounds(tmp_path):
         assert store.get_session(idle["id"])["agent_status"] == "killed"
         p1, p2, p3, p4 = prompts[parent_id]
         c1, c2 = prompts[worker["id"]]
-        idle_entry = f"等候员 (idle, full): 随时接手测试 [agent_id={idle['id']}]"
-        worker_entry = f"worker (running, read-only): 检查测试覆盖 [agent_id={worker['id']}]"
+        idle_entry = f"等候员（空闲，full）：随时接手测试 [agent_id={idle['id']}]"
+        worker_entry = f"worker（运行中，只读）：检查测试覆盖 [agent_id={worker['id']}]"
         assert all(
-            "<context-reminder>" in prompt and "main agent (you)" in prompt
+            "<context-reminder>" in prompt and "- 主代理（你）" in prompt
             for prompt in (p1, p2, p3, p4)
         )
         assert all(
-            "<context-reminder>" in prompt and "main agent [target=parent]" in prompt
+            "<context-reminder>" in prompt and "主代理 [target=parent]" in prompt
             for prompt in (c1, c2)
         )
         assert idle_entry in p1 and worker["id"] not in p1

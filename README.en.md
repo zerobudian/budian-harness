@@ -6,7 +6,7 @@
 
 A lightweight, local-first agent runtime.
 
-Current version: **1.3.0-1222**
+Current version: **1.3.1-1223**
 
 - **Model efficiency** — delta prompt updates, handoff compaction, per-model 384K mode.
 - **Tool safety** — real execution, approvals, interruption and replay.
@@ -44,6 +44,13 @@ Set `BUDIAN_HTTPS=1` (or CLI `--https`); first launch generates a local CA and d
 The Tauri 2 desktop app is built and checksum-verified by `.github/workflows/desktop-build.yml`; see [`docs/desktop.md`](docs/desktop.md). On the target platform run `./desktop/build-sidecar.sh` (Python 3.12+, Node.js 22+ / npm, PyInstaller, bundled pinned `agent-browser`) then `cargo tauri build`; macOS needs Xcode CLT and Linux needs webkit2gtk-4.1 and related dev libraries.
 
 ## Changelog
+
+### 1.3.1-1223
+
+- Improved token efficiency.
+- Reduced overly defensive behavior.
+- Fixed some known issues.
+- Added a few little Easter eggs — Merry Christmas in advance.
 
 ### 1.3.0-1222
 

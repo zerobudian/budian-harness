@@ -48,20 +48,20 @@ def test_reminder_marks_only_changed_field():
     previous = Directives(user_instruction="旧目标", session_rules="旧规则")
     current = Directives(user_instruction="旧目标", session_rules="新规则")
     text = reminder_section(current, previous)
-    assert "Session rules (just updated)" in text
-    assert "User instruction (just updated)" not in text
+    assert "会话规则（刚刚更新）" in text
+    assert "用户指令（刚刚更新）" not in text
 
 
 def test_reminder_stays_quiet_when_nothing_changed():
     same = Directives(user_instruction="目标", session_rules="规则")
     text = reminder_section(same, same)
-    assert "just updated" not in text
+    assert "刚刚更新" not in text
     assert "目标" in text
 
 
 def test_first_request_has_no_update_marker():
     text = reminder_section(Directives(user_instruction="目标"), None)
-    assert "just updated" not in text
+    assert "刚刚更新" not in text
     assert "目标" in text
 
 
@@ -73,22 +73,22 @@ def test_empty_directives_render_nothing():
 def test_cleared_directives_emit_explicit_supersede_notice():
     previous = Directives(user_instruction="旧目标", session_rules="旧规则")
     cleared = reminder_section(Directives(), previous)
-    assert "supersedes earlier" in cleared
-    assert cleared.count("cleared — supersedes earlier") == 2
+    assert "覆盖更早" in cleared
+    assert cleared.count("已清除——覆盖更早内容") == 2
 
     partial = reminder_section(
         Directives(user_instruction="旧目标"), previous,
     )
-    assert "User instruction" in partial
-    assert "Session rules (just updated): (cleared — supersedes earlier)" in partial
-    assert "supersedes earlier directives" in partial
+    assert "用户指令" in partial
+    assert "会话规则（刚刚更新）：（已清除——覆盖更早内容）" in partial
+    assert "本尾提醒覆盖更早的指令" in partial
 
 
 def test_cleared_directives_notice_persists_after_change_turn():
     previous = Directives(user_instruction="旧目标", session_rules="旧规则")
     cleared = Directives()
     first = reminder_section(cleared, previous)
-    assert "cleared — supersedes earlier" in first
+    assert "已清除——覆盖更早内容" in first
     assert cleared.cleared == ("user_instruction", "session_rules")
 
     # Next turn: runtime parses a fresh empty object from the same event and
@@ -112,21 +112,21 @@ def test_partial_clear_metadata_persists_across_turns():
     assert parsed.cleared == ("user_instruction",)
 
     first = reminder_section(parsed, current)
-    assert "Session rules (just updated)" not in first
-    assert "User instruction (just updated): (cleared — supersedes earlier)" in first
-    assert "supersedes earlier directives" in first
+    assert "会话规则（刚刚更新）" not in first
+    assert "用户指令（刚刚更新）：（已清除——覆盖更早内容）" in first
+    assert "本尾提醒覆盖更早的指令" in first
 
     # Even after the event becomes the previous state, the cleared-slot
     # notice remains authoritative while the slot is still empty.
     persisted = reminder_section(from_event({"data": data}), parsed)
-    assert "User instruction (just updated): (cleared — supersedes earlier)" in persisted
-    assert "supersedes earlier directives" in persisted
+    assert "用户指令（刚刚更新）：（已清除——覆盖更早内容）" in persisted
+    assert "本尾提醒覆盖更早的指令" in persisted
     # Re-setting the slot clears the stale marker and restores the normal block.
     reset = merge_update(parsed, user_instruction="新目标")
     assert reset.cleared == ()
     reset_text = reminder_section(reset, parsed)
-    assert "cleared — supersedes earlier" not in reset_text
-    assert "User instruction (just updated)" in reset_text
+    assert "已清除——覆盖更早内容" not in reset_text
+    assert "用户指令（刚刚更新）" in reset_text
 
 
 def test_agents_md_promotion_is_idempotent(tmp_path: Path):
@@ -223,24 +223,24 @@ async def test_runtime_injects_directives_in_tail_and_merges_after_rebuild(tmp_p
         })
         await drive("第二轮")
         second_reminder = runtime.provider.requests[1].messages[-1].content
-        assert "Session rules (just updated)" in second_reminder
-        assert "User instruction (just updated)" not in second_reminder
+        assert "会话规则（刚刚更新）" in second_reminder
+        assert "用户指令（刚刚更新）" not in second_reminder
 
         # 重建（模拟压缩后）-> 系统提示并入，且尾部不再重复标记
         runtime._rebuild_pending.add(sid)
         await drive("第三轮")
         third = runtime.provider.requests[2]
         assert "先做 MCP" in third.messages[0].content
-        assert "merged into the system prompt" in third.messages[0].content
+        assert "已并入系统提示" in third.messages[0].content
         third_reminders = [
             message.content for message in third.messages
             if message.role == "user"
             and "<context-reminder>" in str(message.content)
         ]
         assert len(third_reminders) == 3
-        assert "Session rules" not in third_reminders[-1]
+        assert "会话规则" not in third_reminders[-1]
         # append-only：旧提醒保留在历史中，最后一份为权威。
-        assert "Session rules" in third_reminders[0]
+        assert "会话规则" in third_reminders[0]
         # 重建后的下一轮：已并入的指令块必须继续冻结在系统提示里，
         # 不能因 rebuild=false 被拿掉；状态未变时也不追加新的 reminder。
         await drive("第四轮")
@@ -260,8 +260,8 @@ async def test_runtime_injects_directives_in_tail_and_merges_after_rebuild(tmp_p
         fifth = runtime.provider.requests[4]
         assert fifth.messages[0].content == fourth.messages[0].content
         assert "先做 MCP" in fifth.messages[0].content
-        assert "cleared — supersedes earlier" in fifth.messages[-1].content
-        assert "supersedes earlier directives" in fifth.messages[-1].content
+        assert "已清除——覆盖更早内容" in fifth.messages[-1].content
+        assert "覆盖更早的指令" in fifth.messages[-1].content
 
         # 下一轮没有新指令事件，但冻结的系统提示仍含旧指令；清除声明必须
         # 继续留在最新的 context-reminder 中，而不是只在变化当轮出现。
@@ -273,8 +273,8 @@ async def test_runtime_injects_directives_in_tail_and_merges_after_rebuild(tmp_p
             if message.role == "user"
             and "<context-reminder>" in str(message.content)
         ]
-        assert "cleared — supersedes earlier" in sixth_reminders[-1]
-        assert "supersedes earlier directives" in sixth_reminders[-1]
+        assert "已清除——覆盖更早内容" in sixth_reminders[-1]
+        assert "覆盖更早的指令" in sixth_reminders[-1]
     finally:
         await runtime.shutdown()
 
@@ -301,9 +301,9 @@ async def test_agent_roster_is_only_repeated_when_it_changes(tmp_path: Path):
         )
         # reminder 只在变化时追加：名册未变时第二轮直接复用第一轮请求前缀，
         # 模型仍能在历史里看到成员与状态。
-        assert "Agent team:" in first
+        assert "代理团队：" in first
         assert first_request.messages == second_request.messages[:len(first_request.messages)]
-        assert "Current subagents (at most 8 concurrent):" in first
+        assert "当前子代理（最多 8 个并发）：" in first
         assert len([
             event for event in store.all_events(sid)
             if event["type"] == "context.reminder"

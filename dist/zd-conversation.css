@@ -1152,6 +1152,21 @@
   box-shadow: none;
 }
 
+/* 新内容入场：只淡入并轻抬 4px，不缩放、不弹跳；JS 仅给首次出现的节点挂类。 */
+@keyframes zd-conversation-enter {
+  from { opacity: 0; transform: translateY(4px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+
+#conversation .is-enter {
+  animation: zd-conversation-enter 190ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+#conversation .run-tool.is-enter,
+#conversation .thinking-step.is-enter {
+  animation-duration: 170ms;
+}
+
 /* ZCode 运行态扫光：只在文案上流动，图标和布局保持静止。 */
 @keyframes zd-conversation-shimmer {
   0% { background-position: 100% 0; }
@@ -1180,6 +1195,10 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
+  #conversation .is-enter {
+    animation: none;
+  }
+
   #conversation .run-trace[data-trace-live="true"] .run-trace-state strong,
   #conversation .thinking-step.is-active .thinking-label,
   #conversation .run-tool:has(.tool-running) .trace-tool-label,

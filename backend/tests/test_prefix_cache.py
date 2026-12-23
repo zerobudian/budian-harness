@@ -85,9 +85,9 @@ async def test_system_bytes_stable_and_reminder_changes_only_on_goal_update(tmp_
             if event["type"] == "context.reminder"
         ]) == 1
         # c) system 无日期；日期在末尾 reminder。
-        assert "Current date" not in _system(provider.requests[0])
-        assert "Current date:" in _reminder(provider.requests[0])
-        assert "Current goal" not in _reminder(provider.requests[0])
+        assert "当前日期：" not in _system(provider.requests[0])
+        assert "当前日期：" in _reminder(provider.requests[0])
+        assert "[当前目标]" not in _reminder(provider.requests[0])
 
         # b) goal.updated 后：system 字节不变，变化只在末尾 reminder。
         store.append_event(sid, "goal.updated", {
@@ -97,9 +97,9 @@ async def test_system_bytes_stable_and_reminder_changes_only_on_goal_update(tmp_
         third = provider.requests[2]
         assert _system(third) == _system(provider.requests[0])
         reminder = _reminder(third)
-        assert "Current goal (pinned)" in reminder
+        assert "[当前目标]" in reminder
         assert "交付前缀缓存改造" in reminder
-        assert "Current goal" not in _system(third)
+        assert "[当前目标]" not in _system(third)
         third_reminders = [
             message for message in third.messages
             if message.role == "user"
@@ -108,8 +108,8 @@ async def test_system_bytes_stable_and_reminder_changes_only_on_goal_update(tmp_
         # append-only：goal 更新只追加新 reminder，不删除旧提醒；
         # 最后一条含最新状态，旧 reminder 留在已缓存前缀中。
         assert len(third_reminders) == 2
-        assert "Current goal (pinned)" not in third_reminders[0].content
-        assert "Current goal (pinned)" in third_reminders[-1].content
+        assert "[当前目标]" not in third_reminders[0].content
+        assert "[当前目标]" in third_reminders[-1].content
         assert third.messages[:len(provider.requests[1].messages)] == provider.requests[1].messages
         assert len([
             event for event in store.all_events(sid)
@@ -186,7 +186,7 @@ async def test_spawn_agent_changes_reminder_only(tmp_path: Path):
             if child["agent_name"] == "worker"
         )
         assert worker["id"] not in _reminder(first)
-        assert "worker (running, read-only)" in _reminder(second)
+        assert "worker（运行中，只读）" in _reminder(second)
         assert worker["id"] in _reminder(second)
 
         # reminder 排在所有 tool 结果之后（tool_calls→tool 配对约束不受影响）。
@@ -205,7 +205,7 @@ async def test_spawn_agent_changes_reminder_only(tmp_path: Path):
             child_requests = [r for r in provider.requests if r.session_id == worker["id"]]
         assert child_requests, "子代理会话应发出 provider 请求"
         child_reminder = _reminder(child_requests[0])
-        assert "main agent [target=parent]" in child_reminder
+        assert "主代理 [target=parent]" in child_reminder
     finally:
         await runtime.shutdown()
 
@@ -227,7 +227,7 @@ async def test_persistent_deadline_stays_stable_across_runs(tmp_path: Path):
         await drive("第一轮")
         await drive("第二轮")
         first, second = provider.requests[0], provider.requests[1]
-        assert "Current task deadline:" in _reminder(first)
+        assert "当前任务截止时间" in _reminder(first)
         assert _reminder(first) == _reminder(second)
         assert _system(first) == _system(second)
         assert second.messages[:len(first.messages)] == first.messages
@@ -244,6 +244,6 @@ def test_system_prompt_has_no_date_across_languages(tmp_path: Path):
     zh_first = build_system_prompt(tmp_path)
     zh_second = build_system_prompt(tmp_path)
     assert zh_first == zh_second
-    assert "Current date" not in zh_first
+    assert "当前日期：" not in zh_first
     en = build_system_prompt(tmp_path, language="en")
-    assert "Current date" not in en
+    assert "当前日期：" not in en

@@ -56,7 +56,7 @@ async def test_skill_changes_only_notify_until_rebuild(tmp_path: Path):
         reminder2 = provider.requests[1].messages[-1].content
         assert system2 == first_system, "system prompt must stay frozen"
         assert "beta" not in system2
-        assert "## Tool index changed" in reminder2 and "beta" in reminder2
+        assert "## 工具索引变化" in reminder2 and "beta" in reminder2
 
         runtime._rebuild_pending.add(sid)
         await drive("第三轮")

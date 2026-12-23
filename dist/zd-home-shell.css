@@ -673,6 +673,41 @@ body.resizing-panel * {
   white-space: nowrap;
 }
 
+/* 2026 圣诞限时彩蛋：仅本地 12/24–12/25 显示首页小树与礼物。 */
+#app.home-mode #home .home-intro .home-holiday {
+  display: none;
+  flex: none;
+  width: clamp(72px, 8vw, 92px);
+  margin: 0 auto 14px;
+  pointer-events: none;
+  user-select: none;
+}
+html[data-budian-holiday="christmas"] #app.home-mode #home .home-intro .home-holiday {
+  display: block;
+}
+#app.home-mode #home .home-intro .home-holiday-art {
+  display: block;
+  width: 100%;
+  height: auto;
+  overflow: visible;
+}
+#app.home-mode #home .home-intro .home-holiday-star {
+  transform-box: fill-box;
+  transform-origin: center;
+}
+html[data-budian-holiday="christmas"] #app.home-mode #home .home-intro .home-holiday-star {
+  animation: zd-home-holiday-star 2.8s ease-in-out infinite;
+}
+@keyframes zd-home-holiday-star {
+  0%, 100% { opacity: 0.78; transform: scale(0.94) rotate(-4deg); }
+  50% { opacity: 1; transform: scale(1.06) rotate(3deg); }
+}
+@media (prefers-reduced-motion: reduce) {
+  html[data-budian-holiday="christmas"] #app.home-mode #home .home-intro .home-holiday-star {
+    animation: none;
+  }
+}
+
 /* ---------- Timeline rail ---------- */
 #app.chat-mode > .main > .stage .timeline {
   position: absolute;

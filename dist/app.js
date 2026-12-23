@@ -987,9 +987,10 @@ function renderRunTrace(message,key,extraLive=false) {
       // 自动展开当前思考，正文开始后因 active=false 自动收起；用户显式选择永远优先。
       const expanded=canExpand&&resolveCotOpen(step,live);
       const id=escapeHTML(step.id);
+      const enterId=escapeHTML(String(step.id??('thinking-'+index)));
       const secondsText=step.seconds==null?'':' <span class="thinking-seconds" data-step="'+id+'">'+lineCount(step.seconds)+'</span> '+t('秒');
       const time='<span class="thinking-icon" aria-hidden="true">'+icon('brain')+'</span><span class="thinking-label">'+t(step.active?'思考中':'思考了')+'</span>'+secondsText;
-      return '<div class="thinking-step '+(step.active?'is-active':'')+'">'+(canExpand?
+      return '<div class="thinking-step '+(step.active?'is-active':'')+'" data-enter-id="'+enterId+'">'+(canExpand?
         '<button type="button" class="thinking-toggle" data-do="toggle-cot" data-value="'+id+'" aria-expanded="'+expanded+'" aria-label="'+t(expanded?'收起公开思考过程':'展开公开思考过程')+'">'+time+'<span class="thinking-chevron">'+icon('down')+'</span></button>':
         '<span class="thinking-time">'+time+'</span>')+
         (expanded?'<div class="public-reasoning trace-scroll" data-cot-placeholder data-reasoning-step="'+id+'" data-trace-scroll="reasoning" tabindex="0" aria-label="'+t('公开思考过程')+'">'+escapeHTML(step.reasoning)+'</div>':'')+'</div>';
@@ -1013,7 +1014,7 @@ function renderRunTrace(message,key,extraLive=false) {
     const shellAction=step.type==='tool'&&step.kind==='shell'&&step.callId&&shellCommand(step)
       ?renderShellBackground(step,{demo:Boolean(message.demo),live,running}):'';
     // 工具卡默认折叠：运行中也不自动展开，只有用户亲手打开过的才保持展开。
-    return '<details class="tool-detail run-tool" data-step-id="'+stepId+'" '+(view?.tools.has(step.id||('tool-'+index))?'open':'')+'><summary>'+icon('chevron')+icon(iconName)+label+count+'<span class="trace-tool-meta">'+duration+end+'</span></summary><div class="tool-info">'+renderToolDetails(step,status,message.demo,shellAction)+'</div></details>';
+    return '<details class="tool-detail run-tool" data-step-id="'+stepId+'" data-enter-id="'+stepId+'" '+(view?.tools.has(step.id||('tool-'+index))?'open':'')+'><summary>'+icon('chevron')+icon(iconName)+label+count+'<span class="trace-tool-meta">'+duration+end+'</span></summary><div class="tool-info">'+renderToolDetails(step,status,message.demo,shellAction)+'</div></details>';
   }).join('');
   const {count,added,removed}=traceStats(steps);
   const thoughts=steps.filter(step=>step.type==='thinking');
@@ -1416,6 +1417,34 @@ function codeBlockMarkup(lang, code, index, sig){
 function answerInnerHTML(text){
   return mdBlocks(text).map(block=>block.html).join('');
 }
+const ENTER_ANIMATION_CLASS='is-enter';
+const ENTER_ANIMATION_CLEANUP_MS=320;
+let enterMotionSuppressed=false;
+function enterMotionAllowed(){
+  if(enterMotionSuppressed)return false;
+  if(window.__budianApiBridgeDebug?.state?.replaying)return false;
+  return !(typeof matchMedia==='function'&&matchMedia('(prefers-reduced-motion: reduce)').matches);
+}
+function markEntering(node){
+  if(!node||!node.classList||node.classList.contains(ENTER_ANIMATION_CLASS)||!enterMotionAllowed())return;
+  node.classList.add(ENTER_ANIMATION_CLASS);
+  setTimeout(()=>node.classList.remove(ENTER_ANIMATION_CLASS),ENTER_ANIMATION_CLEANUP_MS);
+}
+function markAnswerEntering(answer){
+  if(!answer)return;
+  for(const child of answer.children)if(child.nodeType===1&&child.hasAttribute('data-md-index'))markEntering(child);
+}
+function markAssistantEntering(root){
+  if(!root)return;
+  for(const node of root.querySelectorAll('.run-tool, .thinking-step'))markEntering(node);
+  for(const answer of root.querySelectorAll('.answer'))markAnswerEntering(answer);
+}
+function markTraceEntering(wrapper,previousIds){
+  if(!wrapper||!previousIds)return;
+  for(const node of wrapper.querySelectorAll('[data-enter-id]')){
+    if(!previousIds.has(node.getAttribute('data-enter-id')))markEntering(node);
+  }
+}
 // 只替换变化的块：已闭合段落/代码块保持原 DOM，answer 根节点始终不重建。
 function updateAnswerElement(answer,text){
   if(!answer)return false;
@@ -1424,6 +1453,7 @@ function updateAnswerElement(answer,text){
   const blocks=mdBlocks(raw);
   const existing=[...answer.children].filter(node=>node.nodeType===1&&node.hasAttribute('data-md-index'));
   const byIndex=new Map(existing.map(node=>[node.dataset.mdIndex,node]));
+  const freshNodes=[];
   const nextNodes=blocks.map((block,index)=>{
     const old=byIndex.get(String(index));
     if(old&&old.dataset.mdType===block.type&&old.dataset.mdSig===block.sig){
@@ -1431,6 +1461,7 @@ function updateAnswerElement(answer,text){
       return old;
     }
     const next=nodeFromHtml(block.html);
+    if(!old)freshNodes.push(next);
     if(old){
       old.replaceWith(next);
       byIndex.delete(String(index));
@@ -1444,6 +1475,7 @@ function updateAnswerElement(answer,text){
     const current=[...answer.children].filter(child=>child.nodeType===1&&child.hasAttribute('data-md-index'))[i];
     if(current!==node)answer.insertBefore(node,current||null);
   }
+  for(const node of freshNodes)markEntering(node);
   answer.__zdAnswerText=raw;
   return true;
 }
@@ -1870,6 +1902,9 @@ function syncTraceSlot(node,turn){
   const existing=new Map([...node.children].filter(child=>child.dataset&&child.dataset.flowKey&&child.dataset.slot==='trace').map(child=>[child.dataset.flowKey,child]));
   for(const block of blocks){
     let wrapper=existing.get(block.key);
+    const previousIds=wrapper
+      ?new Set([...wrapper.querySelectorAll('[data-enter-id]')].map(node=>node.getAttribute('data-enter-id')))
+      :new Set();
     if(wrapper){existing.delete(block.key);}
     else{
       wrapper=nodeFromHtml(block.kind==='status'?statusBlockHtml(block):'<div class="turn-slot trace-slot" data-slot="trace" data-flow-key="'+escapeHTML(block.key)+'"></div>');
@@ -1878,6 +1913,7 @@ function syncTraceSlot(node,turn){
     }
     if(wrapper.dataset.slotSig!==block.sig){
       wrapper.innerHTML=block.kind==='status'?block.html:renderRunTrace(block.payload,block.payload.key,block.live);
+      if(block.kind==='trace')markTraceEntering(wrapper,previousIds);
       wrapper.dataset.slotSig=block.sig;
     }
   }
@@ -1903,6 +1939,7 @@ function syncAnswersSlot(node,turn){
         if(!block)continue;
         node.appendChild(block);
       }
+      markAnswerEntering(block.querySelector('.answer'));
     }else{
       const answer=answerSlot.querySelector('.answer');
       if(answer){
@@ -2063,12 +2100,17 @@ function loadEarlierFeed(){
   const conversation=$('conversation'),feed=$('feed');
   const from=Math.max(0,cache.start-FEED_WINDOW_SEGMENTS);
   const fragment=document.createDocumentFragment();
-  for(let i=from;i<cache.start;i++){
-    const segment=cache.segments[i];
-    const el=nodeFromHtml(segment.html);
-    if(!el)return;
-    syncSegmentNode(el,segment);
-    fragment.appendChild(el);
+  enterMotionSuppressed=true;
+  try{
+    for(let i=from;i<cache.start;i++){
+      const segment=cache.segments[i];
+      const el=nodeFromHtml(segment.html);
+      if(!el)return;
+      syncSegmentNode(el,segment);
+      fragment.appendChild(el);
+    }
+  }finally{
+    enterMotionSuppressed=false;
   }
   const beforeHeight=feed.scrollHeight,beforeTop=feed.scrollTop;
   conversation.insertBefore(fragment,conversation.firstChild);
@@ -2108,6 +2150,7 @@ function patchConversation(conversation,segments){
     if(!synced){
       const fresh=nodeFromHtml(segmentFreshHtml(segment)||segment.html);
       if(!fresh)return false;
+      if(segment.kind==='assistant')markAssistantEntering(fresh);
       if(node&&node.parentNode===conversation)node.replaceWith(fresh);
       node=fresh;
     }

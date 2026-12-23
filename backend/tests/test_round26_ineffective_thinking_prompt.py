@@ -4,22 +4,22 @@ from pathlib import Path
 
 import pytest
 
-from budian_harness.prompt_guidance import AGENT_CONTRACT, build_guidance
+from budian_harness.prompt_guidance import PLAN_AND_COMMUNICATION, build_guidance
 from budian_harness.runtime import build_system_prompt
 
-
 REQUIRED_RULES = [
-    "- Thinking is not a deliverable: use it only to decide the next action or resolve real uncertainty.",
-    "- When the next action is clear, stop reasoning and act; routine or reversible steps need no extended deliberation.",
-    "- Do not restate the request or tool output in reasoning, pre-simulate tool results, or draft the user-facing reply in reasoning.",
-    "- Without new evidence, do not reopen settled decisions, repeat the same analysis in different words, or explore hypothetical alternatives that cannot change the next action.",
-    "- Expand reasoning only for ambiguous requirements, meaningful risk, failure diagnosis, or a design tradeoff that changes the implementation.",
+    "- 推理服务于决策，按不确定性投入：信息足够就行动，没有新证据不重开已定结论或重复分析；只有需求含糊、真实风险、失败诊断或关键设计取舍才深入。思考时不要复述请求、预演工具结果或起草最终回复。",
+    "- 如果存在 ≥2 种会实质改变工作的合理解释，用一句话说明分叉及取舍，并做一轮聚焦调查（最多 3 次直接读文件或一批只读子代理）；仍不清楚时先交代已知事实，再用 `ask_user` 问一次，有限选项给出 2–4 个具体方案并把推荐项放前面。得到回答后继续，不再重开该选择。",
 ]
+CHILD_ASK_RULE = REQUIRED_RULES[1].replace(
+    "再用 `ask_user` 问一次",
+    "再用 `send_agent_message`（target=parent）联系主代理问一次",
+)
 
 
 def test_ineffective_thinking_rules_are_in_permanent_contract() -> None:
     for rule in REQUIRED_RULES:
-        assert AGENT_CONTRACT.count(rule) == 1
+        assert PLAN_AND_COMMUNICATION.count(rule) == 1
 
 
 @pytest.mark.parametrize(
@@ -31,8 +31,12 @@ def test_ineffective_thinking_rules_in_all_guidance_variants(
     effort: str | None, is_child: bool
 ) -> None:
     text = build_guidance(is_child=is_child, model="m", effort=effort)
-    for rule in REQUIRED_RULES:
-        assert text.count(rule) == 1
+    assert text.count(REQUIRED_RULES[0]) == 1
+    if is_child:
+        assert text.count(CHILD_ASK_RULE) == 1
+        assert "ask_user" not in text
+    else:
+        assert text.count(REQUIRED_RULES[1]) == 1
 
 
 def test_ineffective_thinking_rules_in_main_system_prompt(tmp_path: Path) -> None:

@@ -11,8 +11,8 @@
   <link rel="stylesheet" href="session-stats.css?v=20261214c">
   <link rel="stylesheet" href="usage-page.css?v=20261216b">
   <link rel="stylesheet" href="zd-tokens.css?v=20261216c">
-<link rel="stylesheet" href="zd-home-shell.css?v=20261222b">
-  <link rel="stylesheet" href="zd-conversation.css?v=20261221a">
+<link rel="stylesheet" href="zd-home-shell.css?v=20261224a">
+  <link rel="stylesheet" href="zd-conversation.css?v=20261223a">
   <link rel="stylesheet" href="zd-composer.css?v=20261221b">
   <link rel="stylesheet" href="feedback.css?v=20261220a">
   <link rel="stylesheet" href="remote-control.css?v=20261217d">
@@ -22,16 +22,17 @@
   <script defer src="session-stats.js?v=20261214c"></script>
   <script defer src="client-store.js?v=20261218c"></script>
   <script defer src="client-router.js?v=20261218c"></script>
-  <script defer src="app.js?v=20261222a"></script>
+  <script defer src="holiday.js?v=20261224a"></script>
+  <script defer src="app.js?v=20261223a"></script>
   <script defer src="api-bridge.js?v=20261221a"></script>
-  <script defer src="xiaolan.js?v=20261218c"></script>
+  <script defer src="xiaolan.js?v=20261224a"></script>
   <script defer src="model-picker.js?v=20261221a"></script>
-  <script defer src="greeting.js?v=20261214d"></script>
+  <script defer src="greeting.js?v=20261224a"></script>
   <script defer src="external-links.js?v=20261220b"></script>
-  <script defer src="settings-page.js?v=20261220d"></script>
+  <script defer src="settings-page.js?v=20261224a"></script>
   <script defer src="usage-page.js?v=20261218c"></script>
   <script defer src="remote-control.js?v=20261217d"></script>
-  <script defer src="assets/xiaolan-ui.js?v=1.2"></script>
+  <script defer src="assets/xiaolan-ui.js?v=20261224a"></script>
 </head>
 <body>
 <div class="app" id="app">
@@ -59,7 +60,36 @@
     <div class="stage" id="stage">
       <nav class="timeline" id="timeline" aria-label="快速定位" data-i18n-aria="Quick navigation"></nav><div class="feed" id="feed"><div id="conversation" class="conversation"></div></div><button type="button" id="scrollBottom" class="scroll-bottom" aria-label="回到底部" title="回到底部" data-i18n-aria="Back to bottom" data-i18n-title="Back to bottom" hidden><span data-icon="down"></span></button>
       <section id="home" class="home" hidden>
-        <div class="home-intro"><span class="budian greeting-mascot" aria-hidden="true"></span><h1 id="greeting"><span class="greeting-measure" aria-hidden="true">今天要构建些什么呢？</span><span class="greeting-visible">今天要构建些什么呢？</span></h1></div>
+        <div class="home-intro">
+          <span class="budian greeting-mascot" aria-hidden="true"></span>
+          <div class="home-holiday" aria-hidden="true">
+            <svg class="home-holiday-art" viewBox="0 0 112 108" focusable="false">
+              <ellipse cx="56" cy="101" rx="40" ry="5" fill="#1B2430" fill-opacity="0.09"/>
+              <g class="home-holiday-tree">
+                <rect x="46" y="79" width="12" height="18" rx="4" fill="#9B6B43"/>
+                <path d="M52 26 L68 49 H58 L75 70 H63 L85 91 H19 L41 70 H29 L46 49 H36 Z" fill="#2F7D5B"/>
+                <path d="M52 26 L68 49 H58 L75 70 H63 L85 91 H52 Z" fill="#3D9472" fill-opacity="0.8"/>
+                <g class="home-holiday-star">
+                  <path d="M52 9l3.2 6.5 7.1 1-5.1 5 1.2 7.1L52 25.2l-6.4 3.4 1.2-7.1-5.1-5 7.1-1z" fill="#FFD25E"/>
+                </g>
+                <circle cx="43" cy="53" r="3.2" fill="#FFD25E"/>
+                <circle cx="61" cy="64" r="3.4" fill="#E0525D"/>
+                <circle cx="37" cy="74" r="2.8" fill="#FFF7EA"/>
+                <circle cx="62" cy="82" r="2.8" fill="#FFD25E"/>
+                <circle cx="46" cy="85" r="2.6" fill="#E0525D"/>
+              </g>
+              <g class="home-holiday-gift">
+                <rect x="75" y="78" width="27" height="21" rx="4" fill="#D9434F"/>
+                <rect x="86" y="78" width="5" height="21" fill="#FFD25E"/>
+                <rect x="71" y="72" width="35" height="9" rx="3.5" fill="#E85A64"/>
+                <rect x="86" y="72" width="5" height="9" fill="#FFD25E"/>
+                <path d="M88.5 72C83 62 78 64 79.5 68.5C80.5 71.5 85 72 88.5 72Z" fill="#FFD25E"/>
+                <path d="M88.5 72C94 62 99 64 97.5 68.5C96.5 71.5 92 72 88.5 72Z" fill="#FFD25E"/>
+              </g>
+            </svg>
+          </div>
+          <h1 id="greeting"><span class="greeting-measure" aria-hidden="true">今天要构建些什么呢？</span><span class="greeting-visible">今天要构建些什么呢？</span></h1>
+        </div>
       </section>
       <div class="composer-area" id="composerArea">
         <div class="composer-inner">

@@ -404,7 +404,7 @@ def test_xiaolan_host_behavior():
 
     assert data["browserBoot"] == {
         "left": "10px", "top": "20px", "width": "180px", "height": "166px",
-        "src": "/xiaolan/index.html?web=1&v=20261217b&size=72",
+        "src": "/xiaolan/index.html?web=1&v=20261224a&size=72",
     }
 
     browser = data["browser"]
@@ -414,7 +414,7 @@ def test_xiaolan_host_behavior():
     assert browser["invoked"] == 0
     assert browser["initial"] == {
         "left": "1076px", "top": "610px", "width": "180px", "height": "166px",
-        "src": "/xiaolan/index.html?web=1&v=20261217b&size=72",
+        "src": "/xiaolan/index.html?web=1&v=20261224a&size=72",
     }
     assert browser["afterMessages"]["enabled"] is True
     assert browser["afterMessages"]["size"] == 64
