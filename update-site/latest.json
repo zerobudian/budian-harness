@@ -2,18 +2,27 @@
   "schema": 1,
   "product": "budian-harness",
   "channel": "stable",
-  "version": "1.3.1-1223",
-  "released_at": "2026-12-23T11:44:35+08:00",
-  "commit": "f29dc544217d1ffff3b3a17c611f60a9855429ba",
+  "version": "1.3.2-1224",
+  "released_at": "2026-12-24T16:58:32+08:00",
+  "commit": "24f96fdc2c72f593fc2dd7e8d3fe88e0481f0c4b",
   "source": {
     "type": "github-archive",
     "repo": "https://github.com/zerobudian/budian-harness",
-    "url": "https://github.com/zerobudian/budian-harness/archive/f29dc544217d1ffff3b3a17c611f60a9855429ba.tar.gz",
+    "url": "https://github.com/zerobudian/budian-harness/archive/24f96fdc2c72f593fc2dd7e8d3fe88e0481f0c4b.tar.gz",
     "branch": "main",
-    "commit": "f29dc544217d1ffff3b3a17c611f60a9855429ba",
-    "sha256": "5c6b26e5452b90d14a5dc9a0797d558044ec166600c76db4c18704aebbd6e62a"
+    "commit": "24f96fdc2c72f593fc2dd7e8d3fe88e0481f0c4b",
+    "sha256": "638ddae4a9750cc5d67d52c9872b29ece1c3f46d3c0bd6c0f1d19bd0b86e0b1f"
   },
   "changelog": [
+    {
+      "version": "1.3.2-1224",
+      "date": "2026-12-24",
+      "changes": [
+        "修复 95 个已知问题，优化用户体验。🎄❤️",
+        "重点加固审批、Shell、文件/凭据访问与桌面启动身份校验，完善 ACP、更新器与前端状态处理。",
+        "改进运行时投影、上下文压缩、缓存与日程/队列管理，补齐评测、E2E 脚本与回归测试。"
+      ]
+    },
     {
       "version": "1.3.1-1223",
       "date": "2026-12-23",
