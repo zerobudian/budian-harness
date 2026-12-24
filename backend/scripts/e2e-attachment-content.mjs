@@ -1,8 +1,9 @@
 #!/usr/bin/env node
 /*
  * Isolated attachment regression: node backend/scripts/e2e-attachment-content.mjs
- * Optional PLAYWRIGHT_HOME (directory containing node_modules/playwright) and
- * BUDIAN_E2E_CHROME (Chromium executable). Serves dist on an ephemeral loopback
+ * Optional PLAYWRIGHT_HOME / PLAYWRIGHT_MODULES (directory containing node_modules/playwright)
+ * and BUDIAN_E2E_CHROME (Chromium executable); otherwise local/fallback resolution is used
+ * with browsers searched via PLAYWRIGHT_BROWSERS_PATH / ~/.cache/ms-playwright. Serves dist on an ephemeral loopback
  * port; all /api calls are local mocks, never a provider or a real backend.
  * Failures mean attachment bytes/content did not reach the message request,
  * not merely that a filename chip appeared. No files are written by this test.
@@ -10,14 +11,96 @@
 import { createRequire } from 'node:module';
 import { createServer } from 'node:http';
 import { readFile } from 'node:fs/promises';
+import { existsSync, readdirSync } from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import assert from 'node:assert/strict';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
-const require = createRequire(path.join(process.env.PLAYWRIGHT_HOME || '/root/.dsh/profiles/web', 'noop.js'));
-const { chromium } = require('playwright');
-const chrome = process.env.BUDIAN_E2E_CHROME || '/root/.cache/ms-playwright/chromium-1155/chrome-linux/chrome';
+
+function loadPlaywright() {
+  const candidates = [];
+  const seen = new Set();
+  const addDir = (dir) => {
+    if (!dir) return;
+    const resolved = path.resolve(dir);
+    if (seen.has(resolved)) return;
+    seen.add(resolved);
+    candidates.push(createRequire(path.join(resolved, 'noop.js')));
+  };
+  addDir(process.env.PLAYWRIGHT_MODULES);
+  addDir(process.env.PLAYWRIGHT_HOME);
+  const self = fileURLToPath(import.meta.url);
+  if (!seen.has(self)) {
+    seen.add(self);
+    candidates.push(createRequire(import.meta.url));
+  }
+  addDir('/root/.dsh/profiles/web');
+  const errors = [];
+  for (const req of candidates) {
+    try {
+      return req('playwright');
+    } catch (error) {
+      errors.push(String(error.message || error).split('\n')[0]);
+    }
+  }
+  throw new Error(
+    '无法加载 playwright 模块；请设置 PLAYWRIGHT_HOME（包含 node_modules/playwright 的目录）或 PLAYWRIGHT_MODULES，或在本机/仓库安装 playwright。' +
+    (errors.length ? ` 尝试记录：${errors.join(' | ')}` : '')
+  );
+}
+
+function resolveChromium(playwright) {
+  const candidates = [];
+  if (process.env.BUDIAN_E2E_CHROME) candidates.push(process.env.BUDIAN_E2E_CHROME);
+  try {
+    const bundled = playwright?.chromium?.executablePath?.();
+    if (bundled) candidates.push(bundled);
+  } catch { /* ignore */ }
+  const cacheRoots = [process.env.PLAYWRIGHT_BROWSERS_PATH, path.join(os.homedir(), '.cache', 'ms-playwright')].filter(Boolean);
+  for (const cacheRoot of [...new Set(cacheRoots)]) {
+    let entries = [];
+    try { entries = readdirSync(cacheRoot); } catch { continue; }
+    entries.sort((a, b) => {
+      const na = Number((a.match(/(\d+)$/) || [])[1] || 0);
+      const nb = Number((b.match(/(\d+)$/) || [])[1] || 0);
+      return nb - na;
+    });
+    for (const entry of entries) {
+      if (/^chromium-\d+$/.test(entry)) {
+        candidates.push(path.join(cacheRoot, entry, 'chrome-linux', 'chrome'));
+        candidates.push(path.join(cacheRoot, entry, 'chrome-linux64', 'chrome'));
+      } else if (/^chromium_headless_shell-\d+$/.test(entry)) {
+        candidates.push(path.join(cacheRoot, entry, 'chrome-linux', 'headless_shell'));
+        candidates.push(path.join(cacheRoot, entry, 'chrome-linux', 'chrome-headless-shell'));
+        candidates.push(path.join(cacheRoot, entry, 'chrome-headless-shell-linux64', 'chrome-headless-shell'));
+      }
+    }
+  }
+  candidates.push('/root/.cache/ms-playwright/chromium-1155/chrome-linux/chrome');
+  const tried = [];
+  for (const candidate of candidates) {
+    if (!candidate || tried.includes(candidate)) continue;
+    tried.push(candidate);
+    try { if (existsSync(candidate)) return candidate; } catch { /* ignore */ }
+  }
+  throw new Error(
+    '找不到 Chromium 可执行文件；请设置 BUDIAN_E2E_CHROME，或确认 Playwright 浏览器已安装（PLAYWRIGHT_BROWSERS_PATH / ~/.cache/ms-playwright）。已尝试：' +
+    tried.join(', ')
+  );
+}
+
+let chromium;
+let chrome;
+try {
+  const playwright = loadPlaywright();
+  chromium = playwright.chromium;
+  chrome = resolveChromium(playwright);
+} catch (error) {
+  console.error(`FATAL: ${error.message}`);
+  process.exit(2);
+}
 const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/aX8AAAAASUVORK5CYII=', 'base64');
 const content = 'attachment-content-SENTINEL-97d1\nsecond line\n';
 const requests = [];
@@ -69,6 +152,31 @@ const server = createServer(async (req, res) => {
 server.on('upgrade', (_req, socket) => socket.destroy());
 const failures = [];
 let browser;
+let cleanupPromise = null;
+async function cleanup() {
+  if (cleanupPromise) return cleanupPromise;
+  cleanupPromise = (async () => {
+    if (browser) {
+      const active = browser;
+      browser = null;
+      await active.close().catch(() => {});
+    }
+    await new Promise((resolve) => server.close(() => resolve()));
+  })();
+  return cleanupPromise;
+}
+const onSignal = (signalName) => {
+  const exitCode = signalName === 'SIGINT' ? 130 : 143;
+  const force = setTimeout(() => process.exit(exitCode), 6000);
+  cleanup().finally(() => {
+    clearTimeout(force);
+    process.exit(exitCode);
+  });
+};
+const onSigint = () => onSignal('SIGINT');
+const onSigterm = () => onSignal('SIGTERM');
+process.once('SIGINT', onSigint);
+process.once('SIGTERM', onSigterm);
 function verify(name, fn) {
   try { fn(); console.log(`PASS ${name}`); }
   catch (error) { failures.push(name); console.log(`FAIL ${name}: ${error.message}`); }
@@ -175,6 +283,10 @@ async function main() {
   });
 }
 try { await main(); } catch (error) { failures.push('harness'); console.error('FAIL harness:', error); }
-finally { if (browser) await browser.close(); await new Promise(resolve => server.close(resolve)); }
+finally {
+  process.off('SIGINT', onSigint);
+  process.off('SIGTERM', onSigterm);
+  await cleanup();
+}
 console.log(`\n${failures.length} failure(s)`);
 if (failures.length) process.exitCode = 1;

@@ -2,10 +2,12 @@ from __future__ import annotations
 
 import asyncio
 import datetime as dt
+import hashlib
 import json
 import logging
 import mimetypes
 import os
+import re
 import secrets as secure_random
 import sys
 import tempfile
@@ -62,7 +64,13 @@ from .queue import QueueError
 from .runtime import ActiveRunError, Runtime
 from .workspaces import WorkspaceError
 from .assignments import AssignmentError
-from .media import DEFAULT_MAX_IMAGE_BYTES, MediaError, normalize_image
+from .media import (
+    DEFAULT_MAX_IMAGE_BYTES,
+    MediaError,
+    normalize_image,
+    validate_upload_images,
+    validate_upload_path,
+)
 from .settings_store import (
     default_secret_store,
     ModelConfig,
@@ -87,6 +95,7 @@ from .experience import (
 )
 from .model_capabilities import effort_capabilities
 from .questions import QuestionError
+from .schedules import disable_schedules_for_session
 from .session_stats import StatsAccumulator, collect_session_stats
 from .skills import SkillError, SkillManager
 from .store import EventStore, utc_now
@@ -105,6 +114,37 @@ if TYPE_CHECKING:  # pragma: no cover - typing only
     from .providers import Provider
 
 logger = logging.getLogger(__name__)
+
+
+def _ensure_private_dir(path: Path) -> None:
+    """Create a data directory and tighten existing permissions to 0700."""
+
+    path.mkdir(parents=True, exist_ok=True)
+    try:
+        os.chmod(path, 0o700)
+    except OSError:
+        pass
+
+
+def _write_private_file(path: Path, data: bytes) -> None:
+    """Write a data file with mode 0600, even under a permissive umask."""
+
+    flags = (
+        os.O_WRONLY
+        | os.O_CREAT
+        | os.O_TRUNC
+        | getattr(os, "O_CLOEXEC", 0)
+        | getattr(os, "O_NOFOLLOW", 0)
+    )
+    fd = os.open(path, flags, 0o600)
+    with os.fdopen(fd, "wb") as handle:
+        handle.write(data)
+        handle.flush()
+        os.fsync(handle.fileno())
+    try:
+        os.chmod(path, 0o600)
+    except OSError:
+        pass
 
 
 def should_forward_live_event(event: dict[str, Any], cursor: int) -> bool:
@@ -382,20 +422,33 @@ def _remember_shared_workspace(settings: Settings, workspace: str) -> list[str]:
     values = _load_shared_workspaces(settings)
     if workspace not in values:
         values.append(workspace)
-    temp = path.with_name(f".{path.name}.{os.getpid()}.{uuid4().hex}.tmp")
+    temp_path: Path | None = None
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
-        temp.write_text(
-            json.dumps({"workspaces": values}, ensure_ascii=False, indent=2),
-            encoding="utf-8",
+        fd, temp_name = tempfile.mkstemp(
+            prefix=f".{path.name}.", dir=str(path.parent)
         )
-        os.replace(temp, path)
-    except OSError as exc:
-        logger.warning("could not persist shared workspaces: %s", exc)
+        temp_path = Path(temp_name)
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            handle.write(
+                json.dumps({"workspaces": values}, ensure_ascii=False, indent=2)
+                + "\n"
+            )
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.chmod(temp_path, 0o600)
+        os.replace(temp_path, path)
         try:
-            temp.unlink()
+            os.chmod(path, 0o600)
         except OSError:
             pass
+    except OSError as exc:
+        logger.warning("could not persist shared workspaces: %s", exc)
+        if temp_path is not None:
+            try:
+                temp_path.unlink(missing_ok=True)
+            except OSError:
+                pass
     return values
 
 
@@ -406,6 +459,10 @@ class ProviderBody(BaseModel):
     enabled: bool = True
     models: list[ModelConfigBody]
     api_key: str | None = None
+    # 乐观并发确认（M22）：客户端带上它读取到的 base_url / 是否已存 Key 的快照。
+    # 任一字段提供时，若当前持久化配置已变化则返回 409，不保存。
+    expected_base_url: str | None = None
+    expected_key_configured: bool | None = None
 
 
 class QuestionAnswerBody(BaseModel):
@@ -718,7 +775,7 @@ def create_app(
             # load() 已自行隔离损坏文件；这里兜底保存默认配置失败等启动期
             # 错误，保证后续懒加载不会再次抛错令 API 无法启动。
             settings_store.fallback_to_empty(
-                f"加载设置失败（{exc}），已用默认配置启动。"
+                f"加载设置失败（{type(exc).__name__}），已用默认配置启动。"
             )
         if settings_store.recovery_warning:
             logger.warning("%s", settings_store.recovery_warning)
@@ -1201,23 +1258,32 @@ def create_app(
             return _with_security_headers(
                 JSONResponse({"detail": "host not allowed"}, status_code=403)
             )
-        # 桌面端 splash 需要在 tauri:// 源上探测就绪状态。只放行无数据的
-        # GET /api/health；其他跨源请求照旧 403，避免任意网页读取本机 API。
+        # 桌面端 splash 需要在 tauri:// 源上探测就绪状态，并用 GET
+        # /api/desktop/verify 完成 nonce 挑战应答（只返回 proof，不含数据）。
+        # 其他跨源请求照旧 403，避免任意网页读取本机 API。
         health_probe = (
             request.method == "GET" and request.url.path == "/api/health"
         )
-        if origin and not same_origin(origin, request.url.scheme, host_header) and not health_probe:
+        desktop_verify = (
+            request.method == "GET" and request.url.path == "/api/desktop/verify"
+        )
+        if (
+            origin
+            and not same_origin(origin, request.url.scheme, host_header)
+            and not health_probe
+            and not desktop_verify
+        ):
             return _with_security_headers(
                 JSONResponse({"detail": "cross-origin request blocked"}, status_code=403)
             )
-        allow_probe_origin = bool(health_probe and origin)
+        allow_probe_origin = bool((health_probe or desktop_verify) and origin)
         # 局域网访问与本机共用同一个端口、同一个前端和同一个服务。未配对的
         # 网络客户端只能看到配对页；配对后拿到独立 HttpOnly 会话 cookie。
         lan_pending_cookie = ""
         if not client_is_local(request):
             path = request.url.path
             pair_endpoint = path == "/lan-pair" and request.method in {"GET", "POST"}
-            if not pair_endpoint:
+            if not pair_endpoint and not desktop_verify:
                 lan_session = lan_share.authenticate_session(
                     request.cookies.get(LAN_SESSION_COOKIE)
                 )
@@ -1307,7 +1373,7 @@ def create_app(
                 **lan_cookie_options(request),
             )
         if allow_probe_origin:
-            # 浏览器只认响应头：放行探测时必须回声 Origin，否则 fetch 仍读不到。
+            # 浏览器只认响应头：放行探测/挑战应答时必须回声 Origin，否则 fetch 读不到。
             response.headers.setdefault("Access-Control-Allow-Origin", origin)
             response.headers.setdefault("Vary", "Origin")
         if origin:
@@ -1541,7 +1607,21 @@ def create_app(
         raise HTTPException(status_code=404, detail="UI not available")
 
     @app.get("/api/health")
-    async def health() -> dict[str, Any]:
+    async def health(request: Request) -> Any:
+        # L5：跨源只返回无数据 liveness，供桌面 splash 探测 res.ok 即可。
+        origin = request.headers.get("origin")
+        host_header = request.headers.get("host", "")
+        if origin and not same_origin(origin, request.url.scheme, host_header):
+            return {"ok": True}
+        # 配置了访问令牌时，详细状态必须已鉴权（浏览器 cookie / Bearer / 局域网会话）。
+        if settings.api_token:
+            authorized = (
+                valid_bearer(request.headers.get("authorization", ""))
+                or valid_cookie(request.cookies.get(cookie_name))
+                or getattr(request.state, "lan_session", None) is not None
+            )
+            if not authorized:
+                return {"ok": True}
         if settings.provider in {"router", "mock"}:
             # 已保存（secrets 里真实存在）Key 的启用供应商即视为已配置；
             # 只看 api_key_ref 会产生 P2-08 的假阳性/假阴性。
@@ -1562,6 +1642,14 @@ def create_app(
                 ) else "mock"
             except Exception:
                 pass
+        warning = getattr(app.state, "settings_warning", None)
+        if isinstance(warning, str):
+            # 告警只回传说明，不回传本机绝对路径（数据目录位置属敏感信息）。
+            warning = re.sub(
+                r"(?:[A-Za-z]:[\\/]|/)[^\s，。；;\"'（）()]+",
+                "数据目录",
+                warning,
+            )
         return {
             "ok": True,
             "version": VERSION,
@@ -1569,7 +1657,7 @@ def create_app(
             "api_key_configured": bool(key_configured),
             "compact_threshold": settings.compact_threshold,
             # 设置文件损坏/恢复时给 UI/CLI 的可见警告（原文件已备份保留）。
-            "settings_warning": getattr(app.state, "settings_warning", None),
+            "settings_warning": warning,
             # 启动对账发现「已标记发送但从未落库」的队列消息条数（静默丢消息的指标）。
             "lost_queue_items": int(getattr(app.state, "lost_queue_items", 0) or 0),
             # 桌面端最常见的故障是「后端起来了但找不到 dist/」→ 白屏，这里直接暴露。
@@ -1579,6 +1667,32 @@ def create_app(
                 and (settings.ui_dir / "index.html").is_file()
             ),
         }
+
+    @app.get("/api/desktop/verify")
+    async def desktop_verify_endpoint(
+        request: Request, nonce: str | None = None
+    ) -> JSONResponse:
+        """M23：桌面 splash 的 nonce 挑战应答（token 本身永不回传）。
+
+        proof = lower-hex(SHA-256(UTF-8(token + ":" + nonce))).  Endpoint 不要求
+        auth/cookie，跨源可读但只暴露对随机 nonce 的 proof。
+        """
+
+        token = os.getenv("BUDIAN_DESKTOP_TOKEN", "")
+        if (
+            not token
+            or not isinstance(nonce, str)
+            or not re.fullmatch(r"[A-Za-z0-9_-]{16,128}", nonce)
+        ):
+            return JSONResponse(
+                {"detail": "forbidden"},
+                status_code=403,
+                headers={"Cache-Control": "no-store"},
+            )
+        proof = hashlib.sha256(f"{token}:{nonce}".encode("utf-8")).hexdigest()
+        return JSONResponse(
+            {"proof": proof}, headers={"Cache-Control": "no-store"}
+        )
 
     @app.get("/api/cache-prewarm", dependencies=[Depends(auth)])
     async def cache_prewarm_stats() -> dict[str, Any]:
@@ -2052,6 +2166,22 @@ def create_app(
         if current is None:
             raise HTTPException(status_code=404, detail="session not found")
         fields = {key: value for key, value in body.model_dump(exclude_unset=True).items()}
+        if "workspace" in fields:
+            bound_to_project = bool(
+                current.get("project_id")
+                or current.get("project_workspace_id")
+                or current.get("run_location") == "worktree"
+            )
+            if (
+                bound_to_project
+                and fields["workspace"] != current.get("workspace")
+            ):
+                # 项目/worktree 绑定由 bind/rebind 维护；PATCH 直接改工作目录
+                # （包括置空）会破坏绑定关系与工作树约束，因此拒绝。
+                raise HTTPException(
+                    status_code=409,
+                    detail="binding_conflict: 已绑定项目或工作树的会话不能直接修改 workspace，请使用绑定/重绑接口",
+                )
         if fields.get("workspace") is not None:
             if (
                 fields["workspace"] != current.get("workspace")
@@ -2062,7 +2192,19 @@ def create_app(
                     detail="会话运行中不能修改工作目录，请先停止当前运行",
                 )
             _validate_session_workspace(fields["workspace"])
-        return store.update_session(session_id, **fields) or {}
+        updated = store.update_session(session_id, **fields) or {}
+        if fields.get("archived") is True and not current.get("archived"):
+            # M19：归档会话时停用其绑定日程，避免调度器继续在隐藏会话上跑。
+            disable_schedules_for_session(store, session_id)
+            # M14 配套：归档后清掉运行期 per-session 缓存。
+            runtime = getattr(app.state, "runtime", None)
+            forget = getattr(runtime, "forget_session", None)
+            if callable(forget):
+                try:
+                    forget(session_id)
+                except Exception:
+                    logger.exception("forget_session failed for archived session")
+        return updated
 
     @app.get("/api/sessions/{session_id}/recovery", dependencies=[Depends(auth)])
     async def get_session_recovery(session_id: str) -> dict[str, Any]:
@@ -2160,13 +2302,19 @@ def create_app(
         # 文件只作为路径引用；内容由模型按需读取，避免把附件正文注入提示或事件。
         # JSON 行结构也供保留策略精确识别，名称始终作为数据而非路径。
         parts = []
-        for ref in body.attachments:
-            path = Path(ref.path).resolve()
-            if path.parent != upload_dir or not path.is_file():
-                raise HTTPException(status_code=400, detail="invalid attachment")
-            parts.append("\n[File reference] " + json.dumps(
-                {"name": ref.name, "path": str(path)}, ensure_ascii=True
-            ))
+        try:
+            for ref in body.attachments:
+                path = validate_upload_path(
+                    ref.path, upload_dir, label="attachment"
+                )
+                parts.append("\n[File reference] " + json.dumps(
+                    {"name": ref.name, "path": str(path)}, ensure_ascii=True
+                ))
+            # M15：images 必须同样来自 uploads 目录且是有效图片，防止把会话
+            # 发送权限变成任意本机图片文件外发。
+            validate_upload_images(body.images, upload_dir)
+        except MediaError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from None
         text = body.text + "".join(parts)
         try:
             result = await runtime.start_run(
@@ -2216,12 +2364,19 @@ def create_app(
         return payload
 
     @app.get("/api/sessions/{session_id}/queue", dependencies=[Depends(auth)])
-    async def get_queue(session_id: str, status: str | None = None) -> dict[str, Any]:
+    async def get_queue(
+        session_id: str,
+        status: str | None = None,
+        limit: int | None = None,
+        offset: int = 0,
+    ) -> dict[str, Any]:
         store: EventStore = app.state.store
         if store.get_session(session_id) is None:
             raise HTTPException(status_code=404, detail="session not found")
         try:
-            messages = app.state.runtime.queue_snapshot(session_id, status)
+            messages = app.state.runtime.queue_snapshot(
+                session_id, status, limit=limit, offset=offset
+            )
         except QueueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from None
         return {"messages": [asdict(message) for message in messages]}
@@ -2672,6 +2827,38 @@ def create_app(
         )
         try:
             previous = next((item for item in store.load() if item.id == provider_id), None)
+            if (
+                body.expected_base_url is not None
+                or body.expected_key_configured is not None
+            ):
+                conflict_code = "provider_rebind_confirmation_required"
+
+                def _conflict(message: str) -> JSONResponse:
+                    return JSONResponse(
+                        status_code=409,
+                        content={
+                            "code": conflict_code,
+                            "detail": {"code": conflict_code, "message": message},
+                        },
+                    )
+
+                if previous is None:
+                    return _conflict("供应商配置已变化，请刷新后确认再保存")
+                if body.expected_base_url is not None:
+                    current_url = str(previous.base_url).rstrip("/")
+                    expected_url = str(body.expected_base_url).rstrip("/")
+                    if current_url != expected_url:
+                        return _conflict("Base URL 已变化，请刷新后确认再保存")
+                if body.expected_key_configured is not None:
+                    try:
+                        current_key_configured = bool(
+                            previous.api_key_ref
+                            and store.secrets.get(previous.api_key_ref)
+                        )
+                    except Exception:
+                        current_key_configured = False
+                    if current_key_configured != body.expected_key_configured:
+                        return _conflict("已保存的 API Key 状态已变化，请刷新后确认再保存")
             stored = store.upsert_provider(config, api_key=body.api_key)
         except SettingsError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from None
@@ -3116,11 +3303,11 @@ def create_app(
         if len(data) > DEFAULT_MAX_IMAGE_BYTES:
             raise HTTPException(status_code=413, detail="文件超过 10MB 上限")
         upload_dir = (settings.data_dir / "uploads").resolve()
-        upload_dir.mkdir(parents=True, exist_ok=True)
+        _ensure_private_dir(upload_dir)
         if kind == "attachment":
             # Attachments stay opaque: no sniffing, no decoding, no rewriting.
             target = upload_dir / f"{uuid4().hex}.bin"
-            target.write_bytes(data)
+            _write_private_file(target, data)
             return {"path": str(target), "mime": "application/octet-stream", "bytes": len(data)}
         try:
             # Uploads are normalized: magic bytes win over the declared name, so a

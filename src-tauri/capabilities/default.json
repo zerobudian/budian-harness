@@ -15,6 +15,7 @@
     "allow-xiaolan-set-size",
     "allow-xiaolan-reset-position",
     "allow-xiaolan-position",
-    "allow-xiaolan-drag-start"
+    "allow-xiaolan-drag-start",
+    "allow-desktop-auth-token"
   ]
 }

@@ -550,13 +550,29 @@ def normalize_image(
 
     directory = Path(directory).expanduser().resolve()
     directory.mkdir(parents=True, exist_ok=True)
+    try:
+        os.chmod(directory, 0o700)
+    except OSError:
+        pass
     target = directory / f"{target_stem}{_CANONICAL_SUFFIX[mime]}"
     if target.parent.resolve() != directory:
         raise MediaError("图片写入路径非法")
 
     temp = directory / f".{target_stem}.{uuid4().hex}.tmp"
     try:
-        temp.write_bytes(payload)
+        flags = (
+            os.O_WRONLY
+            | os.O_CREAT
+            | os.O_EXCL
+            | getattr(os, "O_CLOEXEC", 0)
+            | getattr(os, "O_NOFOLLOW", 0)
+        )
+        fd = os.open(temp, flags, 0o600)
+        with os.fdopen(fd, "wb") as handle:
+            handle.write(payload)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.chmod(temp, 0o600)
         os.replace(temp, target)
     except OSError as exc:
         temp.unlink(missing_ok=True)
@@ -623,6 +639,53 @@ def validate_image_count(count: int, max_images: int = DEFAULT_MAX_IMAGES) -> No
         raise MediaError("图片数量上限不能为负数")
     if count > max_images:
         raise MediaError(f"图片数量超过上限: {count} > {max_images}")
+
+
+def validate_upload_path(
+    raw_path: str, upload_dir: Path, *, label: str = "upload"
+) -> Path:
+    """Resolve ``raw_path`` and require it to be a regular file directly in uploads."""
+
+    if not isinstance(raw_path, str) or not raw_path.strip():
+        raise MediaError(f"invalid {label}")
+    try:
+        root = Path(upload_dir).expanduser().resolve()
+        path = Path(raw_path).expanduser().resolve()
+    except (OSError, RuntimeError, ValueError) as exc:
+        raise MediaError(f"invalid {label}") from exc
+    if path.parent != root:
+        raise MediaError(f"invalid {label}")
+    try:
+        if not path.is_file():
+            raise MediaError(f"invalid {label}")
+    except OSError as exc:
+        raise MediaError(f"invalid {label}") from exc
+    return path
+
+
+def validate_upload_images(images: list[str], upload_dir: Path) -> list[Path]:
+    """Validate message ``images`` before any run/queue state is written.
+
+    Every image must resolve to a regular file directly inside the uploads
+    directory and have an image extension whose magic bytes match.  Raises
+    :class:`MediaError` with a generic message (no local path disclosure).
+    """
+
+    validated: list[Path] = []
+    for raw in images:
+        path = validate_upload_path(raw, upload_dir, label="image")
+        expected = _EXTENSION_MIME.get(path.suffix.lower())
+        if expected is None:
+            raise MediaError("invalid image")
+        try:
+            with path.open("rb") as handle:
+                header = handle.read(_HEADER_SIZE)
+        except OSError as exc:
+            raise MediaError("invalid image") from exc
+        if sniff_image_mime(header) != expected:
+            raise MediaError("invalid image")
+        validated.append(path)
+    return validated
 
 
 def build_content(text: str, paths: list[Path]) -> str | list[dict[str, Any]]:

@@ -86,6 +86,9 @@
     "已拒绝本次工具调用": "Tool call denied",
     "已允许并在本会话记住该工具": "Allowed and remembered for this session",
     "已允许本次工具调用": "Tool call allowed",
+    "已允许本次工具调用（未记住规则）": "Tool call allowed (rule not remembered)",
+    "未能记住规则：{detail}": "Could not remember rule: {detail}",
+    "本次调用不能保存为始终允许规则": "This call cannot be saved as an always-allow rule",
     "供应商已保存在本地，但后端同步失败：网络错误": "Provider saved locally, but backend sync failed: network error",
     "供应商已保存在本地，但后端同步失败：{detail}": "Provider saved locally, but backend sync failed: {detail}",
     "后端同步失败：网络错误": "Backend sync failed: network error",
@@ -666,7 +669,14 @@
     const effort = A.effort;
     if (effort) body.effort = effort;
 
-    const result = await api("/api/sessions", { method: "POST", body: body });
+    let result;
+    try {
+      result = await api("/api/sessions", { method: "POST", body: body });
+    } catch (error) {
+      warn("create session network error", error);
+      say(t("无法创建会话：{detail}", { detail: (error && error.message) || t("网络错误") }));
+      return null;
+    }
     if (!result.ok) {
       warn("create session failed", result.status, result.data);
       say(t("无法创建会话：{detail}", { detail: errText(result) }));
@@ -676,6 +686,11 @@
     const list = A.sessions;
     if (!Array.isArray(list)) return null;
     list.unshift(mapped);
+    // 新会话刚建好，本次会话的首条事件就是 session.created（seq=1）；从 after=1 订阅
+    // 而不是 after=0，避免历史上「after=0 但没有 replay.completed」被当成永远回填中。
+    const meta = sessionMeta(mapped.id);
+    const createdSeq = Number(result.data && result.data.event_seq);
+    if (!(Number(meta.lastSeq) > 0)) meta.lastSeq = Number.isFinite(createdSeq) && createdSeq > 0 ? createdSeq : 1;
     return mapped;
   }
 
@@ -843,6 +858,7 @@
   }
 
   function clearQueueForSessionChange() {
+    bridge.queueRequestSeq = (bridge.queueRequestSeq || 0) + 1;
     const queue = A.queue;
     if (Array.isArray(queue) && queue.length) {
       queue.length = 0;
@@ -855,6 +871,11 @@
   function closeWS() {
     clearTimeout(bridge.reconnectTimer);
     bridge.reconnectTimer = null;
+    if (bridge.replayIdleTimer) {
+      clearTimeout(bridge.replayIdleTimer);
+      bridge.replayIdleTimer = null;
+    }
+    bridge.replaying = false;
     const ws = bridge.ws;
     bridge.ws = null;
     bridge.wsSessionId = null;
@@ -927,12 +948,18 @@
     bridge.wsSessionId = id;
 
     ws.onopen = function () {
+      if (bridge.ws !== ws) return;
       bridge.reconnectDelay = 1200;
+      if (bridge.replayIdleTimer) {
+        clearTimeout(bridge.replayIdleTimer);
+        bridge.replayIdleTimer = null;
+      }
       // after=0 表示整段回填；回填事件会连续到达，先进入合批模式。
       bridge.replaying = /[?&]after=0(&|$)/.test(url);
       refreshInteractions(id);
     };
     ws.onmessage = function (event) {
+      if (bridge.ws !== ws) return;
       let payload;
       try { payload = JSON.parse(event.data); } catch (_) { return; }
       if (!payload || typeof payload !== "object" || payload.type === "pong") return;
@@ -940,6 +967,7 @@
         // 服务端只在回填超过一页时发这帧；收到即回填结束，补一次完整渲染。
         bridge.replaying = false;
         clearTimeout(bridge.replayIdleTimer);
+        bridge.replayIdleTimer = null;
         try { if (typeof window.xiaolanHostReplayEnd === "function") window.xiaolanHostReplayEnd(); } catch (_) { /* 桌宠同步失败不影响主界面 */ }
         scheduleRender(0);
         return;
@@ -948,6 +976,8 @@
         // 小会话没有 replay.completed：连续 500ms 没有新事件就认为回填结束。
         clearTimeout(bridge.replayIdleTimer);
         bridge.replayIdleTimer = setTimeout(function () {
+          bridge.replayIdleTimer = null;
+          if (bridge.ws !== ws || !bridge.replaying) return;
           bridge.replaying = false;
           try { if (typeof window.xiaolanHostReplayEnd === "function") window.xiaolanHostReplayEnd(); } catch (_) { /* 桌宠同步失败不影响主界面 */ }
           scheduleRender(0);
@@ -959,6 +989,11 @@
       if (bridge.ws !== ws) return;
       bridge.ws = null;
       bridge.wsSessionId = null;
+      if (bridge.replayIdleTimer) {
+        clearTimeout(bridge.replayIdleTimer);
+        bridge.replayIdleTimer = null;
+      }
+      bridge.replaying = false;
       const code = event && event.code;
       if (code === 4401 || code === 4404) {
         // 认证过期/会话归档：后端 accept 后以应用层关闭码告知；停止重连并提示（M23）。
@@ -991,8 +1026,10 @@
 
   async function refreshQueue(sid) {
     if (!sid) return;
+    const request = (bridge.queueRequestSeq = (bridge.queueRequestSeq || 0) + 1);
     try {
       const result = await api("/api/sessions/" + encodeURIComponent(sid) + "/queue?status=queued");
+      if (request !== bridge.queueRequestSeq) return;
       if (!result.ok || !result.data) return;
       if (!isVisibleSession(sid)) return;
       const queue = A.queue;
@@ -1498,7 +1535,12 @@
     const pendingImages = selected
       .filter(item => item && item.attachment && item.image && item.path)
       .map(item => item.path);
+    const pendingReferences = selected
+      .filter(item => item && item.attachment && !item.image && item.path)
+      .map(item => ({ name: String(item.name || String(item.path).split(/[\\/]/).filter(Boolean).pop() || ""), path: String(item.path) }))
+      .filter(item => item.name);
     const msg = { role: "user", text: bodyText, local: true, ts: Date.now(), images: pendingImages };
+    if (pendingReferences.length) msg.references = pendingReferences;
     session.messages.push(msg);
     bridge.pendingUsers.push({ sid, text: bodyText, msg: msg });
     if (!backgroundCreation && isVisibleSession(sid)) {
@@ -1566,11 +1608,33 @@
     }
 
     const messageId = result.data && result.data.message_id;
+    const rawCommand = result.data && (result.data.command || result.data.command_result);
+    const commandResult = rawCommand ? String(rawCommand).replace(/^\//, "") : "";
     if (messageId) {
       const existing = session.messages.find(item => item !== msg && item.id === messageId);
-      if (existing) dropMessage(session, msg);
-      else msg.id = messageId;
-      meta.msgIds.set(messageId, existing || msg);
+      if (existing) {
+        dropMessage(session, msg);
+      } else if (commandResult) {
+        // 本地斜杠命令会同步返回可见的系统回执；HTTP 先到时用回执替换乐观气泡，
+        // 后续同 message_id 的 WS user.message 会被 msgIds 去重，副作用在本地补一次。
+        dropMessage(session, msg);
+        const receipt = {
+          role: "user",
+          text: String(result.data.text == null ? "" : result.data.text),
+          images: [],
+          id: messageId,
+          seq: result.data.event_seq,
+          ts: Date.now(),
+          synthetic: true,
+          commandResult,
+        };
+        session.messages.push(receipt);
+        meta.msgIds.set(messageId, receipt);
+        applyCommandResultSideEffects(receipt, isVisibleSession(sid));
+      } else {
+        msg.id = messageId;
+        meta.msgIds.set(messageId, msg);
+      }
     }
     removePendingByMsg(msg);
     clearSelected();
@@ -1781,6 +1845,46 @@
   function removePendingByMsg(msg) {
     const index = bridge.pendingUsers.findIndex(item => item.msg === msg);
     if (index >= 0) bridge.pendingUsers.splice(index, 1);
+  }
+
+  const FILE_REFERENCE_PREFIX = "[File reference] ";
+
+  // 后端把非图片附件以 `\n[File reference] + JSON` 追加到消息正文；界面只展示
+  // 用户输入与文件名胶囊，不把原始 JSON/绝对路径当成消息气泡文字。
+  function parseMessageReferences(raw) {
+    const source = String(raw == null ? "" : raw);
+    if (source.indexOf(FILE_REFERENCE_PREFIX) < 0) return { text: source, references: [] };
+    const kept = [];
+    const references = [];
+    for (const line of source.split(/\r?\n/)) {
+      if (line.startsWith(FILE_REFERENCE_PREFIX)) {
+        try {
+          const item = JSON.parse(line.slice(FILE_REFERENCE_PREFIX.length));
+          if (item && typeof item.name === "string" && item.name && typeof item.path === "string" && item.path) {
+            references.push({ name: item.name, path: item.path });
+            continue;
+          }
+        } catch (_) { /* 不是合法引用行，按普通文本保留 */ }
+      }
+      kept.push(line);
+    }
+    if (!references.length) return { text: source, references: [] };
+    return { text: kept.join("\n").replace(/[\r\n]+$/, ""), references };
+  }
+
+  function applyCommandResultSideEffects(message, active) {
+    if (!message || !active) return;
+    if (message.commandResult === "model") {
+      const target = modelFromCommandText(String(message.text || ""));
+      if (target) applyRunModel(target, "");
+    } else if (message.commandResult === "context") {
+      // /context 回执到达后直接打开右栏统计 tab；已在统计页时补一次刷新。
+      const hadStats = Boolean(document.querySelector(".session-stats-card"));
+      try { if (typeof window.openInspector === "function") window.openInspector("stats"); }
+      catch (e) { warn("openInspector(stats)", e); }
+      try { if (hadStats && typeof window.refreshSessionStats === "function") window.refreshSessionStats(); }
+      catch (e) { warn("refreshSessionStats", e); }
+    }
   }
 
   function dropMessage(session, msg) {
@@ -2152,7 +2256,9 @@
           const session = localSession(sid);
           if (!session) return;
           const messageId = data.message_id;
-          const text = String(data.text == null ? "" : data.text);
+          const rawText = String(data.text == null ? "" : data.text);
+          const parsed = parseMessageReferences(rawText);
+          const text = parsed.text;
           if (messageId && meta.msgIds.has(messageId)) return;
 
           let pending = null;
@@ -2163,6 +2269,8 @@
             pending.messageId = messageId;
             pending.msg.id = messageId;
             pending.msg.seq = event.seq;
+            pending.msg.text = text;
+            if (parsed.references.length) pending.msg.references = parsed.references;
             if (Array.isArray(data.images) && data.images.length) pending.msg.images = data.images.slice();
             meta.msgIds.set(messageId, pending.msg);
             removePendingByMsg(pending.msg);
@@ -2186,22 +2294,12 @@
             // 而不是用户气泡；它也不会进入模型历史。
             commandResult: data.command_result ? String(data.command_result) : ""
           };
+          if (parsed.references.length) message.references = parsed.references;
           session.messages.push(message);
           if (messageId) meta.msgIds.set(messageId, message);
           if (!data.synthetic && !message.commandResult) scheduleQueueRefresh(sid);
           if (isCurrent) scheduleRender(30);
-          if (message.commandResult === "model" && isCurrent) {
-            const target = modelFromCommandText(text);
-            if (target) applyRunModel(target, "");
-          }
-          if (message.commandResult === "context" && isCurrent) {
-            // /context 回执到达后直接打开右栏统计 tab；已在统计页时补一次刷新。
-            const hadStats = Boolean(document.querySelector(".session-stats-card"));
-            try { if (typeof window.openInspector === "function") window.openInspector("stats"); }
-            catch (e) { warn("openInspector(stats)", e); }
-            try { if (hadStats && typeof window.refreshSessionStats === "function") window.refreshSessionStats(); }
-            catch (e) { warn("refreshSessionStats", e); }
-          }
+          applyCommandResultSideEffects(message, isCurrent);
           break;
         }
 
@@ -2551,7 +2649,14 @@
 
         case "approval.resolved": {
           forgetInteraction(sid, "approval", data.approval_id);
-          if (isCurrent && data.decision === "timeout" && isFreshEvent(event)) say(t("审批超时，工具未执行"));
+          if (isCurrent && isFreshEvent(event)) {
+            if (data.decision === "timeout") say(t("审批超时，工具未执行"));
+            else if (data.decision === "allow_always") {
+              if (data.remembered === true) say(t("已允许并在本会话记住该工具"));
+              else if (data.remember_error) say(t("未能记住规则：{detail}", { detail: String(data.remember_error) }));
+              else if (data.remembered === false) say(t("已允许本次工具调用（未记住规则）"));
+            }
+          }
           if (isCurrent) scheduleRender(30);
           break;
         }
@@ -2659,7 +2764,8 @@
           const session = localSession(sid);
           if (!session) break;
           const status = type === "agent.completed" ? "completed" : type === "agent.failed" ? "failed" : "killed";
-          const endedAt = data.ended_at || Date.now();
+          // 回放时优先事件自带结束时间与事件信封时间，避免把打开页面时间当成结束时间。
+          const endedAt = data.ended_at || event.created_at || Date.now();
           if (!Array.isArray(session.agents)) session.agents = [];
           const agent = session.agents.find(item => item && item.id === data.agent_id);
           if (agent) {
@@ -2736,6 +2842,7 @@
           finishAllThinking();
           finalizeStreams(sid);
           if (isCurrent) {
+            refreshInteractions(sid);
             setBusy(false);
             stopClock();
             A.activeRunMessage = null;
@@ -2980,8 +3087,14 @@
   function renderApproval(node, item) {
     const payload = item.payload;
     const offered = Array.isArray(payload.options) ? payload.options : [];
-    const actions = approvalActions.filter(([decision]) => offered.includes(decision));
+    const rememberable = payload.rememberable !== false;
+    const actions = approvalActions.filter(([decision]) => offered.includes(decision) && (rememberable || decision !== "allow_always"));
+    if (item.decision && !actions.some(([decision]) => decision === item.decision)) item.decision = null;
     const selected = actions.findIndex(([decision]) => decision === item.decision);
+    const rememberReason = typeof payload.rememberable_reason === "string" && payload.rememberable_reason
+      ? payload.rememberable_reason
+      : t("本次调用不能保存为始终允许规则");
+    const rememberNotice = rememberable ? "" : '<p class="bridge-note">' + safe(rememberReason) + '</p>';
     node.innerHTML =
       '<div class="bridge-head"><h2 id="bridge-sheet-title">' + t("需要审批") + '</h2>' + closeSheetButton(t("稍后审批")) + '</div>' +
       '<div class="bridge-body">' +
@@ -2989,7 +3102,7 @@
       '<pre>' + safe(JSON.stringify(payload.arguments ?? {}, null, 2)) + '</pre></details>' +
       '<div class="bridge-options" role="radiogroup" aria-label="' + t("审批决定") + '">' +
       actions.map(([, label, description], i) => sheetOption(i, selected, label, description)).join("") +
-      '</div></div>' +
+      '</div>' + rememberNotice + '</div>' +
       '<div class="bridge-foot"><span class="bridge-hint">' + (actions.length ? t("选择后确认") : t("后端未提供可用的审批动作")) + '</span>' +
       '<div class="bridge-actions"><button type="button" class="bridge-btn solid" data-act="confirm" disabled>' + t("确认") + '</button></div></div>';
     const confirm = node.querySelector('[data-act="confirm"]');
@@ -3139,7 +3252,7 @@
     else if (!approval) {
       say(result.data?.delivery === "woken" ? t("回答已提交，代理继续工作") : t("回答已提交，将在下一轮注入"));
     } else if (body.decision === "deny") say(t("已拒绝本次工具调用"));
-    else if (body.decision === "allow_always") say(t("已允许并在本会话记住该工具"));
+    else if (body.decision === "allow_always") say(t("已允许本次工具调用"));
     else say(t("已允许本次工具调用"));
     scheduleRender(20);
   }

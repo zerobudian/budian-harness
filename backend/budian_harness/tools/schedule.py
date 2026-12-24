@@ -38,11 +38,33 @@ def _describe(row: dict[str, Any]) -> str:
     return f"{row['id']} · {row.get('title') or '未命名'} · {cadence} · {state} · 下次 {row.get('next_run_at')}"
 
 
+def _owner_session(ctx: ToolContext) -> str | None:
+    value = getattr(ctx, "session_id", None)
+    if not isinstance(value, str) or not value.strip():
+        return None
+    return value.strip()
+
+
+def _owned_row(
+    store: Any, schedule_id: str, owner: str, action: str
+) -> tuple[dict[str, Any] | None, ToolResult | None]:
+    row = store.get_schedule(schedule_id)
+    if row is None:
+        return None, ToolResult(f"找不到定时任务 {schedule_id}。", is_error=True)
+    if row.get("session_id") != owner:
+        return None, ToolResult(
+            f"无权{action}其他会话的定时任务 {schedule_id}；"
+            "定时任务只能绑定并操作当前会话。",
+            is_error=True,
+        )
+    return row, None
+
+
 class ScheduleTaskTool:
     spec = ToolSpec(
         name="schedule_task",
         description=(
-            "定时任务：到点向会话发 prompt（未指定 session_id 则新建）；"
+            "定时任务：到点向当前会话发 prompt（只能绑定并操作当前会话）；"
             "操作 create/update/list/pause/resume/cancel，update 改触发按现在重算；"
             "停机错过的只补最近一次。"
         ),
@@ -72,7 +94,10 @@ class ScheduleTaskTool:
                     "items": {"type": "integer", "minimum": 1, "maximum": 7},
                     "description": "星期（1=周一…7=周日），留空每天",
                 },
-                "session_id": {"type": "string", "description": "投递会话；留空触发时新建"},
+                "session_id": {
+                    "type": "string",
+                    "description": "投递会话；只能省略或传当前会话 ID",
+                },
             },
             "required": ["action"],
             "additionalProperties": False,
@@ -85,9 +110,15 @@ class ScheduleTaskTool:
         store = ctx.store
         if store is None:
             return ToolResult("当前运行时不支持定时任务。", is_error=True)
+        owner = _owner_session(ctx)
+        if owner is None:
+            return ToolResult("缺少当前会话信息，不能管理定时任务。", is_error=True)
 
         if action == "list":
-            rows = store.list_schedules()
+            rows = [
+                row for row in store.list_schedules()
+                if row.get("session_id") == owner
+            ]
             if not rows:
                 return ToolResult("还没有定时任务。")
             return ToolResult("\n".join(_describe(row) for row in rows))
@@ -96,9 +127,10 @@ class ScheduleTaskTool:
             schedule_id = str(args.get("id") or "").strip()
             if not schedule_id:
                 return ToolResult(f"{action} 需要 id：先 list 看任务 id。", is_error=True)
-            row = store.get_schedule(schedule_id)
-            if row is None:
-                return ToolResult(f"找不到定时任务 {schedule_id}。", is_error=True)
+            row, error = _owned_row(store, schedule_id, owner, action)
+            if error is not None:
+                return error
+            assert row is not None
             if action == "cancel":
                 store.delete_schedule(schedule_id)
                 return ToolResult(f"已删除定时任务 {schedule_id}。")
@@ -117,9 +149,10 @@ class ScheduleTaskTool:
             schedule_id = str(args.get("id") or "").strip()
             if not schedule_id:
                 return ToolResult("update 需要 id：先 list 看任务 id。", is_error=True)
-            row = store.get_schedule(schedule_id)
-            if row is None:
-                return ToolResult(f"找不到定时任务 {schedule_id}。", is_error=True)
+            row, error = _owned_row(store, schedule_id, owner, action)
+            if error is not None:
+                return error
+            assert row is not None
             fields: dict[str, Any] = {}
             if args.get("title") is not None:
                 title = str(args.get("title") or "").strip()
@@ -164,11 +197,20 @@ class ScheduleTaskTool:
                 merged = {"kind": "daily", "at_time": row.get("at_time"), "days": days}
                 fields.update({"days": days,
                                "next_run_at": next_occurrence(merged, now).isoformat(timespec="seconds")})
-            if args.get("session_id") is not None:
-                target = str(args.get("session_id") or "").strip()
-                if target and store.get_session(target) is None:
-                    return ToolResult(f"找不到目标会话 {target}。", is_error=True)
-                fields["session_id"] = target or None
+            if "session_id" in args:
+                raw_target = args.get("session_id")
+                if not isinstance(raw_target, str) or not raw_target.strip():
+                    return ToolResult(
+                        "定时任务必须绑定当前会话，不能清空或改为新建会话。",
+                        is_error=True,
+                    )
+                target = raw_target.strip()
+                if target != owner:
+                    return ToolResult(
+                        "定时任务只能绑定当前会话，不能改投其他会话。",
+                        is_error=True,
+                    )
+                fields["session_id"] = owner
             if not fields:
                 return ToolResult("没有要改的字段：可给 title/prompt/every/at/days/session_id。", is_error=True)
             updated = store.update_schedule(schedule_id, **fields) or row
@@ -207,9 +249,20 @@ class ScheduleTaskTool:
             return ToolResult(str(exc), is_error=True)
         now = dt.datetime.now(dt.timezone.utc)
         upcoming = next_occurrence(row, now)
-        session_id = str(args.get("session_id") or "").strip() or None
-        if session_id and store.get_session(session_id) is None:
-            return ToolResult(f"找不到目标会话 {session_id}。", is_error=True)
+        if "session_id" in args:
+            raw_target = args.get("session_id")
+            if not isinstance(raw_target, str) or not raw_target.strip():
+                return ToolResult(
+                    "定时任务必须绑定当前会话，不能创建无会话/新会话任务。",
+                    is_error=True,
+                )
+            target = raw_target.strip()
+            if target != owner:
+                return ToolResult(
+                    "定时任务只能绑定当前会话，不能投递到其他会话。",
+                    is_error=True,
+                )
+        session_id = owner
         created = store.create_schedule(
             title=title,
             prompt=prompt,

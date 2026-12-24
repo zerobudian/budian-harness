@@ -9,18 +9,21 @@
  *   d) 设置页可打开，「共消耗 Tokens」区域可见（模型 tab）
  *   e) 移动端视口 390x844 下主界面 / 输入框 / 首页可用
  *
- * 用法：
- *   cd /root/.dsh/profiles/web/node_modules && node /root/workspace/budian-harness/backend/scripts/e2e-ui.mjs
- *   或任意目录：node backend/scripts/e2e-ui.mjs   （脚本自带 playwright 解析路径）
+ * 用法：任意目录 node backend/scripts/e2e-ui.mjs
+ * 依赖解析：PLAYWRIGHT_MODULES / PLAYWRIGHT_HOME → 脚本/本地 node_modules
+ *          → /root/.dsh/profiles/web（最后兜底）
  *
  * 环境变量：
  *   BUDIAN_E2E_URL        默认 http://127.0.0.1:8787
  *   BUDIAN_E2E_EVIDENCE   默认 <系统临时目录>/budian-e2e-evidence
  *   BUDIAN_E2E_HEADED=1   有头运行（调试用）
  *   BUDIAN_E2E_CHROME     Chromium 可执行文件路径
+ *   PLAYWRIGHT_HOME / PLAYWRIGHT_MODULES  Playwright 模块目录
+ *   PLAYWRIGHT_BROWSERS_PATH  Playwright 浏览器缓存目录
  *
  * 退出码：0 = 全部通过；1 = 存在断言失败；2 = 环境/启动致命错误（后端不可达等）。
- * 副作用：每次运行会在后端新建 1 个会话并发送 1 条测试消息（后端无删除会话接口）。
+ * 副作用：每次运行会在后端新建 2 个会话（Step C 与 Step G）并各发送 1 条测试消息；
+ * 结束/异常时对这两个本轮新建会话 PATCH archived:true 归档（不删除历史数据）。
  * 不修改 dist/ 与后端代码。
  */
 
@@ -58,6 +61,8 @@ const run = {
   notes: [],
   api: [],
   createdSessionId: null,
+  createdSessionIds: [],
+  archivedSessions: [],
 };
 let currentStepId = 'preflight';
 
@@ -148,29 +153,77 @@ async function runStep(id, title, page, fn) {
  * ------------------------------------------------------------------ */
 function loadPlaywright() {
   const candidates = [];
-  if (process.env.PLAYWRIGHT_MODULES) candidates.push(createRequire(path.join(process.env.PLAYWRIGHT_MODULES, 'noop.js')));
-  candidates.push(createRequire('/root/.dsh/profiles/web/node_modules/'));
-  candidates.push(createRequire(import.meta.url));
-  for (const req of new Set(candidates)) {
+  const seen = new Set();
+  const addDir = (dir) => {
+    if (!dir) return;
+    const resolved = path.resolve(dir);
+    if (seen.has(resolved)) return;
+    seen.add(resolved);
+    candidates.push(createRequire(path.join(resolved, 'noop.js')));
+  };
+  addDir(process.env.PLAYWRIGHT_MODULES);
+  addDir(process.env.PLAYWRIGHT_HOME);
+  const self = fileURLToPath(import.meta.url);
+  if (!seen.has(self)) {
+    seen.add(self);
+    candidates.push(createRequire(import.meta.url));
+  }
+  addDir('/root/.dsh/profiles/web');
+  const errors = [];
+  for (const req of candidates) {
     try {
-      return req('playwright');
-    } catch {
-      /* try next */
+      const playwright = req('playwright');
+      let version = 'unknown';
+      try { version = req('playwright/package.json').version; } catch { /* ignore */ }
+      return { playwright, version };
+    } catch (error) {
+      errors.push(String(error.message || error).split('\n')[0]);
     }
   }
-  throw new Error('无法加载 playwright：请在 /root/.dsh/profiles/web/node_modules 下运行，或设置 PLAYWRIGHT_MODULES');
+  throw new Error(
+    '无法加载 playwright 模块；请设置 PLAYWRIGHT_HOME（包含 node_modules/playwright 的目录）或 PLAYWRIGHT_MODULES，或在本机/仓库安装 playwright。' +
+    (errors.length ? ` 尝试记录：${errors.join(' | ')}` : '')
+  );
 }
 
 function resolveChromium(playwright) {
-  const candidates = [process.env.BUDIAN_E2E_CHROME, DEFAULT_CHROME].filter(Boolean);
-  for (const p of candidates) if (p && existsSync(p)) return p;
+  const candidates = [];
+  if (process.env.BUDIAN_E2E_CHROME) candidates.push(process.env.BUDIAN_E2E_CHROME);
   try {
-    const bundled = playwright.chromium.executablePath();
-    if (bundled && existsSync(bundled)) return bundled;
-  } catch {
-    /* ignore */
+    const bundled = playwright?.chromium?.executablePath?.();
+    if (bundled) candidates.push(bundled);
+  } catch { /* ignore */ }
+  const cacheRoots = [process.env.PLAYWRIGHT_BROWSERS_PATH, path.join(os.homedir(), '.cache', 'ms-playwright')].filter(Boolean);
+  for (const cacheRoot of [...new Set(cacheRoots)]) {
+    let entries = [];
+    try { entries = readdirSync(cacheRoot); } catch { continue; }
+    entries.sort((a, b) => {
+      const na = Number((a.match(/(\d+)$/) || [])[1] || 0);
+      const nb = Number((b.match(/(\d+)$/) || [])[1] || 0);
+      return nb - na;
+    });
+    for (const entry of entries) {
+      if (/^chromium-\d+$/.test(entry)) {
+        candidates.push(path.join(cacheRoot, entry, 'chrome-linux', 'chrome'));
+        candidates.push(path.join(cacheRoot, entry, 'chrome-linux64', 'chrome'));
+      } else if (/^chromium_headless_shell-\d+$/.test(entry)) {
+        candidates.push(path.join(cacheRoot, entry, 'chrome-linux', 'headless_shell'));
+        candidates.push(path.join(cacheRoot, entry, 'chrome-linux', 'chrome-headless-shell'));
+        candidates.push(path.join(cacheRoot, entry, 'chrome-headless-shell-linux64', 'chrome-headless-shell'));
+      }
+    }
   }
-  throw new Error(`找不到 Chromium 可执行文件，候选：${candidates.join(', ')}`);
+  candidates.push(DEFAULT_CHROME);
+  const tried = [];
+  for (const candidate of candidates) {
+    if (!candidate || tried.includes(candidate)) continue;
+    tried.push(candidate);
+    try { if (existsSync(candidate)) return candidate; } catch { /* ignore */ }
+  }
+  throw new Error(
+    '找不到 Chromium 可执行文件；请设置 BUDIAN_E2E_CHROME，或确认 Playwright 浏览器已安装（PLAYWRIGHT_BROWSERS_PATH / ~/.cache/ms-playwright）。已尝试：' +
+    tried.join(', ')
+  );
 }
 
 async function apiGet(pathname) {
@@ -355,33 +408,97 @@ async function main() {
   check('/api/settings/token-usage 可读取', tokenUsage.ok, `status=${tokenUsage.status} body=${tokenUsage.text.slice(0, 120)}`);
   const provider = String(health.body.provider || '');
   run.preflight = { provider, health: health.body, modelsStatus: models.status, sessionsStatus: sessionsBefore.status };
+  const preexistingSessionIds = new Set(
+    Array.isArray(sessionsBefore.body?.sessions) ? sessionsBefore.body.sessions.map((s) => s?.id).filter(Boolean) : []
+  );
 
-  const playwright = loadPlaywright();
-  let playwrightVersion = 'unknown';
-  try {
-    const req = createRequire('/root/.dsh/profiles/web/node_modules/');
-    playwrightVersion = req('playwright/package.json').version;
-  } catch {
-    /* ignore */
-  }
+  const loaded = loadPlaywright();
+  const playwright = loaded.playwright;
+  const playwrightVersion = loaded.version || 'unknown';
   const chromiumPath = resolveChromium(playwright);
-  const browser = await playwright.chromium.launch({
-    executablePath: chromiumPath,
-    headless: HEADLESS,
-    args: ['--no-sandbox', '--disable-dev-shm-usage'],
-  });
-
-  run.environment = {
-    node: process.version,
-    playwright: playwrightVersion,
-    chromiumPath,
-    chromiumVersion: browser.version(),
-    headless: HEADLESS,
-    git,
-    distBefore,
-    targetUrl: BASE_URL,
-    provider,
+  const artifact = path.join(EVIDENCE_DIR, '21-e2e-ui-result.json');
+  let browser = null;
+  let cleanupPromise = null;
+  const writeArtifact = () => {
+    try {
+      mkdirSync(EVIDENCE_DIR, { recursive: true });
+      writeFileSync(artifact, JSON.stringify(run, null, 2), 'utf8');
+    } catch {
+      /* best-effort evidence */
+    }
   };
+  const archiveCreatedSessions = async () => {
+    for (const sid of run.createdSessionIds) {
+      if (!sid || preexistingSessionIds.has(sid)) continue;
+      try {
+        const response = await fetch(`${BASE_URL}/api/sessions/${encodeURIComponent(sid)}`, {
+          method: 'PATCH',
+          headers: { 'content-type': 'application/json', accept: 'application/json' },
+          body: JSON.stringify({ archived: true }),
+          signal: AbortSignal.timeout(5000),
+        });
+        const text = await response.text().catch(() => '');
+        run.archivedSessions.push({ id: sid, status: response.status, ok: response.ok, detail: text.slice(0, 160) });
+        if (!response.ok) note(`归档会话 ${sid} 失败：status=${response.status} ${text.slice(0, 120)}`);
+      } catch (error) {
+        run.archivedSessions.push({ id: sid, status: 0, ok: false, error: error.message });
+        note(`归档会话 ${sid} 失败：${error.message}`);
+      }
+    }
+  };
+  const cleanup = () => {
+    if (cleanupPromise) return cleanupPromise;
+    cleanupPromise = (async () => {
+      try {
+        await archiveCreatedSessions();
+      } catch (error) {
+        note(`归档会话失败：${error.message}`);
+      }
+      if (browser) {
+        const active = browser;
+        browser = null;
+        await active.close().catch(() => {});
+      }
+      writeArtifact();
+    })();
+    return cleanupPromise;
+  };
+  const onSignal = (signalName) => {
+    const exitCode = signalName === 'SIGINT' ? 130 : 143;
+    const force = setTimeout(() => process.exit(exitCode), 6000);
+    cleanup().finally(() => {
+      clearTimeout(force);
+      process.exit(exitCode);
+    });
+  };
+  const onSigint = () => onSignal('SIGINT');
+  const onSigterm = () => onSignal('SIGTERM');
+  process.once('SIGINT', onSigint);
+  process.once('SIGTERM', onSigterm);
+
+  try {
+    browser = await playwright.chromium.launch({
+      executablePath: chromiumPath,
+      headless: HEADLESS,
+      args: ['--no-sandbox', '--disable-dev-shm-usage'],
+    });
+    run.environment = {
+      node: process.version,
+      playwright: playwrightVersion,
+      chromiumPath,
+      chromiumVersion: browser.version(),
+      headless: HEADLESS,
+      git,
+      distBefore,
+      targetUrl: BASE_URL,
+      provider,
+    };
+  } catch (error) {
+    process.off('SIGINT', onSigint);
+    process.off('SIGTERM', onSigterm);
+    await cleanup();
+    throw error;
+  }
 
   try {
     /* ---------------- Step A：桌面首页加载 ---------------- */
@@ -566,7 +683,10 @@ async function main() {
         sid = null;
       }
       check('发送前自动创建会话（POST /api/sessions 200）', sessionResp.status() === 200 && Boolean(sid), `status=${sessionResp.status()} id=${sid}`);
-      run.createdSessionId = sid;
+      if (sessionResp.status() === 200 && sid && !preexistingSessionIds.has(sid)) {
+        run.createdSessionId = sid;
+        if (!run.createdSessionIds.includes(sid)) run.createdSessionIds.push(sid);
+      }
 
       const messageResp = await messageRespPromise;
       const messageUrl = messageResp.url();
@@ -754,6 +874,9 @@ async function main() {
         sid = null;
       }
       check('审批旅程自动创建会话', sessionResp.status() === 200 && Boolean(sid), `status=${sessionResp.status()} id=${sid}`);
+      if (sessionResp.status() === 200 && sid && !preexistingSessionIds.has(sid) && !run.createdSessionIds.includes(sid)) {
+        run.createdSessionIds.push(sid);
+      }
       const messageResp = await messageRespPromise;
       check('审批旅程消息已提交', [200, 202].includes(messageResp.status()), `status=${messageResp.status()}`);
 
@@ -1087,7 +1210,9 @@ async function main() {
 
     await mobileCtx.close();
   } finally {
-    await browser.close();
+    process.off('SIGINT', onSigint);
+    process.off('SIGTERM', onSigterm);
+    await cleanup();
   }
 
   /* ---------------- 汇总 ---------------- */
@@ -1104,9 +1229,10 @@ async function main() {
     failedPreflightAssertions: run.preflightChecks.filter((a) => !a.ok).length,
     consoleErrors: run.consoleErrors.length,
     pageErrors: run.pageErrors.length,
+    createdSessions: run.createdSessionIds.length,
+    archivedSessions: run.archivedSessions.filter((item) => item.ok).length,
   };
 
-  const artifact = path.join(EVIDENCE_DIR, '21-e2e-ui-result.json');
   writeFileSync(artifact, JSON.stringify(run, null, 2), 'utf8');
 
   console.log('\n=== Summary ===');
@@ -1123,7 +1249,10 @@ async function main() {
   console.log(`assertions: ${run.summary.assertions - run.summary.failedAssertions}/${run.summary.assertions} (preflight ${run.summary.preflightAssertions - run.summary.failedPreflightAssertions}/${run.summary.preflightAssertions})`);
   console.log(`console errors: ${run.summary.consoleErrors}; pageerrors: ${run.summary.pageErrors}`);
   console.log(`artifact: ${artifact}`);
-  console.log(`created session: ${run.createdSessionId || '(none)'}`);
+  console.log(`created sessions (${run.createdSessionIds.length}): ${run.createdSessionIds.length ? run.createdSessionIds.join(', ') : '(none)'}`);
+  if (run.archivedSessions.length) {
+    console.log(`archived sessions: ${run.archivedSessions.filter((item) => item.ok).length}/${run.archivedSessions.length}`);
+  }
 
   const failedTotal = run.summary.failedAssertions + run.summary.failedPreflightAssertions + run.summary.consoleErrors + run.summary.pageErrors;
   process.exit(failedTotal === 0 ? 0 : 1);

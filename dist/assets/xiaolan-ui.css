@@ -1,0 +1,3 @@
+.xiaolan-santa-hat { display: none; }
+html[data-budian-holiday="christmas"] .xiaolan-santa-hat,
+.xiaolan-santa-hat[data-holiday="christmas"] { display: inline; }

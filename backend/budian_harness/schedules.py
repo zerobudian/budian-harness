@@ -6,12 +6,13 @@ import logging
 import math
 import os
 import re
+from pathlib import Path
 from typing import Any
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 logger = logging.getLogger(__name__)
 
-TIME_RE = re.compile(r"^([01]\d|2[0-3]):([0-5]\d)$")
+TIME_RE = re.compile(r"^([01][0-9]|2[0-3]):([0-5][0-9])$")
 MIN_INTERVAL_SECONDS = 60
 MAX_HOURLY_HOURS = 24
 DEFAULT_TICK_SECONDS = 20.0
@@ -19,6 +20,12 @@ DEFAULT_TICK_SECONDS = 20.0
 
 class ScheduleError(ValueError):
     """调度参数不合法（给用户看的中文说明）。"""
+
+
+def _is_ascii_digits(value: str) -> bool:
+    """Only ASCII 0-9; ``str.isdigit`` also accepts e.g. '²' and '١'."""
+
+    return bool(value) and value.isascii() and value.isdigit()
 
 
 def _zone_from_key(key: str) -> dt.tzinfo | None:
@@ -89,7 +96,7 @@ def parse_interval(value: Any) -> int:
         seconds = int(value)
     elif isinstance(value, str):
         text = value.strip().lower()
-        match = re.fullmatch(r"(\d+)\s*([smhd])", text)
+        match = re.fullmatch(r"([0-9]+)\s*([smhd])", text)
         if not match:
             raise ScheduleError("间隔要写成 30m / 2h / 1d。")
         amount, unit = int(match.group(1)), match.group(2)
@@ -116,7 +123,7 @@ def parse_days(value: Any) -> str:
         text = str(item).strip().lower()
         if not text:
             continue
-        if text.isdigit():
+        if _is_ascii_digits(text):
             number = int(text)
         elif text in mapping:
             number = mapping[text]
@@ -137,7 +144,7 @@ def parse_every_hours(value: Any) -> int:
         hours = value
     elif isinstance(value, float) and value.is_integer():
         hours = int(value)
-    elif isinstance(value, str) and value.strip().isdigit():
+    elif isinstance(value, str) and _is_ascii_digits(value.strip()):
         hours = int(value.strip())
     else:
         raise ScheduleError("每几小时要写成 1–24 的整数。")
@@ -155,7 +162,7 @@ def parse_minute(value: Any) -> int:
         minute = value
     elif isinstance(value, float) and value.is_integer():
         minute = int(value)
-    elif isinstance(value, str) and value.strip().isdigit():
+    elif isinstance(value, str) and _is_ascii_digits(value.strip()):
         minute = int(value.strip())
     else:
         raise ScheduleError("分钟要写成 0–59。")
@@ -221,11 +228,13 @@ def next_occurrence(row: dict[str, Any], after: dt.datetime) -> dt.datetime:
                 return best
         return after_utc + dt.timedelta(hours=hours)
     hour, minute = parse_at_time(row.get("at_time"))
-    days = {
-        int(part)
-        for part in str(row.get("days") or "").split(",")
-        if part.strip().isdigit() and 1 <= int(part) <= 7
-    }
+    days: set[int] = set()
+    for part in str(row.get("days") or "").split(","):
+        text = part.strip()
+        if _is_ascii_digits(text):
+            day = int(text)
+            if 1 <= day <= 7:
+                days.add(day)
     start_day = after_utc.astimezone(tz).date()
     for offset in range(370):
         day = start_day + dt.timedelta(days=offset)
@@ -289,7 +298,27 @@ class ScheduleRunner:
         upcoming_iso = upcoming.isoformat(timespec="seconds")
         now_iso_value = now.isoformat(timespec="seconds")
         session_id = row.get("session_id")
-        if not session_id or self.store.get_session(session_id) is None:
+        session = self.store.get_session(session_id) if session_id else None
+        # A bound schedule must never fire into an archived/deleted session or
+        # a session whose workspace no longer matches the schedule's snapshot.
+        skip_reason: str | None = None
+        if session_id and session is None:
+            skip_reason = "session_not_found"
+        elif session is not None and session.get("archived"):
+            skip_reason = "session_archived"
+        elif session is not None and row.get("workspace"):
+            expected = str(row.get("workspace"))
+            actual = session.get("workspace")
+            if not actual or _normalize_workspace(expected) != _normalize_workspace(str(actual)):
+                skip_reason = "workspace_mismatch"
+        if skip_reason is not None:
+            self.store.update_schedule(row["id"], enabled=0)
+            return {
+                "schedule_id": row["id"],
+                "session_id": session_id,
+                "skipped": skip_reason,
+            }
+        if not session_id or session is None:
             session = self.store.create_session(
                 title=str(row.get("title") or "定时任务"),
                 workspace=row.get("workspace"),
@@ -349,3 +378,25 @@ class ScheduleRunner:
             await self.runtime.start_run(session_id, text=text)
         except ActiveRunError:
             self.runtime.enqueue_message(session_id, text=text)
+
+
+def _normalize_workspace(value: str) -> str:
+    try:
+        return str(Path(value).expanduser().resolve(strict=False))
+    except (OSError, RuntimeError, ValueError):
+        return value
+
+
+def disable_schedules_for_session(store: Any, session_id: str) -> int:
+    """Pause every schedule bound to ``session_id`` (archive/delete cascade)."""
+
+    disabled = 0
+    if not isinstance(session_id, str) or not session_id:
+        return 0
+    for row in store.list_schedules():
+        if row.get("session_id") != session_id or not row.get("enabled"):
+            continue
+        updated = store.update_schedule(row["id"], enabled=0)
+        if updated is not None:
+            disabled += 1
+    return disabled

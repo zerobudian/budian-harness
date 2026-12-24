@@ -12,10 +12,15 @@ from __future__ import annotations
 import argparse
 import datetime as dt
 import json
+import sys
 from pathlib import Path
 
-from playwright.sync_api import TimeoutError as PlaywrightTimeout
-from playwright.sync_api import sync_playwright
+try:  # optional dependency: keep report/exit-code helpers importable offline
+    from playwright.sync_api import TimeoutError as PlaywrightTimeout
+    from playwright.sync_api import sync_playwright
+except ImportError:  # pragma: no cover - exercised only without Playwright
+    PlaywrightTimeout = None  # type: ignore[assignment,misc]
+    sync_playwright = None  # type: ignore[assignment]
 
 DESKTOP = {"width": 1280, "height": 800}
 MOBILE = {"width": 390, "height": 844}
@@ -203,6 +208,40 @@ def _measure(page) -> dict:
         return {"error": f"{type(exc).__name__}: {exc}"}
 
 
+REQUIRED_CHECKS = (
+    "onboarding_dismissed",
+    "picker_extremes_ok",
+    "ws_connected",
+    "console_errors_empty",
+)
+PICKER_MIN_LABEL = "Low"
+PICKER_MAX_LABEL = "Ultra"
+
+
+def _picker_extremes_ok(states: object) -> bool:
+    """Require the low/high slider states to report the expected tier labels."""
+    if not isinstance(states, dict):
+        return False
+    low = states.get("min")
+    high = states.get("max")
+    if not isinstance(low, dict) or not isinstance(high, dict):
+        return False
+    return (
+        low.get("ariaValueText") == PICKER_MIN_LABEL
+        and high.get("ariaValueText") == PICKER_MAX_LABEL
+    )
+
+
+def _report_ok(report: dict, errors: list[str]) -> bool:
+    """Pass only when console is clean and every required check is true."""
+    if errors:
+        return False
+    checks = report.get("checks")
+    if not isinstance(checks, dict):
+        return False
+    return all(checks.get(key) is True for key in REQUIRED_CHECKS)
+
+
 def _slider_state(page) -> dict:
     return page.evaluate(
         """() => {
@@ -270,7 +309,15 @@ def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--base", default="http://127.0.0.1:8795")
     parser.add_argument("--out", type=Path, default=Path("../docs/ui-review"))
+    parser.add_argument(
+        "--no-fail", action="store_true",
+        help="always exit 0 after writing the report (screenshots only)",
+    )
     args = parser.parse_args()
+    if sync_playwright is None:
+        print("ui_screenshots: Playwright is not installed; "
+              "run `python3 -m playwright install chromium` first", file=sys.stderr)
+        return 2
     args.out.mkdir(parents=True, exist_ok=True)
 
     errors: list[str] = []
@@ -357,11 +404,8 @@ def main() -> int:
             {"file": "picker-max.png", "viewport": "1280x800", "state": "picker, slider at highest tier"}
         )
         report["picker"]["errors"] = errors[picker_errors_before:]
-        report["checks"]["picker_extremes_ok"] = bool(
-            report["picker"]["states"]["min"]
-            and report["picker"]["states"]["max"]
-            and report["picker"]["states"]["min"]["ariaValueText"]
-            != report["picker"]["states"]["max"]["ariaValueText"]
+        report["checks"]["picker_extremes_ok"] = _picker_extremes_ok(
+            report["picker"]["states"]
         )
         page.keyboard.press("Escape")
         page.wait_for_timeout(200)
@@ -426,11 +470,15 @@ def main() -> int:
 
     report["checks"]["ws_connected"] = bool(wslog["opened"])
     report["checks"]["console_errors_empty"] = not errors
+    report["console_errors"] = errors
+    ok = _report_ok(report, errors)
+    report["ok"] = ok
     (args.out / "report.json").write_text(
         json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8"
     )
     print(json.dumps(
         {
+            "ok": ok,
             "shots": [shot["file"] for shot in report["shots"]],
             "console_errors": errors,
             "picker": report["picker"],
@@ -439,6 +487,14 @@ def main() -> int:
         ensure_ascii=False,
         indent=2,
     ))
+    if not ok and not args.no_fail:
+        failed = [key for key in REQUIRED_CHECKS if report["checks"].get(key) is not True]
+        print(
+            "ui_screenshots: FAILED checks=" + ",".join(failed)
+            + (f" console_errors={len(errors)}" if errors else ""),
+            file=sys.stderr,
+        )
+        return 1
     return 0
 
 

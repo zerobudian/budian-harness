@@ -20,7 +20,7 @@ import shlex
 from pathlib import Path
 from typing import Any
 
-from .path_policy import is_credential_path_resolved, is_pseudo_fs_resolved
+from .path_policy import read_access_reason_resolved
 
 # 只在完全没有 shell 语法时判定，避免 ``ls; rm -rf /`` 这类绕过。
 # 方括号也是 glob：``.[b]udian-harness`` 可绕开后面的字面密钥路径拦截。
@@ -108,6 +108,10 @@ _GIT_RISKY_CONFIG_KEYS = frozenset({
     "core.hookspath",
 })
 
+# gpg.*.program 一类的签名辅助程序配置：git log/show --show-signature（以及
+# log.showSignature=true 时的普通 git log）会按配置执行这些程序。
+_GIT_RISKY_CONFIG_SUFFIXES = (".program",)
+
 # `git lfs install` writes these exact global filter commands. They are
 # ubiquitous on developer machines and GitHub-hosted runners; any different
 # filter command (including overrides under the lfs section) stays risky.
@@ -123,6 +127,39 @@ _SECTION_RE = re.compile(
     r'^\s*\[([A-Za-z0-9.-]+)(?:\s+"((?:[^"\\]|\\.)*)")?\]\s*(?:[#;].*)?$'
 )
 _KEY_RE = re.compile(r"^\s*([A-Za-z][A-Za-z0-9-]*)\s*(?:=\s*(.*))?$")
+
+# 这些选项的值是模式/数字，不是文件路径；检查只读 shell 的路径策略时跳过，
+# 避免把 grep 的正则或 sort 的键误判成工作区外文件。
+_NON_PATH_VALUE_FLAGS: dict[str, frozenset[str]] = {
+    "date": frozenset({"-d", "--date"}),
+    "grep": frozenset({
+        "-e", "--regexp", "-m", "--max-count", "-A", "-B", "-C",
+        "--context", "--color", "--colour",
+    }),
+    "rg": frozenset({
+        "-e", "--regexp", "-g", "--glob", "-t", "--type", "-T",
+        "--type-not", "-A", "-B", "-C", "-m", "--max-count", "--color",
+        "--context", "--replace", "--max-depth", "--threads", "-j",
+    }),
+    "uniq": frozenset({
+        "-f", "--skip-fields", "-s", "--skip-chars", "-w", "--check-chars",
+    }),
+    "sort": frozenset({
+        "-k", "--key", "-t", "--field-separator", "-S", "--buffer-size",
+        "--parallel",
+    }),
+    "xxd": frozenset({
+        "-c", "--cols", "-g", "--groupsize", "-l", "--len", "-o", "--offset",
+        "-n", "--name",
+    }),
+}
+
+_PATTERN_COMMANDS = frozenset({"grep", "rg"})
+
+_RAW_PATH_RE = re.compile(
+    r"""(?:~[^\s"'`|;&<>()]*|/[^\s"'`|;&<>()]+|"""
+    r"""(?:[A-Za-z0-9_.-]+/)+[^\s"'`|;&<>()]*|\.[A-Za-z0-9_.-]+)"""
+)
 
 _TRUSTED_BIN_DIRS = ("/bin", "/usr/bin", "/sbin", "/usr/sbin")
 
@@ -274,45 +311,217 @@ def _parse_shell(command: Any) -> tuple[list[str], str, list[str]] | None:
     return argv, verb, argv[1:]
 
 
-def _credential_access_reason(argv: list[str], workspace: Any = None) -> str | None:
-    """Detect path-like arguments naming credential/token/key locations."""
-
+def _workspace_base(workspace: Any) -> Path:
     try:
-        base = Path(workspace).expanduser() if workspace is not None else Path.cwd()
+        raw = Path(workspace).expanduser() if workspace is not None else Path.cwd()
+        return raw.resolve()
     except (OSError, RuntimeError, ValueError):
-        base = Path.cwd()
-    for arg in argv[1:]:
-        candidates = [arg]
-        if arg.startswith("-") and "=" in arg:
-            candidates.append(arg.split("=", 1)[1])
-        for raw in candidates:
-            if not raw or raw.startswith("-"):
+        try:
+            return Path(workspace).expanduser() if workspace is not None else Path.cwd()
+        except (OSError, RuntimeError, ValueError):
+            return Path.cwd()
+
+
+def _looks_like_path(text: str) -> bool:
+    return (
+        text.startswith(("/", "~", "."))
+        or "/" in text
+        or "." in text
+    )
+
+
+def _add_assignment_candidates(
+    out: list[tuple[str, bool]], raw: str, require_exists: bool,
+) -> None:
+    out.append((raw, require_exists))
+    if "=" not in raw or raw.startswith("-"):
+        return
+    left, right = raw.split("=", 1)
+    if right and re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", left):
+        out.append((right, require_exists))
+
+
+def _path_argument_candidates(
+    verb: str, args: list[str],
+) -> list[tuple[str, bool]]:
+    """Extract operands and file-valued option arguments from read-only argv.
+
+    审计 H4/M8：以前只检查“看起来像路径”的裸参数，既漏掉 `cat keyfile`
+    和 `date -fkeyfile`，也不检查工作区边界。这里按命令解析参数角色：
+    位置操作数、文件型选项值（含 `-fvalue` / `--opt=value` 粘连形式）都
+    参与路径策略；grep/rg 的搜索模式不是路径。纯裸词只有实际存在时才检查，
+    避免把 echo/正则模式的普通词当成文件。
+    """
+
+    values = _VALUE_FLAGS.get(verb, frozenset())
+    non_path = _NON_PATH_VALUE_FLAGS.get(verb, frozenset())
+    is_pattern_cmd = verb in _PATTERN_COMMANDS
+    out: list[tuple[str, bool]] = []
+    pattern_from_option = False
+    positions = 0
+    end_options = False
+    index = 0
+
+    def add(raw: str) -> None:
+        if not raw or raw in {"-", "--"}:
+            return
+        require_exists = not _looks_like_path(raw)
+        _add_assignment_candidates(out, raw, require_exists)
+
+    while index < len(args):
+        arg = args[index]
+        if not end_options and arg == "--":
+            end_options = True
+            index += 1
+            continue
+        if not end_options and arg.startswith("--"):
+            name, sep, value = arg.partition("=")
+            if is_pattern_cmd and name == "--regexp":
+                pattern_from_option = True
+                if not sep and index + 1 < len(args):
+                    index += 1
+                index += 1
                 continue
-            # 避免把 grep 的普通搜索词（如 secret）误判成文件路径；路径样式的
-            # 参数（含 /、. 前缀、带扩展名）或明确密钥文件名才检查。
-            lowered = raw.lower()
-            path_like = (
-                "/" in raw
-                or raw.startswith(".")
-                or "." in raw
-                or lowered in {
-                    "id_rsa", "id_dsa", "id_ecdsa", "id_ed25519",
-                    "id_ecdsa_sk", "id_ed25519_sk", "credentials",
-                }
-            )
-            if not path_like:
+            if name in values and name not in non_path:
+                if sep:
+                    if value:
+                        add(value)
+                elif index + 1 < len(args):
+                    index += 1
+                    add(args[index])
+            elif sep and value:
+                # 未知长选项的附着值仍可能是路径。
+                add(value)
+            index += 1
+            continue
+        if not end_options and arg.startswith("-") and arg != "-":
+            if is_pattern_cmd and arg.startswith("-e") and not arg.startswith("--"):
+                pattern_from_option = True
+                if arg == "-e" and index + 1 < len(args):
+                    index += 1
+                index += 1
                 continue
-            try:
-                expanded = os.path.expanduser(raw)
-                candidate = Path(expanded)
-                if not candidate.is_absolute():
-                    candidate = base / candidate
-                target = candidate.resolve()
-                blocked = is_pseudo_fs_resolved(target) or is_credential_path_resolved(target)
-                if blocked:
-                    return f"敏感凭据/系统路径：{raw}"
-            except (OSError, RuntimeError, ValueError):
-                return f"无法验证路径：{raw}"
+            matched = False
+            for flag in values:
+                if flag.startswith("--"):
+                    continue
+                if arg == flag:
+                    matched = True
+                    if index + 1 < len(args):
+                        index += 1
+                        if flag not in non_path:
+                            add(args[index])
+                    break
+                if arg.startswith(flag) and len(arg) > len(flag):
+                    matched = True
+                    value = arg[len(flag):].lstrip("=")
+                    if value and flag not in non_path:
+                        add(value)
+                    break
+            if matched:
+                index += 1
+                continue
+            # 通用粘连路径：-f/etc/shadow、-I~/.ssh、--opt=/path 等。
+            tail = arg[2:] if len(arg) > 2 and not arg.startswith("--") else ""
+            start = None
+            for offset in range(1, len(arg)):
+                if arg[offset] in "/~":
+                    start = offset
+                    break
+            if start is not None:
+                add(arg[start:])
+            elif "=" in arg and arg.startswith("--"):
+                value = arg.split("=", 1)[1]
+                if value:
+                    add(value)
+            elif tail and _looks_like_path(tail):
+                add(tail)
+            index += 1
+            continue
+        positions += 1
+        if is_pattern_cmd and positions == 1 and not pattern_from_option:
+            index += 1
+            continue
+        add(arg)
+        index += 1
+    return out
+
+
+def _path_policy_reason(
+    raw: str, base: Path, *, require_exists: bool,
+) -> str | None:
+    text = raw.strip()
+    if not text or text in {"-", "--"}:
+        return None
+    try:
+        expanded = os.path.expanduser(text)
+        candidate = Path(expanded)
+        if not candidate.is_absolute():
+            candidate = base / candidate
+            if require_exists:
+                try:
+                    os.lstat(candidate)
+                except OSError:
+                    return None
+        target = candidate.resolve(strict=False)
+    except (OSError, RuntimeError, ValueError):
+        return f"无法验证路径：{raw}"
+    reason = read_access_reason_resolved(target, workspace=base)
+    if reason:
+        return f"{reason}（参数：{raw}）"
+    return None
+
+
+def _credential_access_reason(argv: list[str], workspace: Any = None) -> str | None:
+    """Detect operands/option values naming credential, pseudo-fs or outside paths."""
+
+    if not argv:
+        return None
+    base = _workspace_base(workspace)
+    verb = argv[0].rsplit("/", 1)[-1]
+    seen: set[str] = set()
+    for raw, require_exists in _path_argument_candidates(verb, argv[1:]):
+        if raw in seen:
+            continue
+        seen.add(raw)
+        reason = _path_policy_reason(raw, base, require_exists=require_exists)
+        if reason:
+            return reason
+    return None
+
+
+def _raw_command_credential_reason(
+    command: Any, workspace: Any = None,
+) -> str | None:
+    """Conservative path scan for shell text that cannot be parsed (M4).
+
+    `~`、`$HOME`、管道和命令替换都会让 ``_parse_shell`` 返回 None；以前这时
+    动态敏感原因直接丢失，开启自动审批裁决员时可能被降级放行。这里对原始
+    文本里的路径片段做同样的凭据/工作区/伪文件系统检查。
+    """
+
+    if not isinstance(command, str) or not command.strip():
+        return None
+    base = _workspace_base(workspace)
+    home = os.path.expanduser("~")
+    views = [command]
+    expanded = re.sub(
+        r"\$\{HOME\}|\$HOME(?![A-Za-z0-9_])",
+        lambda _match: home,
+        command,
+    )
+    if expanded != command:
+        views.append(expanded)
+    seen: set[str] = set()
+    for view in views:
+        for match in _RAW_PATH_RE.finditer(view):
+            raw = match.group(0).strip("\"'`").rstrip(".,;:)]}")
+            if not raw or raw in seen:
+                continue
+            seen.add(raw)
+            reason = _path_policy_reason(raw, base, require_exists=False)
+            if reason:
+                return f"无法完整解析的 shell 命令包含敏感路径：{reason}"
     return None
 
 
@@ -384,13 +593,17 @@ def _read_git_config(
         text = resolved.read_text(encoding="utf-8", errors="replace")
     except OSError:
         return [], None
+    # Git ignores a leading UTF-8 BOM; the old parser treated the first
+    # ``[core]`` header as unknown and silently dropped every key in it
+    # (including fsmonitor).  Strip it before splitting lines.
+    text = text.lstrip("\ufeff")
     seen.add(resolved)
     entries: list[tuple[str, str]] = []
     section = ""
     section_sub = ""
     for raw_line in text.splitlines():
         line = raw_line.strip()
-        if not line or line.startswith(("#", ";")):
+        if not line or line.lstrip().startswith(("#", ";")):
             continue
         match = _SECTION_RE.match(raw_line)
         if match:
@@ -399,7 +612,9 @@ def _read_git_config(
             continue
         match = _KEY_RE.match(raw_line)
         if not match or not section:
-            continue
+            # 非空但无法解析的行（例如损坏配置、异常续行）不能静默跳过：
+            # fail-closed，交给人工审批，而不是把整段配置当成安全。
+            return entries, f"git 配置无法解析：{line[:120]}"
         key = match.group(1).lower()
         value = _config_value(match.group(2))
         if section_sub:
@@ -432,6 +647,14 @@ def _git_config_risk(entries: list[tuple[str, str]]) -> str | None:
                 continue
             if key == "core.fsmonitorhookversion":
                 continue
+            return f"git 风险配置 {key}"
+        if (
+            (key == "gpg.program" or key.startswith("gpg."))
+            and key.endswith(_GIT_RISKY_CONFIG_SUFFIXES)
+            and value.strip()
+        ):
+            # H3: gpg.*.program / gpg.program 会在 --show-signature 或
+            # log.showSignature=true 时执行配置的程序。
             return f"git 风险配置 {key}"
         if key.startswith("diff.") and key.endswith((".textconv", ".command")) and value.strip():
             return f"git 风险配置 {key}"
@@ -489,7 +712,7 @@ def shell_explicit_approval_reason(command: Any, workspace: Any = None) -> str |
 
     parsed = _parse_shell(command)
     if parsed is None:
-        return None
+        return _raw_command_credential_reason(command, workspace)
     argv, verb, args = parsed
     credential_reason = _credential_access_reason(argv, workspace)
     if credential_reason:

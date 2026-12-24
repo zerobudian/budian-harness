@@ -108,6 +108,11 @@ class RunResult:
     status: str = "error"
     terminal: dict[str, Any] | None = None
     stderr: str = ""
+    # Error synthesized by the SDK when the process ended without a terminal
+    # event (currently only a requested cancel, e.g. Windows TerminateProcess).
+    _synthetic_error: dict[str, Any] | None = field(
+        default=None, repr=False, compare=False
+    )
 
     @property
     def ok(self) -> bool:
@@ -115,13 +120,13 @@ class RunResult:
 
     @property
     def error(self) -> dict[str, Any] | None:
-        if not isinstance(self.terminal, dict):
-            return None
-        data = self.terminal.get("data")
-        if not isinstance(data, dict):
-            return None
-        error = data.get("error")
-        return error if isinstance(error, dict) else None
+        if isinstance(self.terminal, dict):
+            data = self.terminal.get("data")
+            if not isinstance(data, dict):
+                return None
+            error = data.get("error")
+            return error if isinstance(error, dict) else None
+        return self._synthetic_error
 
     @property
     def retryable(self) -> bool:
@@ -161,7 +166,9 @@ def _raise_for_result(result: RunResult) -> None:
             "message": _error_message(result.status, result.exit_code, None),
             "retryable": result.status in {"timeout", "cancelled"},
         }
-    if result.terminal is None:
+    if result.terminal is None and not (
+        result.status == "cancelled" and result.exit_code == EXIT_CANCELLED
+    ):
         error = {
             "code": "missing_terminal_event",
             "message": "exec produced no exec.completed event",
@@ -217,17 +224,25 @@ class Thread:
         self._lock = threading.Lock()
         self._proc: subprocess.Popen[str] | None = None
         self._stderr_file: Any = None
+        self._cancel_requested = False
         client._threads.add(self)
 
     # -- process control --------------------------------------------------
 
     def cancel(self) -> bool:
-        """Ask the running exec process to cancel (SIGINT, graceful 130)."""
+        """Ask the running exec process to cancel (SIGINT, graceful 130).
+
+        On Windows the process is terminated instead; ``stream``/``run`` still
+        report the requested cancel as ``status="cancelled"`` and exit code
+        130 even when the terminated CLI could not emit a terminal event.
+        """
 
         with self._lock:
             proc = self._proc
         if proc is None or proc.poll() is not None:
             return False
+        with self._lock:
+            self._cancel_requested = True
         try:
             if os.name == "posix":
                 proc.send_signal(signal.SIGINT)
@@ -235,6 +250,8 @@ class Thread:
                 proc.terminate()
             return True
         except (ProcessLookupError, OSError):
+            with self._lock:
+                self._cancel_requested = False
             return False
 
     @staticmethod
@@ -314,12 +331,18 @@ class Thread:
             }:
                 turn_id = tid
         status = "error"
+        synthetic_error: dict[str, Any] | None = None
         if isinstance(terminal, dict):
             data = terminal.get("data")
             if isinstance(data, dict) and isinstance(data.get("status"), str):
                 status = str(data["status"])
         elif exit_code == EXIT_CANCELLED:
             status = "cancelled"
+            synthetic_error = {
+                "code": "cancelled",
+                "message": "run cancelled",
+                "retryable": True,
+            }
         result = RunResult(
             events=list(events),
             exit_code=int(exit_code),
@@ -328,6 +351,7 @@ class Thread:
             status=status,
             terminal=terminal,
             stderr=stderr,
+            _synthetic_error=synthetic_error,
         )
         return result
 
@@ -347,6 +371,7 @@ class Thread:
         with self._lock:
             if self._proc is not None and self._proc.poll() is None:
                 raise RuntimeError("thread already has a running exec process")
+            self._cancel_requested = False
             errfile = tempfile.TemporaryFile(
                 mode="w+", encoding="utf-8", errors="replace"
             )
@@ -430,6 +455,13 @@ class Thread:
                 exit_code = int(proc.wait())
             except Exception:
                 exit_code = 1
+            with self._lock:
+                cancel_requested = self._cancel_requested
+            if cancel_requested and not saw_terminal and exit_code != 0:
+                # Windows ``Popen.terminate()`` is TerminateProcess: the CLI
+                # gets no chance to emit exec.completed/exit 130.  Preserve the
+                # documented cancel contract for callers on every platform.
+                exit_code = EXIT_CANCELLED
             try:
                 errfile.seek(0)
                 stderr_text = errfile.read()

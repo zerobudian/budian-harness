@@ -40,7 +40,7 @@ from .experience import (
     system_prompt_section as experience_system_section,
 )
 from .ids import new_id
-from .media import MediaError, build_content, image_part
+from .media import MediaError, build_content, image_part, validate_upload_images
 from .model_capabilities import SYNTHETIC_EFFORTS, prompt_mode, wire_effort
 from .permissions import PermissionManager, dynamic_sensitive_reason
 from .prompt_guidance import (
@@ -62,7 +62,7 @@ from .providers.router import (
 )
 from .questions import QuestionManager
 from .queue import QueueError, QueueRegistry
-from .session_stats import collect_session_stats, format_tokens
+from .session_stats import StatsAccumulator, collect_session_stats, format_tokens
 from .store import EventStore, is_terminal_run_status, repair_tool_call_pairs, utc_now
 from .summary_memory import (
     SUMMARY_MAX_CHARS,
@@ -927,9 +927,164 @@ class Runtime:
         self._untrusted_output_sessions: set[str] = set()
         # 上下文重建（压缩/换模型）后排队的会话：下一次系统提示并入最新指令。
         self._rebuild_pending: set[str] = set()
+        # 会话统计增量折叠器：context.updated 不再每次扫描全部事件（审计 L4）。
+        self._stats_accumulators: dict[str, StatsAccumulator] = {}
+        # 缓存预热影子请求：真实 run 启动时必须取消，避免与真实请求并发（审计 L3）。
+        self._shadow_streams: dict[str, asyncio.Task[Any]] = {}
         # 全局缓存预热（prewarm.py）：由 app 启动时注入；这里只负责在每次真实
         # 请求组装完成后把前缀快照交给它，运行时不直接依赖预热逻辑。
         self.prewarmer: Any = None
+
+    # -- session-scoped helpers (M14/L3/L4/M15) --------------------------
+
+    def forget_session(self, session_id: str) -> bool:
+        """Drop all in-process state for a deleted/archived session.
+
+        Called synchronously by delete/archive endpoints; durable event rows are
+        handled by the store, here we release caches and pending queues so a
+        later session with the same id cannot inherit stale state.
+        """
+
+        if not isinstance(session_id, str) or not session_id:
+            return False
+        found = False
+        task = self._shadow_streams.pop(session_id, None)
+        if task is not None:
+            found = True
+            if not task.done():
+                task.cancel()
+        for mapping_name in (
+            "_stats_accumulators",
+            "_pending_injections",
+            "_pending_injection_ids",
+            "_last_compaction_summaries",
+            "_unrefined_compactions",
+            "_session_languages",
+            "_session_models",
+            "_last_directives",
+            "_last_experience",
+            "_history_cache",
+            "_token_stats",
+            "_provider_cache",
+            "_compacted_provider_cache",
+            "_prompt_freeze",
+            "_system_prompt_cache",
+            "_agent_root_ids",
+            "_goal_continuations",
+        ):
+            mapping = getattr(self, mapping_name, None)
+            if isinstance(mapping, dict):
+                found = mapping.pop(session_id, None) is not None or found
+        for set_name in (
+            "_pending_midrun_compactions",
+            "_pending_midrun_plan",
+            "_untrusted_output_sessions",
+            "_rebuild_pending",
+        ):
+            collection = getattr(self, set_name, None)
+            if isinstance(collection, set):
+                if session_id in collection:
+                    found = True
+                    collection.discard(session_id)
+        if self._session_locks.pop(session_id, None) is not None:
+            found = True
+        try:
+            if self.queues.forget(session_id, purge=True):
+                found = True
+        except Exception:
+            pass
+        prewarmer = getattr(self, "prewarmer", None)
+        forget = getattr(prewarmer, "forget", None)
+        if callable(forget):
+            try:
+                forget(session_id)
+            except Exception:
+                pass
+        return found
+
+    def _validate_message_images(
+        self,
+        images: list[str] | None,
+        *,
+        text: str | None = None,
+    ) -> list[Path]:
+        """Validate image references against the uploads directory (M15)."""
+
+        if images is None:
+            paths: list[Path] = []
+        elif not isinstance(images, list):
+            raise MediaError("invalid image")
+        else:
+            upload_dir = (Path(self.settings.data_dir) / "uploads").resolve()
+            paths = validate_upload_images(images, upload_dir)
+        if text is not None:
+            build_content(text, paths)
+        return paths
+
+    def _register_shadow_stream(
+        self, session_id: str, task: asyncio.Task[Any],
+    ) -> None:
+        self._shadow_streams[session_id] = task
+
+        def _done(_: asyncio.Task[Any]) -> None:
+            if self._shadow_streams.get(session_id) is task:
+                self._shadow_streams.pop(session_id, None)
+
+        task.add_done_callback(_done)
+
+    def _unregister_shadow_stream(
+        self, session_id: str, task: asyncio.Task[Any],
+    ) -> None:
+        if self._shadow_streams.get(session_id) is task:
+            self._shadow_streams.pop(session_id, None)
+
+    async def _cancel_shadow_stream(self, session_id: str) -> bool:
+        """Cancel and await a prewarm shadow provider stream before a real run."""
+
+        task = self._shadow_streams.pop(session_id, None)
+        if task is None:
+            return False
+        if not task.done():
+            task.cancel()
+        try:
+            await asyncio.wait_for(asyncio.shield(task), timeout=2.0)
+        except asyncio.CancelledError:
+            current = asyncio.current_task()
+            if current is not None and current.cancelling():
+                raise
+        except (asyncio.TimeoutError, Exception):
+            pass
+        return True
+
+    def _collect_session_stats(
+        self, session_id: str, model: str,
+    ) -> dict[str, Any]:
+        """Incrementally fold newly appended events into session stats (L4)."""
+
+        accumulator = self._stats_accumulators.get(session_id)
+        last_seq = self.store.last_event_seq(session_id)
+        if accumulator is None or int(accumulator.last_seq or 0) > last_seq:
+            accumulator = StatsAccumulator()
+            cursor = 0
+        else:
+            cursor = int(accumulator.last_seq or 0)
+        while cursor < last_seq:
+            batch = self.store.list_events(
+                session_id, after_seq=cursor, limit=2000,
+            )
+            if not batch:
+                break
+            accumulator.feed(batch)
+            next_cursor = int(batch[-1].get("seq") or cursor)
+            if next_cursor <= cursor:
+                break
+            cursor = next_cursor
+        self._stats_accumulators[session_id] = accumulator
+        return accumulator.result(
+            model_contexts=self.model_contexts,
+            compact_threshold=self.settings.compact_threshold,
+            session_model=model,
+        )
 
     def _lock_for(self, session_id: str) -> asyncio.Lock:
         lock = self._session_locks.get(session_id)
@@ -1671,6 +1826,7 @@ class Runtime:
         kept_events: int | None = None,
         compacted_events: int | None = None,
         kept_messages: list[dict[str, Any]] | None = None,
+        active_user_event_id: str | None = None,
     ) -> dict[str, Any]:
         """Persist a model-maintained summary and drop the old trajectory.
 
@@ -1710,7 +1866,9 @@ class Runtime:
             "summary_mode": "model",
             "summary_source": "deterministic" if truncation_fallback else "model",
             "replay_after_seq": int(replay_after_seq),
-            "active_user_event_id": (active_event or {}).get("id"),
+            "active_user_event_id": (
+                active_user_event_id or (active_event or {}).get("id")
+            ),
             **({"refined_from": previous_event_id} if previous_event_id else {}),
         })
         self._last_compaction_summaries[session_id] = summary
@@ -1744,11 +1902,12 @@ class Runtime:
                 if isinstance(event.get("seq"), int)
                 else None
             )
-        kept_items, _ = self.store.provider_messages_since(
+        kept_items = self._replay_messages(
             session_id,
-            replay_after_seq,
-            include_reminders=True,
-            include_tool_meta=True,
+            replay_after_seq=replay_after_seq,
+            active_user_event_id=(
+                str(data.get("active_user_event_id") or "") or None
+            ),
         )
         active_data = (active_event or {}).get("data") if isinstance((active_event or {}).get("data"), dict) else {}
         previous_id = None
@@ -1843,6 +2002,10 @@ class Runtime:
                 kept_events=data.get("kept_events"),
                 compacted_events=data.get("compacted_events"),
                 kept_messages=kept_items,
+                active_user_event_id=(
+                    str(data.get("active_user_event_id") or "")
+                    or (active_event or {}).get("id")
+                ),
             )
         except Exception as exc:  # noqa: BLE001 - deterministic compaction is still valid
             self._publish_compaction_event(session_id, "context.compaction_finished", {
@@ -1904,6 +2067,43 @@ class Runtime:
         if summary:
             parts.append(summary)
         return estimate_tokens("\n".join(parts))
+
+    def _replay_messages(
+        self,
+        session_id: str,
+        *,
+        replay_after_seq: int,
+        active_user_event_id: str | None = None,
+    ) -> list[dict[str, Any]]:
+        """Provider messages after a replay point, re-adding a dropped active user.
+
+        When compaction keeps only the active user turn (single long turn
+        boundary) or a model summary drops the trajectory, the active user
+        message may sit before ``replay_after_seq``.  Mirror
+        ``_compacted_provider_history`` so token accounting and refined markers
+        measure exactly what will be replayed.
+        """
+
+        items, _ = self.store.provider_messages_since(
+            session_id,
+            max(0, int(replay_after_seq or 0)),
+            include_reminders=True,
+            include_tool_meta=True,
+        )
+        if active_user_event_id:
+            has_newer_user = any(
+                item.get("role") == "user"
+                and not str(item.get("content") or "").startswith(
+                    CONTEXT_REMINDER_MARKER
+                )
+                for item in items
+            )
+            active_item = self._provider_user_item(
+                self.store.event_by_id(str(active_user_event_id))
+            )
+            if active_item is not None and not has_newer_user:
+                return [active_item, *items]
+        return items
 
     @staticmethod
     def _replay_after_seq(
@@ -2071,10 +2271,15 @@ class Runtime:
                 if after_tokens < result.before_tokens:
                     self._rebuild_pending.add(session_id)
                     self._last_compaction_summaries[session_id] = summary
+                    active_user_event_id = getattr(
+                        result, "active_user_event_id", None
+                    )
                     same_projection = bool(
                         compaction_summary == summary
                         and compaction_data.get("after_tokens") == after_tokens
                         and compaction_data.get("replay_after_seq") == next_replay_after_seq
+                        and compaction_data.get("active_user_event_id")
+                        == active_user_event_id
                     )
                     if not same_projection:
                         compact_event = self._append(session_id, "context.compacted", {
@@ -2086,6 +2291,7 @@ class Runtime:
                             "compacted_events": len(result.compacted_event_ids),
                             "summary": summary,
                             "replay_after_seq": next_replay_after_seq,
+                            "active_user_event_id": active_user_event_id,
                         })
                         event_seq = compact_event.get("seq")
                         if isinstance(event_seq, int) and event_seq > final_seq:
@@ -2094,16 +2300,15 @@ class Runtime:
                     history = result.messages
         if history is None:
             if compaction_summary and compaction_seq:
-                prepend_event_id: str | None = None
-                if compaction_data.get("summary_mode") == "model":
-                    # Model-maintained summary: all old trajectory (including
-                    # the current turn's tool loop) is dropped.  Only events
-                    # after the compaction marker replay; the active user turn
-                    # is reinserted verbatim until a newer user turn arrives.
-                    prepend_event_id = (
-                        str(compaction_data.get("active_user_event_id") or "")
-                        or None
-                    )
+                # A boundary inside the active turn (single long user turn)
+                # or a model-maintained summary replays the active user
+                # message separately; reinsert it verbatim until a newer user
+                # turn arrives.  For boundaries at the user message the id is
+                # already in the replay tail and the helper skips the prepend.
+                prepend_event_id = (
+                    str(compaction_data.get("active_user_event_id") or "")
+                    or None
+                )
                 history = self._compacted_provider_history(
                     session_id,
                     after_seq=replay_after_seq,
@@ -2297,11 +2502,12 @@ class Runtime:
             self.store.last_event_seq(session_id),
             result.boundary_seq,
         )
-        kept_items, _ = self.store.provider_messages_since(
+        kept_items = self._replay_messages(
             session_id,
-            replay_after_seq,
-            include_reminders=True,
-            include_tool_meta=True,
+            replay_after_seq=replay_after_seq,
+            active_user_event_id=getattr(
+                result, "active_user_event_id", None
+            ),
         )
         after_tokens = self._compaction_after_tokens(kept_items, summary)
         # 压缩不能反而变大：若投影后 token 更多（大结果、CJK 低估、摘要过长），
@@ -2337,6 +2543,10 @@ class Runtime:
                 kept_events=len(result.kept_event_ids),
                 compacted_events=len(result.compacted_event_ids),
                 kept_messages=kept_items,
+                active_user_event_id=(
+                    getattr(result, "active_user_event_id", None)
+                    or (active_event or {}).get("id")
+                ),
             )
         except Exception as exc:  # noqa: BLE001 - report failure instead of a stuck UI
             self._publish_compaction_event(session_id, "context.compaction_finished", {
@@ -2417,6 +2627,7 @@ class Runtime:
             return False
         self._last_compaction_summaries[session_id] = summary
         self._rebuild_pending.add(session_id)
+        active_event = self._latest_visible_user_event(session_id)
         self._append(session_id, "context.compacted", {
             "model": model,
             "before_tokens": result.before_tokens,
@@ -2426,6 +2637,10 @@ class Runtime:
             "compacted_events": len(result.compacted_event_ids),
             "summary": summary,
             "replay_after_seq": replay_after_seq,
+            "active_user_event_id": (
+                getattr(result, "active_user_event_id", None)
+                or (active_event or {}).get("id")
+            ),
             "reason": "context_overflow",
         })
         self._history_cache.pop(session_id, None)
@@ -2452,15 +2667,72 @@ class Runtime:
     ) -> dict[str, Any]:
         if not text.strip():
             raise ValueError("message text is empty")
-        self._mark_untrusted_received(session_id, text)
+        self._validate_message_images(images, text=text)
         async with self._lock_for(session_id):
-            return await self._start_run_locked(
+            result = await self._start_run_locked(
                 session_id, text=text, model=model, effort=effort, mode=mode,
                 images=images, synthetic=synthetic, goal_continuation=goal_continuation,
                 injection=injection, language=language, queue_id=queue_id,
                 resume_count=resume_count, resume_of=resume_of,
                 forced_plan_mode=forced_plan_mode,
             )
+        self._mark_untrusted_received(session_id, text)
+        return result
+
+    def _persist_run_start(
+        self,
+        session_id: str,
+        *,
+        user_payload: dict[str, Any],
+        selected_model: str,
+        selected_effort: str | None,
+        goal_payload: dict[str, Any] | None,
+    ) -> tuple[dict[str, Any] | None, dict[str, Any], dict[str, Any]]:
+        """Persist goal/user events and the run row in one transaction (L2).
+
+        A failure while writing the run row must not leave a dangling
+        goal.updated/user.message that later looks like a real turn.
+        """
+
+        if _EVENT_SINK.get() is not None:
+            goal_event = (
+                self._append(session_id, "goal.updated", goal_payload)
+                if goal_payload is not None
+                else None
+            )
+            user_event = self._append(session_id, "user.message", user_payload)
+            run = self.store.create_run(
+                session_id, model=selected_model, effort=selected_effort,
+            )
+            return goal_event, user_event, run
+        goal_event: dict[str, Any] | None = None
+        run_id = new_id("run")
+        now = utc_now()
+        with self.store.write_transaction() as conn:
+            if goal_payload is not None:
+                goal_event = self.store.insert_event(
+                    conn, session_id, "goal.updated", goal_payload,
+                )
+            user_event = self.store.insert_event(
+                conn, session_id, "user.message", user_payload,
+            )
+            conn.execute(
+                "INSERT INTO runs(id, session_id, status, model, effort, "
+                "created_at, started_at) VALUES(?,?,?,?,?,?,?)",
+                (
+                    run_id, session_id, "running", selected_model,
+                    selected_effort, now, now,
+                ),
+            )
+        if goal_event is not None:
+            self.store.notify_event(goal_event)
+            self.bus.publish(session_id, goal_event)
+        self.store.notify_event(user_event)
+        self.bus.publish(session_id, user_event)
+        run = self.store.get_run(run_id)
+        if run is None:
+            raise RuntimeError(f"run disappeared after commit: {run_id}")
+        return goal_event, user_event, run
 
     async def _start_run_locked(
         self, session_id: str, *, text: str, model: str | None = None,
@@ -2472,6 +2744,7 @@ class Runtime:
         forced_plan_mode: bool | None = None,
     ) -> dict[str, Any]:
         # Caller holds the session lock, including any goal state checks.
+        await self._cancel_shadow_stream(session_id)
         session = self.store.get_session(session_id)
         if session is None:
             raise KeyError(session_id)
@@ -2482,44 +2755,49 @@ class Runtime:
             session_id, str(session.get("workspace") or Path.cwd())
         )
         # Validate before any goal, user-message, or run events are written.
-        build_content(text, [Path(path) for path in (images or [])])
+        self._validate_message_images(images, text=text)
         if not synthetic:
             self._goal_continuations[session_id] = 0
 
         command: str | None = None
         command_arg = ""
+        goal_payload: dict[str, Any] | None = None
         plan_mode = bool(forced_plan_mode)
-        raw = text.strip()
-        plan_arg = _slash_command_argument(raw, "/plan")
-        goal_arg = _slash_command_argument(raw, "/goal")
-        model_arg = _slash_command_argument(raw, "/model")
-        context_arg = _slash_command_argument(raw, "/context")
-        if plan_arg is not None:
-            command = "plan"
-            plan_mode = True
-            text = plan_arg or "Investigate the workspace first, write plan.md, and wait for the user's approval."
-        elif goal_arg is not None:
-            command = "goal"
-            goal_text = goal_arg
-            if not goal_text:
-                raise ValueError("/goal 后面需要目标内容")
-            self._append(session_id, "goal.updated", {
-                "goal_id": new_id("goal"),
-                "text": goal_text,
-                "status": "active",
-                "source": "command",
-                "started_at": utc_now(),
-                "updated_at": utc_now(),
-            })
-            text = f"Current goal: {goal_text}\nStart working on it and end the goal when it is complete."
-        elif raw in {"/compact", "/compress"}:
-            command = "compact"
-        elif model_arg is not None:
-            command = "model"
-            command_arg = model_arg
-        elif context_arg is not None:
-            command = "context"
-            command_arg = context_arg
+        # Slash commands are authority only from genuine user turns.  Synthetic
+        # runs (goal continuation, injections, agent messages) and any injected
+        # text must never execute local commands or mutate session state (M13).
+        if not synthetic and not injection and not goal_continuation:
+            raw = text.strip()
+            plan_arg = _slash_command_argument(raw, "/plan")
+            goal_arg = _slash_command_argument(raw, "/goal")
+            model_arg = _slash_command_argument(raw, "/model")
+            context_arg = _slash_command_argument(raw, "/context")
+            if plan_arg is not None:
+                command = "plan"
+                plan_mode = True
+                text = plan_arg or "Investigate the workspace first, write plan.md, and wait for the user's approval."
+            elif goal_arg is not None:
+                command = "goal"
+                goal_text = goal_arg
+                if not goal_text:
+                    raise ValueError("/goal 后面需要目标内容")
+                goal_payload = {
+                    "goal_id": new_id("goal"),
+                    "text": goal_text,
+                    "status": "active",
+                    "source": "command",
+                    "started_at": utc_now(),
+                    "updated_at": utc_now(),
+                }
+                text = f"Current goal: {goal_text}\nStart working on it and end the goal when it is complete."
+            elif raw in {"/compact", "/compress"}:
+                command = "compact"
+            elif model_arg is not None:
+                command = "model"
+                command_arg = model_arg
+            elif context_arg is not None:
+                command = "context"
+                command_arg = context_arg
 
         # /model and /context are local commands: they never call the provider,
         # never write the raw command as a user turn, and finish synchronously.
@@ -2578,35 +2856,45 @@ class Runtime:
         # user.message”，不再依赖文本/ LIKE 猜测。
         if queue_id:
             user_payload["queue_id"] = queue_id
-        if not synthetic:
-            goal_event = self.store.latest_event(session_id, "goal.updated")
-            goal_data = (goal_event or {}).get("data") or {}
-            if goal_data.get("status") == "active" and goal_data.get("goal_id"):
-                existing_goal = ckpt.get_goal_continuation(self.store, session_id)
-                revision = int((goal_event or {}).get("seq") or 0)
-                reset_rounds = bool(
-                    existing_goal is None
-                    or existing_goal.get("goal_id") != goal_data.get("goal_id")
-                    or int(existing_goal.get("revision") or 0) != revision
-                )
-                ckpt.set_goal_continuation(
-                    self.store,
-                    session_id,
-                    goal_id=str(goal_data.get("goal_id")),
-                    revision=revision,
-                    armed=True,
-                    rounds=0 if reset_rounds else int(existing_goal.get("rounds") or 0),
-                    budget=int(self.settings.max_goal_continuations),
-                )
-        user_event = self._append(session_id, "user.message", user_payload)
-        if not synthetic and language in {"zh", "en"}:
-            self.set_session_language(session_id, language)
-        run = self.store.create_run(session_id, model=selected_model, effort=selected_effort)
+        created_goal_event, user_event, run = self._persist_run_start(
+            session_id,
+            user_payload=user_payload,
+            selected_model=selected_model,
+            selected_effort=selected_effort,
+            goal_payload=goal_payload,
+        )
         # create_run 之后任何异常（磁盘满、DB 锁、compact 抛错）都会留下一个
         # status='running' 但没有 task 的“进程内孤儿”run：之后所有消息都被
         # ActiveRunError 拒绝、cancel() 又没有 task 可取消——会话当场锁死。
         # 所以这一段必须自己兜底收尾，不能靠调用方。
         try:
+            if not synthetic:
+                goal_event = (
+                    created_goal_event
+                    or self.store.latest_event(session_id, "goal.updated")
+                )
+                goal_data = (goal_event or {}).get("data") or {}
+                if goal_data.get("status") == "active" and goal_data.get("goal_id"):
+                    existing_goal = ckpt.get_goal_continuation(
+                        self.store, session_id,
+                    )
+                    revision = int((goal_event or {}).get("seq") or 0)
+                    reset_rounds = bool(
+                        existing_goal is None
+                        or existing_goal.get("goal_id") != goal_data.get("goal_id")
+                        or int(existing_goal.get("revision") or 0) != revision
+                    )
+                    ckpt.set_goal_continuation(
+                        self.store,
+                        session_id,
+                        goal_id=str(goal_data.get("goal_id")),
+                        revision=revision,
+                        armed=True,
+                        rounds=0 if reset_rounds else int(existing_goal.get("rounds") or 0),
+                        budget=int(self.settings.max_goal_continuations),
+                    )
+            if not synthetic and language in {"zh", "en"}:
+                self.set_session_language(session_id, language)
             return await self._launch_run_locked(
                 session_id, session=session, run=run, message_id=message_id,
                 user_event=user_event, command=command, plan_mode=plan_mode,
@@ -5016,12 +5304,7 @@ class Runtime:
         # - cache_hit_rate = 当前会话累计 cached_tokens / 累计 prompt_tokens；
         # - tokens_per_second = 各步“首 token（含思考）→末 token”输出 token
         #   （含 reasoning/thinking）/ 生成耗时之和，不含 TTFT/排队与工具执行时间。
-        session_stats = collect_session_stats(
-            self.store.all_events(session_id),
-            model_contexts=self.model_contexts,
-            compact_threshold=self.settings.compact_threshold,
-            session_model=model,
-        )
+        session_stats = self._collect_session_stats(session_id, model)
         self._append(session_id, "context.updated", {
             "model": model,
             "used_tokens": prompt_tokens,
@@ -5506,7 +5789,7 @@ class Runtime:
     ):
         if self.store.get_session(session_id) is None:
             raise KeyError(session_id)
-        build_content(text, [Path(path) for path in (images or [])])
+        self._validate_message_images(images, text=text)
         return self.queues.get(session_id).enqueue(
             text, model=model, effort=effort, mode=mode, images=images, language=language,
         )
@@ -5636,8 +5919,17 @@ class Runtime:
         self._system_prompt_cache[session_id] = (key, agents_md, prompt)
         return prompt
 
-    def queue_snapshot(self, session_id: str, status: str | None = None):
-        return self.queues.get(session_id).list(status)
+    def queue_snapshot(
+        self,
+        session_id: str,
+        status: str | None = None,
+        *,
+        limit: int | None = None,
+        offset: int = 0,
+    ):
+        return self.queues.get(session_id).list(
+            status, limit=limit, offset=offset,
+        )
 
     def cancel_queued(self, session_id: str, message_id: str) -> bool:
         return self.queues.get(session_id).cancel(message_id)
@@ -5772,8 +6064,11 @@ class Runtime:
             queued = queue.pop_next()
             if queued is None:
                 return model, effort, mode
+            validated_images: list[Path] = []
             try:
-                build_content(queued.text, [Path(path) for path in queued.images])
+                validated_images = self._validate_message_images(
+                    queued.images, text=queued.text,
+                )
                 break
             except MediaError as exc:
                 fail_item(queued, exc)
@@ -5949,7 +6244,7 @@ class Runtime:
                 mentions = []
         provider_text = _render_mention_blocks(text_value, mentions)
         try:
-            content = build_content(provider_text, [Path(path) for path in queued.images])
+            content = build_content(provider_text, validated_images)
         except MediaError as exc:
             fail_item(queued, exc)
             return self._deliver_queued_midrun(

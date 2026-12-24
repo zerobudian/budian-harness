@@ -200,7 +200,7 @@ def _plan_mode_allows(
         return True
     # Deterministic read-only shell commands (classify_by_rule is conservative).
     if tool == "shell":
-        ruled = classify_by_rule(tool, arguments)
+        ruled = classify_by_rule(tool, arguments, workspace=workspace)
         if ruled is not None and bool(ruled[0]):
             return True
     if tool in {"write_file", "edit_file"} and _is_plan_file(arguments, workspace):
@@ -338,7 +338,11 @@ class PermissionManager:
 
         # 5) 窄范围 allow 规则。文件/凭据路径的精确 allow_always 仍是用户
         # 明确批准过的流程；联网外发则每次都要重新确认。
-        if not outbound_explicit:
+        # M6：shell 的记住规则只记录 argv+cwd，不记录目标文件的真实路径；
+        # 一旦本次调用出现动态敏感原因（目标变成凭据/工作区外/风险仓库），
+        # 不允许被旧 allow 规则直接放行，必须重新走审批。
+        shell_dynamic = tool in {"shell", "shell_start"} and dynamic_reason is not None
+        if not outbound_explicit and not shell_dynamic:
             rule = find_matching_rule(self.store, session_id, tool, scope, "allow")
             if rule is not None:
                 mark_rule_used(self.store, rule["id"])

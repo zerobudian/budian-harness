@@ -96,7 +96,16 @@ def test_envelope_sequence_and_streaming_items():
     assert projection.emit("item.created", {"itemId": "late"}) == []
     assert projection.finish("failed") == []
     assert projection.emit_terminal("exec.completed", {"status": "late"}) == []
-    assert len(projection.events) == len(emitted)
+    # Every streamed delta is still emitted to the caller, but the retained
+    # projection coalesces cumulative assistant snapshots into one slot.
+    assert len(emitted) == 9
+    assert len(projection.events) == 8
+    assert len([e for e in emitted if e["type"] == "item.updated"]) == 2
+    assert len([
+        event for event in projection.events
+        if event["type"] == "item.updated"
+        and event["data"].get("itemType") == "assistant_message"
+    ]) == 1
 
 
 def test_each_tool_call_gets_exactly_one_terminal_result():

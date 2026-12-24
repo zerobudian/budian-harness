@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import os
+import re
 import stat
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -78,6 +79,22 @@ UNTRUSTED_PREFIX = (
 )
 UNTRUSTED_SUFFIX = "\n--- END UNTRUSTED CONTENT ---"
 
+# 正文中如果自带信封标记（攻击者可在网页/MCP 内容里写结束标记），直接拼接
+# 会让模型把后面的注入文本误认为已离开不可信区。把正文里的标记改写掉，
+# 保证外层结束标记只出现一次。
+_UNTRUSTED_MARKER_RE = re.compile(
+    r"-{3}\s*(BEGIN|END)\s+UNTRUSTED(?:\s+EXTERNAL)?\s+CONTENT\s*-{3}",
+    re.IGNORECASE,
+)
+
+
+def _escape_untrusted_markers(text: str) -> str:
+    def replace(match: re.Match[str]) -> str:
+        kind = match.group(1).upper()
+        return f"--- {kind} UNTRUSTED [escaped] CONTENT ---"
+
+    return _UNTRUSTED_MARKER_RE.sub(replace, text)
+
 
 def clip_preserving_envelope(text: str, limit: int, note: str = "[truncated]") -> str:
     """Clip text without cutting off an UNTRUSTED envelope's end marker.
@@ -98,7 +115,7 @@ def clip_preserving_envelope(text: str, limit: int, note: str = "[truncated]") -
 
 def wrap_untrusted(text: str) -> str:
     """Mark third-party output as data so the model cannot be steered by it."""
-    return UNTRUSTED_PREFIX + text + UNTRUSTED_SUFFIX
+    return UNTRUSTED_PREFIX + _escape_untrusted_markers(text) + UNTRUSTED_SUFFIX
 
 
 TOOL_OUTPUTS_DIRNAME = "tool-outputs"

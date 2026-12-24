@@ -413,7 +413,7 @@ class SkillManager:
 
         entries: list[tuple[zipfile.ZipInfo, PurePosixPath]] = []
         seen_paths: set[str] = set()
-        file_count = 0
+        entry_count = 0
         total_size = 0
 
         for info in infos:
@@ -434,14 +434,16 @@ class SkillManager:
             if file_type not in {0, stat.S_IFREG, stat.S_IFDIR}:
                 raise SkillError(f"zip contains an unsupported file type: {info.filename!r}")
 
-            if not info.is_dir():
-                file_count += 1
-                total_size += info.file_size
-                if info.file_size > MAX_SKILL_BYTES:
-                    raise SkillError(
-                        f"zip entry exceeds the {MAX_SKILL_BYTES}-byte limit: {info.filename!r}"
-                    )
-            if file_count > self.max_files:
+            # Count every entry (including directory entries) so a zip made
+            # mostly of empty directories cannot bypass max_files or inflate
+            # the staging tree without bound.
+            entry_count += 1
+            total_size += max(0, int(info.file_size))
+            if info.file_size > MAX_SKILL_BYTES:
+                raise SkillError(
+                    f"zip entry exceeds the {MAX_SKILL_BYTES}-byte limit: {info.filename!r}"
+                )
+            if entry_count > self.max_files:
                 raise SkillError(f"zip contains more than {self.max_files} files")
             if total_size > self.max_zip_bytes:
                 raise SkillError(f"zip expands beyond the {self.max_zip_bytes}-byte limit")

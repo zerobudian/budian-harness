@@ -7,6 +7,7 @@
 """
 from __future__ import annotations
 
+import re
 import shutil
 import subprocess
 from pathlib import Path
@@ -25,7 +26,7 @@ def test_workflow_builds_sidecar_before_tauri_on_each_platform():
     assert "shell: bash" in step
     assert "PYTHON: python" in step
     assert "bash desktop/build-sidecar.sh" in step
-    assert "actions/setup-python@v5" in workflow
+    assert re.search(r"uses:\s*actions/setup-python@[0-9a-f]{40}\b", workflow)
     assert 'python-version: "3.12"' in workflow
     assert "matrix.platform" in workflow  # runs on ubuntu/windows/macos runners
     assert "macos-26-intel" in workflow

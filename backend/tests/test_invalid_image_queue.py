@@ -102,7 +102,9 @@ def test_invalid_image_rejected_while_run_active(tmp_path):
 
 def test_deleted_historical_image_does_not_poison_later_run(tmp_path):
     provider = ScriptedProvider()
-    image = tmp_path / "old.png"
+    uploads = tmp_path / "data" / "uploads"
+    uploads.mkdir(parents=True, exist_ok=True)
+    image = uploads / "old.png"
     image.write_bytes(PNG_1X1)
     with _client(tmp_path, provider) as client:
         sid = client.post("/api/sessions", json={"title": "history"}).json()["id"]
@@ -120,7 +122,9 @@ def test_deleted_historical_image_does_not_poison_later_run(tmp_path):
 
 def test_disappearing_queued_image_fails_item_not_run_or_later_queue(tmp_path):
     (tmp_path / "note.txt").write_text("tool data")
-    image = tmp_path / "queued.png"
+    uploads = tmp_path / "data" / "uploads"
+    uploads.mkdir(parents=True, exist_ok=True)
+    image = uploads / "queued.png"
     image.write_bytes(PNG_1X1)
     provider = ScriptedProvider(block_first=True, tool_first=True)
     with _client(tmp_path, provider) as client:
@@ -145,7 +149,9 @@ def test_disappearing_queued_image_fails_item_not_run_or_later_queue(tmp_path):
 
 
 def test_disappearing_image_on_postrun_drain_skips_to_next(tmp_path):
-    image = tmp_path / "queued.png"
+    uploads = tmp_path / "data" / "uploads"
+    uploads.mkdir(parents=True, exist_ok=True)
+    image = uploads / "queued.png"
     image.write_bytes(PNG_1X1)
     provider = ScriptedProvider(block_first=True)
     with _client(tmp_path, provider) as client:

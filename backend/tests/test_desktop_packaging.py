@@ -185,7 +185,13 @@ def test_build_script_installs_non_editable():
     # 后端必须从包目录路径非可编辑安装进构建 venv，并和 PyInstaller 一起安装。
     backend_installs = [tokens for tokens in invocations if "$backend_native" in tokens]
     assert len(backend_installs) == 1, backend_installs
-    assert "pyinstaller" in backend_installs[0]
+    # PyInstaller is version-pinned for supply-chain reproducibility; accept
+    # either the bare name or an exact `pyinstaller==<version>` specifier.
+    pyinstaller_tokens = [
+        token for token in backend_installs[0]
+        if token == "pyinstaller" or token.startswith("pyinstaller==")
+    ]
+    assert len(pyinstaller_tokens) == 1, backend_installs[0]
     assert "$backend_native" in backend_installs[0]
 
     # Shell 层的兜底：任何非注释行都不得夹带可编辑标志或切进 backend 目录

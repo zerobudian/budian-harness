@@ -119,6 +119,15 @@ class TurnProjection:
 
         # Assistant messages, whether streamed via deltas or persisted whole.
         self._assistant: dict[str, dict[str, Any]] = {}
+        # One retained live snapshot per streamed assistant item.  Consumers
+        # still receive every emitted ``item.updated`` from ``consume()``;
+        # the retained projection replaces the previous snapshot in place so
+        # memory/serialization stay linear instead of O(chunks^2).
+        self._assistant_slots: dict[str, int] = {}
+        # Events produced by the in-flight ``consume()`` call.  Streaming
+        # snapshots replace retained entries in place, so ``self.events`` no
+        # longer grows by one per delta and cannot be used as the output slice.
+        self._output: list[dict[str, Any]] | None = None
 
     # -- introspection ----------------------------------------------------
 
@@ -176,37 +185,41 @@ class TurnProjection:
             # empty assistant/tool items.
             return []
 
-        before = len(self.events)
-        if event_type == "assistant.delta":
-            self._on_assistant_delta(data, event, reasoning=False)
-        elif event_type == "assistant.reasoning.delta":
-            self._on_assistant_delta(data, event, reasoning=True)
-        elif event_type == "assistant.message":
-            self._on_assistant_message(data, event)
-        elif event_type == "tool.call":
-            self._on_tool_call(data)
-        elif event_type == "tool.result":
-            self._on_tool_result(data)
-        elif event_type == "run.started":
-            self._on_run_started(data)
-        elif event_type == "run.completed":
-            self._on_run_terminal("completed", data)
-        elif event_type == "run.failed":
-            self._on_run_terminal("failed", data)
-        elif event_type == "run.cancelled":
-            self._on_run_terminal("cancelled", data)
-        elif event_type == "run.interrupted":
-            self._on_run_terminal("interrupted", data)
-        # Unknown runtime events are deliberately ignored.
-        return self.events[before:]
+        output: list[dict[str, Any]] = []
+        self._output = output
+        try:
+            if event_type == "assistant.delta":
+                self._on_assistant_delta(data, event, reasoning=False)
+            elif event_type == "assistant.reasoning.delta":
+                self._on_assistant_delta(data, event, reasoning=True)
+            elif event_type == "assistant.message":
+                self._on_assistant_message(data, event)
+            elif event_type == "tool.call":
+                self._on_tool_call(data)
+            elif event_type == "tool.result":
+                self._on_tool_result(data)
+            elif event_type == "run.started":
+                self._on_run_started(data)
+            elif event_type == "run.completed":
+                self._on_run_terminal("completed", data)
+            elif event_type == "run.failed":
+                self._on_run_terminal("failed", data)
+            elif event_type == "run.cancelled":
+                self._on_run_terminal("cancelled", data)
+            elif event_type == "run.interrupted":
+                self._on_run_terminal("interrupted", data)
+            # Unknown runtime events are deliberately ignored.
+            return output
+        finally:
+            self._output = None
 
     def consume_many(self, events: Any) -> list[dict[str, Any]]:
         """Consume an iterable of persisted events in order."""
 
-        before = len(self.events)
+        output: list[dict[str, Any]] = []
         for event in events:
-            self.consume(event)
-        return self.events[before:]
+            output.extend(self.consume(event))
+        return output
 
     def emit(self, event_type: str, data: dict[str, Any] | None = None) -> list[dict[str, Any]]:
         """Emit an arbitrary public event unless the projection is sealed."""
@@ -288,8 +301,40 @@ class TurnProjection:
     def _emit(self, event_type: str, data: dict[str, Any]) -> list[dict[str, Any]]:
         if self._sealed:
             return []
+        event = self._next_event(event_type, data)
+        self.events.append(event)
+        if self._output is not None:
+            self._output.append(event)
+        return [event]
+
+    def _emit_assistant_snapshot(
+        self, event_type: str, data: dict[str, Any], message_id: str,
+    ) -> list[dict[str, Any]]:
+        """Emit a live assistant update without retaining every cumulative copy."""
+
+        if self._sealed:
+            return []
+        event = self._next_event(event_type, data)
+        slot = self._assistant_slots.get(message_id)
+        if event_type == "item.completed":
+            self.events.append(event)
+            if slot is not None:
+                self._assistant_slots.pop(message_id, None)
+        elif event_type == "item.created":
+            self.events.append(event)
+            self._assistant_slots.pop(message_id, None)
+        elif slot is not None:
+            self.events[slot] = event
+        else:
+            self.events.append(event)
+            self._assistant_slots[message_id] = len(self.events) - 1
+        if self._output is not None:
+            self._output.append(event)
+        return [event]
+
+    def _next_event(self, event_type: str, data: dict[str, Any]) -> dict[str, Any]:
         self._sequence += 1
-        event = {
+        return {
             "schemaVersion": self.schema_version,
             "sequence": self._sequence,
             "type": event_type,
@@ -298,8 +343,6 @@ class TurnProjection:
             "createdAt": utc_now(),
             "data": data,
         }
-        self.events.append(event)
-        return [event]
 
     # -- runtime event handlers ------------------------------------------
 
@@ -436,7 +479,11 @@ class TurnProjection:
         state[key] = str(state.get(key) or "") + text
         fields = self._assistant_fields(message_id, state, data)
         fields["status"] = "in_progress"
-        self._emit("item.updated" if state.get("created") else "item.created", fields)
+        self._emit_assistant_snapshot(
+            "item.updated" if state.get("created") else "item.created",
+            fields,
+            message_id,
+        )
         state["created"] = True
 
     def _on_assistant_message(
@@ -457,13 +504,13 @@ class TurnProjection:
         fields = self._assistant_fields(message_id, state, data)
         fields["status"] = "in_progress"
         if not state.get("created"):
-            self._emit("item.created", fields)
+            self._emit_assistant_snapshot("item.created", fields, message_id)
             state["created"] = True
         else:
-            self._emit("item.updated", fields)
+            self._emit_assistant_snapshot("item.updated", fields, message_id)
         terminal = dict(fields)
         terminal["status"] = "cancelled" if data.get("interrupted") else "completed"
-        self._emit("item.completed", terminal)
+        self._emit_assistant_snapshot("item.completed", terminal, message_id)
         state["completed"] = True
 
     # -- tool items -------------------------------------------------------

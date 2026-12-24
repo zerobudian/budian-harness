@@ -136,6 +136,8 @@
 <script>
   (() => {
     const BACKEND = 'http://127.0.0.1:8787';
+    const HEALTH_PATH = '/api/health';
+    const DESKTOP_VERIFY_PATH = '/api/desktop/verify';
     const PROBE_TIMEOUT_MS = 2500;
     const started = Date.now();
     const note = document.getElementById('note');
@@ -147,6 +149,10 @@
     let welcomeIndex = 0;
     let welcomeCurrent = '';
     let welcomeStopped = false;
+    let authToken = null;
+    let authTokenKnown = false;
+    let bridgePresent = false;
+    let authRejected = false;
     const WELCOME_LINES = [
       '请坐和放宽，本鱼正在为您准备 budian harness。',
       '有朋自远方来，不亦乐乎。',
@@ -239,7 +245,169 @@
       note.textContent = text;
     }
 
-    async function probe() {
+    // Tauri 2 always injects __TAURI_INTERNALS__ (withGlobalTauri stays off);
+    // the legacy __TAURI__.core bridge is only a fallback. Plain browsers and
+    // the Node contract test have neither and take the dev health fallback.
+    function tauriInvoke() {
+      try {
+        if (typeof window === 'undefined') return null;
+        const internals = window.__TAURI_INTERNALS__;
+        if (internals && typeof internals.invoke === 'function') {
+          return function (cmd) { return internals.invoke(cmd); };
+        }
+        const legacy = window.__TAURI__ && window.__TAURI__.core;
+        if (legacy && typeof legacy.invoke === 'function') {
+          return function (cmd) { return legacy.invoke(cmd); };
+        }
+      } catch (_) { /* no Tauri bridge */ }
+      return null;
+    }
+
+    // The per-launch token is only for our own sidecar. With a bundled sidecar
+    // it must exist; a missing/failed command never downgrades to plain health.
+    async function readAuthToken() {
+      if (authTokenKnown) return authToken;
+      const invoke = tauriInvoke();
+      if (!invoke) return null;
+      bridgePresent = true;
+      try {
+        const value = await invoke('desktop_auth_token');
+        if (typeof value === 'string' && value) {
+          authToken = value;
+          authTokenKnown = true;
+        } else if (value === null || value === undefined) {
+          // No bundled sidecar (dev / backend-first): plain health fallback.
+          authToken = null;
+          authTokenKnown = true;
+        }
+        // Any other shape is an unavailable command: leave known=false and
+        // retry rather than downgrading to the unauthenticated health probe.
+      } catch (_) { /* command unavailable: retry instead of assuming dev */ }
+      return authToken;
+    }
+
+    function randomNonce() {
+      const bytes = new Uint8Array(16);
+      let filled = false;
+      try {
+        if (typeof crypto !== 'undefined' && crypto.getRandomValues) {
+          crypto.getRandomValues(bytes);
+          filled = true;
+        }
+      } catch (_) { /* fall through to Math.random */ }
+      if (!filled) {
+        for (let i = 0; i < bytes.length; i += 1) {
+          bytes[i] = Math.floor(Math.random() * 256);
+        }
+      }
+      let out = '';
+      for (let i = 0; i < bytes.length; i += 1) {
+        const hex = bytes[i].toString(16);
+        out += hex.length === 1 ? '0' + hex : hex;
+      }
+      return out;
+    }
+
+    // SHA-256 of a JS string encoded as UTF-8, lowercase hex. Kept inline
+    // (no crypto.subtle dependency) so older WebViews work on a tauri:// page.
+    function sha256Hex(input) {
+      const K = [
+        0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
+        0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
+        0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da,
+        0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7, 0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967,
+        0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85,
+        0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070,
+        0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
+        0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2,
+      ];
+      function rotr(x, n) { return (x >>> n) | (x << (32 - n)); }
+      const bytes = [];
+      for (let i = 0; i < input.length; i += 1) {
+        let code = input.charCodeAt(i);
+        if (code >= 0xd800 && code <= 0xdbff && i + 1 < input.length) {
+          const next = input.charCodeAt(i + 1);
+          if (next >= 0xdc00 && next <= 0xdfff) {
+            code = 0x10000 + ((code - 0xd800) << 10) + (next - 0xdc00);
+            i += 1;
+          }
+        }
+        if (code < 0x80) {
+          bytes.push(code);
+        } else if (code < 0x800) {
+          bytes.push(0xc0 | (code >> 6), 0x80 | (code & 63));
+        } else if (code < 0x10000) {
+          bytes.push(0xe0 | (code >> 12), 0x80 | ((code >> 6) & 63), 0x80 | (code & 63));
+        } else {
+          bytes.push(
+            0xf0 | (code >> 18),
+            0x80 | ((code >> 12) & 63),
+            0x80 | ((code >> 6) & 63),
+            0x80 | (code & 63)
+          );
+        }
+      }
+      const bitLen = bytes.length * 8;
+      bytes.push(0x80);
+      while (bytes.length % 64 !== 56) bytes.push(0);
+      const high = Math.floor(bitLen / 0x100000000);
+      const low = bitLen >>> 0;
+      bytes.push(
+        (high >>> 24) & 255, (high >>> 16) & 255, (high >>> 8) & 255, high & 255,
+        (low >>> 24) & 255, (low >>> 16) & 255, (low >>> 8) & 255, low & 255
+      );
+      const H = [
+        0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a,
+        0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19,
+      ];
+      const w = new Array(64);
+      for (let off = 0; off < bytes.length; off += 64) {
+        for (let i = 0; i < 16; i += 1) {
+          w[i] = (
+            (bytes[off + i * 4] << 24)
+            | (bytes[off + i * 4 + 1] << 16)
+            | (bytes[off + i * 4 + 2] << 8)
+            | bytes[off + i * 4 + 3]
+          ) >>> 0;
+        }
+        for (let i = 16; i < 64; i += 1) {
+          const s0 = (rotr(w[i - 15], 7) ^ rotr(w[i - 15], 18) ^ (w[i - 15] >>> 3)) >>> 0;
+          const s1 = (rotr(w[i - 2], 17) ^ rotr(w[i - 2], 19) ^ (w[i - 2] >>> 10)) >>> 0;
+          w[i] = (w[i - 16] + s0 + w[i - 7] + s1) >>> 0;
+        }
+        let a = H[0], b = H[1], c = H[2], d = H[3];
+        let e = H[4], f = H[5], g = H[6], h = H[7];
+        for (let i = 0; i < 64; i += 1) {
+          const S1 = (rotr(e, 6) ^ rotr(e, 11) ^ rotr(e, 25)) >>> 0;
+          const ch = ((e & f) ^ (~e & g)) >>> 0;
+          const t1 = (h + S1 + ch + K[i] + w[i]) >>> 0;
+          const S0 = (rotr(a, 2) ^ rotr(a, 13) ^ rotr(a, 22)) >>> 0;
+          const maj = ((a & b) ^ (a & c) ^ (b & c)) >>> 0;
+          const t2 = (S0 + maj) >>> 0;
+          h = g; g = f; f = e; e = (d + t1) >>> 0;
+          d = c; c = b; b = a; a = (t1 + t2) >>> 0;
+        }
+        H[0] = (H[0] + a) >>> 0; H[1] = (H[1] + b) >>> 0;
+        H[2] = (H[2] + c) >>> 0; H[3] = (H[3] + d) >>> 0;
+        H[4] = (H[4] + e) >>> 0; H[5] = (H[5] + f) >>> 0;
+        H[6] = (H[6] + g) >>> 0; H[7] = (H[7] + h) >>> 0;
+      }
+      let out = '';
+      for (let i = 0; i < 8; i += 1) {
+        const hex = H[i].toString(16);
+        out += '00000000'.slice(hex.length) + hex;
+      }
+      return out;
+    }
+
+    function sameHex(a, b) {
+      if (typeof a !== 'string' || typeof b !== 'string' || a.length !== b.length) return false;
+      let diff = 0;
+      for (let i = 0; i < a.length; i += 1) diff |= a.charCodeAt(i) ^ b.charCodeAt(i);
+      return diff === 0;
+    }
+
+    async function request(url, options) {
       let controller = null;
       try {
         if (typeof AbortController === 'function') controller = new AbortController();
@@ -250,29 +418,84 @@
           if (controller) {
             try { controller.abort(); } catch (_) {}
           }
-          reject(new Error('health probe timed out'));
+          reject(new Error('probe timed out'));
         }, PROBE_TIMEOUT_MS);
       });
+      const opts = Object.assign({ cache: 'no-store' }, options || {});
+      if (controller) opts.signal = controller.signal;
       try {
-        const options = { cache: 'no-store' };
-        if (controller) options.signal = controller.signal;
-        const res = await Promise.race([fetch(BACKEND + '/api/health', options), timeout]);
-        if (res.ok) {
-          // 在桌面窗口内进入本地 Web UI；外部页面由 external-links.js 交给系统浏览器。
-          stopWelcome();
-          location.replace(BACKEND + '/');
-          return;
-        }
-      } catch (_) { /* backend not up yet or health probe timed out */ }
-      finally {
+        return await Promise.race([fetch(url, opts), timeout]);
+      } finally {
         if (timeoutId !== null && typeof clearTimeout === 'function') clearTimeout(timeoutId);
+      }
+    }
+
+    // Challenge-response: the sidecar proves it knows our per-launch token by
+    // returning SHA256(token + ":" + nonce). The token itself never leaves the
+    // desktop process; a local listener that merely owns 8787 cannot answer.
+    async function verifyBackend(token) {
+      const nonce = randomNonce();
+      let res;
+      try {
+        res = await request(
+          BACKEND + DESKTOP_VERIFY_PATH + '?nonce=' + encodeURIComponent(nonce)
+        );
+      } catch (_) {
+        return 'unreachable';
+      }
+      if (!res || res.status !== 200) return 'rejected';
+      let data = null;
+      try { data = await res.json(); } catch (_) { data = null; }
+      const proof = data && typeof data.proof === 'string' ? data.proof.toLowerCase() : '';
+      if (sameHex(proof, sha256Hex(token + ':' + nonce))) return 'verified';
+      return 'rejected';
+    }
+
+    // Dev / backend-first fallback: no bundled sidecar (command returned None).
+    async function probeHealth() {
+      try {
+        const res = await request(BACKEND + HEALTH_PATH);
+        return Boolean(res && res.ok);
+      } catch (_) {
+        return false;
+      }
+    }
+
+    async function probe() {
+      const token = await readAuthToken();
+      let ok = false;
+      if (token) {
+        const outcome = await verifyBackend(token);
+        if (outcome === 'verified') {
+          ok = true;
+        } else if (outcome === 'rejected') {
+          authRejected = true;
+        }
+        // Never fall back to the plain health probe while a token exists.
+      } else if (bridgePresent && !authTokenKnown) {
+        // Tauri bridge exists but the token command failed: retry, do not
+        // downgrade to unauthenticated health probing.
+      } else {
+        ok = await probeHealth();
+      }
+      if (ok) {
+        // 在桌面窗口内进入本地 Web UI；外部页面由 external-links.js 交给系统浏览器。
+        stopWelcome();
+        location.replace(BACKEND + '/');
+        return;
       }
       const waited = Date.now() - started;
       if (waited >= 4500) {
-        setNote('正在启动本地后台服务，首次启动约需 1 分钟，请稍候…', 'waiting');
+        if (token && authRejected) {
+          setNote('本地后台身份校验未通过：8787 端口可能被其他程序占用。请关闭占用该端口的程序后重试。', 'verify-failed');
+        } else if (token) {
+          setNote('正在验证本地后台服务的身份，请稍候…', 'verifying');
+        } else {
+          setNote('正在启动本地后台服务，首次启动约需 1 分钟，请稍候…', 'waiting');
+        }
       }
       if (waited >= 90000) {
-        setNote('后台服务仍未就绪。可在 budian-harness 仓库目录运行 ./start.sh real 手动启动后重试。', 'timeout');
+        setNote('后台服务仍未就绪或身份校验未通过。可在 budian-harness 仓库目录运行 ./start.sh real 手动启动后重试。', 'timeout');
       }
       setTimeout(probe, 600);
     }

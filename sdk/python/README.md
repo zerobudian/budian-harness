@@ -49,7 +49,10 @@ so embedded newlines are safe and stdin is not used by the SDK.
 - `Client.cancel(thread=None)` — cancel one thread or all running threads
 - `Thread.run(prompt, check=True) -> RunResult`
 - `Thread.stream(prompt)` — yields public events; stops after `exec.completed`
-- `Thread.cancel()` — sends SIGINT to the running exec process
+- `Thread.cancel()` — asks the running exec process to cancel: sends SIGINT on
+  POSIX; on Windows it terminates the process. When a requested cancel ends
+  the process without a terminal event, the SDK reports `status="cancelled"`,
+  `exit_code=130` and error code `cancelled` consistently on every platform.
 - `Thread.resume(cwd=None, ...)` — new Thread for the same session
 - `RunResult`: `events`, `exit_code`, `session_id`, `turn_id`, `status`,
   `terminal`, `stderr`, `ok`, `error`, `retryable`, `assistant_text`
@@ -72,7 +75,7 @@ event types, malformed stdout lines, wrong `schemaVersion`, and events after
 | 4 | run failure |
 | 5 | timeout |
 | 6 | limit exceeded (`max_tool_steps` / `tool_loop` / `output_limit`) |
-| 130 | cancelled (SIGINT) |
+| 130 | cancelled (SIGINT; synthesized by the SDK on Windows) |
 
 ## Approval and questions
 

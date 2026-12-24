@@ -3,14 +3,96 @@
 import { createRequire } from 'node:module';
 import { createServer } from 'node:http';
 import { readFile } from 'node:fs/promises';
+import { existsSync, readdirSync } from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import assert from 'node:assert/strict';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
-const require = createRequire(path.join(process.env.PLAYWRIGHT_HOME || '/root/.dsh/profiles/web', 'noop.js'));
-const { chromium } = require('playwright');
-const chrome = process.env.BUDIAN_E2E_CHROME || '/root/.cache/ms-playwright/chromium-1155/chrome-linux/chrome';
+
+function loadPlaywright() {
+  const candidates = [];
+  const seen = new Set();
+  const addDir = (dir) => {
+    if (!dir) return;
+    const resolved = path.resolve(dir);
+    if (seen.has(resolved)) return;
+    seen.add(resolved);
+    candidates.push(createRequire(path.join(resolved, 'noop.js')));
+  };
+  addDir(process.env.PLAYWRIGHT_MODULES);
+  addDir(process.env.PLAYWRIGHT_HOME);
+  const self = fileURLToPath(import.meta.url);
+  if (!seen.has(self)) {
+    seen.add(self);
+    candidates.push(createRequire(import.meta.url));
+  }
+  addDir('/root/.dsh/profiles/web');
+  const errors = [];
+  for (const req of candidates) {
+    try {
+      return req('playwright');
+    } catch (error) {
+      errors.push(String(error.message || error).split('\n')[0]);
+    }
+  }
+  throw new Error(
+    '无法加载 playwright 模块；请设置 PLAYWRIGHT_HOME（包含 node_modules/playwright 的目录）或 PLAYWRIGHT_MODULES，或在本机/仓库安装 playwright。' +
+    (errors.length ? ` 尝试记录：${errors.join(' | ')}` : '')
+  );
+}
+
+function resolveChromium(playwright) {
+  const candidates = [];
+  if (process.env.BUDIAN_E2E_CHROME) candidates.push(process.env.BUDIAN_E2E_CHROME);
+  try {
+    const bundled = playwright?.chromium?.executablePath?.();
+    if (bundled) candidates.push(bundled);
+  } catch { /* ignore */ }
+  const cacheRoots = [process.env.PLAYWRIGHT_BROWSERS_PATH, path.join(os.homedir(), '.cache', 'ms-playwright')].filter(Boolean);
+  for (const cacheRoot of [...new Set(cacheRoots)]) {
+    let entries = [];
+    try { entries = readdirSync(cacheRoot); } catch { continue; }
+    entries.sort((a, b) => {
+      const na = Number((a.match(/(\d+)$/) || [])[1] || 0);
+      const nb = Number((b.match(/(\d+)$/) || [])[1] || 0);
+      return nb - na;
+    });
+    for (const entry of entries) {
+      if (/^chromium-\d+$/.test(entry)) {
+        candidates.push(path.join(cacheRoot, entry, 'chrome-linux', 'chrome'));
+        candidates.push(path.join(cacheRoot, entry, 'chrome-linux64', 'chrome'));
+      } else if (/^chromium_headless_shell-\d+$/.test(entry)) {
+        candidates.push(path.join(cacheRoot, entry, 'chrome-linux', 'headless_shell'));
+        candidates.push(path.join(cacheRoot, entry, 'chrome-linux', 'chrome-headless-shell'));
+        candidates.push(path.join(cacheRoot, entry, 'chrome-headless-shell-linux64', 'chrome-headless-shell'));
+      }
+    }
+  }
+  candidates.push('/root/.cache/ms-playwright/chromium-1155/chrome-linux/chrome');
+  const tried = [];
+  for (const candidate of candidates) {
+    if (!candidate || tried.includes(candidate)) continue;
+    tried.push(candidate);
+    try { if (existsSync(candidate)) return candidate; } catch { /* ignore */ }
+  }
+  throw new Error(
+    '找不到 Chromium 可执行文件；请设置 BUDIAN_E2E_CHROME，或确认 Playwright 浏览器已安装（PLAYWRIGHT_BROWSERS_PATH / ~/.cache/ms-playwright）。已尝试：' +
+    tried.join(', ')
+  );
+}
+
+let chromium;
+let chrome;
+try {
+  const playwright = loadPlaywright();
+  chromium = playwright.chromium;
+  chrome = resolveChromium(playwright);
+} catch (error) {
+  console.error(`FATAL: ${error.message}`);
+  process.exit(2);
+}
 const mime = { '.html':'text/html', '.js':'text/javascript', '.css':'text/css', '.svg':'image/svg+xml' };
 const requests = [];
 let queued = [{ id:'queued-1', text:'A queued message', status:'queued' }];
@@ -49,6 +131,31 @@ const server = createServer(async (req, res) => {
 });
 server.on('upgrade', (_req, socket) => socket.destroy());
 let browser;
+let cleanupPromise = null;
+async function cleanup() {
+  if (cleanupPromise) return cleanupPromise;
+  cleanupPromise = (async () => {
+    if (browser) {
+      const active = browser;
+      browser = null;
+      await active.close().catch(() => {});
+    }
+    await new Promise((resolve) => server.close(() => resolve()));
+  })();
+  return cleanupPromise;
+}
+const onSignal = (signalName) => {
+  const exitCode = signalName === 'SIGINT' ? 130 : 143;
+  const force = setTimeout(() => process.exit(exitCode), 6000);
+  cleanup().finally(() => {
+    clearTimeout(force);
+    process.exit(exitCode);
+  });
+};
+const onSigint = () => onSignal('SIGINT');
+const onSigterm = () => onSignal('SIGTERM');
+process.once('SIGINT', onSigint);
+process.once('SIGTERM', onSigterm);
 try {
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
   const base = `http://127.0.0.1:${server.address().port}`;
@@ -118,4 +225,8 @@ try {
     await page.close();
   }
 } catch (error) { console.error(error); process.exitCode = 1; }
-finally { if (browser) await browser.close(); await new Promise(resolve => server.close(resolve)); }
+finally {
+  process.off('SIGINT', onSigint);
+  process.off('SIGTERM', onSigterm);
+  await cleanup();
+}

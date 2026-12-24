@@ -27,6 +27,7 @@ COMMANDS = [
     "xiaolan_reset_position",
     "xiaolan_position",
     "xiaolan_drag_start",
+    "desktop_auth_token",
 ]
 
 ALLOW_PERMISSIONS = [f"allow-{command.replace('_', '-')}" for command in COMMANDS]

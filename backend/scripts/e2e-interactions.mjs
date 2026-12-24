@@ -8,22 +8,93 @@
  *   e) 快速索引悬停预览
  *   f) 子代理列表 → 单击进入子代理详情
  *
- * 依赖 mock 后端 http://127.0.0.1:8787；Playwright Chromium。
+ * 依赖 mock 后端 http://127.0.0.1:8787；Playwright Chromium 自动解析
+ * （PLAYWRIGHT_HOME / PLAYWRIGHT_MODULES / BUDIAN_E2E_CHROME 可覆盖）。
  * 用法：node backend/scripts/e2e-interactions.mjs
+ * 异常/信号退出会关闭 Chromium 并写出已有证据。
  */
 import { createRequire } from 'node:module';
-import { mkdirSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
-const require = createRequire(path.join(process.env.PLAYWRIGHT_HOME || '/root/.dsh/profiles/web', 'noop.js'));
-const { chromium } = require('playwright');
+
+function loadPlaywright() {
+  const candidates = [];
+  const seen = new Set();
+  const addDir = (dir) => {
+    if (!dir) return;
+    const resolved = path.resolve(dir);
+    if (seen.has(resolved)) return;
+    seen.add(resolved);
+    candidates.push(createRequire(path.join(resolved, 'noop.js')));
+  };
+  addDir(process.env.PLAYWRIGHT_MODULES);
+  addDir(process.env.PLAYWRIGHT_HOME);
+  const self = fileURLToPath(import.meta.url);
+  if (!seen.has(self)) {
+    seen.add(self);
+    candidates.push(createRequire(import.meta.url));
+  }
+  addDir('/root/.dsh/profiles/web');
+  const errors = [];
+  for (const req of candidates) {
+    try {
+      return req('playwright');
+    } catch (error) {
+      errors.push(String(error.message || error).split('\n')[0]);
+    }
+  }
+  throw new Error(
+    '无法加载 playwright 模块；请设置 PLAYWRIGHT_HOME（包含 node_modules/playwright 的目录）或 PLAYWRIGHT_MODULES，或在本机/仓库安装 playwright。' +
+    (errors.length ? ` 尝试记录：${errors.join(' | ')}` : '')
+  );
+}
+
+function resolveChromium(playwright) {
+  const candidates = [];
+  if (process.env.BUDIAN_E2E_CHROME) candidates.push(process.env.BUDIAN_E2E_CHROME);
+  try {
+    const bundled = playwright?.chromium?.executablePath?.();
+    if (bundled) candidates.push(bundled);
+  } catch { /* ignore */ }
+  const cacheRoots = [process.env.PLAYWRIGHT_BROWSERS_PATH, path.join(os.homedir(), '.cache', 'ms-playwright')].filter(Boolean);
+  for (const cacheRoot of [...new Set(cacheRoots)]) {
+    let entries = [];
+    try { entries = readdirSync(cacheRoot); } catch { continue; }
+    entries.sort((a, b) => {
+      const na = Number((a.match(/(\d+)$/) || [])[1] || 0);
+      const nb = Number((b.match(/(\d+)$/) || [])[1] || 0);
+      return nb - na;
+    });
+    for (const entry of entries) {
+      if (/^chromium-\d+$/.test(entry)) {
+        candidates.push(path.join(cacheRoot, entry, 'chrome-linux', 'chrome'));
+        candidates.push(path.join(cacheRoot, entry, 'chrome-linux64', 'chrome'));
+      } else if (/^chromium_headless_shell-\d+$/.test(entry)) {
+        candidates.push(path.join(cacheRoot, entry, 'chrome-linux', 'headless_shell'));
+        candidates.push(path.join(cacheRoot, entry, 'chrome-linux', 'chrome-headless-shell'));
+        candidates.push(path.join(cacheRoot, entry, 'chrome-headless-shell-linux64', 'chrome-headless-shell'));
+      }
+    }
+  }
+  candidates.push('/root/.cache/ms-playwright/chromium-1155/chrome-linux/chrome');
+  const tried = [];
+  for (const candidate of candidates) {
+    if (!candidate || tried.includes(candidate)) continue;
+    tried.push(candidate);
+    try { if (existsSync(candidate)) return candidate; } catch { /* ignore */ }
+  }
+  throw new Error(
+    '找不到 Chromium 可执行文件；请设置 BUDIAN_E2E_CHROME，或确认 Playwright 浏览器已安装（PLAYWRIGHT_BROWSERS_PATH / ~/.cache/ms-playwright）。已尝试：' +
+    tried.join(', ')
+  );
+}
 
 const BASE = (process.env.BUDIAN_E2E_URL || 'http://127.0.0.1:8787').replace(/\/+$/, '');
 const EVIDENCE = process.env.BUDIAN_E2E_EVIDENCE || path.join(os.tmpdir(), 'budian-e2e-evidence');
-const CHROME = process.env.BUDIAN_E2E_CHROME || '/root/.cache/ms-playwright/chromium-1155/chrome-linux/chrome';
 
 const checks = [];
 function check(name, ok, detail = '') {
@@ -33,17 +104,69 @@ function check(name, ok, detail = '') {
 
 async function main() {
   mkdirSync(EVIDENCE, { recursive: true });
-  const browser = await chromium.launch({ executablePath: CHROME, args: ['--no-sandbox', '--disable-dev-shm-usage'] });
-  const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
-  await page.addInitScript(() => { try { localStorage.setItem('budian-onboarded', 'true'); } catch (e) {} });
+  const playwright = loadPlaywright();
+  const chromium = playwright.chromium;
+  const chromePath = resolveChromium(playwright);
   const errors = [];
-  page.on('pageerror', (e) => errors.push('pageerror: ' + e.message));
-  page.on('console', (m) => { if (m.type() === 'error') errors.push('console: ' + m.text()); });
-  await page.goto(BASE + '/', { waitUntil: 'networkidle' });
-  await page.waitForTimeout(1800);
-  check('后端 mock 可达', true, BASE);
+  let browser = null;
+  let fatal = null;
+  let cleanupPromise = null;
+  const flushResult = () => {
+    try {
+      mkdirSync(EVIDENCE, { recursive: true });
+      writeFileSync(
+        path.join(EVIDENCE, '23-e2e-interactions-result.json'),
+        JSON.stringify({ checks, errors, fatal: fatal ? String(fatal.stack || fatal.message || fatal) : null }, null, 2),
+      );
+    } catch {
+      /* best-effort evidence */
+    }
+  };
+  const cleanup = () => {
+    if (cleanupPromise) return cleanupPromise;
+    cleanupPromise = (async () => {
+      if (browser) {
+        const active = browser;
+        browser = null;
+        await active.close().catch(() => {});
+      }
+      flushResult();
+    })();
+    return cleanupPromise;
+  };
+  const onSignal = (signalName) => {
+    const exitCode = signalName === 'SIGINT' ? 130 : 143;
+    const force = setTimeout(() => process.exit(exitCode), 6000);
+    cleanup().finally(() => {
+      clearTimeout(force);
+      process.exit(exitCode);
+    });
+  };
+  const onSigint = () => onSignal('SIGINT');
+  const onSigterm = () => onSignal('SIGTERM');
+  process.once('SIGINT', onSigint);
+  process.once('SIGTERM', onSigterm);
 
-  // ---------- a) 右栏开合 + 拖动限位 ----------
+  try {
+    browser = await chromium.launch({ executablePath: chromePath, args: ['--no-sandbox', '--disable-dev-shm-usage'] });
+    const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
+    await page.addInitScript(() => { try { localStorage.setItem('budian-onboarded', 'true'); } catch (e) {} });
+    page.on('pageerror', (e) => errors.push('pageerror: ' + e.message));
+    page.on('console', (m) => { if (m.type() === 'error') errors.push('console: ' + m.text()); });
+    await page.goto(BASE + '/', { waitUntil: 'networkidle' });
+    await page.waitForTimeout(1800);
+    let health = { ok: false, status: 0, body: null };
+    try {
+      const response = await fetch(BASE + '/api/health', { signal: AbortSignal.timeout(5000) });
+      let body = null;
+      try { body = await response.json(); } catch { /* non-json */ }
+      health = { ok: response.ok, status: response.status, body };
+    } catch (error) {
+      health.error = error.message;
+    }
+    check('后端 mock 可达', health.ok && health.body?.ok === true, `${BASE} status=${health.status}`);
+
+    // ---------- a) 右栏开合 + 拖动限位 ----------
   await page.evaluate(() => window.openInspector('task'));
   await page.waitForTimeout(300);
   check('右栏可打开', !(await page.evaluate(() => document.getElementById('app').classList.contains('hide-right'))));
@@ -241,12 +364,21 @@ async function main() {
     await page.screenshot({ path: path.join(EVIDENCE, '23-agent-detail.png') });
   }
 
-  check('全程无 console/page error', errors.length === 0, errors.slice(0, 3).join(' | '));
-  writeFileSync(path.join(EVIDENCE, '23-e2e-interactions-result.json'), JSON.stringify({ checks, errors }, null, 2));
-  await browser.close();
+    check('全程无 console/page error', errors.length === 0, errors.slice(0, 3).join(' | '));
+  } catch (error) {
+    fatal = error;
+    console.error('FATAL', error);
+    process.exitCode = 2;
+  } finally {
+    process.off('SIGINT', onSigint);
+    process.off('SIGTERM', onSigterm);
+    await cleanup();
+  }
+
+  if (fatal) return;
   const failed = checks.filter((c) => !c.ok).length;
   console.log(`\nassertions: ${checks.length - failed}/${checks.length}`);
-  process.exit(failed ? 1 : 0);
+  process.exitCode = failed ? 1 : 0;
 }
 
-main().catch((err) => { console.error('FATAL', err); process.exit(2); });
+main().catch((err) => { console.error('FATAL', err); process.exitCode = 2; });

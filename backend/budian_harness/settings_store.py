@@ -8,6 +8,7 @@ in production, or :class:`MemorySecretStore` in tests.
 from __future__ import annotations
 
 import copy
+import inspect
 import json
 import os
 import re
@@ -102,11 +103,322 @@ class MemorySecretStore:
         return len(self._values)
 
 
-KeychainRunner = Callable[[list[str]], subprocess.CompletedProcess]
+KeychainRunner = Callable[..., subprocess.CompletedProcess]
 
 
-def _run_security(argv: list[str]) -> subprocess.CompletedProcess:
-    return subprocess.run(argv, capture_output=True, text=True, check=False)
+def _security_quote(value: str) -> str:
+    return "'" + value.replace("'", "'\\''") + "'"
+
+
+class _InteractiveSecurityBackend:
+    """Subprocess seam used by tests/injected runners.
+
+    Secrets are sent through ``security -i`` stdin (never argv).  Production on
+    macOS uses :class:`_SecurityFrameworkBackend` instead.
+    """
+
+    def __init__(self, runner: KeychainRunner, service: str) -> None:
+        self._runner = runner
+        self.service = service
+        try:
+            parameters = list(inspect.signature(runner).parameters.values())
+        except (TypeError, ValueError):
+            parameters = []
+        positional = sum(
+            parameter.kind
+            in (
+                inspect.Parameter.POSITIONAL_ONLY,
+                inspect.Parameter.POSITIONAL_OR_KEYWORD,
+            )
+            for parameter in parameters
+        )
+        self._accepts_stdin = positional >= 2 or any(
+            parameter.kind is inspect.Parameter.VAR_POSITIONAL
+            for parameter in parameters
+        )
+
+    def _run(
+        self, argv: list[str], stdin_text: str | None = None
+    ) -> subprocess.CompletedProcess:
+        try:
+            if stdin_text is None:
+                return self._runner(argv)
+            if self._accepts_stdin:
+                return self._runner(argv, stdin_text)
+            # Legacy one-argument runner: feed `security -i` through stdin via a
+            # private temporary file instead of putting the secret in argv.
+            fd, command_path = tempfile.mkstemp(
+                prefix="budian-keychain-", suffix=".cmd"
+            )
+            try:
+                with os.fdopen(fd, "w", encoding="utf-8") as handle:
+                    handle.write(stdin_text)
+                    handle.flush()
+                    os.fsync(handle.fileno())
+                os.chmod(command_path, 0o600)
+                return self._runner(
+                    ["/bin/sh", "-c", 'exec security -i < "$1"', "sh", command_path]
+                )
+            finally:
+                try:
+                    os.unlink(command_path)
+                except OSError:
+                    pass
+        except TypeError as exc:
+            raise SettingsError(
+                "Keychain runner must accept (argv, stdin_text) for secret input"
+            ) from exc
+
+    def set(self, ref: str, value: str) -> None:
+        if any(char in value for char in "\r\n\x00"):
+            raise SettingsError("Keychain secret must not contain newlines or NUL")
+        command = (
+            "add-generic-password -U -s "
+            + _security_quote(self.service)
+            + " -a "
+            + _security_quote(ref)
+            + " -w "
+            + _security_quote(value)
+            + "\n"
+        )
+        result = self._run(["security", "-i"], command)
+        if result.returncode != 0:
+            raise SettingsError(
+                f"Could not store secret {ref!r} in Keychain "
+                f"(security exit {result.returncode})"
+            )
+
+    def get(self, ref: str) -> str | None:
+        result = self._run(
+            ["security", "find-generic-password", "-s", self.service, "-a", ref, "-w"]
+        )
+        if result.returncode != 0:
+            return None
+        output = result.stdout or ""
+        return output[:-1] if output.endswith("\n") else output
+
+    def delete(self, ref: str) -> None:
+        result = self._run(
+            ["security", "delete-generic-password", "-s", self.service, "-a", ref]
+        )
+        # 44 is errSecItemNotFound: deleting an absent secret is a no-op.
+        if result.returncode not in (0, 44):
+            raise SettingsError(
+                f"Could not delete secret {ref!r} from Keychain "
+                f"(security exit {result.returncode})"
+            )
+
+
+class _SecurityFrameworkBackend:
+    """macOS Keychain access via Security.framework (no process argv at all)."""
+
+    _ERR_SEC_SUCCESS = 0
+    _ERR_SEC_DUPLICATE_ITEM = -25299
+    _ERR_SEC_ITEM_NOT_FOUND = -25300
+    _ENCODING_UTF8 = 0x08000100
+
+    def __init__(self, service: str) -> None:
+        import ctypes
+        from ctypes import c_char_p, c_int32, c_long, c_ubyte, c_uint32, c_void_p, POINTER
+
+        self._ctypes = ctypes
+        self._c_void_p = c_void_p
+        self._service = service
+        cf = ctypes.CDLL(
+            "/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation"
+        )
+        sec = ctypes.CDLL(
+            "/System/Library/Frameworks/Security.framework/Security"
+        )
+        self._cf = cf
+        self._sec = sec
+        cf.CFStringCreateWithCString.argtypes = [c_void_p, c_char_p, c_uint32]
+        cf.CFStringCreateWithCString.restype = c_void_p
+        cf.CFDataCreate.argtypes = [c_void_p, c_char_p, c_long]
+        cf.CFDataCreate.restype = c_void_p
+        cf.CFDataGetLength.argtypes = [c_void_p]
+        cf.CFDataGetLength.restype = c_long
+        cf.CFDataGetBytePtr.argtypes = [c_void_p]
+        cf.CFDataGetBytePtr.restype = POINTER(c_ubyte)
+        cf.CFDictionaryCreate.argtypes = [
+            c_void_p,
+            POINTER(c_void_p),
+            POINTER(c_void_p),
+            c_long,
+            c_void_p,
+            c_void_p,
+        ]
+        cf.CFDictionaryCreate.restype = c_void_p
+        cf.CFRelease.argtypes = [c_void_p]
+        cf.CFRelease.restype = None
+        sec.SecItemAdd.argtypes = [c_void_p, POINTER(c_void_p)]
+        sec.SecItemAdd.restype = c_int32
+        sec.SecItemUpdate.argtypes = [c_void_p, c_void_p]
+        sec.SecItemUpdate.restype = c_int32
+        sec.SecItemCopyMatching.argtypes = [c_void_p, POINTER(c_void_p)]
+        sec.SecItemCopyMatching.restype = c_int32
+        sec.SecItemDelete.argtypes = [c_void_p]
+        sec.SecItemDelete.restype = c_int32
+        try:
+            self._key_callbacks = ctypes.addressof(
+                (ctypes.c_byte * 1).in_dll(cf, "kCFTypeDictionaryKeyCallBacks")
+            )
+            self._value_callbacks = ctypes.addressof(
+                (ctypes.c_byte * 1).in_dll(cf, "kCFTypeDictionaryValueCallBacks")
+            )
+        except ValueError:
+            self._key_callbacks = None
+            self._value_callbacks = None
+        # Security exports its CFString constants as pointer-sized globals.
+        self._k_cf_boolean_true = c_void_p.in_dll(cf, "kCFBooleanTrue").value
+        self._k_class = self._cfstr("class")
+        self._k_service = self._cfstr("svce")
+        self._k_account = self._cfstr("acct")
+        self._k_value_data = self._cfstr("v_Data")
+        self._k_return_data = self._cfstr("r_Data")
+        self._k_match_limit = self._cfstr("m_Limit")
+        self._v_generic_password = self._cfstr("genp")
+        self._v_match_limit_one = self._cfstr("m_LimitOne")
+        self._v_service = self._cfstr(service)
+
+    def _cfstr(self, value: str) -> int:
+        raw = value.encode("utf-8")
+        result = self._cf.CFStringCreateWithCString(
+            None, raw, self._ENCODING_UTF8
+        )
+        if not result:
+            raise SettingsError("Could not allocate Keychain query string")
+        return result
+
+    def _cfdata(self, value: str) -> tuple[int, bytes]:
+        raw = value.encode("utf-8")
+        result = self._cf.CFDataCreate(None, raw, len(raw))
+        if not result:
+            raise SettingsError("Could not allocate Keychain secret data")
+        return result, raw
+
+    def _make_dict(self, pairs: list[tuple[int, int]]):
+        count = len(pairs)
+        keys = (self._c_void_p * count)(*[key for key, _value in pairs])
+        values = (self._c_void_p * count)(*[value for _key, value in pairs])
+        handle = self._cf.CFDictionaryCreate(
+            None,
+            keys,
+            values,
+            count,
+            self._key_callbacks,
+            self._value_callbacks,
+        )
+        if not handle:
+            raise SettingsError("Could not allocate Keychain query")
+        return handle, keys, values
+
+    def _match_pairs(self, ref: str) -> tuple[list[tuple[int, int]], list[int]]:
+        ref_cf = self._cfstr(ref)
+        pairs = [
+            (self._k_class, self._v_generic_password),
+            (self._k_service, self._v_service),
+            (self._k_account, ref_cf),
+        ]
+        return pairs, [ref_cf]
+
+    def set(self, ref: str, value: str) -> None:
+        query_pairs, owned = self._match_pairs(ref)
+        value_data, _raw = self._cfdata(value)
+        owned.append(value_data)
+        update_pairs = [(self._k_value_data, value_data)]
+        add_pairs = query_pairs + update_pairs
+        handles: list[int] = []
+        try:
+            query, query_keys, query_vals = self._make_dict(query_pairs)
+            handles.append(query)
+            update, update_keys, update_vals = self._make_dict(update_pairs)
+            handles.append(update)
+            status = self._sec.SecItemUpdate(query, update)
+            if status == self._ERR_SEC_ITEM_NOT_FOUND:
+                add, add_keys, add_vals = self._make_dict(add_pairs)
+                handles.append(add)
+                status = self._sec.SecItemAdd(add, None)
+                if status == self._ERR_SEC_DUPLICATE_ITEM:
+                    status = self._sec.SecItemUpdate(query, update)
+            if status != self._ERR_SEC_SUCCESS:
+                raise SettingsError(
+                    f"Could not store secret {ref!r} in Keychain (OSStatus {status})"
+                )
+        finally:
+            for handle in reversed(handles):
+                self._cf.CFRelease(handle)
+            for obj in owned:
+                self._cf.CFRelease(obj)
+
+    def get(self, ref: str) -> str | None:
+        query_pairs, owned = self._match_pairs(ref)
+        query_pairs = query_pairs + [
+            (self._k_return_data, self._k_cf_boolean_true),
+            (self._k_match_limit, self._v_match_limit_one),
+        ]
+        query = None
+        try:
+            query, _keys, _vals = self._make_dict(query_pairs)
+            result = self._c_void_p()
+            status = self._sec.SecItemCopyMatching(
+                query, self._ctypes.byref(result)
+            )
+            if status == self._ERR_SEC_ITEM_NOT_FOUND:
+                return None
+            if status != self._ERR_SEC_SUCCESS:
+                raise SettingsError(
+                    f"Could not read secret {ref!r} from Keychain (OSStatus {status})"
+                )
+            try:
+                length = self._cf.CFDataGetLength(result)
+                pointer = self._cf.CFDataGetBytePtr(result)
+                data = (
+                    self._ctypes.string_at(pointer, length) if length > 0 else b""
+                )
+            finally:
+                self._cf.CFRelease(result)
+            try:
+                return data.decode("utf-8")
+            except UnicodeDecodeError as exc:
+                raise SettingsError(
+                    f"Keychain secret {ref!r} is not valid UTF-8"
+                ) from exc
+        finally:
+            if query is not None:
+                self._cf.CFRelease(query)
+            for obj in owned:
+                self._cf.CFRelease(obj)
+
+    def delete(self, ref: str) -> None:
+        query_pairs, owned = self._match_pairs(ref)
+        query = None
+        try:
+            query, _keys, _vals = self._make_dict(query_pairs)
+            status = self._sec.SecItemDelete(query)
+            if status not in (self._ERR_SEC_SUCCESS, self._ERR_SEC_ITEM_NOT_FOUND):
+                raise SettingsError(
+                    f"Could not delete secret {ref!r} from Keychain (OSStatus {status})"
+                )
+        finally:
+            if query is not None:
+                self._cf.CFRelease(query)
+            for obj in owned:
+                self._cf.CFRelease(obj)
+
+
+class _UnavailableKeychainBackend:
+    def __init__(self, message: str) -> None:
+        self._message = message
+
+    def set(self, *args: Any) -> None:
+        raise SettingsError(self._message)
+
+    def get(self, *args: Any) -> None:
+        raise SettingsError(self._message)
+
+    def delete(self, *args: Any) -> None:
+        raise SettingsError(self._message)
 
 
 class KeychainSecretStore:
@@ -114,19 +426,36 @@ class KeychainSecretStore:
 
     Secrets are stored with ``security add-generic-password`` under the fixed
     service ``budian-harness`` and the provider ref as account.  Values are
-    never logged.  ``runner`` can be injected for tests; the default invokes
-    the real ``security`` binary only when a method is called.
+    never logged.  The default backend talks to macOS Security.framework via
+    ctypes; an injected ``runner`` (tests) uses ``security`` with secrets over
+    stdin only, never in argv.
     """
 
     def __init__(
         self,
         runner: KeychainRunner | None = None,
         service: str = KEYCHAIN_SERVICE,
+        *,
+        native: Any = None,
     ) -> None:
         if not isinstance(service, str) or not service.strip():
             raise SettingsError("Keychain service must be a non-empty string")
+        if "\x00" in service:
+            raise SettingsError("Keychain service must not contain NUL")
         self.service = service
-        self._runner: KeychainRunner = runner or _run_security
+        self._runner = runner
+        if native is not None:
+            self._backend: Any = native
+        elif runner is not None:
+            self._backend = _InteractiveSecurityBackend(runner, service)
+        else:
+            try:
+                self._backend = _SecurityFrameworkBackend(service)
+            except (OSError, AttributeError) as exc:
+                self._backend = _UnavailableKeychainBackend(
+                    "macOS Keychain 不可用（无法加载 Security.framework）；"
+                    "请使用默认的文件密钥存储"
+                )
 
     @staticmethod
     def _check_ref(ref: str) -> None:
@@ -135,9 +464,9 @@ class KeychainSecretStore:
         if "\x00" in ref:
             raise SettingsError("Secret ref must not contain NUL")
 
-    def _call(self, *args: str) -> subprocess.CompletedProcess:
+    def _call(self, method: str, *args: str) -> Any:
         try:
-            return self._runner(["security", *args])
+            return getattr(self._backend, method)(*args)
         except FileNotFoundError as exc:
             # Linux/Android 没有 macOS 的 security 二进制：转成可控错误而不是裸 500。
             raise SettingsError(
@@ -149,43 +478,15 @@ class KeychainSecretStore:
         self._check_ref(ref)
         if not isinstance(value, str):
             raise SettingsError("Secret value must be a string")
-        result = self._call(
-            "add-generic-password",
-            "-U",
-            "-s",
-            self.service,
-            "-a",
-            ref,
-            "-w",
-            value,
-        )
-        if result.returncode != 0:
-            raise SettingsError(
-                f"Could not store secret {ref!r} in Keychain "
-                f"(security exit {result.returncode})"
-            )
+        self._call("set", ref, value)
 
     def get(self, ref: str) -> str | None:
         self._check_ref(ref)
-        result = self._call(
-            "find-generic-password", "-s", self.service, "-a", ref, "-w"
-        )
-        if result.returncode != 0:
-            return None
-        output = result.stdout or ""
-        return output[:-1] if output.endswith("\n") else output
+        return self._call("get", ref)
 
     def delete(self, ref: str) -> None:
         self._check_ref(ref)
-        result = self._call(
-            "delete-generic-password", "-s", self.service, "-a", ref
-        )
-        # 44 is errSecItemNotFound: deleting an absent secret is a no-op.
-        if result.returncode not in (0, 44):
-            raise SettingsError(
-                f"Could not delete secret {ref!r} from Keychain "
-                f"(security exit {result.returncode})"
-            )
+        self._call("delete", ref)
 
 
 class FileSecretStore:
@@ -744,6 +1045,10 @@ class SettingsStore:
             )
             try:
                 os.replace(self.path, candidate)
+                try:
+                    os.chmod(candidate, 0o600)
+                except OSError:
+                    pass
                 backup = candidate
             except OSError:
                 backup = None
@@ -751,12 +1056,12 @@ class SettingsStore:
         if backup is not None:
             self.recovery_warning = (
                 f"设置文件无法读取或已损坏（{reason}），原文件已备份为 "
-                f"{backup}。已用默认配置启动，请检查原文件后重新配置供应商。"
+                f"数据目录中的 {backup.name}。已用默认配置启动，请检查原文件后重新配置供应商。"
             )
         else:
             self.recovery_warning = (
                 f"设置文件无法读取或已损坏（{reason}），原文件保留在 "
-                f"{self.path}。已用默认配置启动，请检查后重新配置供应商。"
+                f"数据目录中。已用默认配置启动，请检查后重新配置供应商。"
             )
         return []
 

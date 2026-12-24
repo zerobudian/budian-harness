@@ -17,9 +17,11 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import socket
 import statistics
 import subprocess
 import sys
+import tempfile
 import time
 from pathlib import Path
 from urllib.request import urlopen
@@ -45,10 +47,50 @@ def _rss_kb(pid: int) -> int:
     return 0
 
 
-def _wait_health(port: int, timeout: float = 60) -> float:
+def _pick_free_port(preferred: int = 0) -> int:
+    """Return an ephemeral port, or verify an explicitly requested port is free."""
+    sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    try:
+        sock.bind(("127.0.0.1", max(0, preferred)))
+        port = int(sock.getsockname()[1])
+    except OSError as exc:
+        raise RuntimeError(
+            f"port {preferred} is not available on 127.0.0.1: {exc}"
+        ) from exc
+    finally:
+        sock.close()
+    if port <= 0:
+        raise RuntimeError(f"could not allocate a free port for requested {preferred}")
+    return port
+
+
+def _log_tail(log_path: Path | None, limit: int = 800) -> str:
+    if log_path is None:
+        return ""
+    try:
+        text = log_path.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return ""
+    return text[-limit:].strip()
+
+
+def _wait_health(
+    port: int,
+    server: subprocess.Popen | None = None,
+    log_path: Path | None = None,
+    timeout: float = 60,
+) -> float:
     start = time.perf_counter()
     deadline = start + timeout
     while time.perf_counter() < deadline:
+        if server is not None:
+            code = server.poll()
+            if code is not None:
+                tail = _log_tail(log_path)
+                raise RuntimeError(
+                    f"backend exited with code {code} before becoming healthy"
+                    + (f": {tail}" if tail else "")
+                )
         try:
             with urlopen(f"http://127.0.0.1:{port}/api/health", timeout=1) as response:
                 if response.status == 200:
@@ -56,6 +98,47 @@ def _wait_health(port: int, timeout: float = 60) -> float:
         except Exception:
             time.sleep(0.05)
     raise TimeoutError("backend did not become healthy")
+
+
+def _verify_owned(
+    port: int,
+    server: subprocess.Popen,
+    data_dir: Path,
+    log_path: Path | None = None,
+) -> None:
+    """Confirm the healthy endpoint belongs to this child and its fresh data dir."""
+    code = server.poll()
+    if code is not None:
+        tail = _log_tail(log_path)
+        raise RuntimeError(
+            f"backend child exited with code {code}"
+            + (f": {tail}" if tail else "")
+        )
+    try:
+        with urlopen(f"http://127.0.0.1:{port}/api/health", timeout=5) as response:
+            health = json.loads(response.read() or b"{}")
+    except Exception as exc:
+        raise RuntimeError(f"could not verify health ownership: {exc}") from exc
+    if not isinstance(health, dict) or health.get("ok") is not True:
+        raise RuntimeError(f"unexpected health payload from port {port}: {health!r}")
+    if health.get("provider") != "mock":
+        raise RuntimeError(
+            f"port {port} is serving provider {health.get('provider')!r}, expected the "
+            "freshly started mock backend"
+        )
+    if not (data_dir / "harness.sqlite3").is_file():
+        raise RuntimeError(
+            f"backend on port {port} did not create its own database in {data_dir}"
+        )
+    try:
+        with urlopen(f"http://127.0.0.1:{port}/api/sessions", timeout=5) as response:
+            sessions = json.loads(response.read() or b"{}").get("sessions") or []
+    except Exception as exc:
+        raise RuntimeError(f"could not verify fresh session store: {exc}") from exc
+    if sessions:
+        raise RuntimeError(
+            f"port {port} already has {len(sessions)} session(s); refusing to reuse it"
+        )
 
 
 def _get(port: int, path: str) -> float:
@@ -82,34 +165,57 @@ def _post(port: int, path: str, payload: dict) -> float:
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--runs", type=int, default=5)
-    parser.add_argument("--port", type=int, default=8899)
+    parser.add_argument(
+        "--port", type=int, default=0,
+        help="0 picks a free ephemeral port; an explicit port must be free",
+    )
     parser.add_argument("--tests", action="store_true", help="also time the full suite")
     parser.add_argument("--json", type=Path, default=ROOT.parent / "docs" / "bench-baseline.json")
     args = parser.parse_args()
 
     cold_imports = [_time_import() for _ in range(max(1, args.runs // 2 or 1))]
 
-    data_dir = ROOT / ".bench-runtime"
-    data_dir.mkdir(exist_ok=True)
-    env = {**os.environ, "BUDIAN_PROVIDER": "mock"}
-    server = subprocess.Popen(
-        [PY, "-m", "budian_harness", "--data-dir", str(data_dir), "--host", "127.0.0.1", "--port", str(args.port)],
-        cwd=ROOT, env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-    )
     try:
-        boot = _wait_health(args.port)
-        # warm up
-        _get(args.port, "/api/health")
-        health = [_get(args.port, "/api/health") for _ in range(args.runs)]
-        models = [_get(args.port, "/api/models") for _ in range(args.runs)]
-        sessions = [_post(args.port, "/api/sessions", {"title": "bench"}) for _ in range(args.runs)]
-        rss = _rss_kb(server.pid)
-    finally:
-        server.terminate()
-        try:
-            server.wait(timeout=10)
-        except subprocess.TimeoutExpired:
-            server.kill()
+        port = _pick_free_port(args.port)
+    except RuntimeError as exc:
+        print(f"bench: {exc}", file=sys.stderr)
+        return 2
+    env = {**os.environ, "BUDIAN_PROVIDER": "mock"}
+    with tempfile.TemporaryDirectory(prefix="budian-bench-") as tmp:
+        tmp_path = Path(tmp)
+        data_dir = tmp_path / "data"
+        data_dir.mkdir()
+        log_path = tmp_path / "server.log"
+        server: subprocess.Popen | None = None
+        with log_path.open("wb") as log_file:
+            server = subprocess.Popen(
+                [PY, "-m", "budian_harness", "--data-dir", str(data_dir),
+                 "--host", "127.0.0.1", "--port", str(port)],
+                cwd=ROOT, env=env, stdout=log_file, stderr=subprocess.STDOUT,
+            )
+            try:
+                boot = _wait_health(port, server, log_path)
+                _verify_owned(port, server, data_dir, log_path)
+                # warm up
+                _get(port, "/api/health")
+                health = [_get(port, "/api/health") for _ in range(args.runs)]
+                models = [_get(port, "/api/models") for _ in range(args.runs)]
+                sessions = [_post(port, "/api/sessions", {"title": "bench"}) for _ in range(args.runs)]
+                rss = _rss_kb(server.pid)
+                server_pid = server.pid
+            finally:
+                if server is not None and server.poll() is None:
+                    server.terminate()
+                    try:
+                        server.wait(timeout=10)
+                    except subprocess.TimeoutExpired:
+                        server.kill()
+                        try:
+                            server.wait(timeout=5)
+                        except subprocess.TimeoutExpired:
+                            pass
+                elif server is not None:
+                    server.wait()
 
     sys.path.insert(0, str(ROOT))
     from budian_harness.runtime import build_system_prompt
@@ -137,6 +243,8 @@ def main() -> int:
     result = {
         "measured_at": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
         "platform": f"{sys.platform}-{os.uname().machine}",
+        "port": port,
+        "server_pid": server_pid,
         "cold_import": stats(cold_imports),
         "cold_start_health": round(boot * 1000, 1),
         "hot_health": stats(health),

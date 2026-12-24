@@ -10,6 +10,7 @@ import uvicorn
 
 from .app import create_app
 from .config import Settings
+from .process_liveness import process_alive
 
 
 def main() -> None:
@@ -91,17 +92,9 @@ def main() -> None:
 
 
 def _parent_alive(pid: int) -> bool:
-    """True while ``pid`` exists (EPERM means it exists but is not ours)."""
+    """True while ``pid`` exists (portable, non-destructive probe)."""
 
-    try:
-        os.kill(pid, 0)
-    except ProcessLookupError:
-        return False
-    except PermissionError:
-        return True
-    except OSError:
-        return True
-    return True
+    return process_alive(pid)
 
 
 def _watch_parent(pid: int, *, interval: float = 2.0, on_dead=None) -> threading.Thread:

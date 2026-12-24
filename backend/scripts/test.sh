@@ -27,16 +27,27 @@ fi
 
 .venv/bin/python -m pytest -q
 
+# Offline behavior-eval contract (pytest-style and standalone).
+.venv/bin/python scripts/test_behavior_eval.py
+
 if command -v node >/dev/null 2>&1; then
-  node scripts/test-model-details.mjs
-  node scripts/test-onboarding.mjs
-  node scripts/test-desktop-shell.mjs
-  node scripts/test-desktop-ux.mjs
-  node scripts/test-provider-key-guard.mjs
-  node scripts/test-quick-commands.mjs
-  node scripts/test-send-control.mjs
-  node scripts/test-scroll-follow.mjs
-  node scripts/test-website-routing.mjs
+  # Same glob as the CI frontend-contracts job: run every Node contract.
+  node_failed=""
+  for test_file in scripts/test-*.mjs; do
+    if [ ! -f "$test_file" ]; then
+      echo "FAIL: no scripts/test-*.mjs contracts found" >&2
+      exit 1
+    fi
+    echo "==> node $test_file"
+    if ! node "$test_file"; then
+      echo "!! FAILED: $test_file" >&2
+      node_failed="$node_failed $test_file"
+    fi
+  done
+  if [ -n "$node_failed" ]; then
+    echo "FAIL: node contracts failed -$node_failed" >&2
+    exit 1
+  fi
 else
   echo "SKIP: frontend contracts require node"
 fi

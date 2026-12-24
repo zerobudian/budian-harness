@@ -15,21 +15,92 @@
  * 依赖后端 http://127.0.0.1:8787（router/mock 均可；脚本会通过 UI/REST 触发运行与压缩）。
  * 异常/信号退出会尽力停目标、取消运行、归档本轮新建会话并清理临时目录；现有 API
  * 没有删除会话/共享工作区的端点，因此共享工作区列表里的临时条目可能仍为残余。
+ * 拖拽样例文件放在本轮私有 mkdtemp 目录（budian-e2e-drag-*），结束后删除，并发运行互不影响。
+ * Playwright/Chromium 自动解析，可用 PLAYWRIGHT_HOME / PLAYWRIGHT_MODULES / BUDIAN_E2E_CHROME 覆盖。
  * 用法：node backend/scripts/e2e-features.mjs
  */
 import { createRequire } from 'node:module';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { homedir, tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
-const require = createRequire(path.join(process.env.PLAYWRIGHT_HOME || '/root/.dsh/profiles/web', 'noop.js'));
-const { chromium } = require('playwright');
+
+function loadPlaywright() {
+  const candidates = [];
+  const seen = new Set();
+  const addDir = (dir) => {
+    if (!dir) return;
+    const resolved = path.resolve(dir);
+    if (seen.has(resolved)) return;
+    seen.add(resolved);
+    candidates.push(createRequire(path.join(resolved, 'noop.js')));
+  };
+  addDir(process.env.PLAYWRIGHT_MODULES);
+  addDir(process.env.PLAYWRIGHT_HOME);
+  const self = fileURLToPath(import.meta.url);
+  if (!seen.has(self)) {
+    seen.add(self);
+    candidates.push(createRequire(import.meta.url));
+  }
+  addDir('/root/.dsh/profiles/web');
+  const errors = [];
+  for (const req of candidates) {
+    try {
+      return req('playwright');
+    } catch (error) {
+      errors.push(String(error.message || error).split('\n')[0]);
+    }
+  }
+  throw new Error(
+    '无法加载 playwright 模块；请设置 PLAYWRIGHT_HOME（包含 node_modules/playwright 的目录）或 PLAYWRIGHT_MODULES，或在本机/仓库安装 playwright。' +
+    (errors.length ? ` 尝试记录：${errors.join(' | ')}` : '')
+  );
+}
+
+function resolveChromium(playwright) {
+  const candidates = [];
+  if (process.env.BUDIAN_E2E_CHROME) candidates.push(process.env.BUDIAN_E2E_CHROME);
+  try {
+    const bundled = playwright?.chromium?.executablePath?.();
+    if (bundled) candidates.push(bundled);
+  } catch { /* ignore */ }
+  const cacheRoots = [process.env.PLAYWRIGHT_BROWSERS_PATH, path.join(homedir(), '.cache', 'ms-playwright')].filter(Boolean);
+  for (const cacheRoot of [...new Set(cacheRoots)]) {
+    let entries = [];
+    try { entries = readdirSync(cacheRoot); } catch { continue; }
+    entries.sort((a, b) => {
+      const na = Number((a.match(/(\d+)$/) || [])[1] || 0);
+      const nb = Number((b.match(/(\d+)$/) || [])[1] || 0);
+      return nb - na;
+    });
+    for (const entry of entries) {
+      if (/^chromium-\d+$/.test(entry)) {
+        candidates.push(path.join(cacheRoot, entry, 'chrome-linux', 'chrome'));
+        candidates.push(path.join(cacheRoot, entry, 'chrome-linux64', 'chrome'));
+      } else if (/^chromium_headless_shell-\d+$/.test(entry)) {
+        candidates.push(path.join(cacheRoot, entry, 'chrome-linux', 'headless_shell'));
+        candidates.push(path.join(cacheRoot, entry, 'chrome-linux', 'chrome-headless-shell'));
+        candidates.push(path.join(cacheRoot, entry, 'chrome-headless-shell-linux64', 'chrome-headless-shell'));
+      }
+    }
+  }
+  candidates.push('/root/.cache/ms-playwright/chromium-1155/chrome-linux/chrome');
+  const tried = [];
+  for (const candidate of candidates) {
+    if (!candidate || tried.includes(candidate)) continue;
+    tried.push(candidate);
+    try { if (existsSync(candidate)) return candidate; } catch { /* ignore */ }
+  }
+  throw new Error(
+    '找不到 Chromium 可执行文件；请设置 BUDIAN_E2E_CHROME，或确认 Playwright 浏览器已安装（PLAYWRIGHT_BROWSERS_PATH / ~/.cache/ms-playwright）。已尝试：' +
+    tried.join(', ')
+  );
+}
 
 const BASE = (process.env.BUDIAN_E2E_URL || 'http://127.0.0.1:8787').replace(/\/+$/, '');
 const EVIDENCE = process.env.BUDIAN_E2E_EVIDENCE || path.join(tmpdir(), 'budian-e2e-evidence');
-const CHROME = process.env.BUDIAN_E2E_CHROME || '/root/.cache/ms-playwright/chromium-1155/chrome-linux/chrome';
 const TEARDOWN_TIMEOUT_MS = 3000;
 
 const checks = [];
@@ -108,7 +179,7 @@ function safeRemoveTemp(target) {
   const root = path.resolve(tmpdir()) + path.sep;
   if (!resolved.startsWith(root)) return;
   const name = path.basename(resolved);
-  if (name !== 'budian-e2e-drag.txt' && !name.startsWith('budian-e2e-ws-')) return;
+  if (!name.startsWith('budian-e2e-ws-') && !name.startsWith('budian-e2e-drag-')) return;
   try {
     rmSync(resolved, { recursive: true, force: true });
   } catch {
@@ -118,8 +189,11 @@ function safeRemoveTemp(target) {
 
 async function main() {
   mkdirSync(EVIDENCE, { recursive: true });
-  const tempFile = path.join(tmpdir(), 'budian-e2e-drag.txt');
-  writeFileSync(tempFile, 'e2e drag sample\n');
+  const playwright = loadPlaywright();
+  const chromium = playwright.chromium;
+  const chromePath = resolveChromium(playwright);
+  let dragDir = null;
+  let tempFile = null;
   let browser = null;
   let page = null;
   let goalSid = null;
@@ -164,7 +238,7 @@ async function main() {
         safeRemoveTemp(wsDir);
         safeRemoveTemp(wsDir + '-created');
       }
-      safeRemoveTemp(tempFile);
+      safeRemoveTemp(dragDir);
     })();
     return cleanupPromise;
   };
@@ -181,7 +255,10 @@ async function main() {
   process.once('SIGINT', onSigint);
   process.once('SIGTERM', onSigterm);
   try {
-  browser = await chromium.launch({ executablePath: CHROME, args: ['--no-sandbox', '--disable-dev-shm-usage'] });
+  dragDir = mkdtempSync(path.join(tmpdir(), 'budian-e2e-drag-'));
+  tempFile = path.join(dragDir, 'budian-e2e-drag.txt');
+  writeFileSync(tempFile, 'e2e drag sample\n');
+  browser = await chromium.launch({ executablePath: chromePath, args: ['--no-sandbox', '--disable-dev-shm-usage'] });
   page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
   await page.addInitScript(() => { try { localStorage.setItem('budian-onboarded', 'true'); } catch (e) {} });
   const errors = [];
@@ -205,7 +282,8 @@ async function main() {
   } catch {
     /* baseline snapshot is best-effort */
   }
-  check('后端可达', true, BASE);
+  const health = await rest('GET', '/api/health', undefined, TEARDOWN_TIMEOUT_MS).catch(() => ({ status: 0, data: null }));
+  check('后端可达', health.status === 200 && health.data?.ok === true, `${BASE} status=${health.status}`);
 
   // ---------- a) 斜杠命令 ----------
   await page.fill('#prompt', '/');

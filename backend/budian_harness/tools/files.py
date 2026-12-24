@@ -15,7 +15,12 @@ import sys
 from pathlib import Path
 from typing import Any
 
-from ..path_policy import is_in_data_read_dir_resolved, is_pseudo_fs_resolved
+from ..path_policy import (
+    is_credential_path_resolved,
+    is_in_data_read_dir_resolved,
+    is_pseudo_fs_resolved,
+    read_access_reason_resolved,
+)
 from .base import ToolContext, ToolResult, ToolSpec
 
 
@@ -376,6 +381,99 @@ def _safe_rel(ctx: ToolContext, path: Path) -> str:
         return str(path)
 
 
+def _workspace_resolved(ctx: ToolContext) -> Path:
+    try:
+        if getattr(ctx, "workspace_resolved", False):
+            return Path(ctx.workspace)
+        return Path(ctx.workspace).resolve()
+    except (OSError, RuntimeError, ValueError):
+        return Path(ctx.workspace)
+
+
+def _lexical_abs(ctx: ToolContext, raw: str) -> Path | None:
+    """Absolute lexical path without following symlinks."""
+
+    try:
+        candidate = Path(raw).expanduser()
+        if not candidate.is_absolute():
+            candidate = Path(ctx.workspace) / candidate
+        text = os.path.normpath(str(candidate))
+        if text.startswith("//"):
+            text = "/" + text.lstrip("/")
+        return Path(text)
+    except (OSError, RuntimeError, ValueError):
+        return None
+
+
+def _approved_read_target(ctx: ToolContext, target: Path, tool: str = "read_file") -> bool:
+    """True when an explicit approval/allow rule covers ``target`` for this call."""
+
+    store = getattr(ctx, "store", None)
+    if store is None:
+        return False
+    scope_text = str(target)
+    try:
+        from ..permission_rules import RememberScope, find_matching_rule
+
+        scope = RememberScope(
+            scope_type="file_path",
+            scope=scope_text,
+            display=scope_text,
+            argument_hash="",
+        )
+        if find_matching_rule(store, ctx.session_id, tool, scope, "allow") is not None:
+            return True
+    except Exception:  # noqa: BLE001 - missing rule table must fail closed
+        pass
+    try:
+        events = store.events_of_type(ctx.session_id, "approval.resolved", limit=200)
+    except Exception:  # noqa: BLE001
+        return False
+    for event in events:
+        data = event.get("data")
+        if not isinstance(data, dict):
+            continue
+        if data.get("decision") not in {"allow", "allow_always"}:
+            continue
+        if ctx.run_id and data.get("run_id") not in {None, ctx.run_id}:
+            continue
+        if data.get("scope_type") != "file_path":
+            continue
+        if str(data.get("scope")) == scope_text:
+            return True
+    return False
+
+
+def _read_target_denied(
+    ctx: ToolContext,
+    *,
+    raw: str,
+    opened: Path,
+    tool: str = "read_file",
+) -> str | None:
+    """Re-apply the full read policy to the object actually opened.
+
+    Credential paths and paths outside the workspace normally required an
+    explicit approval at authorization time, based on the requested path.  If
+    the opened object differs from the lexical request (symlink swap or
+    ancestor-directory replacement), only an explicit approval/rule naming the
+    real opened target can authorize it.
+    """
+
+    if getattr(ctx, "mode", "") == "full":
+        return None
+    workspace = _workspace_resolved(ctx)
+    reason = read_access_reason_resolved(opened, workspace=workspace)
+    if reason is None:
+        return None
+    lexical = _lexical_abs(ctx, raw)
+    if lexical is not None and opened == lexical:
+        return None
+    if _approved_read_target(ctx, opened, tool):
+        return None
+    return f"{reason}（实际打开对象与请求路径不一致，拒绝读取）"
+
+
 _WALK_SKIP_DIRS = {
     ".git",
     "node_modules",
@@ -392,6 +490,7 @@ _GREP_MAX_FILE_BYTES = 2_000_000
 _GREP_MAX_LINE_CHARS = 400
 _GREP_TIMEOUT_MS = 15_000
 _GREP_TIMEOUT_MAX_MS = 60_000
+_FILE_EDIT_MAX_BYTES = 10_000_000
 
 # Regex search runs in a dedicated Python process: a pathological pattern can
 # pin CPython's ``re`` in backtracking with no way to interrupt it in-thread,
@@ -422,17 +521,34 @@ def main():
         if has_more:
             break
         try:
-            fd = os.open(path, os.O_RDONLY | getattr(os, "O_NONBLOCK", 0))
+            fd = os.open(
+                path,
+                os.O_RDONLY
+                | getattr(os, "O_NONBLOCK", 0)
+                | getattr(os, "O_NOFOLLOW", 0),
+            )
             with os.fdopen(fd, "rb") as stream:
                 info = os.fstat(stream.fileno())
                 if not stat.S_ISREG(info.st_mode):
                     skipped += 1
                     continue
+                # Bind the read to the path that passed the parent's policy
+                # walk: a swap to another file must not be returned.
+                try:
+                    opened = os.readlink(f"/proc/self/fd/{stream.fileno()}")
+                except OSError:
+                    opened = None
+                if opened is not None:
+                    if opened.endswith(" (deleted)"):
+                        opened = opened[: -len(" (deleted)")]
+                    if opened != path:
+                        skipped += 1
+                        continue
                 if info.st_size > max_bytes:
                     skipped += 1
                     continue
                 raw = stream.read(max_bytes + 1)
-        except OSError:
+        except (OSError, ValueError):
             skipped += 1
             continue
         if len(raw) > max_bytes:
@@ -471,6 +587,19 @@ def _grep_launch_kwargs() -> dict[str, Any]:
     return {}
 
 
+def _grep_worker_env() -> dict[str, str]:
+    """Minimal environment for the isolated grep worker."""
+
+    if os.name == "nt":
+        keys = ("SYSTEMROOT", "WINDIR", "COMSPEC", "PATHEXT", "TEMP", "TMP")
+    else:
+        keys = ()
+    env = {key: os.environ[key] for key in keys if key in os.environ}
+    env["LC_ALL"] = "C.UTF-8"
+    env["PYTHONSAFEPATH"] = "1"
+    return env
+
+
 async def _terminate_grep_worker(process: asyncio.subprocess.Process) -> None:
     if process.returncode is None:
         if os.name == "posix":
@@ -498,18 +627,18 @@ async def _terminate_grep_worker(process: asyncio.subprocess.Process) -> None:
 async def _run_grep_worker(
     payload: dict[str, Any], timeout_ms: int
 ) -> dict[str, Any]:
+    command = [sys.executable or "python3"]
+    if sys.version_info >= (3, 11):
+        command.append("-P")
+    command.extend(["-I", "-c", _GREP_WORKER_SOURCE])
+    neutral_cwd = os.path.abspath(os.sep) if os.name == "posix" else None
     process = await asyncio.create_subprocess_exec(
-        sys.executable or "python3",
-        "-c",
-        _GREP_WORKER_SOURCE,
+        *command,
         stdin=asyncio.subprocess.PIPE,
         stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.PIPE,
-        env={
-            key: value
-            for key, value in os.environ.items()
-            if not key.upper().startswith("BUDIAN_")
-        },
+        env=_grep_worker_env(),
+        cwd=neutral_cwd,
         **_grep_launch_kwargs(),
     )
     request = json.dumps(payload).encode("utf-8")
@@ -978,6 +1107,14 @@ class ReadFileTool:
                     opened_denied = _denied_path(ctx, opened, resolved=True)
                     if opened_denied:
                         return ToolResult(opened_denied, is_error=True)
+                    opened_denied = _read_target_denied(
+                        ctx,
+                        raw=str(args["path"]),
+                        opened=opened,
+                        tool="read_file",
+                    )
+                    if opened_denied:
+                        return ToolResult(opened_denied, is_error=True)
                 if stat.S_ISDIR(info.st_mode):
                     return ToolResult(f"这是一个目录，请使用 list_dir：{path}", is_error=True)
                 if not stat.S_ISREG(info.st_mode):
@@ -1035,7 +1172,19 @@ class WriteFileTool:
                 is_error=True,
             )
         path.parent.mkdir(parents=True, exist_ok=True)
-        old = _read_text(path) if path.exists() and path.is_file() else ""
+        old = ""
+        if path.exists() and path.is_file():
+            try:
+                size = path.stat().st_size
+            except OSError as exc:
+                return ToolResult(f"无法读取文件：{path}（{exc}）", is_error=True)
+            if size > _FILE_EDIT_MAX_BYTES:
+                return ToolResult(
+                    f"文件过大（上限 {_FILE_EDIT_MAX_BYTES} bytes），"
+                    f"拒绝读取旧内容生成差异：{path}",
+                    is_error=True,
+                )
+            old = _read_text(path)
         try:
             _write_bytes_atomic(path, encoded)
         except OSError as exc:
@@ -1100,6 +1249,15 @@ class EditFileTool:
             return ToolResult(denied, is_error=True)
         if not path.exists() or not path.is_file():
             return ToolResult(f"文件不存在：{path}", is_error=True)
+        try:
+            size = path.stat().st_size
+        except OSError as exc:
+            return ToolResult(f"无法读取文件：{path}（{exc}）", is_error=True)
+        if size > _FILE_EDIT_MAX_BYTES:
+            return ToolResult(
+                f"文件过大（上限 {_FILE_EDIT_MAX_BYTES} bytes），拒绝编辑：{path}",
+                is_error=True,
+            )
         try:
             raw_bytes = path.read_bytes()
             old = raw_bytes.decode("utf-8", errors="strict")
@@ -1448,6 +1606,12 @@ class GrepTool:
         denied = _denied_path(ctx, root, resolved=True)
         if denied:
             return ToolResult(denied, is_error=True)
+        root_raw = str(args.get("path", "."))
+        denied = _read_target_denied(
+            ctx, raw=root_raw, opened=root, tool="grep"
+        )
+        if denied:
+            return ToolResult(denied, is_error=True)
         if not root.exists():
             return ToolResult(f"路径不存在：{root}", is_error=True)
         if not root.is_dir():
@@ -1463,6 +1627,17 @@ class GrepTool:
         state: dict[str, Any] = {"entries": 0, "truncated": False}
         paths: list[str] = []
         displays: list[str] = []
+        skipped_sensitive = 0
+        workspace = _workspace_resolved(ctx)
+        # A sensitive root explicitly targeted by the caller (already approved)
+        # covers its own subtree; otherwise each candidate file is policy-checked
+        # so a recursive scan of a normal workspace never reads credentials.
+        root_is_sensitive = read_access_reason_resolved(
+            root, workspace=workspace
+        ) is not None
+        filter_candidates = (
+            getattr(ctx, "mode", "") != "full" and not root_is_sensitive
+        )
 
         def selected(rel_parts: tuple[str, ...]) -> bool:
             if include_parts is None:
@@ -1476,6 +1651,11 @@ class GrepTool:
         if root.is_dir():
             for path, rel, is_dir in _walk_entries(root, ctx, state):
                 if is_dir or not selected(rel):
+                    continue
+                if filter_candidates and read_access_reason_resolved(
+                    path, workspace=workspace
+                ) is not None:
+                    skipped_sensitive += 1
                     continue
                 paths.append(str(path))
                 displays.append(_safe_rel(ctx, path).replace(os.sep, "/"))
@@ -1532,6 +1712,8 @@ class GrepTool:
             notes.append(f"仅显示前 {max_results} 处匹配")
         if skipped:
             notes.append(f"已跳过 {skipped} 个二进制、超大或不可读文件")
+        if skipped_sensitive:
+            notes.append(f"已跳过 {skipped_sensitive} 个敏感凭据文件（需显式指定并审批）")
         if state["truncated"]:
             notes.append(
                 f"已达到扫描上限 {_MAX_SCAN_ENTRIES} 项，结果可能不完整"

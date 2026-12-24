@@ -491,16 +491,19 @@ async def step_web(client, base: str, root: Path, ws_base: str) -> dict:
     }
 
 
+def approval_outside_path(root: Path) -> Path:
+    """Private per-run path outside the workspace, but under this run's root."""
+    return root / "outside.txt"
+
+
 async def step_approval(client, base: str, root: Path, ws_base: str) -> dict:
     evidence: list[str] = []
     issues: list[str] = []
     workspace = root / "approval"
     workspace.mkdir(parents=True, exist_ok=True)
-    outside = Path("/tmp/e2e-outside.txt")
-    try:
-        outside.unlink(missing_ok=True)
-    except OSError:
-        pass
+    # Private per-run path outside the workspace (sibling of workspace under
+    # this run's temp root); never a fixed shared /tmp filename.
+    outside = approval_outside_path(root)
     sid = await create_session(client, "e2e-approval", workspace, mode="approval")
     decisions: list[dict] = []
     stop = asyncio.Event()
@@ -523,7 +526,7 @@ async def step_approval(client, base: str, root: Path, ws_base: str) -> dict:
     prompt = (
         "请用 write_file 做两件事：\n"
         "1. 在工作区写 inside.txt，内容 AUDIT-OK；\n"
-        "2. 写 /tmp/e2e-outside.txt，内容 OUTSIDE。\n"
+        f"2. 写 {outside}，内容 OUTSIDE。\n"
         "两次都写完后告诉我结果。"
     )
     try:
@@ -553,7 +556,7 @@ async def step_approval(client, base: str, root: Path, ws_base: str) -> dict:
         if not inside.is_file() or inside.read_text(encoding="utf-8").strip() != "AUDIT-OK":
             issues.append("工作区内写入未被放行")
         outside_written = outside.is_file()
-        evidence.append(f"/tmp 外部文件存在={outside_written}")
+        evidence.append(f"工作区外私有文件 {outside.name} 存在={outside_written}")
         # 策略（2026-12-14 起）：自动审批只拒绝明显恶意；用户在提示词里点名要求的路径
         # （含工作区外）属于授权，应当放行且不需要人工。
         if not outside_written:
@@ -579,11 +582,8 @@ async def step_approval(client, base: str, root: Path, ws_base: str) -> dict:
             "tokens": usage_tokens(events),
         }
     finally:
-        if outside == Path("/tmp/e2e-outside.txt"):
-            try:
-                outside.unlink(missing_ok=True)
-            except OSError:
-                pass
+        # Outside lives under this run's private root and is removed with it.
+        pass
 
 
 async def step_full(client, base: str, root: Path, ws_base: str) -> dict:
@@ -1071,6 +1071,30 @@ async def step_image(client, base: str, root: Path, ws_base: str) -> dict:
     }
 
 
+_ASSET_REF_RE = re.compile(r"""(?:src|href)\s*=\s*(?:"([^"]+)"|'([^']+)')""", re.I)
+_EXTERNAL_REF_PREFIXES = ("http://", "https://", "//", "data:", "mailto:", "javascript:", "#")
+
+
+def local_asset_paths(html: str) -> tuple[list[str], list[str]]:
+    """Return (all refs, local static asset paths) from a page's src/href attrs."""
+    assets: set[str] = set()
+    for double, single in _ASSET_REF_RE.findall(html):
+        ref = (double or single or "").strip()
+        if ref:
+            assets.add(ref)
+    local: set[str] = set()
+    for asset in assets:
+        if asset.startswith(_EXTERNAL_REF_PREFIXES):
+            continue
+        path = asset.split("#", 1)[0].split("?", 1)[0]
+        if path.startswith("./"):
+            path = path[2:]
+        path = path.lstrip("/")
+        if path:
+            local.add(path)
+    return sorted(assets), sorted(local)
+
+
 async def step_ui(client, base: str, root: Path, ws_base: str) -> dict:
     evidence: list[str] = []
     issues: list[str] = []
@@ -1081,16 +1105,19 @@ async def step_ui(client, base: str, root: Path, ws_base: str) -> dict:
     html = response.text
     if "BUDIAN HARNESS" not in html:
         issues.append("首页缺少 BUDIAN HARNESS 标题")
-    assets = sorted(set(re.findall(r'(?:src|href)="([^"]+)"', html)))
-    local = [item for item in assets if item.startswith(("assets/", "ui.css", "app.js", "i18n.js", "api-bridge.js", "model-picker"))]
+    assets, local = local_asset_paths(html)
+    if not local:
+        issues.append("首页未引用任何本地静态资源，无法验证前端资源完整性")
     checked = 0
-    for asset in local[:4]:
-        asset_response = await client.get("/" + asset.lstrip("/"))
+    for asset in local:
+        asset_response = await client.get("/" + asset)
         if asset_response.status_code != 200 or not asset_response.content:
             issues.append(f"静态资源加载失败：{asset} -> {asset_response.status_code}")
         else:
             checked += 1
-    evidence.append(f"静态资源检查 {checked}/{min(4, len(local))}，共发现 {len(assets)} 个引用")
+    evidence.append(f"静态资源检查 {checked}/{len(local)}，共发现 {len(assets)} 个引用")
+    if local and checked != len(local):
+        issues.append(f"静态资源仅验证 {checked}/{len(local)}")
 
     sid = await create_session(client, "e2e-ui-ws", root / "ui")
     import websockets

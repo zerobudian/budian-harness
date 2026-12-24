@@ -4,7 +4,7 @@ import json
 import threading
 from pathlib import Path
 from dataclasses import dataclass, field, replace
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Literal
 
 from .db import connect
@@ -13,6 +13,38 @@ from .ids import new_id
 
 QueueStatus = Literal["queued", "sent", "cancelled", "failed"]
 QUEUE_STATUSES: tuple[QueueStatus, ...] = ("queued", "sent", "cancelled", "failed")
+# Terminal rows are history for the UI; queued rows are never pruned.
+QUEUE_HISTORY_LIMIT = 200
+QUEUE_HISTORY_RETENTION_SECONDS = 7 * 24 * 3600
+
+
+def _validate_history_options(
+    history_limit: int | None,
+    history_retention_seconds: float | None,
+) -> None:
+    if history_limit is not None and (
+        isinstance(history_limit, bool)
+        or not isinstance(history_limit, int)
+        or history_limit < 0
+    ):
+        raise QueueError("history_limit must be a non-negative integer or None")
+    if history_retention_seconds is not None and (
+        isinstance(history_retention_seconds, bool)
+        or not isinstance(history_retention_seconds, (int, float))
+        or history_retention_seconds < 0
+    ):
+        raise QueueError("history_retention_seconds must be a non-negative number or None")
+
+
+def _validate_page(limit: int | None, offset: int) -> None:
+    if offset is None:
+        offset = 0
+    if isinstance(offset, bool) or not isinstance(offset, int) or offset < 0:
+        raise QueueError("offset must be a non-negative integer")
+    if limit is not None and (
+        isinstance(limit, bool) or not isinstance(limit, int) or limit < 1
+    ):
+        raise QueueError("limit must be a positive integer or None")
 
 
 def utc_now() -> str:
@@ -46,12 +78,80 @@ class SessionQueue:
     return snapshots; state changes go through the queue methods.
     """
 
-    def __init__(self, max_size: int = 20):
+    def __init__(
+        self,
+        max_size: int = 20,
+        *,
+        history_limit: int | None = QUEUE_HISTORY_LIMIT,
+        history_retention_seconds: float | None = QUEUE_HISTORY_RETENTION_SECONDS,
+    ):
         if isinstance(max_size, bool) or not isinstance(max_size, int) or max_size < 1:
             raise QueueError("max_size must be a positive integer")
+        _validate_history_options(history_limit, history_retention_seconds)
         self.max_size = max_size
+        self.history_limit = history_limit
+        self.history_retention_seconds = history_retention_seconds
         self._messages: list[QueuedMessage] = []
         self._lock = threading.Lock()
+
+    def _prune_locked(
+        self,
+        now: datetime | None = None,
+        *,
+        protect_id: str | None = None,
+    ) -> int:
+        """Drop old/excess terminal snapshots; queued rows always survive."""
+
+        current = now or datetime.now(timezone.utc)
+        protected_index = next(
+            (
+                index for index, message in enumerate(self._messages)
+                if protect_id is not None and message.id == protect_id
+            ),
+            None,
+        )
+        terminal = [
+            index for index, message in enumerate(self._messages)
+            if message.status != "queued"
+        ]
+        drop: set[int] = set()
+        if self.history_retention_seconds is not None:
+            cutoff = current - timedelta(seconds=self.history_retention_seconds)
+            for index in terminal:
+                if index == protected_index:
+                    continue
+                try:
+                    created = datetime.fromisoformat(self._messages[index].created_at)
+                except (TypeError, ValueError):
+                    continue
+                if created.tzinfo is None:
+                    created = created.replace(tzinfo=timezone.utc)
+                if created < cutoff:
+                    drop.add(index)
+        if self.history_limit is not None:
+            kept = 0
+            for index in reversed(terminal):
+                if index in drop:
+                    continue
+                if index == protected_index:
+                    kept += 1
+                    continue
+                kept += 1
+                if kept > self.history_limit:
+                    drop.add(index)
+        if not drop:
+            return 0
+        self._messages = [
+            message for index, message in enumerate(self._messages)
+            if index not in drop
+        ]
+        return len(drop)
+
+    def prune(self, now: datetime | None = None) -> int:
+        """Prune terminal history; never removes a queued message."""
+
+        with self._lock:
+            return self._prune_locked(now)
 
     def _queued_count(self) -> int:
         return sum(1 for message in self._messages if message.status == "queued")
@@ -96,6 +196,7 @@ class SessionQueue:
                 language=language,
             )
             self._messages.append(message)
+            self._prune_locked()
             return self._snapshot(message)
 
     def cancel(self, message_id: str) -> bool:
@@ -105,6 +206,7 @@ class SessionQueue:
             if message is None or message.status != "queued":
                 return False
             message.status = "cancelled"
+            self._prune_locked()
             return True
 
     def peek(self) -> QueuedMessage | None:
@@ -121,6 +223,7 @@ class SessionQueue:
             for message in self._messages:
                 if message.status == "queued":
                     message.status = "sent"
+                    self._prune_locked(protect_id=message.id)
                     return self._snapshot(message)
             return None
 
@@ -132,6 +235,7 @@ class SessionQueue:
                 return False
             message.status = "failed"
             message.error = error
+            self._prune_locked()
             return True
 
     def requeue(self, message_id: str) -> bool:
@@ -149,16 +253,25 @@ class SessionQueue:
             message.error = None
             return True
 
-    def list(self, status: QueueStatus | None = None) -> list[QueuedMessage]:
+    def list(
+        self,
+        status: QueueStatus | None = None,
+        *,
+        limit: int | None = None,
+        offset: int = 0,
+    ) -> list[QueuedMessage]:
         """Return snapshots in submission order, optionally filtered by status."""
         if status is not None and status not in QUEUE_STATUSES:
             raise QueueError(f"unknown message status: {status}")
+        _validate_page(limit, offset)
         with self._lock:
-            return [
+            matched = [
                 self._snapshot(message)
                 for message in self._messages
                 if status is None or message.status == status
             ]
+            end = None if limit is None else offset + limit
+            return matched[offset:end]
 
     def clear(self) -> int:
         """Cancel every queued message and return how many were cleared.
@@ -172,6 +285,7 @@ class SessionQueue:
                 if message.status == "queued":
                     message.status = "cancelled"
                     cleared += 1
+            self._prune_locked()
             return cleared
 
 
@@ -183,8 +297,94 @@ class SQLiteSessionQueue:
     delivery. Startup does not drain queued items.
     """
 
-    def __init__(self, db_path: Path, session_id: str, max_size: int):
+    def __init__(
+        self,
+        db_path: Path,
+        session_id: str,
+        max_size: int,
+        *,
+        history_limit: int | None = QUEUE_HISTORY_LIMIT,
+        history_retention_seconds: float | None = QUEUE_HISTORY_RETENTION_SECONDS,
+    ):
+        _validate_history_options(history_limit, history_retention_seconds)
         self.db_path, self.session_id, self.max_size = db_path, session_id, max_size
+        self.history_limit = history_limit
+        self.history_retention_seconds = history_retention_seconds
+
+    def _prune_conn(
+        self,
+        conn,
+        now: datetime | None = None,
+        *,
+        protect_id: str | None = None,
+    ) -> int:
+        """Delete terminal rows only; queued rows are never pruned."""
+
+        removed = 0
+        if self.history_retention_seconds is not None:
+            cutoff = (
+                (now or datetime.now(timezone.utc))
+                - timedelta(seconds=self.history_retention_seconds)
+            ).isoformat(timespec="milliseconds")
+            if protect_id is None:
+                removed += conn.execute(
+                    "DELETE FROM queue_messages WHERE session_id=? AND status!='queued' "
+                    "AND created_at < ?",
+                    (self.session_id, cutoff),
+                ).rowcount
+            else:
+                removed += conn.execute(
+                    "DELETE FROM queue_messages WHERE session_id=? AND status!='queued' "
+                    "AND created_at < ? AND id != ?",
+                    (self.session_id, cutoff, protect_id),
+                ).rowcount
+        if self.history_limit is not None:
+            if protect_id is None:
+                removed += conn.execute(
+                    "DELETE FROM queue_messages WHERE session_id=? AND status!='queued' "
+                    "AND id NOT IN (SELECT id FROM queue_messages WHERE session_id=? "
+                    "AND status!='queued' ORDER BY ordinal DESC LIMIT ?)",
+                    (self.session_id, self.session_id, self.history_limit),
+                ).rowcount
+            else:
+                removed += conn.execute(
+                    "DELETE FROM queue_messages WHERE session_id=? AND status!='queued' "
+                    "AND id != ? AND id NOT IN (SELECT id FROM queue_messages WHERE "
+                    "session_id=? AND status!='queued' ORDER BY ordinal DESC LIMIT ?)",
+                    (self.session_id, protect_id, self.session_id, self.history_limit),
+                ).rowcount
+        return removed
+
+    def prune(
+        self, now: datetime | None = None, *, protect_id: str | None = None,
+    ) -> int:
+        conn = connect(self.db_path)
+        try:
+            conn.execute("BEGIN IMMEDIATE")
+            removed = self._prune_conn(conn, now, protect_id=protect_id)
+            conn.commit()
+            return removed
+        except Exception:
+            try:
+                conn.rollback()
+            except Exception:
+                pass
+            raise
+        finally:
+            conn.close()
+
+    def purge(self) -> int:
+        """Remove every queue row for this session (session deletion)."""
+
+        conn = connect(self.db_path)
+        try:
+            with conn:
+                return conn.execute(
+                    "DELETE FROM queue_messages WHERE session_id=?",
+                    (self.session_id,),
+                ).rowcount
+        finally:
+            conn.close()
 
     @staticmethod
     def _message(row) -> QueuedMessage:
@@ -224,6 +424,7 @@ class SQLiteSessionQueue:
                          (message.id, self.session_id, message.text, message.model, message.effort,
                           message.mode, json.dumps(message.images, ensure_ascii=False), message.language,
                           message.status, message.created_at, message.error, dedup_key))
+            self._prune_conn(conn)
             conn.commit()
             return message
         finally:
@@ -265,7 +466,13 @@ class SQLiteSessionQueue:
         ))
 
     def cancel(self, message_id: str) -> bool:
-        return bool(self._update("UPDATE queue_messages SET status='cancelled' WHERE session_id=? AND id=? AND status='queued'", (self.session_id, message_id)))
+        changed = bool(self._update(
+            "UPDATE queue_messages SET status='cancelled' WHERE session_id=? AND id=? AND status='queued'",
+            (self.session_id, message_id),
+        ))
+        if changed:
+            self.prune()
+        return changed
 
     def peek(self) -> QueuedMessage | None:
         conn = connect(self.db_path)
@@ -302,6 +509,7 @@ class SQLiteSessionQueue:
                 "UPDATE queue_messages SET status='sent' WHERE id=? AND status='queued'",
                 (row['id'],),
             )
+            self._prune_conn(conn, protect_id=row['id'])
             conn.commit()
             message = self._message(row)
             message.status = 'sent'
@@ -324,11 +532,24 @@ class SQLiteSessionQueue:
             conn.close()
 
     def mark_failed(self, message_id: str, error: str) -> bool:
-        return bool(self._update("UPDATE queue_messages SET status='failed', error=? WHERE session_id=? AND id=? AND status IN ('queued','sent')", (error, self.session_id, message_id)))
+        changed = bool(self._update(
+            "UPDATE queue_messages SET status='failed', error=? WHERE session_id=? AND id=? AND status IN ('queued','sent')",
+            (error, self.session_id, message_id),
+        ))
+        if changed:
+            self.prune()
+        return changed
 
-    def list(self, status: QueueStatus | None = None) -> list[QueuedMessage]:
+    def list(
+        self,
+        status: QueueStatus | None = None,
+        *,
+        limit: int | None = None,
+        offset: int = 0,
+    ) -> list[QueuedMessage]:
         if status is not None and status not in QUEUE_STATUSES:
             raise QueueError(f'unknown message status: {status}')
+        _validate_page(limit, offset)
         conn = connect(self.db_path)
         try:
             sql = 'SELECT * FROM queue_messages WHERE session_id=?'
@@ -336,22 +557,42 @@ class SQLiteSessionQueue:
             if status is not None:
                 sql += ' AND status=?'
                 params += (status,)
-            return [self._message(row) for row in conn.execute(sql + ' ORDER BY ordinal', params)]
+            sql += ' ORDER BY ordinal'
+            if limit is not None or offset:
+                sql += ' LIMIT ? OFFSET ?'
+                params += (-1 if limit is None else limit, offset)
+            return [self._message(row) for row in conn.execute(sql, params)]
         finally:
             conn.close()
 
     def clear(self) -> int:
-        return self._update("UPDATE queue_messages SET status='cancelled' WHERE session_id=? AND status='queued'", (self.session_id,))
+        cleared = self._update(
+            "UPDATE queue_messages SET status='cancelled' WHERE session_id=? AND status='queued'",
+            (self.session_id,),
+        )
+        if cleared:
+            self.prune()
+        return cleared
 
 
 class QueueRegistry:
     """Per-session ``SessionQueue`` instances created on first use."""
 
-    def __init__(self, max_size: int = 20, *, db_path: Path | None = None):
+    def __init__(
+        self,
+        max_size: int = 20,
+        *,
+        db_path: Path | None = None,
+        history_limit: int | None = QUEUE_HISTORY_LIMIT,
+        history_retention_seconds: float | None = QUEUE_HISTORY_RETENTION_SECONDS,
+    ):
         if isinstance(max_size, bool) or not isinstance(max_size, int) or max_size < 1:
             raise QueueError("max_size must be a positive integer")
+        _validate_history_options(history_limit, history_retention_seconds)
         self.max_size = max_size
         self.db_path = db_path
+        self.history_limit = history_limit
+        self.history_retention_seconds = history_retention_seconds
         self._queues: dict[str, SessionQueue | SQLiteSessionQueue] = {}
         self._lock = threading.Lock()
 
@@ -361,7 +602,11 @@ class QueueRegistry:
         with self._lock:
             queue = self._queues.get(session_id)
             if queue is None:
-                queue = (SQLiteSessionQueue(self.db_path, session_id, self.max_size)
+                queue = (SQLiteSessionQueue(
+                    self.db_path, session_id, self.max_size,
+                    history_limit=self.history_limit,
+                    history_retention_seconds=self.history_retention_seconds,
+                )
                          if self.db_path is not None else SessionQueue(self.max_size))
                 self._queues[session_id] = queue
             return queue
@@ -370,3 +615,17 @@ class QueueRegistry:
         """Forget a session queue. Returns whether one existed."""
         with self._lock:
             return self._queues.pop(session_id, None) is not None
+
+    def forget(self, session_id: str, *, purge: bool = False) -> bool:
+        """Forget a session queue and optionally delete its durable history."""
+
+        existed = self.drop(session_id)
+        if purge and self.db_path is not None:
+            queue = SQLiteSessionQueue(
+                self.db_path, session_id, self.max_size,
+                history_limit=self.history_limit,
+                history_retention_seconds=self.history_retention_seconds,
+            )
+            queue.purge()
+            existed = True
+        return existed

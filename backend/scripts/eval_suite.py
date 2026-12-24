@@ -22,7 +22,9 @@ from __future__ import annotations
 
 import argparse
 import json
+import shutil
 import subprocess
+import sys
 import tempfile
 import time
 import urllib.request
@@ -1246,8 +1248,35 @@ def _write_task_files(task: dict[str, Any], workspace: Path) -> None:
     (workspace / "tests").mkdir(exist_ok=True)
 
 
-def run_task(base: str, task: dict, model: str, effort: str, timeout: float) -> dict:
+def run_task(
+    base: str,
+    task: dict,
+    model: str,
+    effort: str,
+    timeout: float,
+    *,
+    keep_workspace: bool = False,
+) -> dict:
     workspace = Path(tempfile.mkdtemp(prefix=f"eval-{task['name']}-"))
+    try:
+        return _run_task_in_workspace(
+            base, task, model, effort, timeout, workspace, keep_workspace=keep_workspace,
+        )
+    finally:
+        if not keep_workspace:
+            shutil.rmtree(workspace, ignore_errors=True)
+
+
+def _run_task_in_workspace(
+    base: str,
+    task: dict,
+    model: str,
+    effort: str,
+    timeout: float,
+    workspace: Path,
+    *,
+    keep_workspace: bool = False,
+) -> dict:
     _write_task_files(task, workspace)
 
     started = time.monotonic()
@@ -1458,6 +1487,10 @@ def main() -> int:
     parser.add_argument("--list", action="store_true", help="列出题目后退出（不联网）")
     parser.add_argument("--dry-run", action="store_true", help="校验题目结构后退出（不联网）")
     parser.add_argument("--self-test", action="store_true", help="离线校验题目/指标/工作区（不联网）")
+    parser.add_argument(
+        "--keep-workspaces", action="store_true",
+        help="保留每个题目的临时工作区用于调试（默认删除）",
+    )
     args = parser.parse_args()
 
     errors = validate_tasks(TASKS)
@@ -1467,6 +1500,11 @@ def main() -> int:
         except AssertionError as exc:
             print(f"self-test failed: {exc}")
             return 1
+    known = {task["name"] for task in TASKS}
+    unknown = sorted(set(args.task or []) - known)
+    if unknown:
+        print(f"unknown tasks: {', '.join(unknown)}", file=sys.stderr)
+        return 2
     if args.list:
         for task in TASKS:
             if args.task and task["name"] not in args.task:
@@ -1497,16 +1535,14 @@ def main() -> int:
         return 1
 
     selected = [t for t in TASKS if not args.task or t["name"] in args.task]
-    known = {task["name"] for task in TASKS}
-    unknown = sorted(set(args.task or []) - known)
-    if unknown:
-        print(f"unknown tasks: {', '.join(unknown)}")
-        return 2
     results = []
     for task in selected:
         started = time.monotonic()
         try:
-            result = run_task(args.base, task, args.model, args.effort, args.timeout)
+            result = run_task(
+                args.base, task, args.model, args.effort, args.timeout,
+                keep_workspace=args.keep_workspaces,
+            )
         except Exception as exc:  # noqa: BLE001 - one task must not abort the suite
             result = _error_result(
                 task,

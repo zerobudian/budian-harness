@@ -6,17 +6,20 @@
 //! links that leave the local app origin are opened in the system default
 //! browser via the ``open_external_url`` command (driven by
 //! ``dist/external-links.js``). A packaged sidecar (``budian-harness-sidecar``
-//! next to the executable, or the path in ``BUDIAN_BACKEND_BIN``) is started
-//! automatically when nothing is listening on the backend port yet, in full
-//! mode by default (``BUDIAN_PROVIDER=router``, like ``./start.sh real``). The
-//! sidecar is only started when the app bundle actually ships one, so a plain
-//! `cargo tauri dev` keeps the "backend first" contract.
+//! next to the executable, or the path in ``BUDIAN_BACKEND_BIN``) is always
+//! started for this app instance, in full mode by default
+//! (``BUDIAN_PROVIDER=router``, like ``./start.sh real``). It receives a
+//! per-launch token in ``BUDIAN_DESKTOP_TOKEN``; the splash page only
+//! navigates after the backend proves it knows that token via
+//! ``/api/desktop/verify``. A plain ``cargo tauri dev`` ships no sidecar and
+//! keeps the "backend first" health fallback.
 //!
 //! See docs/desktop.md for build and acceptance details.
 
 use std::net::{SocketAddr, TcpStream};
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
+use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 use tauri::{AppHandle, LogicalSize, Manager, PhysicalPosition, WebviewUrl, WebviewWindowBuilder};
 
@@ -24,6 +27,101 @@ const BACKEND_ADDR: &str = "127.0.0.1:8787";
 const SIDECAR_NAME: &str = "budian-harness-sidecar";
 const PET_LABEL: &str = "xiaolan";
 const PET_MARGIN: i32 = 24;
+/// Per-launch shared secret handed only to our own sidecar and (through the
+/// `desktop_auth_token` command) to the trusted local splash page. It is never
+/// sent over HTTP: `/api/desktop/verify` proves the sidecar knows it instead.
+const DESKTOP_TOKEN_ENV: &str = "BUDIAN_DESKTOP_TOKEN";
+
+static DESKTOP_TOKEN: OnceLock<String> = OnceLock::new();
+
+fn hex_encode(bytes: &[u8]) -> String {
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    let mut out = String::with_capacity(bytes.len() * 2);
+    for byte in bytes {
+        out.push(HEX[(byte >> 4) as usize] as char);
+        out.push(HEX[(byte & 0x0f) as usize] as char);
+    }
+    out
+}
+
+#[cfg(unix)]
+fn os_random_bytes(len: usize) -> Option<Vec<u8>> {
+    use std::io::Read;
+    let mut file = std::fs::File::open("/dev/urandom").ok()?;
+    let mut buf = vec![0u8; len];
+    file.read_exact(&mut buf).ok()?;
+    Some(buf)
+}
+
+#[cfg(target_os = "windows")]
+#[link(name = "bcrypt")]
+extern "system" {
+    fn BCryptGenRandom(
+        h_algorithm: *mut core::ffi::c_void,
+        pb_buffer: *mut u8,
+        cb_buffer: u32,
+        dw_flags: u32,
+    ) -> i32;
+}
+
+#[cfg(target_os = "windows")]
+fn os_random_bytes(len: usize) -> Option<Vec<u8>> {
+    // BCRYPT_USE_SYSTEM_PREFERRED_RNG: the OS CSPRNG, no provider handle needed.
+    let mut buf = vec![0u8; len];
+    let status = unsafe {
+        BCryptGenRandom(
+            std::ptr::null_mut(),
+            buf.as_mut_ptr(),
+            len as u32,
+            0x0000_0002,
+        )
+    };
+    if status == 0 {
+        Some(buf)
+    } else {
+        None
+    }
+}
+
+#[cfg(not(any(unix, target_os = "windows")))]
+fn os_random_bytes(_len: usize) -> Option<Vec<u8>> {
+    None
+}
+
+/// Best-effort entropy only if the OS CSPRNG cannot be opened (never expected
+/// on supported platforms); avoids panicking the desktop at startup.
+fn fallback_random_bytes(len: usize) -> Vec<u8> {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static COUNTER: AtomicU64 = AtomicU64::new(0x9e37_79b9_7f4a_7c15);
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|value| value.as_nanos() as u64)
+        .unwrap_or(0);
+    let mut state = now
+        ^ ((std::process::id() as u64) << 32)
+        ^ (&now as *const u64 as usize as u64)
+        ^ COUNTER.fetch_add(0x9e37_79b9_7f4a_7c15, Ordering::Relaxed);
+    let mut out = Vec::with_capacity(len + 8);
+    while out.len() < len {
+        // SplitMix64 output block.
+        state = state.wrapping_add(0x9e37_79b9_7f4a_7c15);
+        let mut z = state;
+        z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+        z ^= z >> 31;
+        out.extend_from_slice(&z.to_le_bytes());
+    }
+    out.truncate(len);
+    out
+}
+
+/// 32 random bytes as 64 lowercase hex characters, generated once per launch.
+fn desktop_token() -> &'static str {
+    DESKTOP_TOKEN.get_or_init(|| {
+        let bytes = os_random_bytes(32).unwrap_or_else(|| fallback_random_bytes(32));
+        hex_encode(&bytes)
+    })
+}
 
 fn port_is_open(addr: &str) -> bool {
     match addr.parse::<SocketAddr>() {
@@ -72,6 +170,22 @@ fn sidecar_path(app: &AppHandle) -> Option<PathBuf> {
     None
 }
 
+/// Per-launch token used to authenticate the bundled sidecar via the
+/// challenge-response endpoint `/api/desktop/verify?nonce=...`.
+///
+/// Returns `None` only in dev / backend-first mode (no bundled sidecar), so
+/// the splash page keeps its plain health fallback there. When a sidecar is
+/// shipped the token is mandatory and verification failures never fall back
+/// to navigating to an unverified listener on 127.0.0.1:8787.
+#[tauri::command]
+fn desktop_auth_token(app: AppHandle) -> Option<String> {
+    if sidecar_path(&app).is_some() {
+        Some(desktop_token().to_string())
+    } else {
+        None
+    }
+}
+
 /// Bind host for the packaged backend sidecar.
 ///
 /// Loopback is the safe default: every desktop window talks to
@@ -88,10 +202,13 @@ fn sidecar_bind_host() -> String {
 }
 
 /// Start the packaged backend once, without blocking app startup.
+///
+/// When this bundle ships a sidecar it is always started for this app
+/// instance, even if something already listens on 8787: a pre-existing
+/// listener is not trusted by port probe alone. The sidecar receives the
+/// per-launch token in `BUDIAN_DESKTOP_TOKEN`, and the splash page only
+/// navigates after `/api/desktop/verify` proves that the listener knows it.
 fn ensure_backend(app: &AppHandle) {
-    if port_is_open(BACKEND_ADDR) {
-        return;
-    }
     let Some(binary) = sidecar_path(app) else {
         // No sidecar in this build: the splash page explains how to start one.
         return;
@@ -101,6 +218,7 @@ fn ensure_backend(app: &AppHandle) {
     // 默认只监听 127.0.0.1；需要局域网访问时由用户显式设置 BUDIAN_HOST，
     // 且仍需应用内共享开关 + 配对门禁放行。
     let bind_host = sidecar_bind_host();
+    let token = desktop_token();
     let mut command = Command::new(binary);
     command
         .arg("--host")
@@ -109,6 +227,7 @@ fn ensure_backend(app: &AppHandle) {
         .arg("8787")
         .arg("--parent-pid")
         .arg(std::process::id().to_string())
+        .env(DESKTOP_TOKEN_ENV, token)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null());
@@ -313,60 +432,132 @@ if ($dialog.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) {
 }
 
 #[cfg(all(unix, not(target_os = "macos")))]
-fn pick_folder_linux() -> Result<Option<String>, String> {
-    let zenity = Command::new("zenity")
-        .args(["--file-selection", "--directory", "--title=选择工作区文件夹"])
+fn run_linux_folder_picker(name: &str, args: &[&str]) -> Result<Option<String>, String> {
+    let output = Command::new(name)
+        .args(args)
         .stdin(Stdio::null())
         .output();
-    match zenity {
-        Ok(output) => return parse_linux_folder_picker("zenity", output),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-        Err(error) => return Err(format!("failed to launch zenity: {error}")),
+    match output {
+        Ok(output) => parse_linux_folder_picker(name, &output),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            Err(format!("{name} is not installed"))
+        }
+        Err(error) => Err(format!("failed to launch {name}: {error}")),
     }
-    let kdialog = Command::new("kdialog")
-        .args(["--getexistingdirectory", "--title", "选择工作区文件夹"])
-        .stdin(Stdio::null())
-        .output();
+}
+
+#[cfg(all(unix, not(target_os = "macos")))]
+fn pick_folder_linux() -> Result<Option<String>, String> {
+    let zenity = run_linux_folder_picker(
+        "zenity",
+        &["--file-selection", "--directory", "--title=选择工作区文件夹"],
+    );
+    let zenity_error = match zenity {
+        // Ok(Some(path)): selected. Ok(None): the user really cancelled.
+        Ok(selection) => return Ok(selection),
+        Err(error) => error,
+    };
+    // A real zenity failure (not a user cancel) falls back to kdialog, which
+    // may still be able to show a dialog on this desktop.
+    let kdialog = run_linux_folder_picker(
+        "kdialog",
+        &["--getexistingdirectory", "--title", "选择工作区文件夹"],
+    );
     match kdialog {
-        Ok(output) => parse_linux_folder_picker("kdialog", output),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Err(
-            "no folder picker available: install zenity or kdialog".to_string(),
-        ),
-        Err(error) => Err(format!("failed to launch kdialog: {error}")),
+        Ok(selection) => Ok(selection),
+        Err(kdialog_error) => Err(format!(
+            "no usable folder picker (zenity: {zenity_error}; kdialog: {kdialog_error})"
+        )),
     }
 }
 
 #[cfg(all(unix, not(target_os = "macos")))]
 fn parse_linux_folder_picker(
     name: &str,
-    output: std::process::Output,
+    output: &std::process::Output,
 ) -> Result<Option<String>, String> {
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
     if output.status.success() {
-        return Ok(normalize_folder_path(&String::from_utf8_lossy(
-            &output.stdout,
-        )));
+        return Ok(normalize_folder_path(&stdout));
     }
-    // zenity and kdialog exit with status 1 when the user cancels.
-    if output.status.code() == Some(1) {
+    // zenity and kdialog exit 1 when the user cancels, and print nothing in
+    // that case. Exit 1 with diagnostics (no display, missing backend, bad
+    // arguments, D-Bus failure) is a real error: surface it instead of
+    // pretending the user cancelled, and let the caller try the other tool.
+    let stderr_trimmed = stderr.trim();
+    let explicit_cancel = {
+        let lower = stderr_trimmed.to_ascii_lowercase();
+        matches!(lower.as_str(), "cancel" | "canceled" | "cancelled")
+            || stderr_trimmed == "用户取消"
+            || stderr_trimmed == "已取消"
+    };
+    if output.status.code() == Some(1)
+        && stdout.trim().is_empty()
+        && (stderr_trimmed.is_empty() || explicit_cancel)
+    {
         return Ok(None);
     }
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    Err(format!("{name} folder picker failed: {}", stderr.trim()))
+    let detail = if stderr_trimmed.is_empty() {
+        format!("exited with {}", output.status)
+    } else {
+        format!("exited with {}: {}", output.status, stderr_trimmed)
+    };
+    Err(format!("{name} folder picker failed: {detail}"))
 }
 
-fn primary_bounds(app: &AppHandle) -> (i32, i32, i32, i32) {
+type MonitorBounds = (i32, i32, i32, i32);
+
+fn monitor_bounds(monitor: &tauri::Monitor) -> MonitorBounds {
+    let position = monitor.position();
+    let size = monitor.size();
+    (position.x, position.y, size.width as i32, size.height as i32)
+}
+
+fn primary_bounds(app: &AppHandle) -> MonitorBounds {
     match app.primary_monitor() {
-        Ok(Some(monitor)) => {
-            let position = monitor.position();
-            let size = monitor.size();
-            (position.x, position.y, size.width as i32, size.height as i32)
-        }
+        Ok(Some(monitor)) => monitor_bounds(&monitor),
         _ => (0, 0, 1920, 1080),
     }
 }
 
-fn clamp_point(app: &AppHandle, x: i32, y: i32, width: i32, height: i32) -> (i32, i32) {
-    let (mx, my, mw, mh) = primary_bounds(app);
+/// Bounds of the available monitor containing (x, y); primary as fallback.
+///
+/// The pet's saved position may live on a secondary display. Clamping it to
+/// the primary monitor would yank it back to the main screen on reopen or
+/// resize, so pick the monitor the point is actually on.
+fn bounds_for_point(app: &AppHandle, x: i32, y: i32) -> MonitorBounds {
+    fn contains(bounds: MonitorBounds, x: i32, y: i32) -> bool {
+        x >= bounds.0
+            && x < bounds.0.saturating_add(bounds.2)
+            && y >= bounds.1
+            && y < bounds.1.saturating_add(bounds.3)
+    }
+    if let Ok(Some(monitor)) = app.primary_monitor() {
+        let bounds = monitor_bounds(&monitor);
+        if contains(bounds, x, y) {
+            return bounds;
+        }
+    }
+    if let Ok(monitors) = app.available_monitors() {
+        for monitor in monitors {
+            let bounds = monitor_bounds(&monitor);
+            if contains(bounds, x, y) {
+                return bounds;
+            }
+        }
+    }
+    primary_bounds(app)
+}
+
+fn clamp_to_bounds(
+    x: i32,
+    y: i32,
+    width: i32,
+    height: i32,
+    bounds: MonitorBounds,
+) -> (i32, i32) {
+    let (mx, my, mw, mh) = bounds;
     let min_x = mx + PET_MARGIN;
     let max_x = (mx + mw - width - PET_MARGIN).max(min_x);
     let min_y = my + PET_MARGIN;
@@ -374,11 +565,16 @@ fn clamp_point(app: &AppHandle, x: i32, y: i32, width: i32, height: i32) -> (i32
     (x.clamp(min_x, max_x), y.clamp(min_y, max_y))
 }
 
+fn clamp_point(app: &AppHandle, x: i32, y: i32, width: i32, height: i32) -> (i32, i32) {
+    let bounds = bounds_for_point(app, x, y);
+    clamp_to_bounds(x, y, width, height, bounds)
+}
+
 fn bottom_right_point(app: &AppHandle, width: i32, height: i32) -> (i32, i32) {
     let (mx, my, mw, mh) = primary_bounds(app);
     let x = mx + mw - width - PET_MARGIN;
     let y = my + mh - height - PET_MARGIN;
-    clamp_point(app, x, y, width, height)
+    clamp_to_bounds(x, y, width, height, primary_bounds(app))
 }
 
 fn outer_size_of(window: &tauri::WebviewWindow) -> (i32, i32) {
@@ -521,7 +717,18 @@ pub fn run() {
     tauri::Builder::default()
         .setup(|app| {
             let handle = app.handle().clone();
+            // Materialize the per-launch token at startup (it is only handed
+            // to our own sidecar and to the local splash page).
+            let _ = desktop_token();
             std::thread::spawn(move || {
+                // Packaged build: always launch our own sidecar, even when
+                // something already listens on 8787. Trust is established by
+                // the token challenge-response in the splash page, never by
+                // a bare TCP port probe.
+                if sidecar_path(&handle).is_some() {
+                    ensure_backend(&handle);
+                    return;
+                }
                 // Give a manually started backend a moment, then launch the packaged one.
                 let deadline = Instant::now() + Duration::from_millis(1200);
                 while Instant::now() < deadline {
@@ -542,7 +749,8 @@ pub fn run() {
             xiaolan_set_size,
             xiaolan_reset_position,
             xiaolan_position,
-            xiaolan_drag_start
+            xiaolan_drag_start,
+            desktop_auth_token
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

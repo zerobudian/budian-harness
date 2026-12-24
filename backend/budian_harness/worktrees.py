@@ -34,12 +34,61 @@ from .db import connect
 from .ids import new_id
 from .store import EventStore, utc_now
 from .workspaces import WorkspaceError
+from .approval_rules import (
+    _find_git_dir,
+    _git_config_risk,
+    _read_git_config,
+)
 
 # Patches larger than this are bounded while reading git output: ``diff()``
 # truncates them and ``merge()`` rejects them cleanly.
 MAX_PATCH_CHARS = 2_000_000
 DEFAULT_GIT_TIMEOUT = 120
 GIT_ERROR_LIMIT = 2000
+
+
+def _safe_git_config_args() -> list[str]:
+    """Global options that neutralize hooks/fsmonitor/external diff for git."""
+
+    return [
+        "-c",
+        f"core.hooksPath={os.devnull}",
+        "-c",
+        "core.fsmonitor=false",
+        "-c",
+        "diff.external=",
+        "-c",
+        f"core.attributesFile={os.devnull}",
+    ]
+
+
+def _repo_config_risk(repo: Any) -> str | None:
+    """Check only the repository config git will actually read.
+
+    The manager pins GIT_CONFIG_GLOBAL=/dev/null and GIT_CONFIG_NOSYSTEM=1
+    and strips inherited GIT_* variables, so user/system config cannot run
+    code; the repository-local config (and includes) still must be vetted.
+    """
+
+    try:
+        git_dir = _find_git_dir(Path(repo))
+    except (OSError, RuntimeError, ValueError):
+        return None
+    if git_dir is None:
+        return None
+    entries: list[tuple[str, str]] = []
+    seen: set[Path] = set()
+    for path in (git_dir / "config", git_dir / "config.worktree"):
+        try:
+            if not path.is_file():
+                continue
+        except OSError:
+            continue
+        parsed, risk = _read_git_config(path, seen=seen, depth=0)
+        entries.extend(parsed)
+        if risk:
+            return risk
+    return _git_config_risk(entries)
 
 
 class WorktreeError(WorkspaceError):
@@ -138,19 +187,40 @@ class WorktreeManager:
     @staticmethod
     def _git_env(**overrides: Any) -> dict[str, str]:
         env = os.environ.copy()
-        for key in (
-            "GIT_DIR",
-            "GIT_WORK_TREE",
-            "GIT_INDEX_FILE",
-            "GIT_OBJECT_DIRECTORY",
-            "GIT_ALTERNATE_OBJECT_DIRECTORIES",
-            "GIT_COMMON_DIR",
-        ):
-            env.pop(key, None)
+        # Strip every inherited GIT_* variable: GIT_CONFIG_* can inject
+        # filter/hook/external-diff commands and GIT_*_OBJECT_DIRECTORY etc.
+        # can redirect repository reads/writes.
+        for key in list(env):
+            if key.upper().startswith("GIT_"):
+                env.pop(key, None)
+        env["GIT_CONFIG_NOSYSTEM"] = "1"
+        env["GIT_CONFIG_GLOBAL"] = os.devnull
         env.setdefault("GIT_TERMINAL_PROMPT", "0")
         for key, value in overrides.items():
             env[key] = str(value)
         return env
+
+    @staticmethod
+    def _git_repo_arg(args: list[str]) -> Path | None:
+        for index, arg in enumerate(args[:-1]):
+            if arg == "-C":
+                try:
+                    return Path(args[index + 1])
+                except (TypeError, ValueError):
+                    return None
+        return None
+
+    def _guard_git_config(self, args: list[str]) -> None:
+        repo = self._git_repo_arg(args)
+        if repo is None:
+            return
+        risk = _repo_config_risk(repo)
+        if risk:
+            raise WorktreeError(
+                "git_config_risk",
+                f"仓库存在可执行代码的 git 配置，拒绝执行 worktree 操作：{risk}",
+                409,
+            )
 
     @staticmethod
     def _git_error_detail(completed: subprocess.CompletedProcess) -> str:
@@ -173,9 +243,10 @@ class WorktreeManager:
         error_message: str | None = None,
     ) -> subprocess.CompletedProcess:
         run_env = env if env is not None else self._git_env()
+        self._guard_git_config(list(args))
         try:
             completed = subprocess.run(
-                ["git", *args],
+                ["git", *_safe_git_config_args(), *args],
                 env=run_env,
                 input=input_text,
                 check=False,
@@ -224,9 +295,10 @@ class WorktreeManager:
 
         max_chars = max(0, int(max_chars))
         run_env = env if env is not None else self._git_env()
+        self._guard_git_config(list(args))
         try:
             process = subprocess.Popen(
-                ["git", *args],
+                ["git", *_safe_git_config_args(), *args],
                 env=run_env,
                 stdin=subprocess.DEVNULL,
                 stdout=subprocess.PIPE,
@@ -402,6 +474,10 @@ class WorktreeManager:
             completed = self._run_git(
                 ["-C", path_text, "rev-parse", "--show-toplevel"], check=False
             )
+        except WorktreeError as exc:
+            if exc.code == "git_config_risk":
+                raise
+            return False
         except Exception:  # noqa: BLE001 - probe must never raise
             return False
         if completed.returncode != 0:
@@ -623,6 +699,7 @@ class WorktreeManager:
         branch: str | None,
         *,
         force: bool,
+        base_commit: str | None = None,
     ) -> None:
         repo_text = str(repo)
         path_text = str(path)
@@ -641,14 +718,72 @@ class WorktreeManager:
                 )
         else:
             self._run_git(["-C", repo_text, "worktree", "prune"], check=False)
-        if branch:
+        if branch and self._branch_merged(repo, branch, base_commit):
+            # Delete only when the branch is just the synthetic snapshot
+            # baseline or is already merged into HEAD; unmerged user commits
+            # keep their branch even when a force removal deletes the tree.
             self._run_git(["-C", repo_text, "branch", "-D", branch], check=False)
 
+    def _branch_merged(
+        self,
+        repo: Path,
+        branch: str | None,
+        base_commit: str | None = None,
+    ) -> bool:
+        """True when deleting ``branch`` cannot lose user commits.
+
+        The branch is created at the synthetic snapshot commit
+        (``base_commit``), which is a child of the main HEAD and therefore not
+        an ancestor of it. A tip equal to that baseline has no user commits;
+        any later commit must be merged into HEAD first.
+        """
+
+        if not branch:
+            return True
+        verify = self._run_git(
+            [
+                "-C",
+                str(repo),
+                "rev-parse",
+                "--verify",
+                "--quiet",
+                f"refs/heads/{branch}",
+            ],
+            check=False,
+        )
+        if verify.returncode != 0:
+            return True
+        if base_commit:
+            tip = self._run_git(
+                ["-C", str(repo), "rev-parse", "--verify", f"refs/heads/{branch}"],
+                check=False,
+            )
+            if tip.returncode == 0 and tip.stdout.strip() == base_commit.strip():
+                return True
+        merged = self._run_git(
+            [
+                "-C",
+                str(repo),
+                "merge-base",
+                "--is-ancestor",
+                f"refs/heads/{branch}",
+                "HEAD",
+            ],
+            check=False,
+        )
+        return merged.returncode == 0
+
     def _best_effort_remove(
-        self, repo: Path, path: Path, branch: str | None
+        self,
+        repo: Path,
+        path: Path,
+        branch: str | None,
+        base_commit: str | None = None,
     ) -> None:
         with suppress(Exception):
-            self._remove_worktree_git(repo, path, branch, force=True)
+            self._remove_worktree_git(
+                repo, path, branch, force=True, base_commit=base_commit
+            )
         if path.exists() or path.is_symlink():
             self._best_effort_path_remove(path)
 
@@ -659,14 +794,32 @@ class WorktreeManager:
             return "clean", None
         try:
             completed = self._run_git(
-                ["-C", str(path), "status", "--porcelain"], check=False
+                [
+                    "-C",
+                    str(path),
+                    "status",
+                    "--porcelain",
+                    "--untracked-files=all",
+                    "--ignored=matching",
+                ],
+                check=False,
             )
         except Exception as exc:  # noqa: BLE001 - reconcile must not raise
             return "error", str(exc)
         if completed.returncode != 0:
             return "error", self._git_error_detail(completed)
-        if (completed.stdout or "").strip():
-            return "dirty", None
+        lines = [
+            line for line in (completed.stdout or "").splitlines() if line.strip()
+        ]
+        if lines:
+            names = [
+                line[3:] if len(line) > 3 and line[2] == " " else line
+                for line in lines
+            ]
+            preview = "、".join(names[:10])
+            if len(names) > 10:
+                preview += f" 等 {len(names)} 项"
+            return "dirty", preview
         return "clean", None
 
     # -- creation ----------------------------------------------------------
@@ -761,7 +914,14 @@ class WorktreeManager:
                 400,
             )
 
-        base_commit, base_tree = self.snapshot_tree(repo_root)
+        # Nested worktree: the baseline must come from the parent worktree's
+        # checked-out tree (including tracked changes), not the main repo HEAD.
+        baseline_workspace = (
+            Path(parent_ws_real)
+            if parent_in_child_worktree and parent_ws_real
+            else Path(repo_root)
+        )
+        base_commit, base_tree = self.snapshot_tree(baseline_workspace)
 
         if worktree_base is not None:
             base_dir = Path(worktree_base).expanduser()
@@ -829,7 +989,9 @@ class WorktreeManager:
                 error_message="git worktree add 失败",
             )
         except WorktreeError:
-            self._best_effort_remove(Path(repo_root), path, branch)
+            self._best_effort_remove(
+                Path(repo_root), path, branch, base_commit=base_commit
+            )
             conn = self._open()
             try:
                 with suppress(Exception), conn:
@@ -867,10 +1029,25 @@ class WorktreeManager:
             )
         if state == "dirty":
             raise WorktreeError(
-                "worktree_dirty", "工作树有未提交修改，不能中止清理", 409
+                "worktree_dirty",
+                "工作树有未提交修改或被忽略文件，不能中止清理"
+                + (f"：{detail}" if detail else ""),
+                409,
+            )
+        if not self._branch_merged(
+            Path(row["repo_root"]), row.get("branch"), row.get("base_commit")
+        ):
+            raise WorktreeError(
+                "worktree_unmerged",
+                "工作树分支包含尚未合并的提交，不能中止清理（请先合并或保留分支）",
+                409,
             )
         self._remove_worktree_git(
-            Path(row["repo_root"]), path, row["branch"], force=True
+            Path(row["repo_root"]),
+            path,
+            row["branch"],
+            force=True,
+            base_commit=row.get("base_commit"),
         )
         return self._set_status(worktree_id, "removed", removed=True)
 
@@ -1192,7 +1369,17 @@ class WorktreeManager:
         if state == "dirty" and not force:
             raise WorktreeError(
                 "worktree_dirty",
-                "工作树有未提交修改，不能删除（确需删除请显式 force=True）",
+                "工作树有未提交修改或被忽略文件，不能删除（确需删除请显式 force=True）"
+                + (f"：{detail}" if detail else ""),
+                409,
+            )
+        if not force and not self._branch_merged(
+            Path(row["repo_root"]), row.get("branch"), row.get("base_commit")
+        ):
+            raise WorktreeError(
+                "worktree_unmerged",
+                "工作树分支包含尚未合并的提交，拒绝删除分支"
+                "（请先合并，或显式 force=True 删除工作树但保留分支）",
                 409,
             )
         self._remove_worktree_git(
@@ -1200,6 +1387,7 @@ class WorktreeManager:
             path,
             row["branch"],
             force=bool(force) or state == "dirty",
+            base_commit=row.get("base_commit"),
         )
         return self._set_status(worktree_id, "removed", removed=True)
 
@@ -1265,11 +1453,21 @@ class WorktreeManager:
                         continue
                     state, detail = self._cleanliness(Path(row_path or ""))
                     if state == "clean":
+                        if not self._branch_merged(
+                            Path(row["repo_root"]),
+                            row.get("branch"),
+                            row.get("base_commit"),
+                        ):
+                            report["skipped"].append(
+                                {"id": row_id, "path": row_path, "reason": "unmerged"}
+                            )
+                            continue
                         self._remove_worktree_git(
                             Path(row["repo_root"]),
                             Path(row_path),
                             row.get("branch"),
                             force=True,
+                            base_commit=row.get("base_commit"),
                         )
                         self._set_status(row_id, "removed", removed=True)
                         report["removed"].append(
@@ -1298,11 +1496,21 @@ class WorktreeManager:
                         continue
                     state, detail = self._cleanliness(Path(row_path or ""))
                     if state == "clean":
+                        if not self._branch_merged(
+                            Path(row["repo_root"]),
+                            row.get("branch"),
+                            row.get("base_commit"),
+                        ):
+                            report["skipped"].append(
+                                {"id": row_id, "path": row_path, "reason": "unmerged"}
+                            )
+                            continue
                         self._remove_worktree_git(
                             Path(row["repo_root"]),
                             Path(row_path),
                             row.get("branch"),
                             force=True,
+                            base_commit=row.get("base_commit"),
                         )
                         self._set_status(row_id, "removed", removed=True)
                         report["removed"].append(
@@ -1372,10 +1580,20 @@ class WorktreeManager:
                     )
                     state, detail = self._cleanliness(Path(wt_path))
                     if state == "clean":
+                        branch_to_delete = (
+                            branch
+                            if branch and branch.startswith("budian/wt/")
+                            else None
+                        )
+                        if not self._branch_merged(repo, branch_to_delete):
+                            report["skipped"].append(
+                                {"id": None, "path": wt_path, "reason": "unmerged"}
+                            )
+                            continue
                         self._remove_worktree_git(
                             repo,
                             Path(wt_path),
-                            branch if branch and branch.startswith("budian/wt/") else None,
+                            branch_to_delete,
                             force=True,
                         )
                         report["removed"].append(

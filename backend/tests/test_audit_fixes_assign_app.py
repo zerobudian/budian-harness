@@ -418,8 +418,8 @@ def test_schedule_patch_retarget_syncs_session_defaults(tmp_path):
         assert updated["model"] == "model-b"
         assert updated["effort"] == "high"
 
-        # If the target session disappears, the schedule recreates it from the
-        # retargeted session's values rather than the stale original defaults.
+        # M19 hardening: if the bound target session disappears, the schedule
+        # is skipped and disabled instead of recreating a hidden session.
         conn = sqlite3.connect(store.db_path)
         try:
             with conn:
@@ -438,11 +438,9 @@ def test_schedule_patch_retarget_syncs_session_defaults(tmp_path):
         import asyncio
 
         fired = asyncio.run(runner.fire(schedule_row))
-        recreated = store.get_session(fired["session_id"])
-        assert recreated is not None
-        assert recreated["workspace"] == str(ws_b)
-        assert recreated["model"] == "model-b"
-        assert recreated["effort"] == "high"
+        assert fired["skipped"] == "session_not_found"
+        assert store.get_session(b["id"]) is None
+        assert not store.get_schedule(row["id"])["enabled"]
 
         cleared = client.patch(
             f"/api/schedules/{row['id']}", json={"session_id": ""}

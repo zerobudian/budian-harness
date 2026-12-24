@@ -189,6 +189,7 @@
     var status = slots.status;
     var closed = false;
     var disposed = false;
+    var requestSeq = 0;
 
     function setStatus(message) {
       if (!status) return;
@@ -250,16 +251,19 @@
 
     function load() {
       if (closed || disposed) return Promise.resolve(null);
+      var seq = ++requestSeq;
       card.setAttribute('aria-busy', 'true');
       setStatus(tr('读取统计中…'));
       return Promise.resolve()
         .then(function () { return request(statsUrl(sessionId)); })
         .then(normalizePayload)
         .then(function (payload) {
+          if (seq !== requestSeq || closed || disposed) return null;
           render(payload);
           return payload;
         })
         .catch(function (error) {
+          if (seq !== requestSeq || closed || disposed) return null;
           renderError(error);
           return null;
         });
@@ -267,6 +271,7 @@
 
     function close() {
       if (closed || disposed) return;
+      requestSeq += 1;
       closed = true;
       if (card.parentNode) card.parentNode.removeChild(card);
       // 先派发关闭事件再清理浮窗宿主，事件才能在仍挂载的节点上冒泡到 document；
@@ -280,6 +285,7 @@
 
     function destroy() {
       if (disposed) return;
+      requestSeq += 1;
       disposed = true;
       closed = true;
       if (card.parentNode) card.parentNode.removeChild(card);

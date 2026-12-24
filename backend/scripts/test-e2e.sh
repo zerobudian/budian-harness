@@ -38,6 +38,51 @@ if ! command -v node >/dev/null 2>&1; then
   skip_or_fail "node 不可用"
 fi
 
+# Resolve the Playwright Node module using the same order as the E2E scripts:
+# PLAYWRIGHT_HOME / PLAYWRIGHT_MODULES, local node_modules from the scripts
+# directory, then the legacy /root/.dsh/profiles/web profile. Export
+# PLAYWRIGHT_HOME for the children when a candidate is found.
+playwright_ok() {
+  PLAYWRIGHT_HOME="${1:-}" PLAYWRIGHT_MODULES="${2:-}" node -e '
+    const path = require("path");
+    const {createRequire} = require("module");
+    const candidates = [];
+    if (process.env.PLAYWRIGHT_HOME) candidates.push(path.join(process.env.PLAYWRIGHT_HOME, "noop.js"));
+    if (process.env.PLAYWRIGHT_MODULES) candidates.push(path.join(process.env.PLAYWRIGHT_MODULES, "noop.js"));
+    candidates.push(path.resolve("scripts/e2e-probe.mjs"));
+    candidates.push(path.resolve("../scripts/e2e-probe.mjs"));
+    candidates.push("/root/.dsh/profiles/web/noop.js");
+    for (const base of candidates) {
+      try { createRequire(base)("playwright"); process.exit(0); } catch (err) {}
+    }
+    process.exit(1);
+  ' >/dev/null 2>&1
+}
+
+PW_HOME="${PLAYWRIGHT_HOME:-}"
+PW_MODULES="${PLAYWRIGHT_MODULES:-}"
+if [ -n "$PW_HOME" ]; then
+  if ! playwright_ok "$PW_HOME" ""; then
+    skip_or_fail "PLAYWRIGHT_HOME 无法解析 Playwright 模块：$PW_HOME（需包含 node_modules/playwright）"
+  fi
+elif [ -n "$PW_MODULES" ]; then
+  if ! playwright_ok "" "$PW_MODULES"; then
+    skip_or_fail "PLAYWRIGHT_MODULES 无法解析 Playwright 模块：$PW_MODULES（需包含 node_modules/playwright）"
+  fi
+  export PLAYWRIGHT_HOME="$PW_MODULES"
+else
+  if playwright_ok "" ""; then
+    if [ -d /root/.dsh/profiles/web/node_modules/playwright ]; then
+      export PLAYWRIGHT_HOME=/root/.dsh/profiles/web
+    else
+      # Local node_modules resolution works without an explicit home.
+      export PLAYWRIGHT_HOME="$(pwd)"
+    fi
+  else
+    skip_or_fail "未找到 Playwright Node 模块；请设置 PLAYWRIGHT_HOME（含 node_modules/playwright）或先在 backend 安装 playwright"
+  fi
+fi
+
 if [ ! -x .venv/bin/python ] || [ ! -x .venv/bin/budian-harness ]; then
   skip_or_fail "缺少 .venv（先 python3.12 -m venv .venv && .venv/bin/pip install -e '.[dev]'）"
 fi
@@ -158,7 +203,7 @@ fi
 export BUDIAN_E2E_URL="$URL"
 export BUDIAN_E2E_CHROME="$CHROME"
 
-SUITES="e2e-ui.mjs e2e-interactions.mjs e2e-extra.mjs e2e-features.mjs e2e-queue-send-safe.mjs e2e-run-interrupted.mjs"
+SUITES="e2e-ui.mjs e2e-interactions.mjs e2e-extra.mjs e2e-features.mjs e2e-queue-send-safe.mjs e2e-run-interrupted.mjs e2e-attachment-content.mjs e2e-attachment-real.mjs e2e-session-draft-race.mjs"
 FAILED=""
 echo
 for suite in $SUITES; do
@@ -174,4 +219,4 @@ if [ -n "$FAILED" ]; then
   echo "E2E 结果：失败套件 -$FAILED" >&2
   exit 1
 fi
-echo "E2E 结果：全部套件通过（ui 78+4 / interactions 19 / extra 8 / features 25 / queue-send-safe 2 / run-interrupted 12）"
+echo "E2E 结果：全部套件通过（ui 78+4 / interactions 19 / extra 8 / features 25 / queue-send-safe 2 / run-interrupted 12 / attachment-content / attachment-real / session-draft-race）"

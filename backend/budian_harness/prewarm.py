@@ -157,6 +157,17 @@ class CachePrewarmer:
             reverse=True,
         )
 
+    async def _cancel_prewarm_task(self, task: "asyncio.Task[Any]") -> None:
+        """Cancel a shadow request and briefly await its cleanup."""
+
+        if task.done():
+            return
+        task.cancel()
+        try:
+            await asyncio.wait_for(asyncio.shield(task), timeout=1.0)
+        except (asyncio.TimeoutError, asyncio.CancelledError, Exception):
+            pass
+
     # -- 单轮预热 ---------------------------------------------------------
     async def run_once(self) -> dict[str, Any]:
         """对所有候选会话各发一次极小请求；返回本轮摘要。"""
@@ -197,12 +208,69 @@ class CachePrewarmer:
                     tool_ir=prefix.tool_ir,
                     server_tools=prefix.server_tools,
                 )
+                # Register the shadow request synchronously before yielding so
+                # a real run starting concurrently can cancel it (audit L3).
+                prewarm_task = asyncio.create_task(self._consume(provider, request))
+                register = getattr(
+                    self._runtime, "_register_shadow_stream", None,
+                )
+                registered = False
+                if callable(register):
+                    try:
+                        register(session_id, prewarm_task)
+                        registered = True
+                    except Exception:
+                        registered = False
                 try:
-                    await asyncio.wait_for(self._consume(provider, request), timeout=self.timeout)
-                    ok += 1
-                except Exception as exc:  # 单会话失败不影响其他会话，也不中断循环
-                    failed += 1
-                    self._stats["last_error"] = f"{type(exc).__name__}: {exc}"[:300]
+                    try:
+                        await asyncio.wait_for(
+                            asyncio.shield(prewarm_task), timeout=self.timeout,
+                        )
+                    except asyncio.TimeoutError as exc:
+                        await self._cancel_prewarm_task(prewarm_task)
+                        failed += 1
+                        self._stats["last_error"] = (
+                            f"{type(exc).__name__}: {exc}"[:300]
+                        )
+                        continue
+                    except asyncio.CancelledError:
+                        current = asyncio.current_task()
+                        cancelled_by_runtime = (
+                            prewarm_task.cancelled()
+                            and not (
+                                current is not None and current.cancelling()
+                            )
+                        )
+                        if cancelled_by_runtime:
+                            skipped += 1
+                            continue
+                        await self._cancel_prewarm_task(prewarm_task)
+                        raise
+                    except Exception as exc:
+                        failed += 1
+                        self._stats["last_error"] = (
+                            f"{type(exc).__name__}: {exc}"[:300]
+                        )
+                        continue
+                    if prewarm_task.cancelled():
+                        skipped += 1
+                    elif prewarm_task.exception() is not None:
+                        exc = prewarm_task.exception()
+                        failed += 1
+                        self._stats["last_error"] = (
+                            f"{type(exc).__name__}: {exc}"[:300]
+                        )
+                    else:
+                        ok += 1
+                finally:
+                    unregister = getattr(
+                        self._runtime, "_unregister_shadow_stream", None,
+                    )
+                    if registered and callable(unregister):
+                        try:
+                            unregister(session_id, prewarm_task)
+                        except Exception:
+                            pass
         finally:
             self._running = False
             self._stats["runs"] += 1

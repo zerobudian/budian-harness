@@ -197,7 +197,11 @@ console.log("__RESULT__" + JSON.stringify(result));
 
 
 def test_unreleased_changelog_mentions_the_christmas_easter_eggs():
-    assert "### 1.3.1-1223" in _read("README.md")
-    assert "- 加了一些小彩蛋，预祝圣诞快乐" in _read("README.md")
-    assert "### 1.3.1-1223" in _read("README.en.md")
-    assert "Merry Christmas in advance" in _read("README.en.md")
+    # Historical release notes live in the external history file; README keeps
+    # only the current release. Verify both languages retain the Christmas note.
+    history = _read("历史更新日志.md")
+    assert "### 1.3.1-1223" in history
+    assert "- 加了一些小彩蛋，预祝圣诞快乐" in history
+    assert "Merry Christmas in advance" in history
+    assert "🎄❤️" in _read("README.md")
+    assert "🎄❤️" in _read("README.en.md")

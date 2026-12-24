@@ -80,6 +80,9 @@ class CompactionResult:
     threshold: float
     permanent_event_ids: list[str] = field(default_factory=list)
     boundary_seq: int | None = None
+    # Set when the boundary moved past the newest user message (inside the
+    # active turn): the provider replay must prepend this user message again.
+    active_user_event_id: str | None = None
 
 
 import re as _re
@@ -845,7 +848,20 @@ def _boundary_index(
     if user_indexes:
         recent = max(1, int(keep_recent_turns))
         keep = min(recent, len(user_indexes) - 1) if len(user_indexes) > 1 else 1
-        return user_indexes[max(0, len(user_indexes) - max(1, keep))]
+        boundary = user_indexes[max(0, len(user_indexes) - max(1, keep))]
+        # A single long user turn (tool loop) has no later user.message to
+        # anchor the boundary.  Move it inside the active turn, keeping the
+        # last ``recent`` assistant/tool groups verbatim; everything older is
+        # folded into the summary together with earlier turns.  The active
+        # user message itself is preserved by ``compact_events``.
+        active_user = user_indexes[-1]
+        group_starts = [
+            index for index in range(active_user + 1, len(events))
+            if events[index].get("type") == "assistant.message"
+        ]
+        if len(group_starts) > recent:
+            boundary = max(boundary, group_starts[len(group_starts) - recent])
+        return boundary
 
     if rebuild_after_seq is None:
         return len(events)
@@ -1146,6 +1162,15 @@ def compact_events(
         # 模型可见 user.message，该消息及之后的事件原文进入模型上下文，
         # 避免当前长指令只存在于被截断的摘要里。
         boundary = _boundary_index(events, rebuild_after_seq, keep_recent_turns)
+        visible_users = [
+            index for index, event in enumerate(events)
+            if _is_visible_user_message(event)
+        ]
+        active_user_index = visible_users[-1] if visible_users else None
+        active_user_dropped = (
+            active_user_index is not None
+            and active_user_index < boundary
+        )
         # goal/plan/file 状态事件不进入消息投影；若它们发生在边界之后，
         # 仍须纳入摘要，否则会在投影里完全消失。
         summary_events = events[:boundary] + [
@@ -1175,12 +1200,22 @@ def compact_events(
                     event is latest for event in summary_events
                 ):
                     summary_events.append(latest)
-        messages = _build_messages(
+        messages: list[dict[str, Any]] = []
+        if active_user_dropped:
+            # The boundary is inside the active turn; keep the current user
+            # message (and its image references) ahead of the replayed tail.
+            messages = _build_messages(
+                events[active_user_index:active_user_index + 1],
+                triggered=False,
+                cutoff=1,
+                max_tool_chars=max_tool_chars,
+            )
+        messages.extend(_build_messages(
             events[boundary:],
             triggered=False,
             cutoff=len(events) - boundary,
             max_tool_chars=max_tool_chars,
-        )
+        ))
         boundary_seq = None
         if boundary < len(events):
             raw_seq = events[boundary].get("seq")
@@ -1197,10 +1232,17 @@ def compact_events(
         compacted_event_ids: list[str] = []
         for index, event in enumerate(events):
             event_id = _event_id(event, index)
-            if index >= boundary:
+            if index >= boundary or (
+                active_user_dropped and index == active_user_index
+            ):
                 kept_event_ids.append(event_id)
             else:
                 compacted_event_ids.append(event_id)
+        active_user_event_id = (
+            _event_id(events[active_user_index], active_user_index)
+            if active_user_dropped and active_user_index is not None
+            else None
+        )
     else:
         messages = _build_messages(
             events,
@@ -1214,6 +1256,7 @@ def compact_events(
         ]
         compacted_event_ids = []
         boundary_seq = None
+        active_user_event_id = None
 
     # 未触发压缩时 after_tokens 只有压缩事件会用到；调用方给出 measure_after=False
     # 时跳过整段文本重扫（237k 字符在本机约 50ms）。
@@ -1236,6 +1279,7 @@ def compact_events(
         after_tokens=after_tokens,
         threshold=threshold,
         boundary_seq=boundary_seq,
+        active_user_event_id=active_user_event_id,
     )
 
 

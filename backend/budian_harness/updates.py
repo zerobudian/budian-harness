@@ -25,6 +25,8 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
 
+from .process_liveness import process_alive
+
 try:
     import fcntl
 except ImportError:  # pragma: no cover - non-POSIX hosts
@@ -37,6 +39,11 @@ CHECK_INTERVAL_SECONDS = 60 * 60
 MAX_MANIFEST_BYTES = 256 * 1024
 MAX_CHANGELOG_ENTRIES = 20
 MAX_CHANGELOG_CHANGES = 30
+# 更新锁存活性：worker 周期性刷新 heartbeat_epoch；超时未刷新视为陈旧。
+# backend 自己持有锁的窗口（从启动 worker 到 worker 注册 worker_pid）用较短的宽限。
+LOCK_HEARTBEAT_INTERVAL = 2.0
+LOCK_HEARTBEAT_TIMEOUT = 120.0
+LOCK_BACKEND_GRACE = 60.0
 
 
 class UpdateError(Exception):
@@ -48,11 +55,41 @@ def utc_iso(epoch: float | None = None) -> str:
     return datetime.fromtimestamp(value, tz=timezone.utc).isoformat(timespec="seconds")
 
 
+def _ensure_private_dir(path: Path) -> None:
+    path.mkdir(parents=True, exist_ok=True)
+    try:
+        os.chmod(path, 0o700)
+    except OSError:
+        pass
+
+
 def atomic_write_json(path: Path, payload: dict[str, Any]) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     temp = path.with_name(f".{path.name}.{os.getpid()}.{uuid.uuid4().hex}.tmp")
-    temp.write_text(json.dumps(payload, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-    os.replace(temp, path)
+    flags = (
+        os.O_WRONLY
+        | os.O_CREAT
+        | os.O_EXCL
+        | getattr(os, "O_CLOEXEC", 0)
+        | getattr(os, "O_NOFOLLOW", 0)
+    )
+    try:
+        fd = os.open(temp, flags, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            handle.write(json.dumps(payload, ensure_ascii=False, indent=2) + "\n")
+            handle.flush()
+            try:
+                os.fsync(handle.fileno())
+            except OSError:
+                pass
+        os.chmod(temp, 0o600)
+        os.replace(temp, path)
+    except BaseException:
+        try:
+            temp.unlink(missing_ok=True)
+        except OSError:
+            pass
+        raise
 
 
 def load_json(path: Path) -> dict[str, Any]:
@@ -64,17 +101,9 @@ def load_json(path: Path) -> dict[str, Any]:
 
 
 def pid_alive(pid: int | None) -> bool:
-    if not isinstance(pid, int) or pid <= 0:
-        return False
-    try:
-        os.kill(pid, 0)
-    except ProcessLookupError:
-        return False
-    except PermissionError:
-        return True
-    except OSError:
-        return True
-    return True
+    """Backward-compatible name for the shared portable liveness probe."""
+
+    return process_alive(pid)
 
 
 def parse_version(value: Any) -> tuple[int, int, int, int] | None:
@@ -427,10 +456,38 @@ class UpdateManager:
 
     def _lock_is_stale(self) -> bool:
         data = load_json(self.lock_path)
-        pids = [data.get("worker_pid"), data.get("backend_pid")]
-        if any(pid_alive(int(pid)) for pid in pids if isinstance(pid, int)):
-            return False
-        return True
+        now = float(self._now())
+        age = self._lock_age_seconds(data, now)
+        worker_pid = data.get("worker_pid")
+        if isinstance(worker_pid, int) and not isinstance(worker_pid, bool) and worker_pid > 0:
+            # 一旦 worker 注册了 pid，只按 worker 判活：backend 仍存活不能
+            # 让已死 worker 留下的锁永远“非陈旧”。心跳超时用于回收卡死 worker。
+            if not pid_alive(worker_pid):
+                return True
+            return age > LOCK_HEARTBEAT_TIMEOUT
+        backend_pid = data.get("backend_pid")
+        if (
+            isinstance(backend_pid, int)
+            and not isinstance(backend_pid, bool)
+            and backend_pid > 0
+        ):
+            if not pid_alive(backend_pid):
+                return True
+            # backend 刚发布锁、尚未启动 worker 的短窗口；超时说明 worker 没起来。
+            return age > LOCK_BACKEND_GRACE
+        # 没有可识别的 pid（损坏/旧格式）：按文件年龄兜底，避免永久卡死。
+        return age > LOCK_BACKEND_GRACE
+
+    def _lock_age_seconds(self, data: dict[str, Any], now: float) -> float:
+        for key in ("heartbeat_epoch", "started_epoch"):
+            value = data.get(key)
+            if isinstance(value, (int, float)) and not isinstance(value, bool):
+                return max(0.0, now - float(value))
+        try:
+            mtime = self.lock_path.stat().st_mtime
+        except OSError:
+            return float("inf")
+        return max(0.0, now - float(mtime))
 
     @contextmanager
     def _lock_guard(self):
@@ -483,7 +540,7 @@ class UpdateManager:
                     pass
 
     def _acquire_lock(self, token: str, version: str) -> None:
-        self.data_dir.mkdir(parents=True, exist_ok=True)
+        _ensure_private_dir(self.data_dir)
         payload = {
             "token": token,
             "backend_pid": os.getpid(),
@@ -571,7 +628,17 @@ class UpdateManager:
 
     def _spawn_worker(self, command: list[str]) -> None:
         log_path = self.data_dir / "update-worker.log"
-        with log_path.open("ab") as log:
+        _ensure_private_dir(self.data_dir)
+        fd = os.open(
+            log_path,
+            os.O_WRONLY | os.O_CREAT | os.O_APPEND | getattr(os, "O_CLOEXEC", 0),
+            0o600,
+        )
+        try:
+            os.chmod(log_path, 0o600)
+        except OSError:
+            pass
+        with os.fdopen(fd, "ab") as log:
             subprocess.Popen(
                 command,
                 cwd=str(self.repo_root),

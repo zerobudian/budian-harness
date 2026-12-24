@@ -1,11 +1,54 @@
 from __future__ import annotations
 
 import re
+import zipfile
 from pathlib import Path
+from pathlib import PurePosixPath
 from typing import Any
 
+from ..path_policy import (
+    is_credential_path_resolved,
+    is_pseudo_fs_resolved,
+    is_under_data_dir,
+)
 from ..skills import SkillError
 from .base import ToolContext, ToolResult, ToolSpec
+from .files import _denied_path
+
+
+def _skill_source_denied(ctx: ToolContext, source: Path) -> str | None:
+    denied = _denied_path(ctx, source, resolved=True)
+    if denied:
+        return denied
+    if is_pseudo_fs_resolved(source):
+        return f"拒绝访问伪文件系统：{source}"
+    if is_credential_path_resolved(source):
+        return f"拒绝从敏感凭据路径安装 Skill：{source}"
+    data_dir = getattr(ctx, "data_dir", None)
+    if data_dir and is_under_data_dir(source, data_dir):
+        return f"拒绝从应用数据目录安装 Skill：{source}"
+    return None
+
+
+def _skill_zip_member_denied(source: Path) -> str | None:
+    """Reject archive members that target unsafe or credential-like paths."""
+
+    if source.suffix.lower() != ".zip":
+        return None
+    try:
+        with zipfile.ZipFile(source) as archive:
+            for info in archive.infolist():
+                raw = info.filename
+                if not isinstance(raw, str) or "\x00" in raw or "\\" in raw:
+                    return None  # SkillManager rejects unsafe member paths
+                path = PurePosixPath(raw)
+                if raw.startswith("/") or path.is_absolute() or ".." in path.parts:
+                    return None  # preserve SkillManager's "unsafe path" error
+                if is_credential_path_resolved(Path("/__skill_archive__").joinpath(*path.parts)):
+                    return f"压缩包包含敏感凭据路径成员：{raw!r}"
+    except (OSError, zipfile.BadZipFile):
+        return None  # SkillManager reports the concrete archive error later
+    return None
 
 
 class InstallSkillTool:
@@ -43,6 +86,12 @@ class InstallSkillTool:
                 return ToolResult("Skill 路径必须指向普通文件。", is_error=True)
         except (OSError, RuntimeError, ValueError):
             return ToolResult("无法解析工作区内的 Skill 文件路径。", is_error=True)
+        denied = _skill_source_denied(ctx, source)
+        if denied:
+            return ToolResult(denied, is_error=True)
+        member_denied = _skill_zip_member_denied(source)
+        if member_denied:
+            return ToolResult(member_denied, is_error=True)
         try:
             installed = manager.install(source)
         except (SkillError, OSError) as exc:

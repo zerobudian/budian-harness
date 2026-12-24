@@ -855,6 +855,11 @@ html[data-budian-holiday="christmas"] #app.home-mode #home .home-intro .home-hol
 
 @media (max-width: 650px) {
   #app > .sidebar {
+    position: fixed;
+    top: 0;
+    left: 0;
+    bottom: 0;
+    height: auto;
     width: min(264px, 84vw);
     z-index: 6;
   }

@@ -295,12 +295,15 @@ def test_user_media_sits_above_bubble_and_empty_bubble_is_omitted():
     slot = _function_body(app, "userSlotInnerHtml")
 
     assert "const media=userImagesMarkup(user.images);" in slot
-    assert "return meta+'<div class=\"user-media\">'+media+'</div>'+(bubble?bubble:'')+actions;" in slot
+    assert "const files=userFileReferencesMarkup(user.references);" in slot
+    assert "return meta+'<div class=\"user-media\">'+media+'</div>'+(bubble?bubble:'')+files+actions;" in slot
     assert "turn-meta sr-only" in slot
     assert "title=\"'+escapeHTML(formatTurnTime(user.ts)||t('你'))" in slot
     assert 'data-do="user-image"' in app
     assert 'data-image-name="' in app
-    assert "if(!text&&!hasImages)return '';" in _function_body(app, "turnUserMarkup")
+    turn_user = _function_body(app, "turnUserMarkup")
+    assert "if(!text&&!hasImages&&!hasFiles)return '';" in turn_user
+    assert "const hasFiles=Array.isArray(turn.user.references)" in turn_user
     assert "hasImages=Array.isArray(turn.user.images)" in _function_body(app, "turnUserMarkup")
 
 

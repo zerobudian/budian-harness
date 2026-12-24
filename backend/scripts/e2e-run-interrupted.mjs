@@ -16,12 +16,13 @@
  * 环境变量：
  *   BUDIAN_E2E_INTERRUPTED_PORT  默认 8862
  *   BUDIAN_E2E_PYTHON            默认 backend/.venv/bin/python
- *   BUDIAN_E2E_CHROME            Chromium 路径
+ *   BUDIAN_E2E_CHROME            Chromium 路径（否则自动探测）
+ *   PLAYWRIGHT_HOME / PLAYWRIGHT_MODULES  Playwright 模块目录（否则本地/兜底解析）
  *   BUDIAN_E2E_EVIDENCE          截图/结果目录（默认 <系统临时目录>/budian-e2e-evidence）
  * 退出码：0 全部通过；1 断言失败；2 环境/启动失败。
  */
 import { spawn, execFileSync } from 'node:child_process';
-import { mkdtempSync, mkdirSync, writeFileSync, openSync, closeSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, mkdirSync, readdirSync, writeFileSync, openSync, closeSync, rmSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import os from 'node:os';
 import path from 'node:path';
@@ -30,11 +31,83 @@ import { fileURLToPath } from 'node:url';
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const REPO = path.resolve(HERE, '..', '..');
 const BACKEND = path.join(REPO, 'backend');
+
+function loadPlaywright() {
+  const candidates = [];
+  const seen = new Set();
+  const addDir = (dir) => {
+    if (!dir) return;
+    const resolved = path.resolve(dir);
+    if (seen.has(resolved)) return;
+    seen.add(resolved);
+    candidates.push(createRequire(path.join(resolved, 'noop.js')));
+  };
+  addDir(process.env.PLAYWRIGHT_MODULES);
+  addDir(process.env.PLAYWRIGHT_HOME);
+  const self = fileURLToPath(import.meta.url);
+  if (!seen.has(self)) {
+    seen.add(self);
+    candidates.push(createRequire(import.meta.url));
+  }
+  addDir('/root/.dsh/profiles/web');
+  const errors = [];
+  for (const req of candidates) {
+    try {
+      return req('playwright');
+    } catch (error) {
+      errors.push(String(error.message || error).split('\n')[0]);
+    }
+  }
+  throw new Error(
+    '无法加载 playwright 模块；请设置 PLAYWRIGHT_HOME（包含 node_modules/playwright 的目录）或 PLAYWRIGHT_MODULES，或在本机/仓库安装 playwright。' +
+    (errors.length ? ` 尝试记录：${errors.join(' | ')}` : '')
+  );
+}
+
+function resolveChromium(playwright) {
+  const candidates = [];
+  if (process.env.BUDIAN_E2E_CHROME) candidates.push(process.env.BUDIAN_E2E_CHROME);
+  try {
+    const bundled = playwright?.chromium?.executablePath?.();
+    if (bundled) candidates.push(bundled);
+  } catch { /* ignore */ }
+  const cacheRoots = [process.env.PLAYWRIGHT_BROWSERS_PATH, path.join(os.homedir(), '.cache', 'ms-playwright')].filter(Boolean);
+  for (const cacheRoot of [...new Set(cacheRoots)]) {
+    let entries = [];
+    try { entries = readdirSync(cacheRoot); } catch { continue; }
+    entries.sort((a, b) => {
+      const na = Number((a.match(/(\d+)$/) || [])[1] || 0);
+      const nb = Number((b.match(/(\d+)$/) || [])[1] || 0);
+      return nb - na;
+    });
+    for (const entry of entries) {
+      if (/^chromium-\d+$/.test(entry)) {
+        candidates.push(path.join(cacheRoot, entry, 'chrome-linux', 'chrome'));
+        candidates.push(path.join(cacheRoot, entry, 'chrome-linux64', 'chrome'));
+      } else if (/^chromium_headless_shell-\d+$/.test(entry)) {
+        candidates.push(path.join(cacheRoot, entry, 'chrome-linux', 'headless_shell'));
+        candidates.push(path.join(cacheRoot, entry, 'chrome-linux', 'chrome-headless-shell'));
+        candidates.push(path.join(cacheRoot, entry, 'chrome-headless-shell-linux64', 'chrome-headless-shell'));
+      }
+    }
+  }
+  candidates.push('/root/.cache/ms-playwright/chromium-1155/chrome-linux/chrome');
+  const tried = [];
+  for (const candidate of candidates) {
+    if (!candidate || tried.includes(candidate)) continue;
+    tried.push(candidate);
+    try { if (existsSync(candidate)) return candidate; } catch { /* ignore */ }
+  }
+  throw new Error(
+    '找不到 Chromium 可执行文件；请设置 BUDIAN_E2E_CHROME，或确认 Playwright 浏览器已安装（PLAYWRIGHT_BROWSERS_PATH / ~/.cache/ms-playwright）。已尝试：' +
+    tried.join(', ')
+  );
+}
+
 const PORT = Number(process.env.BUDIAN_E2E_INTERRUPTED_PORT || 8862);
 const BASE = `http://127.0.0.1:${PORT}`;
 const PY = process.env.BUDIAN_E2E_PYTHON || path.join(BACKEND, '.venv', 'bin', 'python');
 const CLI = path.join(BACKEND, '.venv', 'bin', 'budian-harness');
-const CHROME = process.env.BUDIAN_E2E_CHROME || '/root/.cache/ms-playwright/chromium-1155/chrome-linux/chrome';
 const EVIDENCE = process.env.BUDIAN_E2E_EVIDENCE || path.join(os.tmpdir(), 'budian-e2e-evidence');
 const SESSION_TITLE = 'restart-recovered';
 
@@ -75,23 +148,50 @@ print(json.dumps({"session_id": session["id"], "run_id": run["id"]}))
 let server = null;
 let browser = null;
 let tmpRoot = null;
+let cleanupPromise = null;
 
 async function cleanup() {
-  try { if (browser) await browser.close(); } catch (_) { /* noop */ }
-  if (server && server.exitCode === null) {
-    try { server.kill('SIGTERM'); } catch (_) { /* noop */ }
-    const exited = await Promise.race([
-      new Promise((resolve) => server.once('exit', () => resolve(true))),
-      sleep(3000).then(() => false),
-    ]);
-    if (!exited) {
-      try { server.kill('SIGKILL'); } catch (_) { /* noop */ }
+  if (cleanupPromise) return cleanupPromise;
+  cleanupPromise = (async () => {
+    if (browser) {
+      const active = browser;
+      browser = null;
+      try { await active.close(); } catch (_) { /* noop */ }
     }
-  }
-  if (tmpRoot) {
-    try { rmSync(tmpRoot, { recursive: true, force: true }); } catch (_) { /* noop */ }
-  }
+    if (server && server.exitCode === null && server.signalCode === null) {
+      try { server.kill('SIGTERM'); } catch (_) { /* noop */ }
+      const exited = await Promise.race([
+        new Promise((resolve) => server.once('exit', () => resolve(true))),
+        sleep(3000).then(() => false),
+      ]);
+      if (!exited) {
+        try { server.kill('SIGKILL'); } catch (_) { /* noop */ }
+      }
+    }
+    if (tmpRoot) {
+      try { rmSync(tmpRoot, { recursive: true, force: true }); } catch (_) { /* noop */ }
+      tmpRoot = null;
+    }
+  })();
+  return cleanupPromise;
 }
+
+const onSignal = (signalName) => {
+  const exitCode = signalName === 'SIGINT' ? 130 : 143;
+  const force = setTimeout(() => process.exit(exitCode), 6000);
+  cleanup().finally(() => {
+    clearTimeout(force);
+    process.exit(exitCode);
+  });
+};
+const onSigint = () => onSignal('SIGINT');
+const onSigterm = () => onSignal('SIGTERM');
+process.once('SIGINT', onSigint);
+process.once('SIGTERM', onSigterm);
+const removeSignals = () => {
+  process.off('SIGINT', onSigint);
+  process.off('SIGTERM', onSigterm);
+};
 
 async function main() {
   mkdirSync(EVIDENCE, { recursive: true });
@@ -130,7 +230,7 @@ async function main() {
     await sleep(120);
   }
   if (!alive || alive.ok !== true) throw new Error(`backend did not become healthy; see ${logPath}`);
-  check('mock 后端启动于 8862', true, BASE);
+  check('mock 后端启动于 8862', Boolean(alive) && alive.ok === true, BASE);
 
   const replay = await fetch(
     `${BASE}/api/sessions/${seeded.session_id}/events?after=0&limit=50`,
@@ -142,10 +242,11 @@ async function main() {
     types.join(','),
   );
 
-  const require = createRequire(path.join(process.env.PLAYWRIGHT_HOME || '/root/.dsh/profiles/web', 'noop.js'));
-  const { chromium } = require('playwright');
+  const playwright = loadPlaywright();
+  const chromium = playwright.chromium;
+  const chromePath = resolveChromium(playwright);
   browser = await chromium.launch({
-    executablePath: CHROME,
+    executablePath: chromePath,
     args: ['--no-sandbox', '--disable-dev-shm-usage'],
   });
   const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
@@ -233,12 +334,23 @@ async function main() {
 main()
   .then(async () => {
     await cleanup();
+    removeSignals();
     const failed = checks.filter((item) => !item.ok).length;
     console.log(`\nassertions: ${checks.length - failed}/${checks.length}`);
     process.exit(failed ? 1 : 0);
   })
   .catch(async (error) => {
     console.error('FATAL', error && error.message ? error.message : error);
+    try {
+      mkdirSync(EVIDENCE, { recursive: true });
+      writeFileSync(
+        path.join(EVIDENCE, '24-run-interrupted-result.json'),
+        JSON.stringify({ checks, fatal: String(error && (error.stack || error.message) || error) }, null, 2),
+      );
+    } catch {
+      /* best-effort evidence */
+    }
     await cleanup();
+    removeSignals();
     process.exit(2);
   });

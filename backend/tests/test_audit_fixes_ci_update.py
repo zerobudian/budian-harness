@@ -130,14 +130,36 @@ def test_ci_runs_node_contracts_and_deterministic_ui_tests():
     assert "test-e2e.sh" not in node_run
     assert "test.sh" not in node_run
 
-    # Every browser-free Node contract listed by test.sh must exist.
+    # Every browser-free Node contract listed (or globbed) by test.sh must
+    # exist and actually be executed with node.
     test_sh = _read(ROOT / "backend/scripts/test.sh")
-    listed = re.findall(r"node (scripts/test-[\w.-]+\.mjs)", test_sh)
-    assert listed, "test.sh should list Node contract tests"
     available = {path.name for path in (ROOT / "backend/scripts").glob("test-*.mjs")}
+    assert available, "expected scripts/test-*.mjs Node contract tests"
+    listed = re.findall(r"node\s+[\"']?(scripts/test-[\w.-]+\.mjs)[\"']?", test_sh)
+    globbed = re.findall(
+        r"for\s+[A-Za-z_][A-Za-z0-9_]*\s+in\s+[\"']?(scripts/test-\*\.mjs)[\"']?\s*;",
+        test_sh,
+    )
+    assert listed or globbed, "test.sh should list or glob Node contract tests"
     for rel in listed:
         assert (ROOT / "backend" / rel).is_file(), f"missing Node contract test {rel}"
         assert Path(rel).name in available
+    if globbed:
+        assert globbed == ["scripts/test-*.mjs"], globbed
+        for name in available:
+            assert (ROOT / "backend" / "scripts" / name).is_file()
+        # The loop must expand the contract glob, guard against an empty match
+        # and run node on each file (not just echo or skip).
+        assert re.search(
+            r"for\s+[A-Za-z_][A-Za-z0-9_]*\s+in\s+scripts/test-\*\.mjs;\s*do", test_sh
+        ), "glob loop missing"
+        assert re.search(
+            r'if\s+\[\s*!\s*-f\s+"\$\{?[A-Za-z_][A-Za-z0-9_]*\}?"\s*\]', test_sh
+        ), "glob loop must fail when no contract files match"
+        assert re.search(
+            r'node\s+"\$\{?[A-Za-z_][A-Za-z0-9_]*\}?"', test_sh
+        ), "glob loop must run node on each contract"
+        assert "no scripts/test-*.mjs contracts found" in test_sh
 
 
 def test_desktop_workflow_verifies_version_checksums_and_release_assets():
@@ -150,8 +172,24 @@ def test_desktop_workflow_verifies_version_checksums_and_release_assets():
     secrets_used = set(re.findall(r"secrets\.([A-Za-z0-9_]+)", raw))
     assert secrets_used == {"GITHUB_TOKEN"}, f"unexpected secrets required: {secrets_used}"
 
-    assert workflow["jobs"]["build-desktop"]["strategy"]["matrix"]["include"]
-    steps = workflow["jobs"]["build-desktop"]["steps"]
+    # Least privilege: default/build jobs are read-only; only the tag-only
+    # publish job can write (draft release + assets). Every third-party action
+    # is pinned to a full commit SHA.
+    assert workflow["permissions"] == {"contents": "read"}
+    build_job = workflow["jobs"]["build-desktop"]
+    assert build_job["permissions"] == {"contents": "read"}
+    publish_job = workflow["jobs"]["publish-desktop"]
+    assert publish_job["permissions"] == {"contents": "write"}
+    assert publish_job["needs"] == "build-desktop"
+    assert "github.ref_type == 'tag'" in publish_job.get("if", "")
+    for step in _steps(workflow):
+        if step.get("uses"):
+            assert re.fullmatch(
+                r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+@[0-9a-f]{40}", step["uses"]
+            ), f"unpinned action: {step['uses']}"
+
+    assert build_job["strategy"]["matrix"]["include"]
+    steps = build_job["steps"]
     version_idx = _step_index(steps, "Verify release tag matches project version")
     build_idx = _step_index(steps, "Build Tauri bundles")
     checksum_idx = _step_index(steps, "Verify built artifacts and generate SHA256SUMS")
@@ -166,9 +204,10 @@ def test_desktop_workflow_verifies_version_checksums_and_release_assets():
         if step.get("uses", "").startswith("actions/download-artifact")
     )
     verify_upload_idx = _step_index(steps, "Verify uploaded artifact checksums")
-    release_idx = _step_index(steps, "Verify draft release assets")
     assert version_idx < build_idx < checksum_idx < first_upload_idx
-    assert first_upload_idx < download_idx < verify_upload_idx < release_idx
+    assert first_upload_idx < download_idx < verify_upload_idx
+    # Publishing (write token) must not happen inside the build matrix job.
+    assert "Verify draft release assets" not in [step.get("name") for step in steps]
 
     version_step = steps[version_idx]
     assert version_step.get("shell") == "bash"
@@ -177,7 +216,10 @@ def test_desktop_workflow_verifies_version_checksums_and_release_assets():
         "GITHUB_REF_TYPE",
         "GITHUB_REF_NAME",
         "backend/pyproject.toml",
+        "sdk/python/pyproject.toml",
         "src-tauri/tauri.conf.json",
+        "dist/settings-page.js",
+        "APP_VERSION",
         "update-site/latest.json",
         "does not match project version",
     ):
@@ -210,17 +252,37 @@ def test_desktop_workflow_verifies_version_checksums_and_release_assets():
     assert "uploaded asset checksum mismatch" in upload_script
     assert "verify-download" in upload_script or "rglob" in upload_script
 
-    release_step = steps[release_idx]
-    assert "github.ref_type == 'tag'" in release_step.get("if", "")
-    assert release_step["env"]["GH_TOKEN"] == "${{ secrets.GITHUB_TOKEN }}"
-    release_run = release_step["run"]
-    for marker in ("gh release upload", "gh release download", "gh release view", "missing assets"):
-        assert marker in release_run
-    assert _python_blocks(release_step)
-
     action_step = steps[build_idx]
     assert action_step["uses"].startswith("tauri-apps/tauri-action")
-    assert "github.ref_type == 'tag'" in action_step["with"]["tagName"]
+    # tauri-action only builds here; release creation lives in the publish job.
+    assert action_step["with"] == {"projectPath": "."}
+    assert "GITHUB_TOKEN" not in action_step.get("env", {})
+
+    publish_steps = publish_job["steps"]
+    download_all_idx = next(
+        index
+        for index, step in enumerate(publish_steps)
+        if step.get("uses", "").startswith("actions/download-artifact")
+    )
+    create_release_idx = _step_index(publish_steps, "Create draft release and upload assets")
+    release_idx = _step_index(publish_steps, "Verify draft release assets")
+    assert download_all_idx < create_release_idx < release_idx
+    download_all = publish_steps[download_all_idx]
+    assert download_all["with"]["pattern"] == "budian-harness-*"
+    assert download_all["with"]["merge-multiple"] is True
+
+    create_release_step = publish_steps[create_release_idx]
+    assert create_release_step["env"]["GH_TOKEN"] == "${{ secrets.GITHUB_TOKEN }}"
+    create_release_run = create_release_step["run"]
+    for marker in ("gh release create", "gh release upload", "gh release view", "--draft"):
+        assert marker in create_release_run, marker
+
+    release_step = publish_steps[release_idx]
+    assert release_step.get("env", {}).get("GH_TOKEN") is None
+    release_run = release_step["run"]
+    for marker in ("release-assets", "missing assets", "checksum mismatch"):
+        assert marker in release_run, marker
+    assert _python_blocks(release_step)
 
     # The inline version/tag check runs against this repository and rejects drift.
     version = _project_version()
@@ -246,6 +308,8 @@ def test_desktop_workflow_verifies_version_checksums_and_release_assets():
         for rel in (
             "backend/pyproject.toml",
             "backend/budian_harness/__init__.py",
+            "dist/settings-page.js",
+            "sdk/python/pyproject.toml",
             "src-tauri/Cargo.toml",
             "src-tauri/tauri.conf.json",
             "update-site/latest.json",
@@ -254,13 +318,25 @@ def test_desktop_workflow_verifies_version_checksums_and_release_assets():
             target.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(ROOT / rel, target)
         cargo = drifted / "src-tauri/Cargo.toml"
-        cargo.write_text(
-            cargo.read_text(encoding="utf-8").replace(version, "0.0.0-0", 1),
-            encoding="utf-8",
-        )
+        cargo_original = cargo.read_text(encoding="utf-8")
+        cargo.write_text(cargo_original.replace(version, "0.0.0-0", 1), encoding="utf-8")
         mismatch = _run_script(version_script, drifted)
         assert mismatch.returncode != 0
         assert "disagree" in (mismatch.stderr + mismatch.stdout)
+        cargo.write_text(cargo_original, encoding="utf-8")
+        # SDK and frontend version declarations are part of the gate too.
+        for rel, old, new in (
+            ("sdk/python/pyproject.toml", version, "0.0.0-0"),
+            ("dist/settings-page.js", f"APP_VERSION='{version}'", "APP_VERSION='0.0.0-0'"),
+        ):
+            target = drifted / rel
+            original = target.read_text(encoding="utf-8")
+            assert old in original, rel
+            target.write_text(original.replace(old, new, 1), encoding="utf-8")
+            drift = _run_script(version_script, drifted)
+            target.write_text(original, encoding="utf-8")
+            assert drift.returncode != 0, rel
+            assert "disagree" in (drift.stderr + drift.stdout), rel
     finally:
         shutil.rmtree(drifted, ignore_errors=True)
 
@@ -274,9 +350,10 @@ def _tmp_dir() -> str:
 def test_embedded_checksum_scripts_execute_end_to_end():
     workflow = _workflow(DESKTOP_YML)
     steps = workflow["jobs"]["build-desktop"]["steps"]
+    publish_steps = workflow["jobs"]["publish-desktop"]["steps"]
     checksum_script = _step_python(steps[_step_index(steps, "Verify built artifacts and generate SHA256SUMS")])
     upload_verify_script = _step_python(steps[_step_index(steps, "Verify uploaded artifact checksums")])
-    release_script = _step_python(steps[_step_index(steps, "Verify draft release assets")])
+    release_script = _step_python(publish_steps[_step_index(publish_steps, "Verify draft release assets")])
 
     cases = [
         (
@@ -374,28 +451,45 @@ def test_embedded_checksum_scripts_execute_end_to_end():
     finally:
         shutil.rmtree(work, ignore_errors=True)
 
-    # Draft release asset verification succeeds with all assets and fails when
-    # an installer is missing from the release.
+    # Draft release asset verification (publish job) succeeds with all four
+    # platform manifests + installers, fails when an installer is missing from
+    # the release, and fails when a downloaded asset does not match its hash.
     work = Path(_tmp_dir())
     try:
-        artifact = "budian-harness-linux"
-        manifest = work / "checksums" / f"SHA256SUMS-{artifact}.txt"
-        manifest.parent.mkdir(parents=True)
-        manifest.write_text("a" * 64 + "  installer.deb\n", encoding="utf-8")
+        release_root = work / "release-assets"
+        release_root.mkdir()
+        asset_names: list[str] = []
+        payloads: dict[str, bytes] = {}
+        for artifact in (
+            "budian-harness-linux",
+            "budian-harness-windows",
+            "budian-harness-macos-arm64",
+            "budian-harness-macos-x64",
+        ):
+            payload = f"{artifact}-installer".encode()
+            installer = f"{artifact}_1.2.5-1221.bin"
+            (release_root / installer).write_bytes(payload)
+            payloads[installer] = payload
+            manifest_name = f"SHA256SUMS-{artifact}.txt"
+            (release_root / manifest_name).write_text(
+                f"{hashlib.sha256(payload).hexdigest()}  {installer}\n",
+                encoding="utf-8",
+            )
+            asset_names.extend([installer, manifest_name])
         assets = work / "release-assets.txt"
-        assets.write_text(f"installer.deb\n{manifest.name}\n", encoding="utf-8")
-        ok = _run_script(
-            release_script,
-            work,
-            {"ARTIFACT_NAME": artifact, "TAG": "v1.2.5-1221"},
-        )
+        assets.write_text("\n".join(asset_names) + "\n", encoding="utf-8")
+        ok = _run_script(release_script, work)
         assert ok.returncode == 0, ok.stderr + ok.stdout
-        assets.write_text("installer.deb\n", encoding="utf-8")
-        bad = _run_script(
-            release_script,
-            work,
-            {"ARTIFACT_NAME": artifact, "TAG": "v1.2.5-1221"},
-        )
+
+        first_installer = asset_names[0]
+        (release_root / first_installer).write_bytes(b"tampered")
+        bad_hash = _run_script(release_script, work)
+        assert bad_hash.returncode != 0
+        assert "checksum mismatch" in (bad_hash.stderr + bad_hash.stdout)
+        (release_root / first_installer).write_bytes(payloads[first_installer])
+
+        assets.write_text("\n".join(asset_names[1:]) + "\n", encoding="utf-8")
+        bad = _run_script(release_script, work)
         assert bad.returncode != 0
         assert "missing assets" in (bad.stderr + bad.stdout)
     finally:
@@ -406,11 +500,17 @@ def test_update_site_matches_manifest_and_has_no_stale_or_rickroll_links():
     manifest = json.loads(_read(UPDATE_SITE / "latest.json"))
     page = _read(UPDATE_SITE / "index.html")
     version = _project_version()
+    released_version = manifest["version"]
 
     assert manifest["schema"] == 1
     assert manifest["product"] == "budian-harness"
     assert manifest["channel"] == "stable"
-    assert manifest["version"] == version
+    # The release commit may land before the update-site manifest commit.
+    # During that window the published version must be the one documented in
+    # history, and the current project version must be the README release note.
+    if released_version != version:
+        assert f"**{version}**" in _read(ROOT / "README.md")
+        assert f"### {released_version}" in _read(ROOT / "历史更新日志.md")
     datetime.fromisoformat(manifest["released_at"])
 
     commit = manifest["commit"]
@@ -423,10 +523,10 @@ def test_update_site_matches_manifest_and_has_no_stale_or_rickroll_links():
     assert re.fullmatch(r"[0-9a-f]{64}", manifest["source"]["sha256"])
 
     changelog = manifest["changelog"]
-    assert changelog and changelog[0]["version"] == version
+    assert changelog and changelog[0]["version"] == released_version
     assert all(entry["version"] and entry["date"] and entry["changes"] for entry in changelog)
 
-    assert re.search(rf'id="version"[^>]*>\s*{re.escape(version)}\s*<', page)
+    assert re.search(rf'id="version"[^>]*>\s*{re.escape(released_version)}\s*<', page)
     assert commit in page
     assert manifest["source"]["sha256"] in page
     assert manifest["released_at"][:10] in page
@@ -460,7 +560,7 @@ def test_update_site_matches_manifest_and_has_no_stale_or_rickroll_links():
     assert "latest.json" in hrefs and (UPDATE_SITE / "latest.json").is_file()
     expected_links = {
         PINNED_REPO,
-        f"{PINNED_REPO}/releases/tag/v{version}",
+        f"{PINNED_REPO}/releases/tag/v{released_version}",
         f"{PINNED_REPO}/commit/{commit}",
         manifest["source"]["url"],
     }
@@ -482,7 +582,7 @@ def test_update_site_matches_manifest_and_has_no_stale_or_rickroll_links():
         if "/archive/" in parsed.path:
             assert href == manifest["source"]["url"]
         if "/releases/tag/" in parsed.path:
-            assert parsed.path.endswith(f"/releases/tag/v{version}")
+            assert parsed.path.endswith(f"/releases/tag/v{released_version}")
         if "/commit/" in parsed.path:
             assert parsed.path.endswith(f"/commit/{commit}")
 
@@ -496,16 +596,13 @@ def test_docs_document_sidecar_build_and_environment_requirements():
     assert "--onedir" in script and "browser_bootstrap --install" in script
     assert "_internal" in script
 
-    for doc_name, doc in (("README.md", readme), ("docs/desktop.md", desktop_doc)):
-        assert "build-sidecar.sh" in doc, f"{doc_name} misses the sidecar build script"
-        assert "Python 3.12+" in doc, f"{doc_name} misses the Python requirement"
-        assert "Node.js 22+" in doc, f"{doc_name} misses the Node/npm requirement"
-        assert "PyInstaller" in doc, f"{doc_name} misses PyInstaller"
-        assert "agent-browser" in doc, f"{doc_name} misses the bundled browser CLI"
+    for requirement in ("build-sidecar.sh", "Python 3.12+", "Node.js 22+", "PyInstaller", "agent-browser"):
+        assert requirement in desktop_doc, f"docs/desktop.md misses {requirement}"
 
-    assert "cargo tauri build" in readme
-    assert "./desktop/build-sidecar.sh" in readme
-    assert ".github/workflows/desktop-build.yml" in readme
+    # Desktop build instructions are kept out of README (user-requested).
+    assert "build-sidecar.sh" not in readme
+    assert "cargo tauri build" not in readme
+    assert ".github/workflows/desktop-build.yml" not in readme
     assert "./desktop/build-sidecar.sh" in desktop_doc
     for requirement in ("objdump", "install_name_tool", "codesign", "Git Bash"):
         assert requirement in desktop_doc, f"docs/desktop.md misses {requirement}"

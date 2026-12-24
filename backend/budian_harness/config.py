@@ -139,7 +139,21 @@ class Settings:
     def tool_outputs_dir(self) -> Path:
         return self.data_dir / "tool-outputs"
 
+    @property
+    def uploads_dir(self) -> Path:
+        return self.data_dir / "uploads"
+
     def ensure_dirs(self) -> None:
         self.data_dir = self.data_dir.expanduser().resolve()
-        self.data_dir.mkdir(parents=True, exist_ok=True)
-        self.tool_outputs_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
+        # L7：数据目录、上传目录与工具输出目录只允许本用户访问；对已存在的
+        # 旧目录也收紧权限（迁移）。
+        for directory in (
+            self.data_dir,
+            self.uploads_dir,
+            self.tool_outputs_dir,
+        ):
+            directory.mkdir(parents=True, exist_ok=True)
+            try:
+                os.chmod(directory, 0o700)
+            except OSError:
+                pass

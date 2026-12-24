@@ -21,6 +21,7 @@ import asyncio
 import json
 import os
 import platform
+import shutil
 import statistics
 import sys
 import tempfile
@@ -70,43 +71,46 @@ async def _scripted_runtime_once(skills: int) -> float:
     from budian_harness.store import EventStore
 
     tmp = Path(tempfile.mkdtemp(prefix="kpi-runtime-"))
-    data = tmp / "data"
-    data.mkdir()
-    workspace = tmp / "ws"
-    workspace.mkdir()
-    for index in range(30):
-        (workspace / f"f{index}.txt").write_text(
-            f"hello world {index}\nline2\n", encoding="utf-8"
-        )
-    (workspace / "AGENTS.md").write_text("Follow rules.\n" * 50, encoding="utf-8")
-    if skills:
-        manager = SkillManager(data)
-        for index in range(skills):
-            markdown = tmp / f"s{index}.md"
-            markdown.write_text(
-                f"---\nname: skill{index}\ndescription: desc {index}\n---\nbody {index}\n",
-                encoding="utf-8",
-            )
-            manager.install_markdown(markdown)
-    settings = Settings(data_dir=data, provider="mock", serve_ui=False)
-    store = EventStore(tmp / "h.sqlite3")
-    runtime = Runtime(
-        store,
-        _StepProvider(10),
-        settings,
-        default_model="m",
-        model_contexts={"m": 100_000},
-    )
     try:
-        session = store.create_session(title="kpi", workspace=str(workspace), mode="full")
-        started = time.perf_counter()
-        result = await runtime.start_run(
-            session["id"], text="go", model="m", effort="medium"
+        data = tmp / "data"
+        data.mkdir()
+        workspace = tmp / "ws"
+        workspace.mkdir()
+        for index in range(30):
+            (workspace / f"f{index}.txt").write_text(
+                f"hello world {index}\nline2\n", encoding="utf-8"
+            )
+        (workspace / "AGENTS.md").write_text("Follow rules.\n" * 50, encoding="utf-8")
+        if skills:
+            manager = SkillManager(data)
+            for index in range(skills):
+                markdown = tmp / f"s{index}.md"
+                markdown.write_text(
+                    f"---\nname: skill{index}\ndescription: desc {index}\n---\nbody {index}\n",
+                    encoding="utf-8",
+                )
+                manager.install_markdown(markdown)
+        settings = Settings(data_dir=data, provider="mock", serve_ui=False)
+        store = EventStore(tmp / "h.sqlite3")
+        runtime = Runtime(
+            store,
+            _StepProvider(10),
+            settings,
+            default_model="m",
+            model_contexts={"m": 100_000},
         )
-        await runtime._tasks[result["run"]["id"]]
-        return time.perf_counter() - started
+        try:
+            session = store.create_session(title="kpi", workspace=str(workspace), mode="full")
+            started = time.perf_counter()
+            result = await runtime.start_run(
+                session["id"], text="go", model="m", effort="medium"
+            )
+            await runtime._tasks[result["run"]["id"]]
+            return time.perf_counter() - started
+        finally:
+            await runtime.shutdown()
     finally:
-        await runtime.shutdown()
+        shutil.rmtree(tmp, ignore_errors=True)
 
 
 def _scripted_runtime_ms(runs: int, skills: int) -> float:
@@ -160,21 +164,24 @@ def _skill_metrics(runs: int) -> dict[str, Any]:
     from budian_harness.skills import SkillManager
 
     tmp = Path(tempfile.mkdtemp(prefix="kpi-skills-"))
-    data = tmp / "data"
-    data.mkdir()
-    manager = SkillManager(data)
-    for index in range(20):
-        markdown = tmp / f"s{index}.md"
-        markdown.write_text(
-            f"---\nname: skill{index}\ndescription: desc {index}\n---\nbody {index}\n",
-            encoding="utf-8",
-        )
-        manager.install_markdown(markdown)
-    return {
-        "skills_20_skill_names_ms": _median_ms(manager.skill_names, runs=runs),
-        "skills_20_list_skills_ms": _median_ms(manager.list_skills, runs=runs),
-        "skills_count": len(manager.skill_names()),
-    }
+    try:
+        data = tmp / "data"
+        data.mkdir()
+        manager = SkillManager(data)
+        for index in range(20):
+            markdown = tmp / f"s{index}.md"
+            markdown.write_text(
+                f"---\nname: skill{index}\ndescription: desc {index}\n---\nbody {index}\n",
+                encoding="utf-8",
+            )
+            manager.install_markdown(markdown)
+        return {
+            "skills_20_skill_names_ms": _median_ms(manager.skill_names, runs=runs),
+            "skills_20_list_skills_ms": _median_ms(manager.list_skills, runs=runs),
+            "skills_count": len(manager.skill_names()),
+        }
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
 
 
 def _prompt_metrics(runs: int) -> dict[str, Any]:
@@ -204,6 +211,19 @@ def _ws_replay_metrics() -> dict[str, Any]:
     from budian_harness.providers import MockProvider
 
     tmp = Path(tempfile.mkdtemp(prefix="kpi-ws-"))
+    try:
+        return _ws_replay_metrics_in(tmp)
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+def _ws_replay_metrics_in(tmp: Path) -> dict[str, Any]:
+    from fastapi.testclient import TestClient
+
+    from budian_harness.app import create_app
+    from budian_harness.config import Settings
+    from budian_harness.providers import MockProvider
+
     app = create_app(
         Settings(data_dir=tmp / "data", provider="mock", serve_ui=False),
         provider=MockProvider(),
@@ -257,6 +277,8 @@ def _ws_replay_metrics() -> dict[str, Any]:
 
 
 def collect_metrics(*, runs: int = 3, skip_ws: bool = False) -> dict[str, Any]:
+    if isinstance(runs, bool) or not isinstance(runs, int) or runs < 1:
+        raise ValueError("runs must be an integer >= 1")
     metrics: dict[str, Any] = {
         "measured_at": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
         "platform": f"{sys.platform}-{platform.machine()}",
@@ -283,7 +305,10 @@ def main(argv: list[str] | None = None) -> int:
         help="explicit output path; omit to print JSON to stdout only",
     )
     args = parser.parse_args(argv)
-    metrics = collect_metrics(runs=max(1, args.runs), skip_ws=args.skip_ws)
+    if args.runs < 1:
+        print(f"--runs must be >= 1 (got {args.runs})", file=sys.stderr)
+        return 2
+    metrics = collect_metrics(runs=args.runs, skip_ws=args.skip_ws)
     rendered = json.dumps(metrics, ensure_ascii=False, indent=2)
     print(rendered)
     if args.out is not None:

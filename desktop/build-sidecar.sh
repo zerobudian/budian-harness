@@ -101,11 +101,16 @@ spec_native="$(native_path "$work")"
 
 # 统一用 venv 里的 python -m pip / -m PyInstaller，避免直接执行 bin/pip
 # 在 Windows 上不存在或 shebang 不可用。
-"$venv_python" -m "pip" install --upgrade "pip" >/dev/null
+# 固定构建工具版本（供应链可复现）：不随包索引上的最新版本漂移。
+# 升级时同步修改这里并重新验证各平台产物。
+PIP_VERSION="26.3.1"
+PYINSTALLER_VERSION="6.22.3"
+"$venv_python" -m "pip" install --upgrade "pip==${PIP_VERSION}" >/dev/null
 # 不能用 -e（可编辑安装）：PyInstaller 的 modulegraph 追不到可编辑安装的包，
 # 会只收进 budian_harness 自己、把 fastapi/uvicorn/httpx 全丢掉，跑起来直接
 # ModuleNotFoundError（实测过一次）。
-"$venv_python" -m "pip" install "$backend_native" pyinstaller
+"$venv_python" -m "pip" install "$backend_native" "pyinstaller==${PYINSTALLER_VERSION}"
+echo "==> 构建工具：$("$venv_python" -m pip --version) / PyInstaller ${PYINSTALLER_VERSION}"
 
 echo "==> 准备内置 agent-browser CLI"
 browser_tools="$work/browser-tools"

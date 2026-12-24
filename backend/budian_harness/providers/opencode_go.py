@@ -26,9 +26,18 @@ class OpenCodeGoProvider:
         self.catalog = ModelCatalog(base_url=self.base_url, user_agent=user_agent)
 
     async def stream(self, request: ChatRequest) -> AsyncIterator[Chunk]:
-        models, _ = await self.catalog.list_models(api_key=self.api_key)
+        models, source = await self.catalog.list_models(api_key=self.api_key)
         model = next((item for item in models if item.get("id") == request.model), None)
         if model is None:
+            if source in {"preset-fallback", "stale-live"}:
+                # The live catalog could not be fetched (or is stale after a
+                # transient failure).  A live-only model may exist upstream, so
+                # this is not a permanent "model not found" result.
+                raise ProviderError(
+                    f"OpenCode Go catalog temporarily unavailable; model "
+                    f"{request.model} was not in the cached/fallback catalog",
+                    retryable=True,
+                )
             raise ProviderError(f"model not found in OpenCode Go catalog: {request.model}")
         efforts = model.get("efforts") or []
         if request.effort and efforts and request.effort not in efforts:

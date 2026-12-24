@@ -387,10 +387,12 @@ def test_set_enabled_unknown_provider_raises(store):
 
 
 def test_keychain_store_uses_security_commands_without_real_keychain():
-    calls: list[list[str]] = []
+    calls: list[tuple[list[str], str | None]] = []
 
-    def fake_runner(argv: list[str]) -> CompletedProcess:
-        calls.append(argv)
+    def fake_runner(
+        argv: list[str], stdin_text: str | None = None
+    ) -> CompletedProcess:
+        calls.append((argv, stdin_text))
         if argv[1] == "find-generic-password":
             if "missing" in argv:
                 return CompletedProcess(argv, 44, "", "")
@@ -404,7 +406,7 @@ def test_keychain_store_uses_security_commands_without_real_keychain():
     keychain.delete("provider-a")
     assert keychain.get("missing") is None
 
-    assert calls[0] == [
+    assert calls[0][0] == [
         "security",
         "find-generic-password",
         "-s",
@@ -413,18 +415,12 @@ def test_keychain_store_uses_security_commands_without_real_keychain():
         "provider-a",
         "-w",
     ]
-    assert calls[1] == [
-        "security",
-        "add-generic-password",
-        "-U",
-        "-s",
-        KEYCHAIN_SERVICE,
-        "-a",
-        "provider-a",
-        "-w",
-        "new-secret",
-    ]
-    assert calls[2] == [
+    assert calls[0][1] is None
+    # L6：secret 只走 stdin，绝不进入 security argv。
+    assert calls[1][0] == ["security", "-i"]
+    assert "new-secret" not in " ".join(calls[1][0])
+    assert calls[1][1] is not None and "new-secret" in calls[1][1]
+    assert calls[2][0] == [
         "security",
         "delete-generic-password",
         "-s",
@@ -432,4 +428,5 @@ def test_keychain_store_uses_security_commands_without_real_keychain():
         "-a",
         "provider-a",
     ]
-    assert all(argv[0] == "security" for argv in calls)
+    assert calls[2][1] is None
+    assert all(argv[0] == "security" for argv, _stdin in calls)

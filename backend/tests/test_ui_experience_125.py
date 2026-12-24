@@ -185,8 +185,11 @@ def test_desktop_splash_rotates_many_welcome_lines_with_fade_and_stops_when_read
     assert ".startup-welcome.is-visible" in html
     assert "welcomeTimer = setTimeout(rotateWelcome, 4200);" in html
     assert "copy[0] === welcomeCurrent" in html
-    ready_branch = html.split("if (res.ok) {", 1)[1].split("return;", 1)[0]
+    assert "sameHex(proof, sha256Hex(token + ':' + nonce))" in html
+    assert "if (outcome === 'verified')" in html
+    ready_branch = html.split("if (ok) {", 1)[1].split("return;", 1)[0]
     assert "stopWelcome();" in ready_branch
+    assert "location.replace(BACKEND + '/');" in ready_branch
     assert "首次启动约需 1 分钟" in html
     assert "后台服务仍未就绪" in html
 

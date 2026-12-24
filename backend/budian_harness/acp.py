@@ -34,6 +34,9 @@ MAX_TOOL_RESULT_CHARS = 20_000
 MAX_STREAMED_ENTRIES = 128
 MAX_STREAMED_MESSAGE_CHARS = 32_000
 MAX_STREAMED_TOTAL_CHARS = 256_000
+MAX_TURN_META_EVENTS = 200
+MAX_TURN_META_BYTES = 200_000
+MAX_TURN_META_STRING_CHARS = 8_000
 
 _MAX_TOKEN_FINISH_REASONS = frozenset({
     "length", "max_tokens", "max_output_tokens",
@@ -61,6 +64,65 @@ def _declared_efforts(efforts: Any) -> list[str]:
     return available_efforts(efforts)
 
 
+def _clip_meta_value(value: Any) -> Any:
+    if isinstance(value, str):
+        if len(value) > MAX_TURN_META_STRING_CHARS:
+            return (
+                value[:MAX_TURN_META_STRING_CHARS]
+                + f"…（已截断，共 {len(value)} 字符）"
+            )
+        return value
+    if isinstance(value, dict):
+        return {str(key): _clip_meta_value(item) for key, item in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_clip_meta_value(item) for item in value]
+    return value
+
+
+def _bounded_turn_events(
+    events: Any,
+) -> tuple[list[dict[str, Any]], dict[str, int], int]:
+    """Return a bounded, clipped tail of projected events plus omitted counts."""
+
+    source = list(events or [])
+    total = len(source)
+    omitted: dict[str, int] = {}
+    if not source:
+        return [], omitted, 0
+    if total > MAX_TURN_META_EVENTS:
+        head = source[: total - MAX_TURN_META_EVENTS]
+        source = source[total - MAX_TURN_META_EVENTS:]
+        for event in head:
+            event_type = str(event.get("type") or "") if isinstance(event, dict) else ""
+            omitted[event_type] = omitted.get(event_type, 0) + 1
+    clipped = [_clip_meta_value(event) for event in source]
+    sizes = [
+        len(json.dumps(event, ensure_ascii=False, separators=(",", ":")))
+        for event in clipped
+    ]
+    total_bytes = sum(sizes) + 2
+    while len(clipped) > 1 and total_bytes > MAX_TURN_META_BYTES:
+        dropped = clipped.pop(0)
+        dropped_size = sizes.pop(0)
+        total_bytes -= dropped_size + 1
+        event_type = str(dropped.get("type") or "") if isinstance(dropped, dict) else ""
+        omitted[event_type] = omitted.get(event_type, 0) + 1
+    if clipped:
+        last_size = len(
+            json.dumps(clipped[-1], ensure_ascii=False, separators=(",", ":"))
+        )
+        if last_size > MAX_TURN_META_BYTES:
+            last = clipped[-1] if isinstance(clipped[-1], dict) else {}
+            event_type = str(last.get("type") or "")
+            clipped[-1] = {
+                "schemaVersion": last.get("schemaVersion", 1),
+                "sequence": last.get("sequence"),
+                "type": event_type,
+                "data": {"truncated": True},
+            }
+    return clipped, omitted, total
+
+
 class AcpError(Exception):
     def __init__(self, code: int, message: str, data: Any = None) -> None:
         super().__init__(message)
@@ -74,7 +136,7 @@ def build_runtime(
 ) -> tuple[Runtime, EventStore, Any, list[dict[str, Any]]]:
     from .app import active_presets, effective_context, make_provider
     from .providers import MockProvider
-    from .providers.router import ProviderRouter
+    from .providers.router import ProviderRouter, preferred_model_routes
     from .search import SearchClient
     from .settings_store import (
         SettingsError,
@@ -120,22 +182,17 @@ def build_runtime(
     router_mode = provider is None and effective_provider == "router"
     if router_mode:
         configured_presets: list[dict[str, Any]] = []
-        seen_model_ids: set[str] = set()
-        for configured_provider in settings_store.list_providers():
-            if not configured_provider.enabled:
-                continue
-            for model in configured_provider.models:
-                if not model.enabled or model.id in seen_model_ids:
-                    continue
-                seen_model_ids.add(model.id)
-                configured_presets.append({
-                    "id": model.id,
-                    "name": model.name,
-                    "context": effective_context(model.context, model.economy_context),
-                    "efforts": list(model.efforts or []),
-                    "default_effort": model.default_effort,
-                    "input_modalities": ["text"] + (["image"] if model.image else []),
-                })
+        for _configured_provider, model in preferred_model_routes(
+            settings_store.list_providers(), settings_store.secrets
+        ):
+            configured_presets.append({
+                "id": model.id,
+                "name": model.name,
+                "context": effective_context(model.context, model.economy_context),
+                "efforts": list(model.efforts or []),
+                "default_effort": model.default_effort,
+                "input_modalities": ["text"] + (["image"] if model.image else []),
+            })
         presets = configured_presets or active_presets(settings)
     else:
         presets = active_presets(settings)
@@ -168,11 +225,11 @@ def build_runtime(
     elif effective_provider == "router":
         server_tool_models = {
             model.id
-            for configured_provider in settings_store.list_providers()
-            if configured_provider.enabled
-            and urlsplit(configured_provider.base_url).hostname == "api.deepseek.com"
-            for model in configured_provider.models
-            if model.native_search and model.enabled
+            for configured_provider, model in preferred_model_routes(
+                settings_store.list_providers(), settings_store.secrets
+            )
+            if urlsplit(configured_provider.base_url).hostname == "api.deepseek.com"
+            and model.native_search
         }
     else:
         server_tool_models = set()
@@ -598,6 +655,7 @@ class SessionBridge:
         usage: dict[str, Any],
         error: str | None = None,
     ) -> dict[str, Any]:
+        events, omitted, total = _bounded_turn_events(projection.events)
         meta: dict[str, Any] = {
             "schemaVersion": projection.schema_version,
             "turnId": projection.turn_id,
@@ -605,8 +663,12 @@ class SessionBridge:
             "sequence": projection.sequence,
             "runs": list(projection.runs),
             "usage": usage,
-            "events": list(projection.events),
+            "events": events,
         }
+        if omitted:
+            meta["eventsTotal"] = total
+            meta["eventsOmitted"] = sum(omitted.values())
+            meta["omittedEventTypes"] = omitted
         if error is not None:
             meta["error"] = error
         return meta
@@ -815,9 +877,17 @@ class SessionBridge:
             tool = str(data.get("tool") or "")
             queue = self._tool_calls.get((run_id, tool))
             call_id = queue.pop(0) if queue else f"approval:{approval_id}"
+            # Only explicitly rememberable approvals may offer allow_always;
+            # missing/legacy metadata fails closed to one-shot approval.
+            rememberable = data.get("rememberable") is True
+            rememberable_reason = data.get("rememberable_reason")
+            if not isinstance(rememberable_reason, str):
+                rememberable_reason = None
             self._spawn_ui_task(
                 self._ask_permission(
                     approval_id, run_id, tool, call_id, data.get("options"),
+                    rememberable=rememberable,
+                    rememberable_reason=rememberable_reason,
                 ),
                 name=f"acp-approval:{approval_id}",
                 run_id=run_id,
@@ -943,6 +1013,9 @@ class SessionBridge:
         tool: str,
         call_id: str,
         raw_options: Any = None,
+        *,
+        rememberable: bool = False,
+        rememberable_reason: str | None = None,
     ) -> None:
         decision = "deny"
         try:
@@ -959,6 +1032,8 @@ class SessionBridge:
                         "kind": "allow_once",
                     })
                 elif option == "allow_always":
+                    if not rememberable:
+                        continue
                     acp_options.append({
                         "optionId": "allow_always",
                         "name": "始终允许",
@@ -999,6 +1074,28 @@ class SessionBridge:
                 option_id = outcome.get("optionId")
                 if option_id in {"allow", "allow_always", "deny"}:
                     decision = option_id
+                    if option_id == "allow_always" and not rememberable:
+                        reason = rememberable_reason or "本次调用不能保存为规则"
+                        # Permissions.resolve still records remember_error and
+                        # refuses to persist; tell the client why it was not
+                        # remembered so the UI does not claim otherwise.
+                        try:
+                            if callable(
+                                getattr(self.server, "send_notification", None)
+                            ):
+                                await self._send_update({
+                                    "sessionUpdate": "agent_message_chunk",
+                                    "content": {
+                                        "type": "text",
+                                        "text": f"未能记住本次规则：{reason}",
+                                    },
+                                })
+                        except Exception:  # noqa: BLE001 - feedback must not deny
+                            logger.warning(
+                                "failed to report remember_error for ACP approval %s",
+                                approval_id,
+                                exc_info=True,
+                            )
         except asyncio.CancelledError:
             self.runtime.permissions.resolve(approval_id, "deny")
             raise
@@ -1923,6 +2020,20 @@ class AcpServer:
             await bridge.close()
         if self.store.get_session(session_id) is not None:
             self.store.update_session(session_id, archived=True)
+        from .schedules import disable_schedules_for_session
+
+        disable_schedules_for_session(self.store, session_id)
+        forget = getattr(self.runtime, "forget_session", None)
+        if callable(forget):
+            try:
+                forgotten = forget(session_id)
+                if hasattr(forgotten, "__await__"):
+                    await forgotten
+            except Exception:  # noqa: BLE001 - archive already committed
+                logger.warning(
+                    "failed to forget archived session %s", session_id,
+                    exc_info=True,
+                )
         return {}
 
     def _list_sessions(self, params: dict[str, Any]) -> dict[str, Any]:

@@ -126,7 +126,8 @@ if (typeof i18nRegister === 'function') i18nRegister({
   '用法：/model <id 或序号>':'Usage: /model <id or index>',
   '模型已切换：{from} → {to}。':'Model switched: {from} → {to}.',
   '当前会话模型已经是 {model}，无需切换。':'This session already uses {model}; no switch needed.',
-  '关闭通知':'Dismiss notification'
+  '关闭通知':'Dismiss notification',
+  '文件附件':'File attachments','保存期间的新输入尚未保存':'New input entered during saving is not saved yet','无法打开统计：{detail}':'Could not open stats: {detail}'
 });
 const paths = {
   spark:'M12 3l1.8 5.4L19 10l-5.2 1.6L12 17l-1.8-5.4L5 10l5.2-1.6zM19 15v4M17 17h4', menu:'M4 6h16M4 12h16M4 18h16', compose:'M14 4H5a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2h13a2 2 0 0 0 2-2v-9M10 14l1-4 8-8 3 3-8 8-4 1z',
@@ -312,7 +313,9 @@ function normalizeAgentStatus(status) {
   if(raw==='completed'||raw==='complete')return 'completed';
   if(raw==='failed'||raw==='error')return 'failed';
   if(raw==='killed'||raw==='stopped'||raw==='cancelled')return 'killed';
-  return raw||'completed';
+  if(raw==='idle')return 'idle';
+  // 未知状态不能直拼进 class 或当作文案：回退到安全值，展示名由各渲染处兜底。
+  return 'completed';
 }
 // started_at/ended_at 兼容 epoch 毫秒/秒与 ISO 字符串（后端 created_at 为 ISO）。
 function parseAgentTime(value) {
@@ -601,6 +604,11 @@ function closeMenu() {
 function dialog(title, content, wide=false) {
   closeMenu();
   const dlg=$('dialog');
+  const epoch=Number(window.__budianDialogEpoch||0)+1;
+  window.__budianDialogEpoch=epoch;
+  dlg.dataset.dialogEpoch=String(epoch);
+  // 新弹窗接管对话框时清除上一弹窗的语义标记，关闭事件据此只结算自己的 resolver。
+  delete dlg.dataset.dialogKind;
   dlg.classList.toggle('wide',wide);
   $('dialogBody').innerHTML=
     '<div class="dialog-head">'+
@@ -628,6 +636,7 @@ function dialog(title, content, wide=false) {
     const close=dlg.querySelector?dlg.querySelector('.dialog-close'):null;
     if(close&&typeof close.focus==='function')close.focus({preventScroll:true});
   });
+  return epoch;
 }
 function closeDialog() { const dlg=$('dialog'); if(dlg.open)dlg.close(); }
 function updateDrawers() {
@@ -1330,7 +1339,10 @@ function mdInline(text){
   out=out.replace(/\[([^\]\n]+)\]\(([^)\s]+)\)/g,(m,label,url)=>{
     const safe=url.replace(/&amp;/g,'&');
     if(!/^https?:\/\//i.test(safe))return m;
-    links.push('<a href="'+escapeHTML(safe)+'" target="_blank" rel="noopener noreferrer">'+restoreCode(label,false)+'</a>');
+    // 链接文字里可能嵌着先一步替换掉的图片占位符（[![alt](img)](href)）：
+    // 先恢复图片，否则占位符会随链接字符串滞留在正文里。
+    links.push('<a href="'+escapeHTML(safe)+'" target="_blank" rel="noopener noreferrer">'+
+      restoreCode(label,false).replace(/\u0000I(\d+)\u0000/g,(m,i)=>images[Number(i)])+'</a>');
     return '\u0000L'+(links.length-1)+'\u0000';
   });
   out=out.replace(/\*\*([^*\n]+)\*\*/g,'<strong>$1</strong>')
@@ -1637,8 +1649,9 @@ function userSlotInnerHtml(turn){
   const meta='<span class="turn-meta sr-only">'+escapeHTML(t('你'))+(formatTurnTime(user.ts)?' '+escapeHTML(formatTurnTime(user.ts)):'')+'</span>';
   const media=userImagesMarkup(user.images);
   const bubble=text?'<div class="user-message" title="'+escapeHTML(formatTurnTime(user.ts)||t('你'))+'">'+escapeHTML(text)+'</div>':'';
+  const files=userFileReferencesMarkup(user.references);
   const actions='<div class="user-actions">'+copyActionButton('copy-user',turn.userIndex,t('复制'))+copyFeedbackMarkup()+'</div>';
-  return meta+'<div class="user-media">'+media+'</div>'+(bubble?bubble:'')+actions;
+  return meta+'<div class="user-media">'+media+'</div>'+(bubble?bubble:'')+files+actions;
 }
 function turnUserMarkup(turn){
   if(!turn.user)return '';
@@ -1661,8 +1674,18 @@ function turnUserMarkup(turn){
     return '<div class="turn note-turn" id="msg'+turn.userIndex+'" data-turn-kind="note"><div class="system-note">'+escapeHTML(turn.user.text)+'</div></div>';
   }
   const text=String(turn.user.text??''),hasImages=Array.isArray(turn.user.images)&&turn.user.images.some(item=>typeof item==='string'&&item);
-  if(!text&&!hasImages)return '';
+  const hasFiles=Array.isArray(turn.user.references)&&turn.user.references.some(item=>item&&typeof item.name==='string');
+  if(!text&&!hasImages&&!hasFiles)return '';
   return '<div class="turn user-turn" id="msg'+turn.userIndex+'" data-turn-key="u'+turn.userIndex+'" data-turn-kind="user"><div class="turn-slot user-slot" data-slot="user">'+userSlotInnerHtml(turn)+'</div></div>';
+}
+function userFileReferencesMarkup(references){
+  const list=(Array.isArray(references)?references:[]).filter(item=>item&&typeof item.name==='string'&&item.name);
+  if(!list.length)return '';
+  // 附件只展示名称：后端引用里的绝对路径不进入聊天 DOM。
+  return '<div class="user-files" role="group" aria-label="'+escapeHTML(t('文件附件'))+'">'+list.map(item=>{
+    const name=String(item.name);
+    return '<span class="user-file-chip" title="'+escapeHTML(name)+'">'+icon('file')+'<span class="user-file-name">'+escapeHTML(name)+'</span></span>';
+  }).join('')+'</div>';
 }
 function userImagesMarkup(images){
   const list=(Array.isArray(images)?images:[]).filter(item=>typeof item==='string'&&item);
@@ -1869,7 +1892,7 @@ function turnAssistantMarkup(turn){
 }
 function userSlotSignature(turn){
   const user=turn.user||{};
-  return [turnUserKind(user),user.compaction||'',String(user.text||'').length,mdStrHash(user.text||''),(Array.isArray(user.images)?user.images:[]).join(','),user.commandResult||'',user.synthetic?1:0,user.injection?1:0,user.ts||''].join('|');
+  return [turnUserKind(user),user.compaction||'',String(user.text||'').length,mdStrHash(user.text||''),(Array.isArray(user.images)?user.images:[]).join(','),(Array.isArray(user.references)?user.references.map(item=>String(item&&item.name||'')):[]).join(','),user.commandResult||'',user.synthetic?1:0,user.injection?1:0,user.ts||''].join('|');
 }
 function userSignature(turn){
   return turn.user?userSlotSignature(turn):'-';
@@ -2637,7 +2660,7 @@ function goalContents(){
     const text=goal?String(goal.text||''):'';
     const canEdit=status==='active'||status==='draft';
     const meta=status==='active'?t('目标自动续跑进行中'):status==='paused'?t('暂停中，可随时继续'):goal?t('目标{state}（{status}）',{state:t(stateLabels[status]||status),status:status}):t('还没有设定目标，点击“设定目标”开始。');
-    return '<section class="goal-panel"><div class="goal-panel-state"><span class="goal-state-indicator '+stateClass+'"></span><span>'+t('当前目标')+'</span><strong>'+(status==='none'?t('尚未设定'):t(stateLabels[status]||status))+'</strong></div><p class="goal-panel-text">'+escapeHTML(text||'')+'</p><div class="goal-panel-meta">'+icon('clock')+'<span>'+escapeHTML(meta)+'</span></div><div class="goal-panel-actions"><button type="button" data-do="edit-goal" aria-label="'+t('修改目标')+'">'+icon('edit')+'<span>'+(canEdit?t('修改'):t('设定目标'))+'</span></button>'+(status==='active'?'<button type="button" data-do="pause-goal" aria-label="'+t('暂停目标')+'">'+icon('pause')+'<span>'+t('暂停')+'</span></button>':'')+(status==='paused'?'<button type="button" data-do="pause-goal" aria-label="'+t('继续目标')+'">'+icon('play')+'<span>'+t('继续')+'</span></button>':'')+(goal&&status!=='deleted'&&status!=='completed'?'<button type="button" class="goal-remove-action" data-do="stop-goal" aria-label="'+t('结束目标')+'">'+icon('x')+'<span>'+t('结束')+'</span></button>':'')+'</div></section>';
+    return '<section class="goal-panel"><div class="goal-panel-state"><span class="goal-state-indicator '+stateClass+'"></span><span>'+t('当前目标')+'</span><strong>'+(status==='none'?t('尚未设定'):escapeHTML(t(stateLabels[status]||status)))+'</strong></div><p class="goal-panel-text">'+escapeHTML(text||'')+'</p><div class="goal-panel-meta">'+icon('clock')+'<span>'+escapeHTML(meta)+'</span></div><div class="goal-panel-actions"><button type="button" data-do="edit-goal" aria-label="'+t('修改目标')+'">'+icon('edit')+'<span>'+(canEdit?t('修改'):t('设定目标'))+'</span></button>'+(status==='active'?'<button type="button" data-do="pause-goal" aria-label="'+t('暂停目标')+'">'+icon('pause')+'<span>'+t('暂停')+'</span></button>':'')+(status==='paused'?'<button type="button" data-do="pause-goal" aria-label="'+t('继续目标')+'">'+icon('play')+'<span>'+t('继续')+'</span></button>':'')+(goal&&status!=='deleted'&&status!=='completed'?'<button type="button" class="goal-remove-action" data-do="stop-goal" aria-label="'+t('结束目标')+'">'+icon('x')+'<span>'+t('结束')+'</span></button>':'')+'</div></section>';
   }
   const state=t(goalActive?(goalPaused?'已暂停':'运行中'):'已结束');
   const stateClass=goalActive?(goalPaused?'paused':'running'):'ended';
@@ -2935,7 +2958,7 @@ function cssAttrValue(value){
   return String(value??'').replace(/\\/g,'\\\\').replace(/"/g,'\\"');
 }
 function captureAgentInspectorView(){
-  if(tab!=='agent')return null;
+  if(tab!=='agent'&&tab!=='agents')return null;
   const body=$('inspectorBody');
   if(!body)return null;
   const thread=body.querySelector('.agent-thread');
@@ -3064,7 +3087,7 @@ function renderInspector() {
     (session.demo?toolTrace('demo-agent')+'<p class="answer">好的，我来解决。</p>':agentThreadHTML(agent))+'</div>'+(session.demo?'<form id="agentForm" '+(agent.status==='running'?'':'hidden')+' class="agent-composer"><textarea name="message" aria-label="'+t('向子代理发送消息')+'" placeholder="'+t('输入提示…')+'" required></textarea><div class="composer-toolbar">'+button('kill-agent',t('停止'),undefined,'text-btn')+'<button class="send" aria-label="'+t('发送给子代理')+'">'+icon('send')+'</button></div></form>':agent.status==='running'?'<form id="agentForm" class="agent-composer"><textarea name="message" aria-label="'+t('向子代理发送消息')+'" placeholder="'+t('输入提示…')+'" required></textarea><div class="composer-toolbar">'+button('kill-agent',t('停止'),undefined,'text-btn')+'<button class="send" aria-label="'+t('发送给子代理')+'">'+icon('send')+'</button></div></form>':'');
   // 统计卡片自己维护 DOM 与 3s 轮询：整栏重绘时保留它，切走时才销毁。
   const keepStats=tab==='stats'&&sessionStatsView&&sessionStatsSession===String(session?.id)&&$('inspectorBody').contains(sessionStatsView.element);
-  const agentView=tab==='agent'?captureAgentInspectorView():null;
+  const agentView=captureAgentInspectorView();
   if(!keepStats)$('inspectorBody').innerHTML=html;
   if(agentView)restoreAgentInspectorView(agentView);
   syncAgentClock();
@@ -3271,12 +3294,15 @@ function updateMemoryDraft(target){
   sessionMemory.drafts[field]=String(target.value==null?'':target.value);
   sessionMemory.notice='';
   sessionMemory.error='';
+  sessionMemory.unsaved=false;
   updateMemoryCounter(target.id);
 }
 async function saveSessionMemory(kind,clear){
   const sid=sessionMemorySid();
   if(!sid||!sessionMemory.drafts||sessionMemory.saving||sessionMemory.sessionId!==sid)return;
   const drafts=sessionMemory.drafts;
+  // 提交瞬间的快照：保存期间用户继续编辑的字段不能在成功回包时被旧值覆盖。
+  const submitted={user_instruction:String(drafts.user_instruction??''),session_rules:String(drafts.session_rules??''),experience:String(drafts.experience??'')};
   const generation=Number(sessionMemory.generation||0);
   let url,body,notice;
   if(kind==='directives'){
@@ -3306,14 +3332,22 @@ async function saveSessionMemory(kind,clear){
     const payload=await res.json().catch(()=>({}));
     if(!res.ok)throw new Error(payload.detail||('HTTP '+res.status));
     if(sessionMemory.sessionId!==sid||sessionMemory.generation!==generation||sessionMemorySid()!==sid)return;
+    const nextDrafts={...sessionMemory.drafts};
+    let pending=false;
     if(kind==='directives'){
       sessionMemory.data={...sessionMemory.data,directives:payload};
-      sessionMemory.drafts={...sessionMemory.drafts,user_instruction:String(payload.user_instruction||''),session_rules:String(payload.session_rules||'')};
+      if(String(nextDrafts.user_instruction??'')===submitted.user_instruction)nextDrafts.user_instruction=String(payload.user_instruction||'');
+      else pending=true;
+      if(String(nextDrafts.session_rules??'')===submitted.session_rules)nextDrafts.session_rules=String(payload.session_rules||'');
+      else pending=true;
     }else{
       sessionMemory.data={...sessionMemory.data,experience:payload};
-      sessionMemory.drafts={...sessionMemory.drafts,experience:(Array.isArray(payload.entries)?payload.entries:[]).join('\n')};
+      if(String(nextDrafts.experience??'')===submitted.experience)nextDrafts.experience=(Array.isArray(payload.entries)?payload.entries:[]).join('\n');
+      else pending=true;
     }
-    sessionMemory.saving='';sessionMemory.notice=notice;
+    sessionMemory.drafts=nextDrafts;
+    sessionMemory.saving='';sessionMemory.unsaved=pending;
+    sessionMemory.notice=pending?notice+' · '+t('保存期间的新输入尚未保存'):notice;
     if(tab==='memory')renderInspector();
     toast(notice);
   }catch(error){
@@ -3369,12 +3403,18 @@ async function loadAgentOverview(force=false){
     if(!res.ok)return;
     const data=await res.json();
     if(current()!==session)return;
+    const agents=Array.isArray(data.agents)?data.agents:[];
+    const background=Array.isArray(data.background)?data.background:[];
+    const signature=JSON.stringify([agents,background]);
+    const changed=agentOverview.signature!==signature;
     agentOverview={
-      agents:Array.isArray(data.agents)?data.agents:[],
-      background:Array.isArray(data.background)?data.background:[],
+      agents,
+      background,
       at:Date.now(),
+      signature,
     };
-    if(tab==='agents')renderInspector();
+    // 数据没变化不重绘：避免 2.5s 轮询把读屏/键盘焦点与滚动位置重置。
+    if(tab==='agents'&&changed)renderInspector();
     if(!isHome)renderStrip();
   }catch{}
 }
@@ -3491,7 +3531,7 @@ function syncSessionStats(forceRefresh=false){
 function refreshSessionStats(){
   if(tab==='stats')syncSessionStats(true);
   const id=String(current()?.id||'');
-  if(statsFloat&&statsFloatSession===id&&statsFloat.element&&statsFloat.element.isConnected&&document.visibilityState!=='hidden'){
+  if(statsFloat&&typeof statsFloat.refresh==='function'&&statsFloatSession===id&&statsFloat.element&&statsFloat.element.isConnected&&document.visibilityState!=='hidden'){
     try{statsFloat.refresh();}catch(e){}
   }
 }
@@ -3508,6 +3548,7 @@ function startStatsFloatPolling(){
   if(statsFloatTimer)return;
   statsFloatTimer=setInterval(()=>{
     if(!statsFloatVisible()){stopStatsFloatPolling();return;}
+    if(!statsFloat||typeof statsFloat.refresh!=='function'){stopStatsFloatPolling();return;}
     try{statsFloat.refresh();}catch(e){}
   },3000);
 }
@@ -3527,13 +3568,25 @@ function openStatsFloat(){
   if(statsFloat&&statsFloatSession===id){
     positionStatsFloat();
     startStatsFloatPolling();
-    try{statsFloat.refresh();}catch(e){}
+    if(typeof statsFloat.refresh==='function'){try{statsFloat.refresh();}catch(e){}}
     return;
   }
   closeStatsFloat();
+  if(typeof window.BudianSessionStats?.mount!=='function'){toast(t('统计组件未加载'));return;}
   const host=document.createElement('div');host.className='stats-float-host';
   document.body.appendChild(host);
-  statsFloat=window.BudianSessionStats.mount(host,id,undefined,{variant:'floating'});
+  try{
+    statsFloat=window.BudianSessionStats.mount(host,id,undefined,{variant:'floating'});
+  }catch(error){
+    statsFloat=null;host.remove();
+    toast(t('无法打开统计：{detail}',{detail:String((error&&error.message)||error||'')}));
+    return;
+  }
+  if(!statsFloat||!statsFloat.element||typeof statsFloat.refresh!=='function'){
+    statsFloat=null;host.remove();
+    toast(t('统计组件未加载'));
+    return;
+  }
   statsFloatSession=id;
   positionStatsFloat();
   startStatsFloatPolling();
@@ -4189,13 +4242,17 @@ document.addEventListener('click', event=>{
       else openSideDiff(stepId);
       break;
     }
-    case 'select-file': { selectedFile=value; const display=String(value).split('/').filter(Boolean).pop(); const match=collectPreviewFiles(new Set()).find(p=>String(p).split('/').filter(Boolean).pop()===display); if(match){selectedTraceDiff=null;openTextPreview(display,match);}else{textPreview=null;renderInspector();} break; }
+    case 'select-file': { selectedFile=value; selectedTraceDiff=null; const display=String(value).split('/').filter(Boolean).pop(); const match=collectPreviewFiles(new Set()).find(p=>String(p).split('/').filter(Boolean).pop()===display); if(match){openTextPreview(display,match);}else{textPreview=null;renderInspector();} break; }
     case 'close-file': {
       openFiles=openFiles.filter(f=>f!==value);
       if(!openFiles.length&&current()?.demo&&files['App.py'])openFiles=['App.py'];
       selectedFile=openFiles.at(-1)||null;
       textPreview=null;
-      if(!selectedFile)selectedTraceDiff=null;
+      if(selectedTraceDiff){
+        const baseName=p=>String(p||'').split(/[\\/]/).filter(Boolean).pop()||'';
+        const traceName=baseName(selectedTraceDiff.file||selectedTraceDiff.diff?.path);
+        if(!selectedFile||traceName===baseName(value)||traceName!==baseName(selectedFile))selectedTraceDiff=null;
+      }
       renderInspector();
       break;
     }
@@ -4257,7 +4314,7 @@ document.addEventListener('click', event=>{
     case 'choose-folder': chooseWorkspaceFolder();break;
     case 'create-folder': dialog(t('新建工作区文件夹'),'<form id="workspaceCreateForm" class="dialog-content"><label class="field">'+t('目录绝对路径')+'<input name="path" required placeholder="/root/workspace/new-project" value=""></label><p class="quiet" style="margin:6px 2px 10px">'+t('目录不存在时会自动创建（含父目录）；已存在则直接使用。')+'</p><div class="actions">'+button('close-dialog',t('取消'),undefined,'secondary')+'<button class="primary">'+t('创建并使用')+'</button></div></form>');$('workspaceCreateForm')?.elements.path.focus();break;
     case 'session-menu': menu(el,'<div class="popup-title">'+t('会话操作')+'</div>'+button('rename-session',t('重命名'),value)+button('pin-session',t('置顶 / 取消置顶'),value)+button('archive-session',t('归档'),value));break;
-    case 'rename-session': dialog(t('重命名会话'),'<form id="renameForm" class="dialog-content" data-id="'+value+'"><label class="field">'+t('会话名称')+'<input name="name" required value="'+escapeHTML(sessions.find(s=>s.id===value).name)+'"></label><div class="actions"><button class="primary">'+t('保存')+'</button></div></form>');break;
+    case 'rename-session': dialog(t('重命名会话'),'<form id="renameForm" class="dialog-content" data-id="'+escapeHTML(value)+'"><label class="field">'+t('会话名称')+'<input name="name" required value="'+escapeHTML(sessions.find(s=>s.id===value).name)+'"></label><div class="actions"><button class="primary">'+t('保存')+'</button></div></form>');break;
     case 'pin-session': {const target=sessions.find(s=>s.id===value);target.pin=!target.pin;renderSessions();if(!current()?.demo)patchSession(value,{pinned:Boolean(target.pin)});break;}
     case 'archive-session': {const target=sessions.find(s=>s.id===value);target.archived=true;if(value===active){isHome=true;notifyActiveSession();renderFeed();}renderSessions();if(!current()?.demo)patchSession(value,{archived:true});toast(t('会话已归档'));break;}
     case 'settings': renderSettings();break;
@@ -4545,6 +4602,7 @@ let installedSkillsLoading=false;
 let installedSkillsFailures=0;
 let installedSkillsRetryAt=0;
 let installedSkillsRetryTimer=null;
+let installedSkillsRequest=0;
 function installedSkillsRetryDelay(failures){
   const count=Math.max(1,Number(failures)||1);
   return Math.min(30000,1000*2**Math.min(count-1,5));
@@ -4554,6 +4612,7 @@ function loadInstalledSkills(force=false){
   if(!force&&installedSkillsFailures>0&&Date.now()<installedSkillsRetryAt)return;
   if(installedSkillsRetryTimer){clearTimeout(installedSkillsRetryTimer);installedSkillsRetryTimer=null;}
   installedSkillsLoading=true;
+  const request=++installedSkillsRequest;
   (async()=>{
     let ok=false,list=[];
     try{
@@ -4565,6 +4624,7 @@ function loadInstalledSkills(force=false){
         list=payload.skills.map(skill=>skill&&skill.name).filter(Boolean);
       }
     }catch(error){}
+    if(request!==installedSkillsRequest)return;
     installedSkillsLoading=false;
     if(ok){
       installedSkills=list;
@@ -4586,9 +4646,18 @@ function loadInstalledSkills(force=false){
         },delay);
       }
     }
-    // 技能列表异步返回后重渲染建议面板：mention 模式必须保留 @all 代理组（PRD §7），
-    // 否则面板会被 includeAgents=false 冲掉 @all 项。
-    if(!$('suggestions').hidden)renderReferenceSuggestions(String($('prompt').value.match(/@([^\s@]*)$/)?.[1]||''),$('suggestions').dataset.mode==='mention');
+    // 技能列表异步返回后只刷新仍处于引用模式的建议面板：用户已切到 slash/quick 或
+    // 已收起面板时，旧请求不能把当前建议覆盖成引用列表。mention 保留 @all 代理组。
+    const panel=$('suggestions');
+    if(panel&&!panel.hidden){
+      const mode=panel.dataset.mode;
+      if(mode==='mention'){
+        const match=String($('prompt').value||'').match(/@([^\s@]*)$/);
+        if(match)renderReferenceSuggestions(match[1],true);
+      }else if(mode==='plus'){
+        renderReferenceSuggestions('',false);
+      }
+    }
   })();
 }
 function renderReferenceSuggestions(query='',includeAgents=false) {
@@ -4914,9 +4983,12 @@ document.documentElement.dataset.motionReady="true";
 
 try {
   if ($('prompt') && referenceDraftKey === 'home') {
-    $('prompt').value = typeof window.BudianClientStore?.getDraft === 'function'
+    const storedHomeDraft = typeof window.BudianClientStore?.getDraft === 'function'
       ? window.BudianClientStore.getDraft('home')
-      : ($('prompt').value || '');
+      : '';
+    // i18n.js 在脚本加载阶段可能已从 sessionStorage 恢复切语言前的草稿；
+    // 仅当 ClientStore 有较新的非空草稿时才覆盖，不能拿空值把安全网草稿清掉。
+    if (storedHomeDraft) $('prompt').value = storedHomeDraft;
     resizePrompt();
   }
 } catch (_) { /* drafts are best effort */ }

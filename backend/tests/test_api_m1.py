@@ -193,11 +193,12 @@ def test_image_message_is_encoded_for_the_model(tmp_path):
     png = base64.b64decode(
         "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAusB9Wl2n9sAAAAASUVORK5CYII="
     )
-    image_path = tmp_path / "pixel.png"
-    image_path.write_bytes(png)
-
     provider = ScriptedProvider([[("text", "已看图。")]])
     with _client(tmp_path, provider=provider) as client:
+        uploads = tmp_path / "data" / "uploads"
+        uploads.mkdir(parents=True, exist_ok=True)
+        image_path = uploads / "pixel.png"
+        image_path.write_bytes(png)
         session = client.post("/api/sessions", json={
             "title": "image", "workspace": str(tmp_path), "mode": "full",
         }).json()

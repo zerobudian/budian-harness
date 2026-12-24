@@ -55,7 +55,9 @@ jobs:
         working-directory: backend
         run: |
           python -m pytest -q -p no:cacheprovider \
+            scripts/test_behavior_eval.py \
             tests/test_eval_suite_contract.py \
+            tests/test_fix_scripts_audit.py \
             tests/test_prompt_guidance.py \
             tests/test_child_summary.py \
             tests/test_pr4_runtime_fixes.py \

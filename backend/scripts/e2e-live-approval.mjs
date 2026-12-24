@@ -4,6 +4,9 @@
  *
  * 用法：
  *   BASE=http://127.0.0.1:8787 MODEL=deepseek-flash node backend/scripts/e2e-live-approval.mjs
+ *   默认使用 os.tmpdir()/budian-e2e-live-* 私有临时工作区并在结束时删除；
+ *   若显式设置 WORKSPACE，则不会删除其中既有的 answer.txt（存在即报错拒绝运行），
+ *   结束时只清理本轮创建的目标文件。
  *
  * 成本：约 2–4k tokens（一次工具调用 + 一次收尾回答）。断言：
  *  1. 审批模式下 write_file 触发 approval.requested，未批准前不落盘；
@@ -11,16 +14,48 @@
  *  3. 文件内容与请求一致；4. run.completed 且最终回答非空；5. 全程无 run.failed。
  */
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 
 const BASE = process.env.BASE || 'http://127.0.0.1:8787';
 const MODEL = process.env.MODEL || 'deepseek-flash';
-const WORKSPACE = process.env.WORKSPACE || '/root/workspace/.runtime-dsh/e2e-live';
+const EXPLICIT_WORKSPACE = process.env.WORKSPACE ? path.resolve(process.env.WORKSPACE) : null;
+const TEMP_WORKSPACE = EXPLICIT_WORKSPACE ? null : fs.mkdtempSync(path.join(os.tmpdir(), 'budian-e2e-live-'));
+const WORKSPACE = EXPLICIT_WORKSPACE || TEMP_WORKSPACE;
 const TARGET = path.join(WORKSPACE, 'answer.txt');
 const EXPECTED = 'BUDIAN-OK';
 
 const assert = (cond, message) => { if (!cond) throw new Error(message); };
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+let targetPreexisted = true;
+let cleanedUp = false;
+function cleanup() {
+  if (cleanedUp) return;
+  cleanedUp = true;
+  try {
+    if (TEMP_WORKSPACE) {
+      fs.rmSync(TEMP_WORKSPACE, { recursive: true, force: true });
+    } else if (!targetPreexisted && fs.existsSync(TARGET)) {
+      // 显式 WORKSPACE：只清理本轮创建的 answer.txt，不触碰既有文件。
+      fs.unlinkSync(TARGET);
+    }
+  } catch (error) {
+    console.error(`WARN cleanup failed: ${error.message}`);
+  }
+}
+const onSignal = (signalName) => {
+  const exitCode = signalName === 'SIGINT' ? 130 : 143;
+  const force = setTimeout(() => process.exit(exitCode), 6000);
+  try { cleanup(); } finally {
+    clearTimeout(force);
+    process.exit(exitCode);
+  }
+};
+const onSigint = () => onSignal('SIGINT');
+const onSigterm = () => onSignal('SIGTERM');
+process.once('SIGINT', onSigint);
+process.once('SIGTERM', onSigterm);
 
 async function call(method, url, body) {
   const response = await fetch(BASE + url, {
@@ -36,8 +71,15 @@ async function call(method, url, body) {
 }
 
 async function main() {
-  fs.mkdirSync(WORKSPACE, { recursive: true });
-  if (fs.existsSync(TARGET)) fs.unlinkSync(TARGET);
+  if (EXPLICIT_WORKSPACE) {
+    fs.mkdirSync(WORKSPACE, { recursive: true });
+    targetPreexisted = fs.existsSync(TARGET);
+    if (targetPreexisted) {
+      throw new Error(
+        `拒绝运行：显式 WORKSPACE 中已存在 ${TARGET}；脚本不会删除既有文件，请先移走它或改用其它 WORKSPACE`
+      );
+    }
+  }
 
   const session = await call('POST', '/api/sessions', {
     title: 'live-approval-e2e', workspace: WORKSPACE, model: MODEL, mode: 'approval',
@@ -96,4 +138,10 @@ async function main() {
   console.log('PASS live e2e: approval -> write_file -> file on disk -> diff stats -> completed answer');
 }
 
-main().catch((error) => { console.error('FAIL', error.message); process.exitCode = 1; });
+main()
+  .catch((error) => { console.error('FAIL', error.message); process.exitCode = 1; })
+  .finally(() => {
+    process.off('SIGINT', onSigint);
+    process.off('SIGTERM', onSigterm);
+    cleanup();
+  });

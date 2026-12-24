@@ -2204,3 +2204,26 @@ body:has(.app.home-mode), body:has(.app.chat-mode) { background: var(--bg); }
   background: transparent;
   color-scheme: normal;
 }
+
+/* 聊天附件引用：只展示文件名胶囊，路径不出现在界面。 */
+.user-files {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 6px;
+}
+.user-file-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  max-width: 100%;
+  padding: 3px 8px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: var(--soft);
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.4;
+}
+.user-file-chip .icon { width: 13px; height: 13px; flex: none; }
+.user-file-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

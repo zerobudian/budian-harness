@@ -18,6 +18,7 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+import threading
 import time
 import urllib.request
 import uuid
@@ -25,6 +26,11 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
+
+try:  # imported as ``budian_harness.update_worker`` (tests/API)
+    from .process_liveness import process_alive
+except ImportError:  # launched as a plain script from its own directory
+    from process_liveness import process_alive  # type: ignore[no-redef]
 
 PINNED_REPO_URL = "https://github.com/zerobudian/budian-harness"
 MAX_ARCHIVE_BYTES = 200 * 1024 * 1024
@@ -49,8 +55,30 @@ def load_json(path: Path) -> dict[str, Any]:
 def atomic_write_json(path: Path, payload: dict[str, Any]) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     temp = path.with_name(f".{path.name}.{os.getpid()}.{uuid.uuid4().hex}.tmp")
-    temp.write_text(json.dumps(payload, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-    os.replace(temp, path)
+    flags = (
+        os.O_WRONLY
+        | os.O_CREAT
+        | os.O_EXCL
+        | getattr(os, "O_CLOEXEC", 0)
+        | getattr(os, "O_NOFOLLOW", 0)
+    )
+    try:
+        fd = os.open(temp, flags, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            handle.write(json.dumps(payload, ensure_ascii=False, indent=2) + "\n")
+            handle.flush()
+            try:
+                os.fsync(handle.fileno())
+            except OSError:
+                pass
+        os.chmod(temp, 0o600)
+        os.replace(temp, path)
+    except BaseException:
+        try:
+            temp.unlink(missing_ok=True)
+        except OSError:
+            pass
+        raise
 
 
 def write_status(data_dir: Path, **fields: Any) -> None:
@@ -62,17 +90,9 @@ def write_status(data_dir: Path, **fields: Any) -> None:
 
 
 def pid_alive(pid: int | None) -> bool:
-    if not isinstance(pid, int) or pid <= 0:
-        return False
-    try:
-        os.kill(pid, 0)
-    except ProcessLookupError:
-        return False
-    except PermissionError:
-        return True
-    except OSError:
-        return True
-    return True
+    """Backward-compatible name for the shared portable liveness probe."""
+
+    return process_alive(pid)
 
 
 def run_git(
@@ -214,7 +234,19 @@ def download_archive(
         with open_url(request, timeout=120.0) as response:
             if getattr(response, "status", 200) != 200:
                 raise WorkerError("下载源码包失败")
-            with destination.open("wb") as handle:
+            archive_fd = os.open(
+                destination,
+                os.O_WRONLY
+                | os.O_CREAT
+                | os.O_TRUNC
+                | getattr(os, "O_CLOEXEC", 0),
+                0o600,
+            )
+            with os.fdopen(archive_fd, "wb") as handle:
+                try:
+                    os.chmod(destination, 0o600)
+                except OSError:
+                    pass
                 while True:
                     chunk = response.read(64 * 1024)
                     if not chunk:
@@ -499,7 +531,23 @@ def kill_process(pid: int | None) -> None:
 
 def register_worker_lock(lock_file: Path, token: str) -> None:
     payload = load_json(lock_file)
-    payload.update({"token": token, "worker_pid": os.getpid()})
+    now = time.time()
+    payload.update({
+        "token": token,
+        "worker_pid": os.getpid(),
+        "heartbeat_epoch": now,
+        "heartbeat_at": utc_iso(),
+    })
+    atomic_write_json(lock_file, payload)
+
+
+def touch_worker_lock(lock_file: Path, token: str) -> None:
+    """Refresh the lock heartbeat while this worker is alive."""
+
+    payload = load_json(lock_file)
+    if payload.get("token") != token or payload.get("worker_pid") != os.getpid():
+        return
+    payload.update({"heartbeat_epoch": time.time(), "heartbeat_at": utc_iso()})
     atomic_write_json(lock_file, payload)
 
 
@@ -541,10 +589,27 @@ def main() -> int:
     new_backend: subprocess.Popen[bytes] | None = None
     stop_attempted = False
     changed = False
+    heartbeat_stop: threading.Event | None = None
+    heartbeat_thread: threading.Thread | None = None
     try:
         validate_arguments(args)
         restart_argv = json.loads(args.restart_argv)
         register_worker_lock(lock_file, args.lock_token)
+        heartbeat_stop = threading.Event()
+
+        def _heartbeat_loop() -> None:
+            assert heartbeat_stop is not None
+            while not heartbeat_stop.wait(2.0):
+                try:
+                    touch_worker_lock(lock_file, args.lock_token)
+                except Exception:
+                    # 更新主流程会自行报告失败；心跳不能中断它。
+                    pass
+
+        heartbeat_thread = threading.Thread(
+            target=_heartbeat_loop, name="update-heartbeat", daemon=True
+        )
+        heartbeat_thread.start()
         write_status(
             data_dir,
             state="pulling",
@@ -640,6 +705,10 @@ def main() -> int:
                 pass
         if staging_root is not None:
             shutil.rmtree(staging_root, ignore_errors=True)
+        if heartbeat_stop is not None:
+            heartbeat_stop.set()
+        if heartbeat_thread is not None:
+            heartbeat_thread.join(timeout=5.0)
         release_worker_lock(lock_file, args.lock_token)
 
 

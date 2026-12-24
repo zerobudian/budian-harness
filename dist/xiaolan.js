@@ -33,6 +33,21 @@
 
   function clamp(value, min, max) { return Math.min(max, Math.max(min, value)); }
 
+  /* 与桌宠页面一致：只接受同源、file:// 与本应用桌面壳的消息。 */
+  const TRUSTED_PET_ORIGINS = new Set([
+    'http://127.0.0.1:8787',
+    'http://localhost:8787',
+    'tauri://localhost',
+    'http://tauri.localhost',
+    'https://tauri.localhost'
+  ]);
+  function isTrustedWebPetOrigin(origin) {
+    if (typeof origin !== 'string') return false;
+    if (origin === location.origin) return true;
+    if (origin === 'null' && location.protocol === 'file:') return true;
+    return TRUSTED_PET_ORIGINS.has(origin);
+  }
+
   function tauriInvoke() {
     try {
       const internals = window.__TAURI_INTERNALS__;
@@ -605,6 +620,7 @@
   window.addEventListener('message', (event) => {
     const frame = webPetFrame;
     if (!frame || !event || event.source !== frame.contentWindow) return;
+    if (event.origin !== undefined && !isTrustedWebPetOrigin(event.origin)) return;
     const data = event.data;
     if (!data || typeof data !== 'object') return;
     if (data.type === 'xiaolan:web-drag') {

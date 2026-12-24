@@ -246,6 +246,14 @@ class _CacheCoordinator:
                 return self._cached
             return None
 
+    def stale_for(self, cache_key: str) -> list[dict[str, Any]] | None:
+        """Return the last successful catalog for this key even after TTL expiry."""
+
+        with self._state_lock:
+            if self._cached is not None and self._cache_key == cache_key:
+                return self._cached
+            return None
+
     def store(self, cache_key: str, models: list[dict[str, Any]], now: float) -> None:
         with self._state_lock:
             self._cached = models
@@ -299,6 +307,21 @@ class ModelCatalog:
 
         return preset_models() if is_opencode_go_base_url(self.base_url) else []
 
+    def _transient_fallback(
+        self, cache_key: str
+    ) -> tuple[list[dict[str, Any]], str]:
+        """Prefer the last successful live catalog over preset metadata.
+
+        A transient network failure must not turn a live-only model into
+        "not found": retain the last successful catalog when available and
+        otherwise mark the source as a fallback so callers can retry.
+        """
+
+        stale = self._cache.stale_for(cache_key)
+        if stale is not None:
+            return stale, "stale-live"
+        return self._fallback(), "preset-fallback"
+
     async def list_models(
         self,
         *,
@@ -330,15 +353,15 @@ class ModelCatalog:
                     response.raise_for_status()
                     payload = response.json()
             except (httpx.HTTPError, ValueError):
-                return self._fallback(), "preset-fallback"
+                return self._transient_fallback(cache_key)
 
             records = payload.get("data") if isinstance(payload, dict) else None
             if not isinstance(records, list):
-                return self._fallback(), "preset-fallback"
+                return self._transient_fallback(cache_key)
             models = [normalized for record in records if isinstance(record, dict)
                       if (normalized := normalize_live_model(record)) is not None]
             if not models:
-                return self._fallback(), "preset-fallback"
+                return self._transient_fallback(cache_key)
             self._cache.store(cache_key, models, now)
             return models, "live"
 

@@ -443,7 +443,7 @@
     return true;
   }
 
-  async function enableShare() {
+  async function enableShare(rememberAck) {
     if (!state || busy) return;
     var root = rootEl;
     busy = true;
@@ -456,6 +456,7 @@
     busy = false;
     if (result.ok) {
       warningOpen = false;
+      if (rememberAck) rememberWarningAck();
       applyActionState(result.data);
       notify(t("局域网共享已开启"));
       return;
@@ -600,9 +601,9 @@
     }
     if (action === "confirm-enable") {
       var checkbox = $("remoteWarningAck");
-      if (checkbox && checkbox.checked) rememberWarningAck();
+      var rememberAck = Boolean(checkbox && checkbox.checked);
       warningOpen = false;
-      enableShare();
+      enableShare(rememberAck);
       return;
     }
     if (action === "retry") {

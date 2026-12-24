@@ -1063,6 +1063,14 @@ class ShellManager:
 
 _SECRET_FILES = ("secrets.json", "settings.json", "harness.sqlite3")
 
+# M2：SQLite 的 WAL/SHM/journal、迁移备份（harness.sqlite3.vN.bak）以及
+# settings/secrets 的备份文件都属于同一份机密，按前缀而不是完整文件名拦截。
+_SECRET_SIDECAR_SUFFIXES = (
+    "", "-wal", "-wal2", "-shm", "-journal", ".bak", ".corrupt", ".tmp", ".old",
+)
+
+_DATA_READ_SUBDIRS = ("uploads", "tool-outputs")
+
 
 def _shell_env() -> dict[str, str]:
     """Subprocess environment without the app's own credentials.
@@ -1236,11 +1244,30 @@ def _has_unresolved_expansion(text: str) -> bool:
 def _secret_pattern_matches(rest: str) -> bool:
     """Whether a (possibly globbed) data-dir-relative path could be a secret."""
 
+    if not rest or rest == ".":
+        return True
+    normalized = posixpath.normpath(rest)
+    if normalized in ("", "."):
+        return True
+    if normalized == ".." or normalized.startswith("../"):
+        return False
+    parts = [part for part in normalized.split("/") if part and part != "."]
+    if not parts:
+        return True
+    basename = parts[-1].lower()
     for name in _SECRET_FILES:
-        for depth in range(5):
-            target = name if depth == 0 else f"{'x/' * depth}{name}"
-            if fnmatch.fnmatchcase(target, rest):
-                return True
+        if basename.startswith(name):
+            return True
+    # glob 形式（secrets[.]json、harness.sqlite3*、*/secrets.json 等）按
+    # 可能命中的机密文件名/备份名做模式匹配。
+    lowered = normalized.lower()
+    for name in _SECRET_FILES:
+        for suffix in _SECRET_SIDECAR_SUFFIXES:
+            candidate = name + suffix
+            for depth in range(5):
+                target = candidate if depth == 0 else f"{'x/' * depth}{candidate}"
+                if fnmatch.fnmatchcase(target, lowered):
+                    return True
     return False
 
 
@@ -1256,7 +1283,7 @@ def _anchored_data_paths(
     text: str,
     anchors: list[tuple[str, ...]],
     *,
-    include_root: bool = False,
+    include_root: bool = True,
 ) -> list[tuple[str, bool]]:
     """Return (path-inside-data-dir, has-unresolved-expansion) tuples."""
 
@@ -1360,11 +1387,117 @@ def _secret_rest_matches(rest: str) -> bool:
 def _rest_is_blocked(rest: str, unresolved: bool) -> bool:
     if unresolved:
         return True
-    if rest in ("", ".", "..") or rest.startswith("../"):
+    if rest in ("", "."):
+        # H1：数据目录根本身也不允许作为操作数/递归搜索/解包根（grep -r、
+        # tar -C、find 等），不能因为“正好等于根”就跳过。
+        return True
+    if rest == ".." or rest.startswith("../"):
         return False
     if _is_exempt_data_subpath(rest):
         return False
     return _secret_rest_matches(rest)
+
+
+def _data_dir_fs_bases(data_dir: Any) -> list[str]:
+    bases: list[str] = []
+    if not data_dir:
+        return bases
+    try:
+        raw = str(data_dir)
+    except (TypeError, ValueError):
+        return bases
+    for candidate in (os.path.abspath(raw), os.path.realpath(raw)):
+        try:
+            normalized = posixpath.normpath(candidate)
+        except (OSError, RuntimeError, ValueError):
+            continue
+        if normalized and normalized not in bases:
+            bases.append(normalized)
+    return bases
+
+
+def _path_has_symlink(base: str, parts: list[str]) -> bool:
+    """Whether any component under ``base`` is a symlink (glob-aware)."""
+
+    def walk(current: str, index: int) -> bool:
+        if index >= len(parts):
+            return False
+        part = parts[index]
+        if any(char in part for char in "*?[]{}"):
+            try:
+                names = os.listdir(current)
+            except OSError:
+                return False
+            for name in sorted(names):
+                if not fnmatch.fnmatchcase(name, part):
+                    continue
+                full = posixpath.join(current, name)
+                try:
+                    if os.path.islink(full):
+                        return True
+                    is_dir = os.path.isdir(full)
+                except OSError:
+                    continue
+                if index + 1 < len(parts) and is_dir:
+                    if walk(full, index + 1):
+                        return True
+            return False
+        full = posixpath.join(current, part)
+        if os.path.islink(full):
+            return True
+        if not os.path.exists(full):
+            return False
+        if index + 1 < len(parts):
+            if not os.path.isdir(full):
+                return False
+            return walk(full, index + 1)
+        return False
+
+    return walk(base, 0)
+
+
+def _exempt_raw_unsafe(text: str, data_dir: Any, base: str | None) -> bool:
+    """M1: exempt uploads/tool-outputs paths must not traverse symlinks."""
+
+    if not text or not data_dir:
+        return False
+    expanded = os.path.expanduser(text)
+    if not expanded.startswith("/"):
+        if base is None:
+            return False
+        expanded = posixpath.join(base, expanded)
+    try:
+        normalized = posixpath.normpath(expanded)
+    except (OSError, RuntimeError, ValueError):
+        return True
+    for data_base in _data_dir_fs_bases(data_dir):
+        for sub in _DATA_READ_SUBDIRS:
+            root = posixpath.join(data_base, sub)
+            if normalized == root:
+                rel_parts: list[str] = []
+            elif normalized.startswith(root + "/"):
+                rel_parts = [
+                    part for part in normalized[len(root) + 1:].split("/") if part
+                ]
+            else:
+                continue
+            if _path_has_symlink(data_base, [sub, *rel_parts]):
+                return True
+    return False
+
+
+def _absolute_path(text: str, base: str | None) -> str | None:
+    if not text:
+        return None
+    try:
+        expanded = os.path.expanduser(text)
+        if not expanded.startswith("/"):
+            if base is None:
+                return None
+            expanded = posixpath.join(base, expanded)
+        return posixpath.normpath(expanded)
+    except (OSError, RuntimeError, ValueError):
+        return None
 
 
 _EMBEDDED_PATH_RE = re.compile(
@@ -1388,9 +1521,55 @@ def _quoted_string_candidates(text: str) -> list[str]:
     return found
 
 
-def _anchored_candidate_blocked(text: str, anchors: list[tuple[str, ...]]) -> bool:
-    for rest, unresolved in _anchored_data_paths(text, anchors):
+def _anchored_candidate_blocked(
+    text: str,
+    anchors: list[tuple[str, ...]],
+    data_dir: Any = None,
+    base_cwd: str | None = None,
+) -> bool:
+    if not text:
+        return False
+    for rest, unresolved in _anchored_data_paths(text, anchors, include_root=True):
+        if unresolved:
+            return True
+        if rest in ("", "."):
+            # 数据目录根：任何直接/递归操作都拒绝。
+            return True
+        if rest == ".." or rest.startswith("../"):
+            continue
+        if _is_exempt_data_subpath(rest):
+            if data_dir is not None and _exempt_raw_unsafe(text, data_dir, base_cwd):
+                return True
+            continue
         if _rest_is_blocked(rest, unresolved):
+            return True
+    return False
+
+
+def _candidate_is_blocked(
+    candidate: str,
+    anchors: list[tuple[str, ...]],
+    data_dir: Any,
+    base_cwd: str | None,
+) -> bool:
+    if not candidate:
+        return False
+    if _anchored_candidate_blocked(candidate, anchors, data_dir, base_cwd):
+        return True
+    if _exempt_raw_unsafe(candidate, data_dir, base_cwd):
+        return True
+    absolute = _absolute_path(candidate, base_cwd)
+    if absolute is None:
+        return False
+    if _anchored_candidate_blocked(absolute, anchors, data_dir, None):
+        return True
+    try:
+        real = os.path.realpath(absolute)
+    except (OSError, RuntimeError, ValueError):
+        return True
+    if real != absolute:
+        # 工作区符号链接（cfg -> ~/.budian-harness）解析后落入数据目录。
+        if _anchored_candidate_blocked(real, anchors, data_dir, None):
             return True
     return False
 
@@ -1398,6 +1577,8 @@ def _anchored_candidate_blocked(text: str, anchors: list[tuple[str, ...]]) -> bo
 def _raw_command_has_blocked_secret(
     command: str,
     anchors: list[tuple[str, ...]],
+    data_dir: Any = None,
+    base_cwd: str | None = None,
 ) -> bool:
     """Scan raw command text for data-dir paths embedded in code/quotes."""
 
@@ -1408,77 +1589,239 @@ def _raw_command_has_blocked_secret(
     joined = joined.replace('"', "").replace("'", "")
     if joined != command:
         views.append(joined)
+    expanded = _resolve_shell_vars(command, {})
+    if expanded != command:
+        views.append(expanded)
     for view in views:
         for fragment in _embedded_path_fragments(view):
-            for rest, unresolved in _anchored_data_paths(fragment, anchors):
-                if _rest_is_blocked(rest, unresolved):
+            if _candidate_is_blocked(fragment, anchors, data_dir, base_cwd):
+                return True
+    return False
+
+
+def _apply_cd(cwd: str | None, target: str) -> tuple[str | None, bool]:
+    if target == "-":
+        return None, True
+    if not target or _has_unresolved_expansion(target) or any(
+        char in target for char in _GLOB_CHARS
+    ):
+        return None, True
+    expanded = os.path.expanduser(target)
+    if expanded.startswith("/"):
+        try:
+            return posixpath.normpath(expanded), False
+        except (OSError, RuntimeError, ValueError):
+            return None, True
+    if cwd is None:
+        return None, True
+    try:
+        return posixpath.normpath(posixpath.join(cwd, expanded)), False
+    except (OSError, RuntimeError, ValueError):
+        return None, True
+
+
+def _command_token_candidates(token: str) -> list[str]:
+    candidates: list[str] = []
+    for item in _shell_path_candidates(token):
+        candidates.append(item)
+    if token.startswith("-") and token not in ("-", "--"):
+        if token.startswith("--"):
+            if "=" in token:
+                value = token.split("=", 1)[1]
+                if value:
+                    candidates.append(value)
+        else:
+            tail = token[2:] if len(token) > 2 else ""
+            if tail:
+                candidates.append(tail)
+            for offset in range(1, len(token)):
+                if token[offset] in "/~":
+                    candidates.append(token[offset:])
+                    break
+    return candidates
+
+
+def _token_is_blocked(
+    resolved: str,
+    anchors: list[tuple[str, ...]],
+    data_dir: Any,
+    cwd: str | None,
+    cwd_unknown: bool,
+    workspace: str | None,
+) -> bool:
+    base = cwd if cwd is not None else workspace
+    for candidate in _command_token_candidates(resolved):
+        if _candidate_is_blocked(candidate, anchors, data_dir, base):
+            return True
+        for fragment in _embedded_path_fragments(candidate):
+            if _candidate_is_blocked(fragment, anchors, data_dir, base):
+                return True
+        if not candidate.startswith(("~", "/")):
+            # 无 workspace/cwd 上下文时，未解析的相对变量不是数据目录证据；
+            # 保持旧行为只检查明确的 anchor/fallback。
+            if base is None and not cwd_unknown:
+                continue
+            relative_candidates = [candidate]
+            relative_candidates.extend(_quoted_string_candidates(candidate))
+            for relative in relative_candidates:
+                if not relative or relative.startswith(("~", "/")):
+                    continue
+                if cwd_unknown:
+                    return True
+                if _has_unresolved_expansion(relative):
+                    return True
+                if base is not None:
+                    absolute = _absolute_path(relative, base)
+                    if absolute is not None and _candidate_is_blocked(
+                        absolute, anchors, data_dir, None,
+                    ):
+                        return True
+                elif _anchored_candidate_blocked(
+                    relative, anchors, data_dir, None,
+                ):
                     return True
     return False
 
 
-def _update_cd_state(
-    current_rest: str | None,
-    current_unknown: bool,
-    target: str,
+_SHELL_INTERPRETERS = frozenset({"sh", "bash", "dash", "zsh", "ksh", "ash", "fish"})
+_WRAPPER_NOOPS = frozenset({
+    "command", "builtin", "exec", "nohup", "time", "nice", "ionice",
+    "setsid", "stdbuf",
+})
+
+# 这些命令会写文件/建链接/改变权限；只要命令里任何路径片段指向数据目录
+# （包括允许读取的 uploads/tool-outputs 子目录），就拒绝自动执行：先在里面
+# 放一个指向 secrets.json 的符号链接、再用 cat 读取，不能靠两步绕过。
+_WRITE_COMMANDS = frozenset({
+    "ln", "cp", "mv", "install", "tee", "dd", "truncate", "touch", "rm",
+    "unlink", "rmdir", "mkdir", "chmod", "chown", "chgrp", "rsync", "scp",
+    "tar", "zip", "unzip", "gzip", "gunzip", "xz", "patch", "curl", "wget",
+})
+
+
+def _text_references_data_dir(
+    text: str,
     anchors: list[tuple[str, ...]],
-) -> tuple[str | None, bool]:
-    if target == "-":
-        return None, False
-    unresolved = _has_unresolved_expansion(target) or any(
-        char in target for char in _GLOB_CHARS
+    data_dir: Any,
+    workspace: str | None,
+) -> bool:
+    if not text:
+        return False
+    resolved = _resolve_shell_vars(text, {})
+    candidates = _command_token_candidates(resolved)
+    candidates.extend(_embedded_path_fragments(resolved))
+    for candidate in candidates:
+        if not candidate:
+            continue
+        if _anchored_data_paths(candidate, anchors, include_root=True):
+            return True
+        absolute = _absolute_path(candidate, workspace)
+        if absolute is not None:
+            for data_base in _data_dir_fs_bases(data_dir):
+                if absolute == data_base or absolute.startswith(data_base + "/"):
+                    return True
+    return False
+
+
+def _write_touches_data_dir(
+    command: str,
+    anchors: list[tuple[str, ...]],
+    data_dir: Any,
+    workspace: Any,
+) -> bool:
+    workspace_text: str | None = None
+    if workspace is not None:
+        try:
+            workspace_text = posixpath.normpath(
+                os.path.realpath(str(Path(workspace).expanduser()))
+            )
+        except (OSError, RuntimeError, ValueError):
+            workspace_text = None
+    lowered = command.lower()
+    code_symlink = "symlink" in lowered or "os.link" in lowered or "shutil.copy" in lowered
+    tokens = _shell_command_variants(command)
+    references = any(
+        _text_references_data_dir(token, anchors, data_dir, workspace_text)
+        for token in tokens
+    ) or any(
+        _text_references_data_dir(fragment, anchors, data_dir, workspace_text)
+        for fragment in _embedded_path_fragments(command)
     )
-    matched = _anchored_data_paths(target, anchors, include_root=True)
-    if matched:
-        rest, path_unresolved = matched[0]
-        rest = "" if rest == "." else rest
-        return rest, bool(unresolved or path_unresolved)
-    if target.startswith("~") or target.startswith("/"):
-        return None, False
-    if current_unknown:
-        return current_rest, True
-    if current_rest is None:
-        return None, False
-    if unresolved:
-        return current_rest, True
-    joined = posixpath.normpath(posixpath.join(current_rest or ".", target))
-    if joined == ".":
-        return "", False
-    if joined == ".." or joined.startswith("../"):
-        return None, False
-    return joined, False
+    if not references:
+        return False
+    if code_symlink:
+        return True
+    for index, token in enumerate(tokens):
+        if not token:
+            continue
+        base = token.rsplit("/", 1)[-1]
+        if base in _WRITE_COMMANDS:
+            return True
+        if ">" in token:
+            # 重定向目标：同一 token 的后半段或下一个 token。
+            target = token.split(">")[-1] or (
+                tokens[index + 1] if index + 1 < len(tokens) else ""
+            )
+            if target and _text_references_data_dir(
+                target, anchors, data_dir, workspace_text,
+            ):
+                return True
+    return False
 
 
 def _command_has_blocked_secret(
     command: str,
     anchors: list[tuple[str, ...]],
+    data_dir: Any = None,
+    workspace: Any = None,
+    *,
+    depth: int = 0,
 ) -> bool:
+    if depth > 4:
+        return True
+    workspace_text: str | None = None
+    if workspace is not None:
+        try:
+            workspace_text = posixpath.normpath(
+                os.path.realpath(str(Path(workspace).expanduser()))
+            )
+        except (OSError, RuntimeError, ValueError):
+            workspace_text = None
     assignments: dict[str, str] = {}
     expect_assignment = True
     export_mode = False
-    cwd_rest: str | None = None
+    env_mode = False
+    cwd: str | None = workspace_text
     cwd_unknown = False
     pending_cd: str | None = None
     dir_stack: list[tuple[str | None, bool]] = []
-    for token in _shell_command_variants(command):
+    tokens = _shell_command_variants(command)
+    index = 0
+    while index < len(tokens):
+        token = tokens[index]
+        index += 1
         if not token:
             continue
         if all(char in "();<>|&\n\r" for char in token):
             if pending_cd is not None:
                 if pending_cd == "pushd":
                     if dir_stack:
-                        cwd_rest, cwd_unknown = dir_stack.pop()
+                        cwd, cwd_unknown = dir_stack.pop()
+                    else:
+                        cwd_unknown = True
                 else:
-                    cwd_rest, cwd_unknown = None, False
+                    cwd, cwd_unknown = None, False
                 pending_cd = None
             expect_assignment = True
             export_mode = False
+            env_mode = False
             continue
         if token in ("export", "local", "declare", "readonly", "typeset"):
             expect_assignment = True
             export_mode = True
             continue
         match = _ASSIGNMENT_RE.match(token)
-        if match and (expect_assignment or export_mode):
+        if match and (expect_assignment or export_mode or env_mode):
             name, raw_value = match.groups()
             if raw_value:
                 assignments[name] = _resolve_shell_vars(raw_value, assignments)
@@ -1487,65 +1830,96 @@ def _command_has_blocked_secret(
             continue
         if export_mode and token.startswith("-"):
             continue
+        if env_mode:
+            if token in ("-C", "--chdir"):
+                if index < len(tokens):
+                    target = _resolve_shell_vars(tokens[index], assignments)
+                    index += 1
+                    if _token_is_blocked(
+                        target, anchors, data_dir, cwd, cwd_unknown, workspace_text,
+                    ):
+                        return True
+                    cwd, cwd_unknown = _apply_cd(cwd, target)
+                continue
+            if token in ("-u", "--unset", "-S", "--split-string"):
+                if index < len(tokens):
+                    index += 1
+                continue
+            if token.startswith("-"):
+                if token == "--":
+                    env_mode = False
+                continue
+            env_mode = False
+        if token in _WRAPPER_NOOPS:
+            continue
+        if token in _SHELL_INTERPRETERS:
+            look = index
+            while look < len(tokens) and tokens[look].startswith("-") and tokens[look] != "--":
+                option = tokens[look]
+                if option == "-c" or (
+                    not option.startswith("--") and "c" in option[1:]
+                ):
+                    if look + 1 < len(tokens):
+                        script = _resolve_shell_vars(tokens[look + 1], assignments)
+                        if _command_has_blocked_secret(
+                            script, anchors, data_dir,
+                            workspace=cwd if cwd is not None else workspace,
+                            depth=depth + 1,
+                        ):
+                            return True
+                        if _raw_command_has_blocked_secret(
+                            script, anchors, data_dir, cwd,
+                        ):
+                            return True
+                    break
+                look += 1
         if pending_cd is not None:
             if token.startswith("-") and token != "-":
                 continue
             target = _resolve_shell_vars(token, assignments)
-            new_rest, new_unknown = _update_cd_state(
-                cwd_rest, cwd_unknown, target, anchors,
-            )
+            if _token_is_blocked(
+                target, anchors, data_dir, cwd, cwd_unknown, workspace_text,
+            ):
+                return True
             if pending_cd == "pushd":
-                dir_stack.append((cwd_rest, cwd_unknown))
-            cwd_rest, cwd_unknown = new_rest, new_unknown
+                dir_stack.append((cwd, cwd_unknown))
+            cwd, cwd_unknown = _apply_cd(cwd, target)
             pending_cd = None
-            continue
-        if expect_assignment and token in ("cd", "pushd", "popd"):
-            expect_assignment = False
-            if token == "popd":
-                if dir_stack:
-                    cwd_rest, cwd_unknown = dir_stack.pop()
-            else:
-                pending_cd = token
             continue
         if expect_assignment:
             expect_assignment = False
+            if token in ("cd", "pushd", "popd"):
+                if token == "popd":
+                    if dir_stack:
+                        cwd, cwd_unknown = dir_stack.pop()
+                    else:
+                        cwd_unknown = True
+                else:
+                    pending_cd = token
+                continue
+        if token == "env":
+            env_mode = True
+            continue
         export_mode = False
         resolved = _resolve_shell_vars(token, assignments)
-        for candidate in _shell_path_candidates(resolved):
-            if _anchored_candidate_blocked(candidate, anchors):
-                return True
-            for fragment in _embedded_path_fragments(candidate):
-                if _anchored_candidate_blocked(fragment, anchors):
-                    return True
-            if (cwd_rest is not None or cwd_unknown) and not candidate.startswith(
-                ("~", "/")
-            ):
-                relative_candidates = [candidate]
-                relative_candidates.extend(_quoted_string_candidates(candidate))
-                for relative in relative_candidates:
-                    if not relative or relative.startswith(("~", "/")):
-                        continue
-                    if cwd_unknown:
-                        return True
-                    if _has_unresolved_expansion(relative):
-                        return True
-                    rest = posixpath.normpath(
-                        posixpath.join(cwd_rest or ".", relative)
-                    )
-                    if rest in ("", ".", "..") or rest.startswith("../"):
-                        continue
-                    if _rest_is_blocked(rest, False):
-                        return True
+        if _token_is_blocked(
+            resolved, anchors, data_dir, cwd, cwd_unknown, workspace_text,
+        ):
+            return True
     if pending_cd is not None:
         if pending_cd == "pushd":
             if dir_stack:
-                cwd_rest, cwd_unknown = dir_stack.pop()
+                cwd, cwd_unknown = dir_stack.pop()
         else:
-            cwd_rest, cwd_unknown = None, False
+            cwd, cwd_unknown = None, False
     return False
 
 
-def _secret_command(command: str, data_dir: Any) -> str | None:
+def _secret_command(
+    command: str,
+    data_dir: Any,
+    workspace: Any = None,
+) -> str | None:
     """应用自己的密钥文件永远不交给 shell。
 
     审计（2026-12-14）：``cat <data_dir>/secrets.json`` 既命中只读白名单，又会把真实
@@ -1560,8 +1934,16 @@ def _secret_command(command: str, data_dir: Any) -> str | None:
     # 是允许读取的白名单子目录，相对路径也不受影响。
     anchors = _secret_path_anchors(data_dir)
     blocked = (
-        _command_has_blocked_secret(command, anchors)
-        or _raw_command_has_blocked_secret(command, anchors)
+        _command_has_blocked_secret(
+            command, anchors, data_dir, workspace=workspace,
+        )
+        or _raw_command_has_blocked_secret(
+            command,
+            anchors,
+            data_dir,
+            posixpath.normpath(os.path.realpath(str(Path(workspace).expanduser())))
+            if workspace is not None else None,
+        )
     )
     if not blocked and ("$(" in command or "`" in command):
         # Command substitutions can build the data-dir prefix or filename
@@ -1570,9 +1952,19 @@ def _secret_command(command: str, data_dir: Any) -> str | None:
         # unresolved '$' so the path is still recognisable.
         flattened = re.sub(r"[\"'()]", "", command).replace("`", "$")
         blocked = (
-            _command_has_blocked_secret(flattened, anchors)
-            or _raw_command_has_blocked_secret(flattened, anchors)
+            _command_has_blocked_secret(
+                flattened, anchors, data_dir, workspace=workspace,
+            )
+            or _raw_command_has_blocked_secret(
+                flattened,
+                anchors,
+                data_dir,
+                posixpath.normpath(os.path.realpath(str(Path(workspace).expanduser())))
+                if workspace is not None else None,
+            )
         )
+    if not blocked:
+        blocked = _write_touches_data_dir(command, anchors, data_dir, workspace)
     if blocked:
         return (
             "拒绝执行：命令指向应用密钥文件（secrets.json），"
@@ -1604,7 +1996,11 @@ class ShellTool:
         if error:
             return ToolResult(error, is_error=True)
         assert command is not None
-        blocked = _secret_command(command, getattr(ctx, "data_dir", None))
+        blocked = _secret_command(
+            command,
+            getattr(ctx, "data_dir", None),
+            workspace=getattr(ctx, "workspace", None),
+        )
         if blocked:
             return ToolResult(blocked, is_error=True)
         timeout_value, error = _clamped_int_arg(
@@ -1673,7 +2069,11 @@ class ShellStartTool:
         if error:
             return ToolResult(error, is_error=True)
         assert command is not None
-        blocked = _secret_command(command, getattr(ctx, "data_dir", None))
+        blocked = _secret_command(
+            command,
+            getattr(ctx, "data_dir", None),
+            workspace=getattr(ctx, "workspace", None),
+        )
         if blocked:
             return ToolResult(blocked, is_error=True)
         raw_label = args.get("label", "")

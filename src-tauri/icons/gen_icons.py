@@ -75,10 +75,12 @@ def _png(size: int) -> bytes:
 def _write_icns() -> None:
     """Hand-build a valid ICNS container (chunk = magic + length + PNG)."""
     # ic07 128, ic08 256, ic09 512, ic10 1024(=512@2x),
-    # ic11 32, ic12 64, ic13 256@2x, ic14 512@2x
+    # ic11 32, ic12 64, ic13 128@2x (=256), ic14 256@2x (=512)
+    # Apple's ICNS type table maps each magic to one fixed pixel size; the
+    # 2x retinas are ic13=256 and ic14=512 (not 512/1024, which are ic09/ic10).
     types = [
         (b"ic07", 128), (b"ic08", 256), (b"ic09", 512), (b"ic10", 1024),
-        (b"ic11", 32), (b"ic12", 64), (b"ic13", 512), (b"ic14", 1024),
+        (b"ic11", 32), (b"ic12", 64), (b"ic13", 256), (b"ic14", 512),
     ]
     body = b"".join(
         magic + struct.pack(">I", len(png) + 8) + png

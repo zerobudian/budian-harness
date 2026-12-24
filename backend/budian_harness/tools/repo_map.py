@@ -8,8 +8,16 @@ from pathlib import Path
 from typing import Any
 
 from ..context import estimate_tokens
+from ..path_policy import read_access_reason_resolved
 from .base import ToolContext, ToolResult, ToolSpec
-from .files import _denied_path, _resolve, _safe_rel, _walk_entries
+from .files import (
+    _denied_path,
+    _read_target_denied,
+    _resolve,
+    _safe_rel,
+    _walk_entries,
+    _workspace_resolved,
+)
 
 
 _PY_SUFFIXES = {".py", ".pyi"}
@@ -191,6 +199,15 @@ def _read_source(path: Path) -> bytes | None:
         info = os.fstat(fd)
         if not stat.S_ISREG(info.st_mode) or info.st_size > _MAX_FILE_BYTES:
             return None
+        try:
+            opened = os.readlink(f"/proc/self/fd/{fd}")
+        except OSError:
+            opened = None
+        if opened is not None:
+            if opened.endswith(" (deleted)"):
+                opened = opened[: -len(" (deleted)")]
+            if opened != str(path):
+                return None
         with os.fdopen(fd, "rb") as stream:
             fd = -1
             raw = stream.read(_MAX_FILE_BYTES + 1)
@@ -265,6 +282,11 @@ class RepoMapTool:
         denied = _denied_path(ctx, root, resolved=True)
         if denied:
             return ToolResult(denied, is_error=True)
+        denied = _read_target_denied(
+            ctx, raw=raw_path, opened=root, tool="repo_map"
+        )
+        if denied:
+            return ToolResult(denied, is_error=True)
         try:
             is_file = root.is_file()
             is_dir = root.is_dir()
@@ -285,8 +307,19 @@ class RepoMapTool:
             scope = _safe_rel(ctx, root).replace(os.sep, "/") or "."
             state: dict[str, Any] = {"entries": 0, "truncated": False}
             found: list[Path] = []
+            workspace = _workspace_resolved(ctx)
+            root_is_sensitive = read_access_reason_resolved(
+                root, workspace=workspace
+            ) is not None
+            filter_candidates = (
+                getattr(ctx, "mode", "") != "full" and not root_is_sensitive
+            )
             for path, _rel, is_entry_dir in _walk_entries(root, ctx, state):
                 if is_entry_dir or path.suffix not in _PY_SUFFIXES:
+                    continue
+                if filter_candidates and read_access_reason_resolved(
+                    path, workspace=workspace
+                ) is not None:
                     continue
                 found.append(path)
             scan_capped = bool(state.get("truncated"))

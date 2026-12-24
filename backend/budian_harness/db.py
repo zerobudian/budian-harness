@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import os
 import re
 import sqlite3
 import threading
@@ -300,18 +301,37 @@ def _pool() -> dict:
 
 def _open(db_path: Path) -> sqlite3.Connection:
     db_path.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        os.chmod(db_path.parent, 0o700)
+    except OSError:
+        pass
     conn = sqlite3.connect(db_path, timeout=30)
     conn.row_factory = sqlite3.Row
+    _tighten_db_permissions(db_path)
     conn.execute("PRAGMA foreign_keys=ON")
     conn.execute("PRAGMA busy_timeout=30000")
     # 默认 FULL（每次提交落盘）。BUDIAN_SQLITE_SYNC=normal 可把每次提交从 ~1.9ms
     # 降到 ~0.2ms；代价是机器断电可能丢最近若干次提交（进程崩溃不会）。
-    import os
-
     mode = os.environ.get("BUDIAN_SQLITE_SYNC", "").strip().lower()
     if mode in {"normal", "off"}:
         conn.execute(f"PRAGMA synchronous={mode.upper()}")
     return conn
+
+
+def _tighten_db_permissions(db_path: Path) -> None:
+    """Keep the SQLite database, WAL, SHM and rollback journal user-only (0600)."""
+
+    for candidate in (
+        db_path,
+        Path(f"{db_path}-wal"),
+        Path(f"{db_path}-shm"),
+        Path(f"{db_path}-journal"),
+    ):
+        try:
+            if candidate.exists():
+                os.chmod(candidate, 0o600)
+        except OSError:
+            pass
 
 
 def connect(db_path: Path) -> sqlite3.Connection:
@@ -346,7 +366,9 @@ def close_pool() -> None:
 def init_db(db_path: Path) -> None:
     conn = connect(db_path)
     try:
+        _tighten_db_permissions(db_path)
         conn.execute("PRAGMA journal_mode=WAL")
+        _tighten_db_permissions(db_path)
         prior_version = _read_schema_version(conn)
         _backup_before_migration(conn, db_path)
         conn.executescript(SCHEMA)
@@ -382,6 +404,7 @@ def init_db(db_path: Path) -> None:
             (str(meta_version),),
         )
         conn.commit()
+        _tighten_db_permissions(db_path)
     finally:
         conn.close()
 
@@ -505,6 +528,10 @@ def _backup_before_migration(conn: sqlite3.Connection, db_path: Path) -> None:
                 conn.backup(target)
         finally:
             target.close()
+        try:
+            os.chmod(backup_path, 0o600)
+        except OSError:
+            pass
     except (OSError, sqlite3.Error):
         # A backup failure must not make the app unusable.  The migration itself
         # is additive and idempotent; users can still retry on the next start.
