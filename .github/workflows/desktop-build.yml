@@ -1,6 +1,8 @@
 name: desktop-build
 
-# Desktop client (Tauri 2) — four bundle targets: macOS arm64/x64, Windows, Linux.
+# Desktop client (Tauri 2) — three bundle targets for 1.3.2-1224: macOS x64,
+# Windows, Linux. macOS arm64 is skipped for this release because GitHub-hosted
+# arm64 runners are unavailable; the arm64 matrix entry can be restored later.
 # Artifacts land in the workflow run (downloadable) together with per-platform
 # SHA256SUMS manifests; pushing a tag (v*) additionally creates a draft GitHub
 # Release with the bundles attached and the matching SHA256SUMS manifest.
@@ -10,8 +12,8 @@ name: desktop-build
 # again. The draft release is only published manually after the whole run is
 # green.
 # Note: macOS bundles use free ad-hoc signing (signingIdentity "-"), which
-# satisfies arm64's signature requirement but is NOT notarized. Windows bundles
-# are unsigned. Gatekeeper / SmartScreen will still show first-run warnings.
+# satisfies macOS bundle signature requirements but is NOT notarized. Windows
+# bundles are unsigned. Gatekeeper / SmartScreen will still show first-run warnings.
 
 on:
   workflow_dispatch:
@@ -36,9 +38,6 @@ jobs:
             artifact: budian-harness-linux
           - platform: windows-latest
             artifact: budian-harness-windows
-          - platform: macos-latest
-            artifact: budian-harness-macos-arm64
-            mac_arch: arm64
           - platform: macos-26-intel
             artifact: budian-harness-macos-x64
             mac_arch: x86_64
@@ -450,8 +449,8 @@ jobs:
 
           root = Path("release-assets")
           manifests = sorted(root.rglob("SHA256SUMS-budian-harness-*.txt"))
-          if len(manifests) != 4:
-              sys.exit(f"expected 4 uploaded SHA256SUMS manifests, found {[p.name for p in manifests]}")
+          if len(manifests) != 3:
+              sys.exit(f"expected 3 uploaded SHA256SUMS manifests, found {[p.name for p in manifests]}")
           assets = {
               line.strip()
               for line in Path("release-assets.txt").read_text(encoding="utf-8").splitlines()

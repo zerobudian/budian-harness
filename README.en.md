@@ -42,6 +42,7 @@ Built-in standard ACP (Agent Client Protocol) stdio server, compatible with dsh-
 - Fixed 95 known issues and improved the user experience. 🎄❤️
 - Hardened approvals, Shell, file/credential access and desktop startup identity checks, and improved ACP, updater and frontend state handling.
 - Improved runtime projection, context compaction, caching and schedule/queue management, with added coverage for evaluation, E2E scripts and regression tests.
+- macOS arm64 packages are not included in this release; Linux, Windows and macOS x64 are published.
 
 [View release history](历史更新日志.md)
 

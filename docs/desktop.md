@@ -9,6 +9,10 @@ budian harness 的桌面客户端是一个 **薄壳**：启动本机后端后，
 构建产物覆盖 macOS（arm64 / x64 双架构 dmg）、Windows（msi/nsis）与 Linux
 （deb；AppImage 暂未启用——GitHub Actions runner 缺 FUSE，`linuxdeploy` 无法运行）。
 
+> 注意：1.3.2-1224 发布时 GitHub macOS arm64 runner 持续排队超时，本版本暂不提供
+> arm64 安装包，本次 Release 包含 Linux、Windows 与 macOS x64 三端；后续版本恢复
+> arm64 构建。
+
 ## 现状与诚实边界
 
 - 2026-12-20 已在 macOS x86_64 本机实测 `cargo build --release` 与 `tauri build`

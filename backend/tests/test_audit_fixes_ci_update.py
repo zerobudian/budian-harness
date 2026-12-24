@@ -452,7 +452,7 @@ def test_embedded_checksum_scripts_execute_end_to_end():
     finally:
         shutil.rmtree(work, ignore_errors=True)
 
-    # Draft release asset verification (publish job) succeeds with all four
+    # Draft release asset verification (publish job) succeeds with all three
     # platform manifests + installers, fails when an installer is missing from
     # the release, and fails when a downloaded asset does not match its hash.
     work = Path(_tmp_dir())
@@ -464,7 +464,6 @@ def test_embedded_checksum_scripts_execute_end_to_end():
         for artifact in (
             "budian-harness-linux",
             "budian-harness-windows",
-            "budian-harness-macos-arm64",
             "budian-harness-macos-x64",
         ):
             payload = f"{artifact}-installer".encode()
