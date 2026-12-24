@@ -182,6 +182,7 @@ def test_desktop_workflow_verifies_version_checksums_and_release_assets():
     assert publish_job["permissions"] == {"contents": "write"}
     assert publish_job["needs"] == "build-desktop"
     assert "github.ref_type == 'tag'" in publish_job.get("if", "")
+    assert publish_job["env"]["GH_REPO"] == "${{ github.repository }}"
     for step in _steps(workflow):
         if step.get("uses"):
             assert re.fullmatch(

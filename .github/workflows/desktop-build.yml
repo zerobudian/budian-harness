@@ -405,6 +405,8 @@ jobs:
     needs: build-desktop
     if: github.ref_type == 'tag'
     runs-on: ubuntu-latest
+    env:
+      GH_REPO: ${{ github.repository }}
     permissions:
       contents: write
     steps:
