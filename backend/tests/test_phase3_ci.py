@@ -30,10 +30,8 @@ def test_workflow_builds_sidecar_before_tauri_on_each_platform():
     assert 'python-version: "3.12"' in workflow
     assert "matrix.platform" in workflow  # runs on ubuntu/windows/macos runners
     assert "macos-26-intel" in workflow
-    assert "mac_arch: x86_64" in workflow
-    assert "budian-harness-macos-x64" in workflow
-    # 1.3.2-1224 temporarily omits the macOS arm64 target.
-    assert "budian-harness-macos-arm64" not in workflow
+    assert "mac_arch: arm64" in workflow and "mac_arch: x86_64" in workflow
+    assert "budian-harness-macos-arm64" in workflow and "budian-harness-macos-x64" in workflow
     assert "name: ${{ matrix.artifact }}" in workflow
     assert "expected_arch='${{ matrix.mac_arch }}'" in workflow
     assert "Verify macOS ad-hoc signature" in workflow
