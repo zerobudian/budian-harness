@@ -1,3 +1,5 @@
-.xiaolan-santa-hat { display: none; }
+.xiaolan-santa-hat, .xiaolan-newyear-crown { display: none; }
 html[data-budian-holiday="christmas"] .xiaolan-santa-hat,
 .xiaolan-santa-hat[data-holiday="christmas"] { display: inline; }
+html[data-budian-holiday="newyear"] .xiaolan-newyear-crown,
+.xiaolan-newyear-crown[data-holiday="newyear"] { display: inline; }

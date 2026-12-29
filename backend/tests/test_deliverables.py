@@ -219,3 +219,100 @@ def test_deliverable_download_404_when_file_removed(deliverable_client, tmp_path
     assert deliverable_client.get(
         f"/api/sessions/{session_id}/deliverables/dlv_gone"
     ).status_code == 404
+
+
+def test_deliverable_open_and_reveal_call_system_helpers(deliverable_client, tmp_path, monkeypatch):
+    workspace = tmp_path / "ws"
+    workspace.mkdir()
+    target = workspace / "report.md"
+    target.write_text("# hi\n", encoding="utf-8")
+    session_id = _register_deliverable(deliverable_client, workspace, {
+        "id": "dlv_open", "path": "report.md", "name": "report.md",
+        "size": target.stat().st_size, "mime": "text/markdown",
+    })
+    calls: list[tuple[str, Path]] = []
+    monkeypatch.setattr("budian_harness.app.open_with_default_app", lambda p: calls.append(("open", p)))
+    monkeypatch.setattr("budian_harness.app.reveal_in_file_manager", lambda p: calls.append(("reveal", p)))
+
+    opened = deliverable_client.post(f"/api/sessions/{session_id}/deliverables/dlv_open/open")
+    assert opened.status_code == 200, opened.text
+    assert opened.json() == {"ok": True, "action": "open", "name": "report.md"}
+    revealed = deliverable_client.post(f"/api/sessions/{session_id}/deliverables/dlv_open/reveal")
+    assert revealed.status_code == 200, revealed.text
+    assert revealed.json() == {"ok": True, "action": "reveal", "name": "report.md"}
+    assert calls == [("open", target.resolve()), ("reveal", target.resolve())]
+
+    # These actions must be POST-only (a GET could be triggered cross-site).
+    assert deliverable_client.get(f"/api/sessions/{session_id}/deliverables/dlv_open/open").status_code == 405
+    assert deliverable_client.get(f"/api/sessions/{session_id}/deliverables/dlv_open/reveal").status_code == 405
+
+
+def test_deliverable_open_and_reveal_reject_unknown_traversal_and_removed(deliverable_client, tmp_path):
+    workspace = tmp_path / "ws"
+    workspace.mkdir()
+    inside = workspace / "ok.txt"
+    inside.write_text("ok", encoding="utf-8")
+    session_id = _register_deliverable(deliverable_client, workspace, {
+        "id": "dlv_ok", "path": "ok.txt", "name": "ok.txt", "size": 2,
+        "mime": "text/plain",
+    })
+    store = deliverable_client.app.state.store
+    store.append_event(session_id, "deliverables.presented", {
+        "tool_call_id": "call_present",
+        "items": [{"id": "dlv_evil", "path": "../outside.txt", "name": "outside.txt",
+                   "size": 6, "mime": "text/plain"}],
+    })
+    for action in ("open", "reveal"):
+        assert deliverable_client.post(
+            f"/api/sessions/{session_id}/deliverables/dlv_missing/{action}"
+        ).status_code == 404
+        assert deliverable_client.post(
+            f"/api/sessions/{session_id}/deliverables/dlv_evil/{action}"
+        ).status_code == 404
+        assert deliverable_client.post(
+            f"/api/sessions/ses_missing/deliverables/dlv_ok/{action}"
+        ).status_code == 404
+    inside.unlink()
+    for action in ("open", "reveal"):
+        assert deliverable_client.post(
+            f"/api/sessions/{session_id}/deliverables/dlv_ok/{action}"
+        ).status_code == 404
+
+
+def test_deliverable_open_and_reveal_reject_data_dir_and_report_system_errors(
+    deliverable_client, tmp_path, monkeypatch
+):
+    workspace = tmp_path
+    secret = tmp_path / "data" / "secrets.json"
+    secret.parent.mkdir(exist_ok=True)
+    secret.write_text("{}", encoding="utf-8")
+    session_id = _register_deliverable(deliverable_client, workspace, {
+        "id": "dlv_secret", "path": "data/secrets.json", "name": "secrets.json",
+        "size": 2, "mime": "application/json",
+    })
+    for action in ("open", "reveal"):
+        response = deliverable_client.post(
+            f"/api/sessions/{session_id}/deliverables/dlv_secret/{action}"
+        )
+        assert response.status_code == 403
+        assert "data directory" in response.text
+
+    target = workspace / "report.md"
+    target.write_text("# ok\n", encoding="utf-8")
+    ok_session = _register_deliverable(deliverable_client, workspace, {
+        "id": "dlv_fail", "path": "report.md", "name": "report.md",
+        "size": target.stat().st_size, "mime": "text/markdown",
+    })
+    from budian_harness.system_files import SystemFileActionError
+
+    def boom(_path):
+        raise SystemFileActionError("无法启动系统命令：找不到 xdg-open")
+
+    monkeypatch.setattr("budian_harness.app.open_with_default_app", boom)
+    monkeypatch.setattr("budian_harness.app.reveal_in_file_manager", boom)
+    for action in ("open", "reveal"):
+        response = deliverable_client.post(
+            f"/api/sessions/{ok_session}/deliverables/dlv_fail/{action}"
+        )
+        assert response.status_code == 500
+        assert "xdg-open" in response.json()["detail"]

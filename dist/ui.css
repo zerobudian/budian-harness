@@ -2186,7 +2186,10 @@ body:has(.app.home-mode), body:has(.app.chat-mode) { background: var(--bg); }
 .deliverable-text { display:flex; flex-direction:column; gap:2px; min-width:0; flex:1; }
 .deliverable-name { font-size:13px; font-weight:600; color:var(--ink); overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
 .deliverable-meta { font-size:11px; color:var(--muted-strong); overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
-.deliverable-action { flex:none; font-size:12px; font-weight:600; color:var(--accent-text); }
+.deliverable-actions { display:flex; flex:none; flex-wrap:wrap; justify-content:flex-end; gap:2px 4px; }
+.deliverable-action { flex:none; font-size:12px; font-weight:600; color:var(--accent-text); background:transparent; border:0; padding:6px 8px; border-radius:8px; cursor:pointer; white-space:nowrap; }
+.deliverable-action:hover { background:var(--accent-bg); }
+.deliverable-action:focus-visible { outline:2px solid var(--accent); outline-offset:1px; }
 
 /* ---------- 网页端内嵌小蓝 ---------- */
 .xiaolan-web-pet {

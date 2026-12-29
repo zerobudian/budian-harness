@@ -1108,6 +1108,34 @@
   font-size: var(--zd-text-sm);
 }
 
+#conversation .deliverable-actions {
+  display: flex;
+  flex: none;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 2px 4px;
+}
+
+#conversation .deliverable-action {
+  border: 0;
+  border-radius: var(--zd-radius-sm);
+  padding: 6px 8px;
+  background: transparent;
+  color: var(--zd-icon-blue);
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+#conversation .deliverable-action:hover {
+  background: var(--zd-hover);
+}
+
+#conversation .deliverable-action:focus-visible {
+  outline: 2px solid var(--zd-focus-ring);
+  outline-offset: 1px;
+}
+
 #conversation .deliverable-icon svg {
   width: 16px;
   height: 16px;

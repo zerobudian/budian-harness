@@ -33,6 +33,18 @@ const GREETING_CHRISTMAS = {
   },
 };
 
+// 2027 元旦限时欢迎词：仅 2026-12-31、2027-01-01 两个本地自然日显示（见 holiday.js）。
+const GREETING_NEW_YEAR = {
+  zh: {
+    31: '跨年快乐呀 (｡･ω･)ﾉ🎆',
+    1: '元旦快乐呀 (｡･ω･)ﾉ✨',
+  },
+  en: {
+    31: "New Year's Eve (｡･ω･)ﾉ🎆",
+    1: 'Happy New Year (｡･ω･)ﾉ✨',
+  },
+};
+
 function greetingLanguage() {
   try {
     return (document.documentElement.lang || 'zh').toLowerCase().startsWith('en') ? 'en' : 'zh';
@@ -49,11 +61,24 @@ function christmasGreeting(date,english){
   return GREETING_CHRISTMAS[english?'en':'zh'][day]||'';
 }
 
+function newYearGreeting(date,english){
+  if(!date||typeof date.getDate!=='function')return '';
+  const day=date.getDate();
+  const on=window.budianHoliday&&typeof window.budianHoliday.isNewYear==='function'
+    ?window.budianHoliday.isNewYear(date)
+    :(date.getFullYear()===2026&&date.getMonth()===11&&day===31)
+      ||(date.getFullYear()===2027&&date.getMonth()===0&&day===1);
+  if(!on)return '';
+  return GREETING_NEW_YEAR[english?'en':'zh'][day]||'';
+}
+
 function greetingForTime(date=new Date(),chance=Math.random()) {
   const hour=date.getHours();
   const english=greetingLanguage()==='en';
   const christmas=christmasGreeting(date,english);
   if(christmas)return christmas;
+  const newYear=newYearGreeting(date,english);
+  if(newYear)return newYear;
   if(english){
     if(hour<6)return chance<0.1?GREETING_EN.early:GREETING_EN.lateNight;
     if(hour<8)return GREETING_EN.dawn;
@@ -92,6 +117,7 @@ function refreshGreeting() {
   heading.classList.toggle('greeting-egg',text!==slogan);
   heading.classList.toggle('greeting-long',text.length>18);
   heading.classList.toggle('greeting-christmas',!!christmasGreeting(now,greetingLanguage()==='en'));
+  heading.classList.toggle('greeting-newyear',!!newYearGreeting(now,greetingLanguage()==='en'));
   fitHomeGreeting();
 }
 // 首页问候在 20–30px 之间自适应：用隐藏的 30px 单行量测 span 取自然宽度，

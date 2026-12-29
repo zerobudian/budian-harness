@@ -6,7 +6,7 @@
 
 A lightweight, local-first agent runtime.
 
-Current version: **1.3.2-1224**
+Current version: **1.3.3-1229**
 
 - **Model efficiency** — delta prompt updates, handoff compaction, per-model 384K mode.
 - **Tool safety** — real execution, approvals, interruption and replay.
@@ -37,11 +37,12 @@ Built-in standard ACP (Agent Client Protocol) stdio server, compatible with dsh-
 
 ## Changelog
 
-### 1.3.2-1224
+### 1.3.3-1229
 
-- Fixed 95 known issues and improved the user experience. 🎄❤️
-- Hardened approvals, Shell, file/credential access and desktop startup identity checks, and improved ACP, updater and frontend state handling.
-- Improved runtime projection, context compaction, caching and schedule/queue management, with added coverage for evaluation, E2E scripts and regression tests.
+- This update was automatically pushed by budian bot.
+- Added a small New Year easter egg — Happy New Year! 🎆
+- Delivered files can now be opened in the default app or revealed in Finder / File Manager.
+- Improved the experience based on user feedback.
 
 [View release history](历史更新日志.md)
 

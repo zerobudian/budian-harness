@@ -62,6 +62,11 @@ from .path_policy import (
 )
 from .queue import QueueError
 from .runtime import ActiveRunError, Runtime
+from .system_files import (
+    SystemFileActionError,
+    open_with_default_app,
+    reveal_in_file_manager,
+)
 from .workspaces import WorkspaceError
 from .assignments import AssignmentError
 from .media import (
@@ -617,6 +622,50 @@ def _is_registered_deliverable(store: Any, target: Path) -> bool:
     return False
 
 
+def _resolve_registered_deliverable(
+    store: EventStore,
+    session_id: str,
+    item_id: str,
+    data_dir: Path,
+) -> tuple[Path, dict[str, Any]]:
+    """Resolve one registered deliverable to a real workspace file.
+
+    Rejects unknown sessions/items, path traversal, files removed after being
+    registered, and app data files (uploads are allowed).
+    """
+
+    session = store.get_session(session_id)
+    if session is None:
+        raise HTTPException(status_code=404, detail="session not found")
+    item = _find_deliverable(store, session_id, item_id)
+    if item is None:
+        raise HTTPException(status_code=404, detail="deliverable not found")
+    workspace_value = session.get("workspace")
+    try:
+        workspace = (
+            Path(workspace_value).expanduser().resolve(strict=True)
+            if workspace_value
+            else Path.cwd().resolve(strict=True)
+        )
+    except (OSError, RuntimeError) as exc:
+        raise HTTPException(status_code=404, detail="deliverable not found") from exc
+    relative = item.get("path")
+    if not isinstance(relative, str) or not relative:
+        raise HTTPException(status_code=404, detail="deliverable not found")
+    try:
+        target = (workspace / relative).resolve(strict=True)
+    except (OSError, RuntimeError) as exc:
+        raise HTTPException(status_code=404, detail="deliverable not found") from exc
+    if not target.is_relative_to(workspace) or not target.is_file():
+        raise HTTPException(status_code=404, detail="deliverable not found")
+    resolved_data_dir = Path(data_dir).resolve()
+    if target.is_relative_to(resolved_data_dir) and not target.is_relative_to(
+        (resolved_data_dir / "uploads").resolve()
+    ):
+        raise HTTPException(status_code=403, detail="file is inside the app data directory")
+    return target, item
+
+
 def _snapshot_agents_md(workspace_value: str) -> tuple[Path, bytes | None, int] | None:
     """Capture the workspace rules file before promoting directives."""
     try:
@@ -1155,6 +1204,13 @@ def create_app(
             if path.endswith("/key"):
                 return True
         if path == "/api/update/apply":
+            return True
+        if (
+            method == "POST"
+            and path.startswith("/api/sessions/")
+            and "/deliverables/" in path
+            and (path.endswith("/open") or path.endswith("/reveal"))
+        ):
             return True
         return False
 
@@ -3369,35 +3425,15 @@ def create_app(
 
     @app.get("/api/sessions/{session_id}/deliverables/{item_id}", dependencies=[Depends(auth)])
     async def get_deliverable(session_id: str, item_id: str) -> FileResponse:
-        """交付物下载：只认该会话 `deliverables.presented` 事件里登记过的工作区文件。
+        """交付物读取：只认该会话 `deliverables.presented` 事件里登记过的文件。
 
         不能复用 `/api/files?path=`——那接受任意路径。这里按事件里的相对路径重新
         拼回工作区并再做一次边界校验，路径穿越、登记后文件被移出工作区都拒绝。
         """
         store: EventStore = app.state.store
-        session = store.get_session(session_id)
-        if session is None:
-            raise HTTPException(status_code=404, detail="session not found")
-        item = _find_deliverable(store, session_id, item_id)
-        if item is None:
-            raise HTTPException(status_code=404, detail="deliverable not found")
-        workspace_value = session.get("workspace")
-        try:
-            workspace = Path(workspace_value).expanduser().resolve(strict=True) if workspace_value else Path.cwd().resolve(strict=True)
-        except (OSError, RuntimeError) as exc:
-            raise HTTPException(status_code=404, detail="deliverable not found") from exc
-        relative = item.get("path")
-        if not isinstance(relative, str) or not relative:
-            raise HTTPException(status_code=404, detail="deliverable not found")
-        try:
-            target = (workspace / relative).resolve(strict=True)
-        except (OSError, RuntimeError) as exc:
-            raise HTTPException(status_code=404, detail="deliverable not found") from exc
-        if not target.is_relative_to(workspace) or not target.is_file():
-            raise HTTPException(status_code=404, detail="deliverable not found")
-        data_dir = settings.data_dir.resolve()
-        if target.is_relative_to(data_dir) and not target.is_relative_to((data_dir / "uploads").resolve()):
-            raise HTTPException(status_code=403, detail="file is inside the app data directory")
+        target, item = _resolve_registered_deliverable(
+            store, session_id, item_id, settings.data_dir
+        )
         try:
             size = target.stat().st_size
         except OSError as exc:
@@ -3408,6 +3444,40 @@ def create_app(
         media_type = item.get("mime") if isinstance(item.get("mime"), str) else None
         media_type = media_type or mimetypes.guess_type(target.name)[0] or "application/octet-stream"
         return FileResponse(target, media_type=media_type, filename=name)
+
+    def _require_local_file_action(request: Request) -> None:
+        if not client_is_local(request):
+            raise HTTPException(status_code=403, detail="仅本机可操作此功能")
+
+    @app.post("/api/sessions/{session_id}/deliverables/{item_id}/open", dependencies=[Depends(auth)])
+    async def open_deliverable(session_id: str, item_id: str, request: Request) -> dict[str, Any]:
+        """用系统默认应用打开登记过的交付物（仅本机）。"""
+
+        _require_local_file_action(request)
+        store: EventStore = app.state.store
+        target, _item = _resolve_registered_deliverable(
+            store, session_id, item_id, settings.data_dir
+        )
+        try:
+            open_with_default_app(target)
+        except SystemFileActionError as exc:
+            raise HTTPException(status_code=500, detail=str(exc) or "open failed") from exc
+        return {"ok": True, "action": "open", "name": target.name}
+
+    @app.post("/api/sessions/{session_id}/deliverables/{item_id}/reveal", dependencies=[Depends(auth)])
+    async def reveal_deliverable(session_id: str, item_id: str, request: Request) -> dict[str, Any]:
+        """在访达 / 文件管理器中显示登记过的交付物（仅本机）。"""
+
+        _require_local_file_action(request)
+        store: EventStore = app.state.store
+        target, _item = _resolve_registered_deliverable(
+            store, session_id, item_id, settings.data_dir
+        )
+        try:
+            reveal_in_file_manager(target)
+        except SystemFileActionError as exc:
+            raise HTTPException(status_code=500, detail=str(exc) or "reveal failed") from exc
+        return {"ok": True, "action": "reveal", "name": target.name}
 
     @app.get("/play")
     async def playground() -> FileResponse:

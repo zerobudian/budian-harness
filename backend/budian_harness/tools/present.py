@@ -14,7 +14,7 @@ MAX_PRESENTED_BYTES = 50_000_000
 def _resolve_in_workspace(ctx: ToolContext, raw: str) -> tuple[Path | None, str]:
     """把（可能相对的）路径解析成工作区内的真实文件。
 
-    交付物要能让用户点开下载，所以只接受工作区内的**普通文件**：
+    交付物要能让用户用默认应用打开或在文件管理器中显示，所以只接受工作区内的**普通文件**：
     越界、数据目录、目录、伪文件系统一律拒绝，错误信息要能指导模型改正。
     """
 
@@ -42,7 +42,7 @@ def _resolve_in_workspace(ctx: ToolContext, raw: str) -> tuple[Path | None, str]
     except OSError:
         return None, f"文件不可读：{raw}"
     if size > MAX_PRESENTED_BYTES:
-        return None, f"文件超过 50 MB，无法作为交付物下载：{raw}"
+        return None, f"文件超过 50 MB，无法作为交付物展示：{raw}"
     return target, ""
 
 
@@ -50,7 +50,7 @@ class PresentFilesTool:
     spec = ToolSpec(
         name="present_files",
         description=(
-            "把工作区成品文件展示为可下载卡片（含文件名与大小）。"
+            "把工作区成品文件展示为可打开/在文件管理器中显示的卡片（含文件名与大小）。"
             "用户要文件/成品/导出物时用它，别只在正文写路径。"
         ),
         parameters={

@@ -425,16 +425,20 @@ def test_composer_ai_disclaimer_contract():
 
 
 def test_deliverable_card_contract():
-    """交付物卡片（present_files）：前端要能渲染并指向会话级下载接口。"""
+    """交付物卡片（present_files）：前端要能打开或用文件管理器显示。"""
     app = (DIST / "app.js").read_text(encoding="utf-8")
     bridge = (DIST / "api-bridge.js").read_text(encoding="utf-8")
     ui = _css("ui.css")
     assert 'case "deliverables.presented"' in bridge
     assert "deliverableCards(" in app
-    assert "/deliverables/" in app, "卡片下载应走会话级交付物接口"
+    assert "/deliverables/" in app, "卡片操作应走会话级交付物接口"
     for selector in (".deliverable-cards", ".deliverable-card", ".deliverable-name", ".deliverable-meta"):
         assert selector in ui, f"缺少样式：{selector}"
-    assert "下载 {name}" in app
+    assert 'data-do="deliverable-open"' in app
+    assert 'data-do="deliverable-reveal"' in app
+    assert "打开 {name}" in app
+    assert "在访达中显示" in app and "在文件管理器中显示" in app
+    assert 'class="deliverable-card" href=' not in app
 
 def test_danger_text_uses_accessible_token_everywhere():
     """危险态文字统一用 --danger-text（5.22:1），不再散落 #d85f28（3.76:1）。

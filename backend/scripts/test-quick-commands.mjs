@@ -78,7 +78,7 @@ test("dist ships the quick-command settings tab, picker, styles, and cache bumps
   assert.ok(css.includes(".settings-page .quick-command-toggle"));
   assert.ok(index.includes("model-picker.css?v=20261223b"));
   assert.ok(index.includes("app.js?v=20261223b"));
-  assert.ok(index.includes("settings-page.js?v=20261224b"));
+  assert.ok(index.includes("settings-page.js?v=20261229a"));
 });
 
 test("built-in presets include the bilingual fuck prompt and audit/review prompts", () => {

@@ -46,7 +46,7 @@ def test_christmas_easter_eggs_are_wired_to_the_2026_gate_and_icons_stay_plain()
     assert "const CHRISTMAS_DAYS = [24, 25];" in holiday
 
     index = _read("dist/index.html")
-    assert 'src="holiday.js?v=20261224a"' in index
+    assert 'src="holiday.js?v=20261229a"' in index
     assert index.index("holiday.js") < index.index("greeting.js") < index.index("xiaolan-ui.js")
     assert 'class="home-holiday"' in index
     assert 'class="home-holiday-tree"' in index and 'class="home-holiday-gift"' in index
@@ -72,18 +72,18 @@ def test_christmas_easter_eggs_are_wired_to_the_2026_gate_and_icons_stay_plain()
     assert "syncHolidayHats" in ui and "data-budian-holiday" in ui
 
     pet_page = _read("dist/xiaolan/index.html")
-    assert '<script src="../holiday.js?v=20261224a"></script>' in pet_page
+    assert '<script src="../holiday.js?v=20261229a"></script>' in pet_page
     assert 'class="pet-santa-hat"' in pet_page
     assert ".mini-santa-hat" in pet_page
     assert "html[data-budian-holiday=\"christmas\"] .pet-santa-hat" in pet_page
 
     pet_js = _read("dist/xiaolan/pet.js")
     assert 'class="mini-santa-hat"' in pet_js
-    assert "v=20261224a" in _read("dist/xiaolan.js")
+    assert "v=20261229a" in _read("dist/xiaolan.js")
 
     splash = _read("dist/desktop-splash.html")
-    assert '<script src="holiday.js?v=20261224a"></script>' in splash
-    assert '<script src="assets/xiaolan-ui.js?v=20261224a"></script>' in splash
+    assert '<script src="holiday.js?v=20261229a"></script>' in splash
+    assert '<script src="assets/xiaolan-ui.js?v=20261229a"></script>' in splash
 
     for source in (ui, pet_page, pet_js):
         assert "M71 32 C76 13 92 5 111 7" in source
@@ -196,12 +196,15 @@ console.log("__RESULT__" + JSON.stringify(result));
     assert data["events"] == ["budian:holiday", "budian:holiday"]
 
 
-def test_unreleased_changelog_mentions_the_christmas_easter_eggs():
+def test_release_history_retains_the_christmas_easter_eggs():
     # Historical release notes live in the external history file; README keeps
     # only the current release. Verify both languages retain the Christmas note.
     history = _read("历史更新日志.md")
     assert "### 1.3.1-1223" in history
     assert "- 加了一些小彩蛋，预祝圣诞快乐" in history
     assert "Merry Christmas in advance" in history
-    assert "🎄❤️" in _read("README.md")
-    assert "🎄❤️" in _read("README.en.md")
+    assert "修复 95 个已知问题，优化用户体验。🎄❤️" in history
+    assert "Fixed 95 known issues and improved the user experience. 🎄❤️" in history
+    # README keeps only the current release (1.3.3-1229).
+    assert "### 1.3.3-1229" in _read("README.md")
+    assert "### 1.3.3-1229" in _read("README.en.md")

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import re
+from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
@@ -202,6 +203,43 @@ def test_lan_gate_pair_page_and_local_only_controls(lan_app):
     assert remote.get("/api/providers/p1/key").status_code == 403
     assert remote.put("/api/providers/p1", json={"name": "x"}).status_code == 403
     assert remote.post("/api/update/apply", json={}).status_code == 403
+
+
+def test_paired_lan_client_cannot_open_or_reveal_deliverables(lan_app, tmp_path, monkeypatch):
+    import tempfile
+
+    app, local = lan_app
+    _enable(local)
+    remote, paired = _pair(local, "192.168.1.60", "Browser")
+    assert paired.status_code == 303
+
+    with tempfile.TemporaryDirectory() as workspace_value:
+        workspace = Path(workspace_value)
+        target = workspace / "report.md"
+        target.write_text("# report\n", encoding="utf-8")
+        store = app.state.store
+        session = store.create_session(title="交付物", workspace=str(workspace))
+        store.append_event(session["id"], "deliverables.presented", {
+            "tool_call_id": "call_present",
+            "items": [{"id": "dlv_lan", "path": "report.md", "name": "report.md",
+                       "size": target.stat().st_size, "mime": "text/markdown"}],
+        })
+        calls: list[tuple[str, object]] = []
+        monkeypatch.setattr("budian_harness.app.open_with_default_app", lambda p: calls.append(("open", p)))
+        monkeypatch.setattr("budian_harness.app.reveal_in_file_manager", lambda p: calls.append(("reveal", p)))
+
+        # A paired LAN browser is still a remote client: opening a file on the
+        # host machine is a host-only action.
+        for action in ("open", "reveal"):
+            response = remote.post(
+                f"/api/sessions/{session['id']}/deliverables/dlv_lan/{action}", json={}
+            )
+            assert response.status_code == 403
+        assert calls == []
+
+        opened = local.post(f"/api/sessions/{session['id']}/deliverables/dlv_lan/open")
+        assert opened.status_code == 200
+        assert calls == [("open", target.resolve())]
 
 
 def test_online_limit_trust_and_disconnect_rejoin_rules(lan_app):

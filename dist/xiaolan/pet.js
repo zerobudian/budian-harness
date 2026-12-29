@@ -165,6 +165,13 @@
       '<path d="M85 29 C88 17 98 10 111 10" fill="none" stroke="#FF8B92" stroke-width="4.5" stroke-linecap="round" opacity=".55"/>' +
       '<rect x="62" y="29" width="85" height="13" rx="6.5" fill="#FFF7EA" stroke="#E8DAC1" stroke-width="1.5"/>' +
       '<circle cx="153" cy="38" r="9" fill="#FFF7EA" stroke="#E8DAC1" stroke-width="1.5"/>' +
+    '</g>' +
+    '<g class="mini-newyear-crown" aria-hidden="true">' +
+      '<path d="M69 34 L63 8 L85 22 L95 3 L105 22 L127 8 L121 34 Z" fill="#F4C542" stroke="#D89B1E" stroke-width="2" stroke-linejoin="round"/>' +
+      '<rect x="68" y="30" width="54" height="9" rx="4.5" fill="#E7A91E"/>' +
+      '<circle cx="95" cy="14" r="3.6" fill="#E0525D"/>' +
+      '<circle cx="76" cy="27" r="2.4" fill="#FFF7EA"/>' +
+      '<circle cx="114" cy="27" r="2.4" fill="#FFF7EA"/>' +
     '</g></svg></div>';
 
   /* ================================================================

@@ -45,7 +45,10 @@ if (typeof i18nRegister === 'function') i18nRegister({
   '输入提示… / 命令 · @ 引用':'Type a prompt… / commands · @ refs','输入提示…':'Type a prompt…',
   '下一步时发出':'Sends with next turn','立即发送':'Send now','撤回':'Remove','引用':'Quote',
   '追加消息':'Queue message','停止运行':'Stop run','发送消息':'Send message','完全权限':'Full permissions','自动审批':'Auto-approve',
-  '交付文件':'Delivered files','下载':'Download','下载 {name}':'Download {name}',
+  '交付文件':'Delivered files','打开':'Open','打开 {name}':'Open {name}',
+  '在访达中显示':'Show in Finder','在文件管理器中显示':'Show in File Manager','显示 {name}':'Show {name}',
+  '已打开':'Opened','已在访达中显示':'Revealed in Finder','已在文件管理器中显示':'Revealed in File Manager',
+  '操作失败：{detail}':'Action failed: {detail}',
   '选择站点':'Choose region','国内站':'Domestic','国外站':'International',
   '定时任务':'Scheduled tasks','暂停':'Pause','恢复':'Resume','删除':'Delete','关闭':'Close','未命名':'Untitled',
   '每 {n} 天':'Every {n} days','每 {n} 小时':'Every {n} hours','每 {n} 分钟':'Every {n} minutes',
@@ -1602,22 +1605,49 @@ function formatFileSize(bytes){
   if(value<1024*1024*1024)return (value/1048576).toFixed(1)+' MB';
   return (value/1073741824).toFixed(1)+' GB';
 }
-// 交付物卡片：只渲染本会话登记过的文件，下载走 /api/sessions/{id}/deliverables/{item}。
+// 交付物卡片：只渲染本会话登记过的文件，可拉起默认应用或在访达/文件管理器中显示。
+function isMacPlatform(){
+  try{
+    const platform=(navigator.userAgentData&&navigator.userAgentData.platform)||navigator.platform||'';
+    return /mac/i.test(String(platform));
+  }catch(_){return false;}
+}
 function deliverableCards(items,sessionId){
   if(!Array.isArray(items)||!items.length||!sessionId)return '';
   const rows=items.map(item=>{
     if(!item||typeof item.id!=='string')return '';
     const name=String(item.title||item.name||'');
-    const href='/api/sessions/'+encodeURIComponent(sessionId)+'/deliverables/'+encodeURIComponent(item.id);
+    const itemId=escapeHTML(item.id);
     const size=formatFileSize(item.size);
     const desc=typeof item.description==='string'&&item.description?item.description:'';
-    return '<a class="deliverable-card" href="'+href+'" download="'+escapeHTML(String(item.name||name))+'" title="'+escapeHTML(t('下载 {name}',{name:name}))+'">'
+    const revealLabel=isMacPlatform()?'在访达中显示':'在文件管理器中显示';
+    return '<div class="deliverable-card" data-deliverable-id="'+itemId+'">'
       +'<span class="deliverable-icon" aria-hidden="true">'+icon('file')+'</span>'
       +'<span class="deliverable-text"><span class="deliverable-name">'+escapeHTML(name)+'</span>'
       +'<span class="deliverable-meta">'+escapeHTML(size)+(desc?' · '+escapeHTML(desc):'')+'</span></span>'
-      +'<span class="deliverable-action">'+t('下载')+'</span></a>';
+      +'<span class="deliverable-actions">'
+      +'<button type="button" class="deliverable-action" data-do="deliverable-open" data-value="'+itemId+'" aria-label="'+escapeHTML(t('打开 {name}',{name:name}))+'" title="'+escapeHTML(t('打开 {name}',{name:name}))+'">'+t('打开')+'</button>'
+      +'<button type="button" class="deliverable-action" data-do="deliverable-reveal" data-value="'+itemId+'" aria-label="'+escapeHTML(t('显示 {name}',{name:name}))+'" title="'+escapeHTML(t('显示 {name}',{name:name}))+'">'+escapeHTML(t(revealLabel))+'</button>'
+      +'</span></div>';
   }).join('');
   return rows?'<div class="deliverable-cards" role="group" aria-label="'+escapeHTML(t('交付文件'))+'">'+rows+'</div>':'';
+}
+async function deliverableFileAction(itemId,action){
+  const session=typeof current==='function'?current():null;
+  const sessionId=session&&session.id;
+  if(!sessionId||!itemId)return;
+  const kind=action==='reveal'?'reveal':'open';
+  try{
+    const res=await fetch('/api/sessions/'+encodeURIComponent(sessionId)+'/deliverables/'+encodeURIComponent(itemId)+'/'+kind,{
+      method:'POST',
+      headers:apiFetchHeaders({Accept:'application/json'}),
+    });
+    const payload=await res.json().catch(()=>({}));
+    if(!res.ok)throw new Error(payload.detail||('HTTP '+res.status));
+    toast(isMacPlatform()&&kind==='reveal'?t('已在访达中显示'):t(kind==='open'?'已打开':'已在文件管理器中显示'),{kind:'success'});
+  }catch(err){
+    toast(t('操作失败：{detail}',{detail:String(err&&err.message||err)}));
+  }
 }
 function turnList(){
   const messages=current().messages||[];
@@ -1879,7 +1909,7 @@ function turnAssistantMarkup(turn){
   const first=turn.assistants[0];
   // P16-1 父回合子代理卡片：合并本回合各消息 msg.agents；无真实 agents 不渲染空块。
   const turnAgents=mergeTurnAgents(turn.assistants);
-  // 交付文件：本回合任一步骤登记过 deliverables 就渲染下载卡片。
+  // 交付文件：本回合任一步骤登记过 deliverables 就渲染可打开/可定位卡片。
   const turnDeliverables=turn.assistants.flatMap(entry=>(Array.isArray(entry.message.tools)?entry.message.tools:[])
     .flatMap(step=>Array.isArray(step.deliverables)?step.deliverables:[]));
   return '<div class="turn assistant-turn" id="msg'+first.index+'" data-turn-key="a'+first.index+'" data-turn-kind="assistant" data-turn-process="'+foldState+'">'+
@@ -4153,6 +4183,8 @@ document.addEventListener('click', event=>{
       break;
     }
     case 'background-shell': backgroundShell(value);break;
+    case 'deliverable-open': deliverableFileAction(value,'open');break;
+    case 'deliverable-reveal': deliverableFileAction(value,'reveal');break;
     case 'skip-question': questionAnswers[questionIndex]={skipped:true};advanceQuestion();break;
     case 'previous-question': saveQuestionAnswer();questionIndex=Math.max(0,questionIndex-1);question();break;
     case 'question-custom': {

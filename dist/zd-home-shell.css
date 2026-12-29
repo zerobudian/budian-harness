@@ -673,7 +673,7 @@ body.resizing-panel * {
   white-space: nowrap;
 }
 
-/* 2026 圣诞限时彩蛋：仅本地 12/24–12/25 显示首页小树与礼物。 */
+/* 限时彩蛋：圣诞（本地 12/24–12/25）显示小树与礼物，元旦（12/31–1/1）显示烟花与 2027。 */
 #app.home-mode #home .home-intro .home-holiday {
   display: none;
   flex: none;
@@ -682,14 +682,19 @@ body.resizing-panel * {
   pointer-events: none;
   user-select: none;
 }
-html[data-budian-holiday="christmas"] #app.home-mode #home .home-intro .home-holiday {
+html[data-budian-holiday="christmas"] #app.home-mode #home .home-intro .home-holiday,
+html[data-budian-holiday="newyear"] #app.home-mode #home .home-intro .home-holiday {
   display: block;
 }
 #app.home-mode #home .home-intro .home-holiday-art {
-  display: block;
+  display: none;
   width: 100%;
   height: auto;
   overflow: visible;
+}
+html[data-budian-holiday="christmas"] #app.home-mode #home .home-intro .home-holiday-art-christmas,
+html[data-budian-holiday="newyear"] #app.home-mode #home .home-intro .home-holiday-art-newyear {
+  display: block;
 }
 #app.home-mode #home .home-intro .home-holiday-star {
   transform-box: fill-box;
@@ -702,8 +707,20 @@ html[data-budian-holiday="christmas"] #app.home-mode #home .home-intro .home-hol
   0%, 100% { opacity: 0.78; transform: scale(0.94) rotate(-4deg); }
   50% { opacity: 1; transform: scale(1.06) rotate(3deg); }
 }
+#app.home-mode #home .home-intro .home-holiday-spark {
+  transform-box: fill-box;
+  transform-origin: center;
+}
+html[data-budian-holiday="newyear"] #app.home-mode #home .home-intro .home-holiday-spark {
+  animation: zd-home-holiday-spark 2.4s ease-in-out infinite;
+}
+@keyframes zd-home-holiday-spark {
+  0%, 100% { opacity: 0.38; transform: scale(0.82); }
+  50% { opacity: 1; transform: scale(1.12); }
+}
 @media (prefers-reduced-motion: reduce) {
-  html[data-budian-holiday="christmas"] #app.home-mode #home .home-intro .home-holiday-star {
+  html[data-budian-holiday="christmas"] #app.home-mode #home .home-intro .home-holiday-star,
+  html[data-budian-holiday="newyear"] #app.home-mode #home .home-intro .home-holiday-spark {
     animation: none;
   }
 }
