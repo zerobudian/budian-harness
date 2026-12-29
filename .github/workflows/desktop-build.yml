@@ -36,7 +36,7 @@ jobs:
             artifact: budian-harness-linux
           - platform: windows-latest
             artifact: budian-harness-windows
-          - platform: macos-latest
+          - platform: macos-26
             artifact: budian-harness-macos-arm64
             mac_arch: arm64
           - platform: macos-26-intel
