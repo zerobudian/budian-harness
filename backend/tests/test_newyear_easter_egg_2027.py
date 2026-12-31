@@ -209,3 +209,80 @@ console.log("__RESULT__" + JSON.stringify(result));
     assert data["syncOff"] is False and data["attrOff"] is None and data["activeOff"] is False
     assert [event["type"] for event in data["events"]] == ["budian:holiday"] * 3
     assert [event["detail"]["holiday"] for event in data["events"]] == ["newyear", "christmas", None]
+
+
+def test_xiaolan_ui_sync_matches_current_version_without_remount_loop():
+    ui_path = json.dumps(str(DIST / "assets" / "xiaolan-ui.js"))
+    script = f"""
+const fs = require("fs");
+const vm = require("vm");
+const source = fs.readFileSync({ui_path}, "utf8");
+
+let mounts = 0;
+let observerCb = null;
+const eyes = {{
+  transform: "",
+  setAttribute(name, value) {{ if (name === "transform") this.transform = value; }}
+}};
+const svg = {{
+  querySelector(sel) {{ return sel === ".xiaolan-eyes" ? eyes : null; }},
+  querySelectorAll() {{ return []; }},
+  addEventListener() {{}},
+  getBoundingClientRect() {{ return {{ left: 0, top: 0, width: 100, height: 100 }}; }},
+  setPointerCapture() {{}}
+}};
+const host = {{
+  isConnected: true,
+  dataset: {{}},
+  classList: {{ add() {{}} }},
+  get firstElementChild() {{ return svg; }},
+  querySelectorAll() {{ return []; }},
+  set innerHTML(val) {{
+    mounts += 1;
+    // Simulate MutationObserver firing after innerHTML replacement.
+    if (mounts < 10 && observerCb) observerCb();
+  }}
+}};
+
+const document = {{
+  documentElement: {{
+    getAttribute(name) {{ return name === "data-budian-holiday" ? "newyear" : null; }}
+  }},
+  head: {{ appendChild() {{}} }},
+  body: {{}},
+  createElement() {{ return {{ setAttribute() {{}}, rel: "", href: "" }}; }},
+  querySelector() {{ return null; }},
+  querySelectorAll(sel) {{
+    const match = sel.match(/data-xiaolan-version='([^']+)'/);
+    if (!match) return [];
+    return host.dataset.xiaolanVersion === match[1] ? [] : [host];
+  }},
+  addEventListener() {{}}
+}};
+let rafCb = null;
+const sandbox = {{
+  document,
+  console,
+  performance: {{ now: () => 0 }},
+  matchMedia: () => ({{ matches: false }}),
+  requestAnimationFrame(cb) {{ rafCb = cb; return 1; }},
+  MutationObserver: class {{
+    constructor(cb) {{ observerCb = cb; }}
+    observe() {{}}
+  }}
+}};
+sandbox.window = sandbox;
+vm.runInNewContext(source, sandbox, {{ filename: "xiaolan-ui.js" }});
+
+// Trigger observer manually as if an unrelated DOM mutation occurred.
+if (observerCb) observerCb();
+console.log("__RESULT__" + JSON.stringify({{
+  mounts,
+  version: host.dataset.xiaolanVersion,
+  hasRaf: Boolean(rafCb)
+}}));
+"""
+    data = _node_script(script)
+    assert data["mounts"] == 1
+    assert data["version"] == "1.3"
+    assert data["hasRaf"] is True

@@ -714,6 +714,20 @@ html[data-budian-holiday="christmas"] #app.home-mode #home .home-intro .home-hol
 html[data-budian-holiday="newyear"] #app.home-mode #home .home-intro .home-holiday-spark {
   animation: zd-home-holiday-spark 2.4s ease-in-out infinite;
 }
+/* 浅色模式下提高烟花描边与核心的对比度，避免叠在背景吉祥物眼睛上发淡。 */
+:root:not([data-theme="dark"]) #app.home-mode #home .home-intro .home-holiday-firework-one > g {
+  stroke: #E09600;
+}
+:root:not([data-theme="dark"]) #app.home-mode #home .home-intro .home-holiday-firework-one > circle[fill="#FFD25E"],
+:root:not([data-theme="dark"]) #app.home-mode #home .home-intro .home-holiday-spark > path:first-child {
+  fill: #E09600;
+}
+:root:not([data-theme="dark"]) #app.home-mode #home .home-intro .home-holiday-firework-two > g {
+  stroke: #1E9B8A;
+}
+:root:not([data-theme="dark"]) #app.home-mode #home .home-intro .home-holiday-firework-two > circle {
+  fill: #1E9B8A;
+}
 @keyframes zd-home-holiday-spark {
   0%, 100% { opacity: 0.38; transform: scale(0.82); }
   50% { opacity: 1; transform: scale(1.12); }
