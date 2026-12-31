@@ -67,8 +67,9 @@
     function look(event) {
       const rect = svg.getBoundingClientRect();
       if (!rect.width || !rect.height) return;
+      const minY = holidayActive() ? -6 : -26;
       motion.targetX = Math.max(-38, Math.min(38, ((event.clientX - rect.left) / rect.width - 0.5) * 115));
-      motion.targetY = Math.max(-26, Math.min(38, ((event.clientY - rect.top) / rect.height - 0.3915789474) * 110));
+      motion.targetY = Math.max(minY, Math.min(38, ((event.clientY - rect.top) / rect.height - 0.3915789474) * 110));
       motion.lastPointer = performance.now() - origin;
       motion.speed = 0.05;
       motion.nextGaze = motion.lastPointer + 2600;
@@ -82,7 +83,8 @@
   }
 
   function sync() {
-    for (const host of document.querySelectorAll(".budian:not([data-xiaolan-version='1.2'])")) {
+    const selector = `.budian:not([data-xiaolan-version='${version}'])`;
+    for (const host of document.querySelectorAll(selector)) {
       mount(host);
     }
     for (const [host] of instances) {
@@ -123,6 +125,8 @@
         motion.targetX = 0;
         motion.targetY = 0;
       }
+      const minY = holidayActive() ? -6 : -26;
+      if (motion.targetY < minY) motion.targetY = minY;
       const smoothing = 1 - Math.pow(1 - motion.speed, delta / 16.67);
       motion.x += (motion.targetX - motion.x) * smoothing;
       motion.y += (motion.targetY - motion.y) * smoothing;
